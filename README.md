@@ -721,6 +721,29 @@ o nome do remetente onde aparecer no corpo. Um nome escrito a meio de uma frase
 pode escapar. O domínio do remetente é preservado de propósito: é o que a triagem
 lê, e sem ele os casos não testariam nada.
 
+### Perguntar ao lojista o que ele mudou
+
+```bash
+python aprender.py                    # as divergências por rever
+python aprender.py --perguntar 3      # compõe a mensagem, imprime para copiar
+python aprender.py --perguntar 3 --enviar   # e manda pelo PERGUNTAS_WEBHOOK_URL
+```
+
+Compara o rascunho que o assistente escreveu com o email que o lojista
+acabou por enviar. Onde há divergência, há uma de duas coisas: uma regra que
+falta à base de conhecimento, ou uma regra que já lá está e o modelo não
+aplicou. `--classificar` gasta mais uma chamada para separar as duas.
+
+Diário e não semanal, de propósito: ao fim do dia o lojista ainda se lembra do
+email que editou de manhã; à segunda-feira seguinte já não, e uma resposta
+inventada é pior do que nenhuma, porque vira regra. O máximo é de três casos, e
+nas noites sem divergências não sai mensagem nenhuma.
+
+**O `--enviar` precisa do `PERGUNTAS_WEBHOOK_URL`.** Sem ele sai com erro logo
+no arranque, antes de gastar a chamada ao modelo. Em produção é o
+`assistente-perguntas.timer` que corre isto, e por isso esse timer só deve ser
+ativado depois de haver canal.
+
 ---
 
 ## Custos

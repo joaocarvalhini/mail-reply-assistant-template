@@ -43,9 +43,32 @@ def ultimas_linhas(unidade: str, n: int = 15) -> str:
         return f"(não foi possível ler o journal: {type(exc).__name__}: {exc})"
 
 
+def qual_unidade() -> str:
+    """Que unidade falhou, por ordem de fiabilidade.
+
+    O systemd põe MONITOR_UNIT no ambiente de quem é chamado por OnFailure=
+    (desde a v244), e é a fonte certa: nomeia sempre a unidade que falhou de
+    facto, sem ninguém ter de a configurar.
+
+    Isto importa porque o guia manda renomear as unidades por loja quando há
+    mais do que uma no mesmo servidor (assistente-nome.service). Com a
+    omissão fixa, o alerta continuava a ler o journal de "assistente.service"
+    -- uma unidade que já não existe -- e chegava sempre sem contexto
+    nenhum, que é o mesmo sintoma que o alerta foi criado para resolver.
+
+    O SERVICO_A_VIGIAR fica como escape para um systemd anterior à v244 ou
+    para uma invocação à mão.
+    """
+    return (
+        os.environ.get("MONITOR_UNIT", "").strip()
+        or os.environ.get("SERVICO_A_VIGIAR", "").strip()
+        or "assistente.service"
+    )
+
+
 def main() -> int:
     load_dotenv()
-    unidade = os.environ.get("SERVICO_A_VIGIAR", "assistente.service")
+    unidade = qual_unidade()
     contexto = ultimas_linhas(unidade)
 
     mensagem = f"[assistente] {unidade} falhou.\n\n{contexto}"

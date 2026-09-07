@@ -411,6 +411,25 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     a.saida_utf8()
+
+    # Antes de gastar seja o que for. O --enviar sem canal configurado falhava
+    # *depois* de já ter ido buscar o email de cada caso ao Graph e de ter
+    # pago uma chamada ao modelo para compor a mensagem -- que a seguir só
+    # chegava ao journal. E o assistente-perguntas.service corre exatamente
+    # `--perguntar 3 --enviar`, todas as noites: numa instalação sem webhook,
+    # era pagar essa chamada e falhar a unidade uma vez por dia, para sempre.
+    #
+    # Continua a sair com erro, e não em silêncio: pediram para enviar e não
+    # há por onde. O que muda é que custa zero e diz-se logo. Quem só quer ler
+    # a mensagem tira o --enviar.
+    # O carregar_config() também o faz, mas isto corre antes dele.
+    a.load_dotenv()
+    if args.enviar and not os.environ.get("PERGUNTAS_WEBHOOK_URL", "").strip():
+        print("PERGUNTAS_WEBHOOK_URL não está no .env, e o --enviar precisa dele.")
+        print("Sem --enviar, a mensagem é composta e impressa para copiar à mão.")
+        print("O assistente-perguntas.timer só deve ser ativado depois de o ter.")
+        return 1
+
     cfg = a.carregar_config(True)
     # abrir_db() e não sqlite3.connect(): é ele que cria a coluna revisto_em
     # numa base que ainda não a tenha. Sem isto, a ferramenta rebenta em
@@ -467,11 +486,8 @@ def main(argv: list[str] | None = None) -> int:
         print("\n" + "─" * 72)
 
         if args.enviar:
-            url = os.environ.get("PERGUNTAS_WEBHOOK_URL", "").strip()
-            if not url:
-                print("PERGUNTAS_WEBHOOK_URL não está no .env — nada enviado.")
-                print("A mensagem acima continua boa para copiar à mão.")
-                return 1
+            # Já foi confirmado no arranque, antes de haver custo nenhum.
+            url = os.environ["PERGUNTAS_WEBHOOK_URL"].strip()
             try:
                 a.enviar_webhook(url, mensagem)
             except Exception as exc:  # noqa: BLE001
