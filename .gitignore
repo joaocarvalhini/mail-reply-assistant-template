@@ -35,6 +35,17 @@ entregas/
 #
 # Casos de ensaio construídos a partir de uma caixa real. Mesmo
 # pseudonimizados, são correspondência de clientes.
+#
+# A pasta eval/ é onde o exportar.py grava por omissão (eval/real-AAAA-MM.json)
+# e é ignorada inteira, não só pelo padrão do nome: os ficheiros que saem dali
+# são etiquetados à mão e renomeados, e um caso etiquetado é tão sensível como
+# o exportado. Os dois padrões de lojas/ ficam para instalações antigas, que
+# gravavam lá.
+#
+# Isto esteve errado: os padrões cobriam lojas/*/real-*.json e o exportar.py
+# gravava em eval/, que não era ignorada por ninguém. O README afirmava que
+# era. Um `git add .` a seguir a uma exportação comitava emails de clientes.
+eval/
 lojas/*/casos-reais-*.json
 lojas/*/real-*.json
 

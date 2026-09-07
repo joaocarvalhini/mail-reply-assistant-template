@@ -3444,6 +3444,17 @@ class EstadoForaDoGit(unittest.TestCase):
         "logs/passagem.log",
         ".env",
         ".env.producao",
+        # O que o exportar.py grava: correspondência de clientes, só
+        # pseudonimizada. Os padrões cobriam lojas/*/real-*.json e o caminho
+        # por omissão da ferramenta é eval/, que não era ignorada por
+        # ninguém -- e o README afirmava que era.
+        "eval/real-2026-09.json",
+        # Um caso etiquetado à mão a partir do exportado é tão sensível como
+        # o exportado, e deixa de casar com "real-*". Por isso a pasta
+        # inteira, e não o padrão do nome.
+        "eval/casos-etiquetados-agosto.json",
+        "lojas/exemplo/real-2026-09.json",
+        "lojas/exemplo/casos-reais-2026-09.json",
     )
     VERSIONADOS = (".env.example", "lojas/exemplo/loja.toml", "assistente.py")
 
@@ -3490,7 +3501,7 @@ class EstadoForaDoGit(unittest.TestCase):
         suspeitos = [
             f for f in r.stdout.splitlines()
             if f.endswith((".db", ".sqlite", ".sqlite3"))
-            or f == ".env" or f.startswith(("estado/", "logs/", "backups/"))
+            or f == ".env" or f.startswith(("estado/", "logs/", "backups/", "eval/"))
         ]
         self.assertEqual(suspeitos, [], f"estado versionado: {suspeitos}")
 

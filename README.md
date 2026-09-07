@@ -660,8 +660,10 @@ python eval.py --casos eval/real-2026-08.json
 **Só lê.** Não escreve, não marca, não move nem apaga nada na caixa, e não faz
 uma única chamada ao Claude — correr isto não custa nada.
 
-Grava em `eval/real-AAAA-MM.json`, que o `.gitignore` exclui: mesmo anonimizada,
-aquela é correspondência de clientes. Cada caso sai com `expect` vazio, para ser
+Grava em `eval/real-AAAA-MM.json`. A pasta `eval/` inteira está no
+`.gitignore`: mesmo pseudonimizada, aquela é correspondência de clientes, e um
+caso etiquetado à mão é tão sensível como o exportado. Cada caso sai com
+`expect` vazio, para ser
 etiquetado à mão, e com dois campos de apoio — `_triagem` diz se a triagem o
 descartaria, `_palpite` dá um palpite por palavras-chave.
 
