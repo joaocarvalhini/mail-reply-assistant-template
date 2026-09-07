@@ -1,0 +1,51 @@
+# ═══════════════════════════════════════════════════════════════════════
+# A loja de exemplo
+#
+# Esta pasta é o esqueleto que se copia para criar uma loja nova, e existe
+# também para provar uma coisa: acrescentar uma loja não toca no núcleo.
+# Há um teste (LojaNova) que monta uma loja a partir desta pasta e verifica
+# que o prompt sai com os valores dela, sem uma linha de código alterada.
+#
+# Este ficheiro é o que a loja **é** e **diz**; os segredos e o ambiente da
+# instalação vivem no .env e nunca aqui. A divisão é semântica, não técnica:
+# o .env muda de máquina para máquina, o loja.toml é igual em todas as
+# máquinas dessa loja. É por isso que este é versionado e o outro nunca.
+#
+# Nada disto é opcional por acaso: uma secção em falta faz o assistente usar
+# a omissão do código, e uma secção errada fá-lo mentir a um cliente. Se não
+# souber um valor, deixe-o de fora em vez de o adivinhar.
+#
+# Para criar uma loja a sério, copie esta pasta e siga
+# docs/template/como-acrescentar-uma-loja.md.
+# ═══════════════════════════════════════════════════════════════════════
+
+[loja]
+nome       = "Loja Exemplo"          # entra no prompt como {empresa}
+assinatura = "Equipa Loja Exemplo"   # assina os rascunhos, como {assinatura}
+# Saudação fixa, e não escolhida pela hora do dia: o rascunho é escrito a uma
+# hora e enviado a outra, por uma pessoa, e "Boa tarde" às nove da manhã é uma
+# forma barata de parecer automático.
+saudacao   = "Olá"
+
+[outlook]
+# Os nomes que o lojista vê na lista de mensagens. São também o sinal de
+# idempotência: um email já categorizado não volta a ser processado.
+categoria_rascunho = "IA-Rascunhado"
+categoria_humano   = "Precisa de humano"
+# Salvaguarda deliberada: se esta linha aparecer num email enviado a um
+# cliente, ficamos a saber no próprio dia que ninguém está a rever.
+# Esvaziar desliga-a, quando a revisão estiver estabelecida — não antes.
+prefixo_rascunho   = "--- rascunho automático · rever e apagar esta linha ---"
+
+[politica]
+# ATENÇÃO: este número aparece em dois sítios que têm de concordar — aqui e
+# em prosa na base de conhecimento (knowledge/*.md). O teste
+# ConfiguracaoDaLoja percorre todas as lojas em lojas/ e verifica que
+# concordam; se mudar aqui, mude lá.
+prazo_devolucao_dias = 30
+# Acima deste valor um caso conta como urgente e leva etiqueta própria.
+limiar_urgencia_eur  = 80
+# Como se descreve ao modelo a frequência esperada de casos urgentes. É prosa
+# e não número de propósito: calibra a expectativa sem fingir uma precisão que
+# não existe. A raridade é o que dá peso à etiqueta.
+frequencia_urgente   = "uma ou duas vezes por mês"

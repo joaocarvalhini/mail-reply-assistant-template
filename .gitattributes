@@ -1,0 +1,7 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+
+# Os fragmentos do prompt entram no prefixo em cache byte a byte. Uma
+# conversao de fim de linha num checkout mudava o prefixo e punha todos os
+# emails a pagar escrita de cache em vez de leitura, sem aviso nenhum.
+*.md text eol=lf

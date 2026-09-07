@@ -1,0 +1,51 @@
+# Segredos e estado local
+.env
+.env.*
+!.env.example
+
+# Todo o estado de runtime: uma base de dados por loja, as cópias de
+# segurança e os logs. Ver nucleo/config.py, pasta_de_estado().
+estado/
+
+# Qualquer base de dados, tenha o nome que tiver. Era só "assistente.db":
+# bastava dar um nome próprio à base de uma loja -- que é o que uma segunda
+# loja obriga a fazer -- para ela deixar de estar ignorada e um `git add .`
+# a poder comitar. Contém correspondência de clientes.
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs e cópias de segurança, incluindo os de instalações antigas que ainda
+# os tenham na raiz.
+logs/
+backups/
+
+# Documentos gerados para entregar ao cliente, não fazem parte do código
+entregas/
+
+# As lojas em lojas/ SÃO versionadas, de propósito: o loja.toml e a
+# knowledge/ são a fonte de verdade do que o assistente pode afirmar a um
+# cliente, e precisam de histórico -- quando uma regra mudou, e porquê.
+# A pasta clients/ que aqui estava ignorada nunca existiu neste repositório.
+#
+# O que não entra:
+#
+# Casos de ensaio construídos a partir de uma caixa real. Mesmo
+# pseudonimizados, são correspondência de clientes.
+lojas/*/casos-reais-*.json
+lojas/*/real-*.json
+
+# Obsidian. A documentação em docs/ é o que interessa versionar; a configuração
+# do cofre é estado local de quem o abre (tema, painéis abertos, posição do
+# grafo) e muda a cada sessão. Abrir a raiz do repositório como cofre cria esta
+# pasta — não a comitar.
+.obsidian/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/

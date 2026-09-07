@@ -1,0 +1,12 @@
+# Domínios que nunca merecem resposta. Um por linha, "#" inicia comentário.
+# Subdomínios são cobertos automaticamente: "exemplo.com" bloqueia
+# "mail.exemplo.com".
+#
+# As plataformas mais comuns (Shopify, Stripe, PayPal, Mailchimp, SendGrid,
+# CTT, DHL, UPS, DPD, Google, LinkedIn, Facebook) já estão na lista base do
+# código, em nucleo/triagem.py. Acrescente aqui apenas o que for específico
+# desta loja.
+
+# Exemplos do que costuma faltar, por preencher:
+# plataforma-de-reviews.exemplo
+# erp-do-fornecedor.exemplo

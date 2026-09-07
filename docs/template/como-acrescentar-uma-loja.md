@@ -1,0 +1,341 @@
+---
+title: Como acrescentar uma loja
+type: guide
+status: implemented
+tags:
+  - template
+  - onboarding
+---
+
+# Como acrescentar uma loja
+
+> **Pergunta que este documento responde:** o que é preciso fazer, por ordem,
+> para pôr este assistente a trabalhar numa loja nova?
+
+Escrito para quem nunca viu o projeto. Não é preciso alterar código nenhum:
+há um teste (`LojaNova`) que copia a loja de exemplo, muda-lhe os valores e
+falha se alguma vez for preciso mexer no núcleo para isso.
+
+O passo que demora mais é o 6, e não é técnico. Conte com **dias**, não horas —
+é o que a experiência da primeira loja mostrou.
+
+---
+
+## 0 · Preparar o ambiente
+
+Uma vez por máquina. Sem isto, o passo 7 não corre.
+
+```bash
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.txt   # Windows
+# .venv/bin/python -m pip install -r requirements.txt         # Linux/macOS
+```
+
+São quatro dependências de runtime e nenhuma de desenvolvimento. Os testes
+correm na biblioteca padrão.
+
+## 1 · Copiar a pasta da loja
+
+```bash
+cp -r lojas/exemplo lojas/a-nova-loja
+```
+
+Fica com uma pasta completa para preencher:
+
+```
+lojas/a-nova-loja/
+  loja.toml                    o que a loja é e diz
+  knowledge/                   a única fonte que o modelo pode citar
+    politicas.md               ← substituir por informação real
+    politicas.md.template      ← o formulário de onboarding, fica fora do prompt
+  prompt/voz.md                como esta loja escreve
+  prompt/exemplos.md           pares email → decisão
+  blocklist.txt                domínios a descartar, específicos desta loja
+  casos.json                   banco de ensaio
+  fixtures/                    imagens usadas por casos de ensaio
+  shopify-app/shopify.app.toml manifesto da app da loja na Shopify
+```
+
+Não apague a `lojas/exemplo/`. É dela que se copia da próxima vez, e há testes
+que a usam.
+
+## 2 · Preencher o `loja.toml`
+
+```toml
+[loja]
+nome       = "Nome comercial"     # entra no prompt
+assinatura = "Como assina"        # assina os rascunhos
+saudacao   = "Olá"
+
+[outlook]
+categoria_rascunho = "IA-Rascunhado"
+categoria_humano   = "Precisa de humano"
+prefixo_rascunho   = "--- rascunho automático · rever e apagar esta linha ---"
+
+[politica]
+prazo_devolucao_dias = 30
+limiar_urgencia_eur  = 80
+frequencia_urgente   = "uma ou duas vezes por mês"
+```
+
+> [!WARNING] O `prazo_devolucao_dias` aparece em dois sítios
+> Aqui, e em prosa na base de conhecimento. Se puser 30 aqui e deixar a base a
+> dizer 14, o assistente calcula um prazo e escreve outro na mesma resposta.
+> O teste `ConfiguracaoDaLoja` confronta os dois **em todas as lojas de
+> `lojas/`**, a nova incluída — deixou de ser preciso confirmar à mão.
+
+**Não deixe o `prefixo_rascunho` vazio no início.** Se aquela linha aparecer
+num email enviado a um cliente, fica a saber-se no próprio dia que ninguém
+está a rever. Esvazia-se quando a revisão estiver estabelecida, não antes.
+
+## 3 · As credenciais e a loja, no `.env`
+
+Copie o `.env.example`. A variável mais importante é a que diz qual é a loja:
+
+```
+LOJA_DIR=lojas/a-nova-loja
+```
+
+**Não há loja por omissão.** Sem esta linha o assistente não arranca. É
+deliberado: uma omissão codificada seria a loja da instalação anterior, e uma
+variável esquecida punha esta loja a responder a clientes com a base de
+conhecimento e a assinatura de outra empresa.
+
+Daqui deriva **tudo o resto**: o `loja.toml`, a `knowledge/`, o `prompt/`, a
+blocklist, os casos de ensaio e — o que mais importa quando há mais do que uma
+loja — a pasta de estado. Não há mais caminhos para acertar, e não há nome de
+base de dados para escolher.
+
+| | Onde | Versionado |
+|---|---|---|
+| O que a loja **é** | `lojas/a-nova-loja/` | Sim |
+| O que a instalação **escreve** | `estado/a-nova-loja/` | **Nunca** |
+
+Em `estado/a-nova-loja/` ficam a base de dados (`assistente.db`, com o cursor
+da caixa e o registo de decisões), as cópias de segurança (`backups/`) e, no
+Windows, os logs (`logs/`). No Linux os logs vão para o journal do systemd,
+por unidade.
+
+As variáveis dividem-se em duas famílias, e vale a pena saber qual é qual:
+
+- **Da instalação** (mudam de máquina para máquina): as credenciais, o
+  `LOJA_DIR`, o `DRY_RUN`, os webhooks. Vivem no `.env`.
+- **Da loja** (iguais em todas as máquinas dessa loja): nome, assinatura,
+  saudação, categorias do Outlook, prazos. Vivem no `loja.toml`.
+
+As oito credenciais obrigatórias:
+
+| Variável | Onde se obtém |
+|---|---|
+| `ANTHROPIC_API_KEY` | console.anthropic.com |
+| `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET` | Registo de aplicação no Azure |
+| `SHOPIFY_STORE`, `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET` | App na Shopify da loja |
+| `MAILBOX` | A caixa de apoio, ex.: `apoio@a-loja.pt` |
+
+> [!IMPORTANT] Peça `Mail.ReadWrite` e mais nada
+> Não peça `Mail.Send`. É a ausência dessa permissão que faz com que o pior
+> resultado possível de qualquer falha seja um rascunho que alguém apaga.
+>
+> E aplique uma `New-ApplicationAccessPolicy` a restringir a aplicação a essa
+> caixa. Sem isso, a aplicação lê a organização inteira. Ponha o endereço de
+> outra caixa real em `OUTRA_CAIXA_VERIFICACAO` e o assistente confirma
+> sozinho, uma vez por dia, que continua sem lhe conseguir aceder.
+
+Na Shopify, preencha o `client_id` e o `application_url` em
+`lojas/a-nova-loja/shopify-app/shopify.app.toml`. O secret vai para o `.env` e
+nunca para lá.
+
+## 4 · A voz da loja
+
+`prompt/voz.md` é como esta loja escreve: a estrutura do email, a saudação e o
+fecho, o que nunca se escreve. O que vem na pasta de exemplo é uma voz neutra
+que funciona — não é a voz de nenhuma loja a sério, e é para ser substituída.
+
+`prompt/exemplos.md` são pares email → decisão. Reescreva-os com casos reais
+da loja nova: números de encomenda, produtos e prazos dela.
+
+> [!CAUTION] Os exemplos têm chavetas duplicadas
+> `{{"acao": "rascunhar", ...}}` e não `{"acao": ...}`. O ficheiro passa por um
+> `.format()` e uma chaveta simples rebenta ou é comida. E há um exemplo com
+> quebras de linha reais e nove com `\n` literal — não uniformize sem correr os
+> testes.
+
+> [!CAUTION] Um carácter a mais custa dinheiro, e em silêncio
+> O prompt é um bloco em cache. Se mudar um byte depois de a loja estar a
+> correr, a cache é invalidada e **todos** os emails passam a pagar escrita
+> (2× o preço de entrada) em vez de leitura (0,1×). Não há erro nem alerta: só
+> a fatura sobe. Agrupe as alterações à voz e à base num deploy só. O
+> `deploy/enviar.sh` avisa quando o prompt mudou.
+
+## 5 · O banco de ensaio
+
+`casos.json` vem preenchido com casos genéricos que exercitam a triagem. É um
+ponto de partida útil: corra-o antes de mexer, para ver o sistema a funcionar.
+
+```bash
+LOJA_DIR=lojas/a-nova-loja python eval.py --triagem    # grátis
+```
+
+Depois substitua-os por casos reais da loja. O campo `expect` é `rascunhar`,
+`escalar` ou `saltar`.
+
+> [!WARNING] Sem `--triagem` gasta créditos
+> A corrida completa chama o modelo uma vez por caso. Saiba o custo antes.
+
+## 6 · A base de conhecimento
+
+**É aqui que está o trabalho.** A base é a única fonte que o modelo pode citar:
+não inventa políticas, não procura na internet, não deduz. O que não estiver lá
+não existe, e o caso escala.
+
+Comece pelo `knowledge/politicas.md.template`, que é um formulário de
+onboarding. O sufixo `.template` mantém-no fora do prompt. Escreva as respostas
+no `politicas.md`, por cima do esqueleto que lá está.
+
+Divida em vários `.md` quando passar de duas páginas — o carregador junta todos
+os ficheiros da pasta por ordem alfabética.
+
+Três regras que custaram a aprender:
+
+**Uma pergunta simples não é uma regra simples.** "Quem paga o envio da
+devolução?" tem duas respostas verdadeiras conforme o motivo. Duas regras que
+se contradizem lidas fora de contexto têm de ficar **explicitamente ligadas uma
+à outra**, cada uma a apontar para a outra.
+
+**Uma base ambígua não produz respostas erradas. Produz escalações a mais.** O
+agente é instruído a escalar na dúvida, por isso o custo da ambiguidade aparece
+na fatura e na carga de trabalho, não na qualidade.
+
+**Se não souber, deixe de fora.** Uma secção vazia faz o assistente escalar;
+uma secção errada fá-lo mentir a um cliente.
+
+Marque a proveniência de cada regra: `(Confirmado diretamente pelo lojista, <data>)`
+ou `(Caso real de produção, <data>)`. Vai precisar disto para saber o que pode
+mudar sem perguntar.
+
+Quando achar que está pronta, corra o detetor de contradições:
+
+```bash
+LOJA_DIR=lojas/a-nova-loja python verificar_kb.py    # uma chamada ao modelo
+```
+
+## 7 · Correr
+
+```bash
+python -m unittest test_assistente                              # tem de estar verde
+LOJA_DIR=lojas/a-nova-loja python verificar.py                  # config, credenciais, restrição da caixa (toca na rede)
+LOJA_DIR=lojas/a-nova-loja python assistente.py --dry-run       # decide e não escreve nada
+```
+
+Com o `LOJA_DIR` no `.env`, não é preciso repeti-lo na linha de comandos — está
+aqui só para ser explícito.
+
+O `--dry-run` é o modo por omissão. Só sai dele quando puser `DRY_RUN=false`.
+
+**Corra em `--dry-run` durante dias, com o lojista a ler os rascunhos**, antes
+de o deixar escrever na caixa. É a única forma de descobrir o que falta na base
+antes que falte a um cliente.
+
+## 8 · Deploy
+
+```bash
+SERVIDOR=root@1.2.3.4 LOJA_DIR=lojas/a-nova-loja deploy/enviar.sh
+```
+
+Corre os testes e a triagem antes de escrever no servidor, e aborta se algum
+falhar.
+
+> [!IMPORTANT] Nem o servidor nem a loja têm omissão
+> O script pára se faltar `SERVIDOR` ou `LOJA_DIR`. É de propósito: este
+> ficheiro é copiado de loja para loja, e um endereço codificado nele seria o
+> do servidor da loja anterior — um deploy distraído escrevia o código de uma
+> loja por cima da de outra.
+
+As unidades systemd em `deploy/` chamam-se `assistente.*`. Se correr mais do
+que uma loja no mesmo servidor, renomeie-as por loja (`assistente-nome.*`),
+ajuste o `Unit=` dos `.timer` e dê a cada uma o seu `.env` com o seu
+`LOJA_DIR`.
+
+> [!IMPORTANT] Várias lojas no mesmo servidor: o que NÃO é preciso separar
+> A base de dados, as cópias e os logs separam-se sozinhos — vêm todos de
+> `estado/<nome-da-loja>/`, derivado do `LOJA_DIR`. Não há nada para
+> configurar e não há nome de ficheiro para acertar.
+>
+> Se duas lojas acabarem com o mesmo nome de pasta (`lojas/x` e
+> `outra-coisa/x`), o assistente **pára no arranque** em vez de as deixar
+> partilhar o cursor. Dê-lhes nomes de pasta diferentes.
+
+---
+
+## Renomear uma loja
+
+O estado está amarrado ao **nome da pasta**: `lojas/x` escreve em `estado/x`.
+Renomear a pasta da loja **não move o estado**, e nada o faz sozinho.
+
+O que acontece se se esquecer disso: o assistente arranca com um estado
+vazio, e um estado vazio significa "primeira passagem". Ele grava o instante
+atual como cursor e não fala sequer com o Graph. **Os emails que chegaram
+entre a última passagem e a renomeação nunca chegam a ser vistos** — não são
+reprocessados, são saltados. Perde também o histórico de decisões, de que
+vivem o `metricas.py`, o `aprender.py` e o registo de compromissos.
+
+O procedimento, por ordem:
+
+```bash
+# 1. Parar o serviço (ou desativar a tarefa agendada). Sem isto, uma passagem
+#    a meio da mudança escreve num sítio e lê noutro.
+sudo systemctl stop assistente.timer assistente.service
+
+# 2. Mover as duas pastas, a de configuração e a de estado.
+mv lojas/nome-antigo  lojas/nome-novo
+mv estado/nome-antigo estado/nome-novo
+
+# 3. Corrigir a marca de dono. Sem isto o assistente pára a dizer que a pasta
+#    de estado é de outra loja -- que é exatamente o que deve fazer.
+echo lojas/nome-novo > estado/nome-novo/loja.txt
+
+# 4. Apontar o .env à pasta nova.
+#    LOJA_DIR=lojas/nome-novo
+
+# 5. Confirmar antes de retomar.
+python -m unittest test_assistente
+LOJA_DIR=lojas/nome-novo python verificar.py
+
+sudo systemctl start assistente.timer
+```
+
+O passo 3 pode ser feito apagando o `loja.txt`, que é recriado — mas escrever
+o nome novo é preferível: apagar a marca também apaga a proteção, e se se
+enganar no passo 2 fica sem nada a assinalá-lo.
+
+> [!WARNING] Não renomeie a pasta da loja para "arquivar" uma loja
+> Se quiser parar uma loja, pare o serviço e guarde as duas pastas como
+> estão. Renomear só a de configuração deixa o estado órfão em
+> `estado/nome-antigo/`, e ninguém o assinala.
+
+---
+
+## O que NÃO precisa de fazer
+
+- Alterar nada em `nucleo/`, `correio/`, `comercio/` ou `passagem.py`.
+- Escrever código, se os formulários web da loja nova forem de um dos dois
+  formatos já suportados. Se for um terceiro, são ~20 linhas em
+  `nucleo/triagem.py` — e é deliberado que seja código e não configuração:
+  duas formas não chegam para inventar uma linguagem de configuração.
+
+## Se alguma coisa correr mal
+
+| Sintoma | Causa provável |
+|---|---|
+| `Falta LOJA_DIR no .env` | É isso mesmo. Não há loja por omissão; a mensagem lista as que existem |
+| `A pasta de estado ... é da loja X, não da Y` | Duas lojas com o mesmo nome de pasta final. Dê nomes diferentes |
+| `Não encontrei o .../loja.toml` | O `LOJA_DIR` aponta para uma pasta que não é uma loja |
+| `Base de conhecimento vazia` | A `knowledge/` não tem ficheiros `.md`, ou têm outra extensão |
+| `ModuleNotFoundError: msal` | Falta o passo 0 |
+| Tudo escala | A base está vazia ou ambígua. É o comportamento correto |
+| O prompt custa muito mais do que o esperado | A cache está a ser reescrita. Ver `docs/case-study/tripat3s/06-engineering/cost-optimization.md` |
+
+## Related
+
+- [[README|O template — arquitetura]]
+- [[como-acrescentar-um-fornecedor|Como acrescentar um fornecedor de correio]]

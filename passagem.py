@@ -1,0 +1,549 @@
+"""A passagem: uma volta à caixa, do email à decisão gravada.
+
+Camada 4, a raiz de composição. É o único módulo que precisa do correio e
+do comércio ao mesmo tempo, e é por isso que não vive dentro do núcleo --
+se vivesse, o núcleo deixava de servir para outro fornecedor.
+
+O processar() já recebia o graph e o shopify por parâmetro antes desta
+separação existir. Foi essa injeção, feita por outra razão, que tornou
+esta divisão possível sem tocar em nenhum corpo de função.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import html
+import sqlite3
+import sys
+
+import anthropic
+
+from comercio.shopify import (
+    Correspondencia,
+    Shopify,
+    extrair_numero_encomenda,
+    extrair_numeros_encomenda,
+    link_admin,
+    resolver_encomenda,
+    resumir_encomenda,
+)
+from correio.outlook import GRAPH, Graph, resumir_historico
+from nucleo.protocolos import MensagemNaoEncontrada
+from nucleo.anexos import (
+    _TAMANHO_MAX_ANEXO,
+    nota_anexos_ignorados,
+    selecionar_anexos_de_imagem,
+)
+from nucleo.config import Config, carregar_config
+from nucleo.modelo import decidir
+from nucleo.prompt import construir_prompt
+from nucleo.registo import (
+    abrir_db,
+    compromissos_do_fio,
+    cursor_atual,
+    cursor_seguro,
+    gravar_compromisso,
+    gravar_cursor,
+    gravar_meta,
+    gravar_rascunho_id,
+    ja_processado,
+    ler_meta,
+    registar,
+    resumir_compromissos,
+)
+from nucleo.taxonomia import ETIQUETA_URGENTE, etiquetas
+from nucleo.texto import agora, log, para_html, saida_utf8
+from nucleo.triagem import (
+    carregar_blocklist,
+    desembrulhar_formularios,
+    triar,
+    triar_cabecalhos,
+)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Passagem
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def processar(msg: dict, cfg: Config, graph: Graph, shopify: Shopify,
+              con: sqlite3.Connection, cliente: object, prompt: str,
+              bloqueados: frozenset[str]) -> str:
+    if ja_processado(con, msg["message_id"]):
+        return "repetido"
+
+    motivo = triar(msg, cfg, bloqueados)
+    if motivo:
+        registar(con, msg, "saltar", motivo, "")
+        return "saltado"
+
+    try:
+        graph.detalhe(msg, cfg.max_body)
+    except RuntimeError as exc:
+        if not isinstance(exc, MensagemNaoEncontrada):
+            raise
+        # A mensagem foi movida ou apagada entre a listagem e este pedido --
+        # normal quando o lojista já respondeu ou arquivou manualmente antes
+        # de a passagem chegar cá. Sem corpo não há nada a decidir; e um erro
+        # aqui não deve derrubar as restantes mensagens da passagem.
+        registar(con, msg, "saltar", "mensagem-desapareceu-antes-do-detalhe", "")
+        return "saltado"
+    veio_do_formulario_contacto, veio_do_formulario_devolucao, motivo = (
+        desembrulhar_formularios(msg)
+    )
+    if motivo:
+        registar(con, msg, "saltar", motivo, "")
+        return "saltado"
+    motivo = triar_cabecalhos(msg, veio_do_formulario_contacto, veio_do_formulario_devolucao)
+    if motivo:
+        registar(con, msg, "saltar", motivo, "")
+        return "saltado"
+
+    imagens: list[dict] = []
+    nota_anexos = ""
+    if cfg.processar_imagens and msg.get("tem_anexos"):
+        try:
+            candidatos, ignorados = selecionar_anexos_de_imagem(graph.anexos(msg))
+            nota_anexos = nota_anexos_ignorados(ignorados)
+            for a in candidatos:
+                conteudo = graph.conteudo_anexo(msg, a["id"])
+                if len(conteudo) <= _TAMANHO_MAX_ANEXO:
+                    imagens.append({
+                        "media_type": a["contentType"],
+                        "data": base64.standard_b64encode(conteudo).decode("ascii"),
+                    })
+        except Exception as exc:
+            # Uma falha a ir buscar anexos não deve impedir a decisão: segue
+            # sem imagem nenhuma, como se o email não tivesse anexos.
+            log("erro-anexos", email=msg["message_id"][:40],
+                erro=f"{type(exc).__name__}: {exc}")
+
+    historico = ""
+    if msg["conversation_id"]:
+        try:
+            anteriores = graph.historico(msg, cfg.fio_mensagens, cfg.fio_chars)
+            historico = resumir_historico(anteriores, cfg.mailbox)
+        except Exception as exc:
+            # Falhar a ir buscar o fio não impede decidir: sem contexto o modelo
+            # escala, que é o que fazia antes de isto existir.
+            log("erro-historico", email=msg["message_id"][:40],
+                erro=f"{type(exc).__name__}: {exc}")
+
+    compromissos = ""
+    if cfg.registo_compromissos and msg["conversation_id"]:
+        compromissos = resumir_compromissos(
+            compromissos_do_fio(con, msg["conversation_id"])
+        )
+
+    dados_encomenda = ""
+    aviso_identidade = ""
+    confianca = "nao-procurada"
+    # O número pode estar só nas mensagens antigas do fio: numa resposta curta
+    # como "e quando envia?" não aparece em lado nenhum do email novo.
+    numero = extrair_numero_encomenda(msg["assunto"], msg["corpo"]) or (
+        extrair_numero_encomenda("", historico) if historico else None
+    )
+    try:
+        if cfg.resolver_identidade:
+            achado = resolver_encomenda(shopify, msg, historico, numero)
+        elif numero:
+            enc = shopify.encomenda(numero, msg["de"])
+            achado = Correspondencia(
+                enc, "exata" if enc else "nenhuma", ("modo_compatibilidade",)
+            )
+        else:
+            achado = Correspondencia(None, "nenhuma", ())
+    except Exception as exc:
+        # Uma falha a consultar a Shopify não deve impedir a decisão: o modelo
+        # escala na mesma por falta de dados, como fazia antes desta integração
+        # existir.
+        log("erro-shopify", email=msg["message_id"][:40], erro=f"{type(exc).__name__}: {exc}")
+        achado = Correspondencia(None, "nenhuma", ("erro_na_consulta",))
+
+    confianca = achado.confianca
+    if achado.pode_revelar and achado.encomenda is not None:
+        dados_encomenda = resumir_encomenda(achado.encomenda, shopify, cfg.prazo_devolucao_dias)
+        # Um email pode falar de mais do que uma encomenda (ex.: duas
+        # devoluções no mesmo pedido) -- sem isto, só a primeira chegava ao
+        # modelo e a segunda ficava sem resposta (visto em produção,
+        # 22/08/2026). Cada número extra passa pela mesma verificação de
+        # identidade do primeiro; nunca se junta uma encomenda que não se
+        # prove ser desta pessoa, mesmo que o número apareça no email.
+        outras_encomendas = []
+        if cfg.resolver_identidade:
+            for outro in extrair_numeros_encomenda(msg["assunto"], msg["corpo"]):
+                if outro == numero:
+                    continue
+                try:
+                    outro_achado = resolver_encomenda(shopify, msg, historico, outro)
+                except Exception as exc:
+                    log("erro-shopify", email=msg["message_id"][:40],
+                        erro=f"{type(exc).__name__}: {exc}")
+                    continue
+                if outro_achado.pode_revelar and outro_achado.encomenda is not None:
+                    outras_encomendas.append(resumir_encomenda(outro_achado.encomenda, shopify, cfg.prazo_devolucao_dias))
+        if outras_encomendas:
+            # Só ter os dados das duas não bastou em teste: o modelo continuava
+            # a responder só à primeira, sem se aperceber de que havia uma
+            # segunda encomenda a tratar. Sem espaço de raciocínio na chamada,
+            # tem de se dizer explicitamente para tratar de cada uma.
+            dados_encomenda = (
+                "O cliente mencionou mais do que uma encomenda -- seguem os "
+                "dados de cada uma, separados. Refere sempre os números de "
+                "encomenda concretos na resposta, nunca só \"a encomenda\" ou "
+                "\"o artigo\" em genérico: se for claro a qual das duas a "
+                "mensagem se refere, trata dessa pelo número; se não for "
+                "claro, pergunta ao cliente qual delas, citando os dois "
+                "números.\n\n" + dados_encomenda + "\n\n"
+                + "\n\n".join(outras_encomendas)
+            )
+    elif achado.confianca == "media":
+        # Há uma encomenda plausível mas não se provou que é desta pessoa. Diz-se
+        # ao modelo que existe, para ele escalar com a categoria certa e sugerir
+        # um pedido de confirmação -- nunca revelar um único dado da encomenda.
+        # Texto do pedido de confirmação definido diretamente pelo cliente,
+        # 21 de agosto de 2026, a partir do caso real da Beatriz Lavaredas
+        # (deu um número de encomenda que era de outra pessoa).
+        aviso_identidade = (
+            f"Existe uma encomenda com o número {numero}, mas não foi possível "
+            "confirmar que pertence a quem escreveu: o email do remetente não é "
+            "o da compra e não há outro indício que ligue os dois. Não reveles "
+            "nada sobre essa encomenda -- nem o nome, nem o email, nem o "
+            "telefone associados a ela. No dossiê, sugere uma resposta que diga "
+            "ao cliente que o número de encomenda indicado está associado a um "
+            "email diferente do que escreveu, e que para confirmar que a "
+            "encomenda é mesmo dele precisa de indicar o email e o número de "
+            "telefone que usou no momento da compra. Categoria: "
+            "IDENTIDADE_NAO_VERIFICADA."
+        )
+    elif achado.opcoes:
+        # O email de quem escreveu já bate com todas as candidatas -- ao
+        # contrário do "media" ou do "vários candidatos" sem email
+        # confirmado, aqui não há dúvida de quem é, só de qual das compras
+        # fala. Não é um problema de identidade: é normal pedir para
+        # especificar, tal como quando não dá número nenhum. Só o número e a
+        # data vão no aviso (nunca o resto dos dados de cada encomenda).
+        lista = "; ".join(f"{numero} ({data})" for numero, data in achado.opcoes)
+        aviso_identidade = (
+            f"O email de quem escreveu corresponde a mais do que uma "
+            f"encomenda: {lista}. É a mesma pessoa, com mais do que uma "
+            "compra -- isto não é um problema de identidade. Não reveles "
+            "nenhum outro dado de nenhuma delas (nem estado, nem valor, nem "
+            "morada) além do número e da data já aqui indicados. Responde "
+            "diretamente perguntando a qual das encomendas o cliente se "
+            "refere, citando os números; não precisas de escalar só por "
+            "causa disto."
+        )
+    elif "varios_candidatos" in achado.razoes:
+        aviso_identidade = (
+            f"A procura devolveu {achado.candidatos} encomendas possíveis e "
+            "nenhuma pode ser assumida como a certa. Não reveles dados de "
+            "nenhuma. Categoria: IDENTIDADE_NAO_VERIFICADA."
+        )
+    elif numero:
+        # O cliente deu um número e a consulta não encontrou nada com ele —
+        # diferente de não ter dado número nenhum. Sem este aviso, as duas
+        # situações chegavam ao modelo exatamente iguais (nada), e só uma
+        # delas deve escalar.
+        aviso_identidade = (
+            f"O cliente indicou o número de encomenda {numero}, mas a consulta "
+            "não encontrou nenhuma encomenda com esse número associada a esta "
+            "pessoa. Categoria: DADOS_ENCOMENDA_EM_FALTA."
+        )
+
+    try:
+        decisao = decidir(cliente, cfg, prompt, msg, dados_encomenda, historico,
+                          aviso_identidade, compromissos, tuple(imagens), nota_anexos)
+    except Exception as exc:
+        # Uma falha técnica não é uma decisão. Fica por marcar para a passagem
+        # seguinte tentar outra vez — nunca se perde um email por causa disto.
+        log("erro-modelo", email=msg["message_id"][:40], erro=f"{type(exc).__name__}: {exc}")
+        return "falhado"
+
+    acao = decisao["acao"]
+    motivo = decisao["motivo"]
+    corpo = decisao["corpo"]
+
+    if cfg.registo_compromissos and decisao["compromisso_tipo"] not in ("", "nenhum"):
+        # Regista-se independentemente da ação: um rascunho pode prometer uma
+        # substituição tanto quanto um caso escalado.
+        gravar_compromisso(
+            con, msg["conversation_id"], decisao["compromisso_tipo"],
+            decisao["compromisso_descricao"], decisao["compromisso_estado"],
+            decisao["compromisso_data"],
+        )
+
+    extra = {
+        "categoria": decisao["categoria"],
+        "lacuna_tema": decisao["lacuna_tema"],
+        "lacuna_em_falta": decisao["lacuna_em_falta"],
+        "confianca_encomenda": confianca,
+        # O link para o admin continua útil: é para onde quem revê tem de ir
+        # quando o caso exige mexer na encomenda.
+        "dossie_link": link_admin(cfg, achado.encomenda) if acao == "escalar" else "",
+        "por_responder": decisao["por_responder"] if cfg.respostas_parciais else "",
+        "urgencia": decisao.get("urgencia", ""),
+        # Só os emails que chegaram ao modelo têm custo -- os saltados pela
+        # triagem registam-se antes daqui e ficam com tudo a zero, que é o
+        # valor certo: não custaram nada.
+        "modelo": cfg.modelo,
+        "uso": decisao.get("_uso") or {},
+    }
+
+    if acao == "rascunhar" and corpo.strip():
+        parcial = bool(extra["por_responder"].strip())
+        html_corpo = para_html(corpo)
+        if cfg.aviso:
+            html_corpo = f"<p>{html.escape(cfg.aviso)}</p>" + html_corpo
+        rascunho_id = ""
+        if not cfg.dry_run:
+            try:
+                rascunho_id = graph.criar_rascunho(msg["id"], html_corpo)
+                log("rascunho", email=msg["message_id"][:40], draft=rascunho_id[:20],
+                    shopify=bool(dados_encomenda), identidade=confianca,
+                    parcial=extra["por_responder"] or "-")
+            except Exception as exc:
+                # Sem isto, uma falha aqui (ex.: 5xx no createReply) derrubava
+                # a passagem inteira sem apanhar -- perdendo não só este
+                # email como todos os que viriam a seguir no mesmo lote.
+                # Fica registado como "rascunhar" na mesma (o texto existe,
+                # só não há rascunho de facto na caixa); visível no journal
+                # para se criar à mão se for preciso.
+                log("erro-rascunho", email=msg["message_id"][:40],
+                    erro=f"{type(exc).__name__}: {exc}")
+        else:
+            log("rascunho-simulado", email=msg["message_id"][:40],
+                shopify=bool(dados_encomenda), identidade=confianca,
+                parcial=extra["por_responder"] or "-")
+        registar(con, msg, "rascunhar", motivo, corpo, rascunho_id=rascunho_id, **extra)
+        # Sem rascunho_id não há rascunho nenhum na caixa (criar_rascunho()
+        # falhou acima) -- marcar "IA-Rascunhado" seria enganador, dava a
+        # entender que há uma resposta pronta à espera quando não há nada.
+        if not cfg.dry_run and rascunho_id:
+            try:
+                graph.marcar(msg, cfg.cat_rascunho)
+                # Um rascunho parcial responde a uma parte do email e deixa outra
+                # por tratar. Sem esta segunda marca ficaria na fila dos
+                # rascunhados normais e alguém enviava-o como se estivesse
+                # completo — o rascunho é uma ajuda a quem revê, não uma resposta
+                # fechada.
+                if parcial:
+                    graph.marcar(msg, cfg.cat_humano)
+            except Exception as exc:
+                log("erro-marcar", email=msg["message_id"][:40],
+                    erro=f"{type(exc).__name__}: {exc}")
+        return "rascunhado-parcial" if parcial else "rascunhado"
+
+    if acao == "rascunhar":
+        acao, motivo = "escalar", "modelo escolheu rascunhar mas devolveu corpo vazio"
+        extra["categoria"] = "OUTRO"
+        extra["por_responder"] = ""
+
+    if acao == "escalar":
+        log("escalado", email=msg["message_id"][:40], categoria=extra["categoria"],
+            identidade=confianca, urgente=extra["urgencia"] or "-", motivo=motivo)
+        if extra["lacuna_tema"]:
+            log("lacuna", tema=extra["lacuna_tema"], falta=extra["lacuna_em_falta"])
+        # O corpo vai para o registo tal como nos rascunhados: é a resposta de
+        # retenção, e é o que a medição de deriva compara com o email que
+        # acabou por ser enviado. Antes ficava em "dossie_resposta" e a
+        # comparação não chegava aos escalados.
+        resposta_sugerida = corpo.strip() if cfg.pre_rascunhos else ""
+        registar(con, msg, "escalar", motivo, resposta_sugerida, **extra)
+        # O rascunho é só o email, sem nota nenhuma à volta -- o lojista pediu
+        # para tirar a nota interna, quer só o texto que mandaria. Quando não há
+        # nada seguro a dizer, o corpo vem vazio e não se cria rascunho: fica só
+        # a marca de que precisa de uma pessoa.
+        if not cfg.dry_run:
+            try:
+                # Além da marca de "precisa de humano", o tipo de caso e a
+                # urgência: é o que permite decidir por onde começar sem abrir
+                # nada. Vão as três no mesmo PATCH.
+                graph.marcar(msg, cfg.cat_humano,
+                             *etiquetas(extra["categoria"], extra["urgencia"]))
+            except Exception as exc:
+                # Ver a nota equivalente no ramo "rascunhar": sem isto, uma
+                # falha aqui derrubava o resto do lote, não só este email.
+                log("erro-marcar", email=msg["message_id"][:40],
+                    erro=f"{type(exc).__name__}: {exc}")
+            if resposta_sugerida:
+                try:
+                    rascunho_id = graph.criar_rascunho(msg["id"], para_html(resposta_sugerida))
+                    log("rascunho-sugerido", email=msg["message_id"][:40], draft=rascunho_id[:20])
+                    gravar_rascunho_id(con, msg["message_id"], rascunho_id)
+                except Exception as exc:
+                    log("erro-rascunho", email=msg["message_id"][:40],
+                        erro=f"{type(exc).__name__}: {exc}")
+        elif resposta_sugerida:
+            log("rascunho-sugerido-simulado", email=msg["message_id"][:40])
+        return "escalado"
+
+    registar(con, msg, "saltar", motivo, "", **extra)
+    return "saltado"
+
+
+def verificar_restricao_diaria(con: sqlite3.Connection, cfg: Config, graph: "Graph") -> None:
+    """P0-2: confirma, uma vez por dia, que a aplicação continua sem conseguir
+    ler outra caixa do inquilino -- a única prova de que o
+    New-ApplicationAccessPolicy (uma política do Exchange, fora deste
+    repositório) ainda restringe Mail.ReadWrite a esta caixa. Sem isto, a
+    política podia ser removida ou nunca ter sido aplicada, e nada o
+    assinalaria -- é o mesmo teste que verificar.py --outra-caixa faz à mão
+    na instalação, só que repetido sozinho.
+
+    Sem OUTRA_CAIXA_VERIFICACAO no .env, não há uma segunda caixa real do
+    inquilino conhecida para testar, e a verificação fica desligada -- não se
+    inventa um endereço só para ter uma verificação a correr.
+    """
+    if not cfg.outra_caixa_verificacao:
+        return
+    hoje = agora()[:10]
+    if ler_meta(con, "ultima-verificacao-seguranca") == hoje:
+        return
+
+    try:
+        resultado = graph.consegue_ler_caixa(cfg.outra_caixa_verificacao)
+    except Exception as exc:  # noqa: BLE001
+        # Um erro diferente (rede, token) não prova nada sobre a política de
+        # acesso -- tenta-se outra vez amanhã, sem gravar a data.
+        log("erro-verificacao-seguranca", erro=f"{type(exc).__name__}: {exc}"[:200])
+        return
+
+    if resultado == "negado":
+        gravar_meta(con, "ultima-verificacao-seguranca", hoje)
+        return
+    if resultado == "inexistente":
+        # Não prova nada -- o endereço pode simplesmente não existir hoje
+        # (uma pessoa que saiu, uma caixa renomeada). Fica registado para
+        # não ficar a repetir o mesmo aviso a cada passagem do dia.
+        log("aviso-verificacao-seguranca",
+            motivo=f"{cfg.outra_caixa_verificacao} devolveu 404 -- endereço "
+                   "pode não existir, a restrição não ficou provada nem "
+                   "desmentida")
+        gravar_meta(con, "ultima-verificacao-seguranca", hoje)
+        return
+
+    # A aplicação leu uma caixa que não é a sua: a política de acesso não
+    # está a restringir.
+    sys.exit(
+        f"ALERTA DE SEGURANÇA: a aplicação conseguiu ler "
+        f"{cfg.outra_caixa_verificacao}, uma caixa que não é a sua. "
+        "A política de acesso (New-ApplicationAccessPolicy) não está a "
+        "restringir Mail.ReadWrite a esta caixa -- corrigir antes de "
+        "continuar."
+    )
+
+
+# Quantas passagens seguidas sem nenhuma decisão antes de a passagem sair com
+# erro -- o que dispara o OnFailure= do systemd e o alerta (deploy/alertar.py).
+# Três passagens são ~6 minutos: uma falha isolada, que se resolve sozinha na
+# seguinte, não acorda ninguém; uma avaria que não se resolve, acorda.
+#
+# Sem isto, uma paragem total era invisível: processar() apanha a exceção,
+# regista "falhado", e main() saía com código 0 -- para o systemd a passagem
+# tinha corrido bem, e o alerta do M-6 nunca disparava. Visto em produção a
+# 30/08/2026: a conta da Anthropic ficou sem créditos e nada o assinalou.
+FALHAS_SEGUIDAS_PARA_ALERTA = 3
+# Depois do primeiro aviso, repete-se de hora a hora em vez de a cada 2
+# minutos: uma avaria longa não deve encher o telemóvel de quem a recebe.
+PASSAGENS_ENTRE_AVISOS = 30
+
+
+def falhas_seguidas(contagem: dict[str, int], antes: int) -> int:
+    """O contador de passagens seguidas em que o modelo não decidiu nada.
+
+    Três casos, e o terceiro é o que importa distinguir:
+
+    - a passagem produziu alguma decisão -> zero, está tudo bem;
+    - houve falhas do modelo e mais nada -> +1, pode ser uma avaria;
+    - nem uma coisa nem outra (ex.: um lote só de newsletters, que a triagem
+      descarta antes de chegar ao modelo) -> **inalterado**. Não diz nada
+      sobre a saúde da API, e zerar aqui esconderia uma avaria a decorrer.
+    """
+    produziu = sum(contagem.get(k, 0) for k in
+                   ("rascunhado", "rascunhado-parcial", "escalado"))
+    if produziu:
+        return 0
+    if contagem.get("falhado", 0):
+        return antes + 1
+    return antes
+
+
+def deve_alertar(seguidas: int) -> bool:
+    """Na passagem em que se cruza o limite, e depois de hora a hora."""
+    if seguidas < FALHAS_SEGUIDAS_PARA_ALERTA:
+        return False
+    return (seguidas == FALHAS_SEGUIDAS_PARA_ALERTA
+            or seguidas % PASSAGENS_ENTRE_AVISOS == 0)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Uma passagem pela caixa de apoio")
+    grupo = parser.add_mutually_exclusive_group()
+    grupo.add_argument("--dry-run", dest="dry", action="store_true", default=None)
+    grupo.add_argument("--no-dry-run", dest="dry", action="store_false")
+    args = parser.parse_args(argv)
+
+    saida_utf8()
+    cfg = carregar_config(args.dry)
+    con = abrir_db(cfg.db)
+
+    cursor = cursor_atual(con)
+    if not cursor:
+        # Primeira passagem: começa agora. Responder a um ano de arquivo seria
+        # caro e errado. Nem se chega a falar com o Graph.
+        gravar_cursor(con, agora())
+        log("cursor-inicial", em=agora())
+        return 0
+
+    try:
+        # O construtor do MSAL faz descoberta do tenant, portanto uma
+        # configuração errada falha aqui e não na primeira chamada.
+        graph = Graph(cfg)
+        mensagens = graph.novas(cursor)
+    except Exception as exc:
+        log("erro-graph", erro=f"{type(exc).__name__}: {exc}")
+        return 1
+
+    verificar_restricao_diaria(con, cfg, graph)
+
+    if not mensagens:
+        return 0
+
+    cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
+    shopify = Shopify(cfg)
+    prompt = construir_prompt(cfg)
+    bloqueados = carregar_blocklist(cfg.blocklist)
+
+    contagem: dict[str, int] = {}
+    resultados: list[tuple[str, str]] = []
+    for msg in mensagens:
+        resultado = processar(msg, cfg, graph, shopify, con, cliente, prompt, bloqueados)
+        contagem[resultado] = contagem.get(resultado, 0) + 1
+        resultados.append((msg["recebido"], resultado))
+
+    # O registar() avança o cursor mensagem a mensagem, à medida que cada uma é
+    # tratada. Se uma falhou a meio do lote, o cursor já passou à frente dela --
+    # recua-se para o último ponto seguro, para a passagem seguinte a voltar a
+    # ver. Ver cursor_seguro().
+    seguro = cursor_seguro(cursor, resultados)
+    if cursor_atual(con) > seguro:
+        gravar_cursor(con, seguro)
+        log("cursor-recuado", para=seguro, falhadas=contagem.get("falhado", 0))
+
+    log("passagem", vistos=len(mensagens), dry_run=cfg.dry_run, **contagem)
+
+    # Uma falha isolada continua a ser absorvida (o timer volta a tentar daqui
+    # a 2 minutos, e o cursor não avançou). O que não pode passar em silêncio é
+    # *nada* ser decidido, passagem após passagem.
+    antes = ler_meta(con, "falhas_seguidas", "0")
+    seguidas = falhas_seguidas(contagem, int(antes) if antes.isdigit() else 0)
+    gravar_meta(con, "falhas_seguidas", str(seguidas))
+    if deve_alertar(seguidas):
+        sys.exit(
+            f"ALERTA: {seguidas} passagens seguidas sem nenhuma decisão do "
+            "modelo — tudo o que lhe chegou falhou. Causas mais prováveis: "
+            "saldo esgotado na conta da Anthropic, chave inválida, ou a API "
+            "em baixo. Ver: journalctl -u assistente | grep erro-modelo"
+        )
+    return 0

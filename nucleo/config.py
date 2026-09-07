@@ -1,0 +1,309 @@
+"""A configuração de uma instalação.
+
+Camada 2. Lê o .env; o que a loja *é* e *diz* vive no loja.toml e entra
+por aqui também.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Configuração
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Config:
+    api_key: str
+    tenant_id: str
+    client_id: str
+    client_secret: str
+    shopify_store: str
+    shopify_client_id: str
+    shopify_client_secret: str
+    mailbox: str
+    modelo: str
+    knowledge_dir: Path
+    blocklist: Path
+    db: Path
+    max_body: int
+    fio_mensagens: int
+    fio_chars: int
+    dry_run: bool
+    empresa: str
+    assinatura: str
+    cat_rascunho: str
+    cat_humano: str
+    aviso: str
+    resolver_identidade: bool
+    pre_rascunhos: bool
+    registo_compromissos: bool
+    respostas_parciais: bool
+    processar_imagens: bool
+    outra_caixa_verificacao: str
+
+    # Campos que vieram do loja.toml. Todos com omissão, e não por
+    # comodidade: o test_assistente constrói Config(**base) com um
+    # dicionário explícito de 25 chaves, e um campo novo sem omissão
+    # rebentaria as ~200 chamadas a cfg() de uma vez.
+    saudacao: str = "Olá"
+    prazo_devolucao_dias: int = 14
+    limiar_urgencia_eur: int = 150
+    frequencia_urgente: str = "cerca de duas vezes por semana"
+    prompt_dir: Path = Path("lojas/exemplo/prompt")
+    # A pasta da loja. As ferramentas satélite precisam dela para encontrar o
+    # que é da loja e não está na Config -- os casos de ensaio, por exemplo.
+    raiz: Path = Path("lojas/exemplo")
+    # A pasta de estado desta loja: base de dados, cópias de segurança, logs.
+    # Ver pasta_de_estado() para a razão de ser separada da raiz.
+    estado: Path = Path("estado/exemplo")
+
+    @property
+    def dominio(self) -> str:
+        return self.mailbox.partition("@")[2].lower()
+
+
+# Onde vivem as lojas. Não há loja por omissão, de propósito: ver
+# pasta_da_loja() abaixo.
+LOJAS = Path("lojas")
+
+# Onde vive o estado de runtime, uma subpasta por loja. Nunca versionada.
+ESTADO = Path("estado")
+
+
+def pasta_da_loja() -> Path:
+    """A pasta da loja a servir, lida do LOJA_DIR. Sem omissão nenhuma.
+
+    Isto era `Path("loja")` codificado aqui, e foi a coisa mais perigosa do
+    template: uma instalação que se esquecesse da variável não falhava --
+    servia a loja que estivesse nessa pasta, com a base de conhecimento e a
+    assinatura dela. Uma loja nova herdava a anterior em silêncio, e o
+    primeiro sinal era um cliente a receber um email assinado com o nome de
+    outra empresa.
+
+    Uma variável obrigatória troca essa falha silenciosa por uma falha no
+    arranque, que é a única altura em que ninguém sofre com ela.
+    """
+    valor = (os.environ.get("LOJA_DIR") or "").strip()
+    if not valor:
+        sys.exit(
+            "Falta LOJA_DIR no .env -- não há loja por omissão.\n"
+            f"Lojas disponíveis: {_lojas_conhecidas() or '(nenhuma em lojas/)'}\n"
+            "Ex.: LOJA_DIR=lojas/a-sua-loja"
+        )
+    pasta = Path(valor)
+    if not pasta.is_dir():
+        sys.exit(f"LOJA_DIR aponta para {pasta}, que não é uma pasta.")
+    return pasta
+
+
+def _lojas_conhecidas() -> str:
+    if not LOJAS.is_dir():
+        return ""
+    return ", ".join(
+        sorted(str(p) for p in LOJAS.iterdir() if (p / "loja.toml").is_file())
+    )
+
+
+def pasta_de_estado(raiz: Path) -> Path:
+    """A pasta de estado desta loja: base de dados, cópias, logs.
+
+    Duas pastas e não uma, de propósito:
+
+        lojas/<nome>/    configuração. Versionada, lida e revista por pessoas.
+        estado/<nome>/   estado. Escrito pela máquina, nunca versionado.
+
+    Misturar as duas foi como uma única `assistente.db` na raiz passou
+    despercebida: era estado de instalação com cara de ficheiro do projeto, e
+    duas lojas na mesma máquina escreviam as duas para lá. Partilhavam o
+    cursor -- uma chave só, `meta.chave = 'cursor'` -- e a loja cuja passagem
+    corresse primeiro empurrava a outra para diante, que passava a saltar
+    emails sem nada o assinalar.
+
+    O nome vem da pasta da loja: LOJA_DIR=lojas/x dá estado/x. Não há nome de
+    base de dados para acertar à mão, e por isso não há forma de o acertar
+    mal.
+    """
+    pasta = ESTADO / raiz.name
+    pasta.mkdir(parents=True, exist_ok=True)
+    _confirmar_dono(pasta, raiz)
+    return pasta
+
+
+def _confirmar_dono(pasta: Path, raiz: Path) -> None:
+    """Uma pasta de estado pertence a uma loja e a mais nenhuma.
+
+    O nome da pasta de estado vem do último segmento do LOJA_DIR, e dois
+    caminhos diferentes podem acabar no mesmo segmento (lojas/x e
+    outra-pasta/x). Sem esta marca, essas duas lojas voltavam a partilhar o
+    cursor -- exatamente o problema que a separação existe para resolver, com
+    a agravante de já não se ver a olho.
+    """
+    marca = pasta / "loja.txt"
+    dono = str(raiz).replace("\\", "/")
+    if not marca.is_file():
+        marca.write_text(dono + "\n", encoding="utf-8")
+        return
+    anterior = marca.read_text(encoding="utf-8").strip()
+    if anterior and anterior != dono:
+        sys.exit(
+            f"A pasta de estado {pasta} é da loja {anterior}, não da {dono}.\n"
+            "Duas lojas com o mesmo nome de pasta partilhariam o cursor, e uma "
+            "delas passaria a saltar emails sem aviso.\n"
+            "Dê nomes de pasta diferentes às duas lojas, ou defina DB_FILE "
+            "explicitamente para uma delas."
+        )
+
+
+def carregar_loja(caminho: Path) -> dict:
+    """O que a loja é e diz. Ausente, é erro -- não é omissão.
+
+    A divisão entre isto e o .env é semântica, não técnica: o .env guarda
+    segredos e ambiente da *instalação*, e muda de máquina para máquina; o
+    loja.toml guarda o que a loja é, e é o artefacto que se copia para
+    criar uma loja nova. Por isso este é versionado e o outro nunca.
+
+    Devolver {} quando o ficheiro não existia deixava o código cair nas
+    suas próprias omissões -- um assistente que arranca, decide e escreve a
+    clientes com o nome, o prazo de devolução e o limiar de urgência de
+    ninguém. Um assistente que não arranca é preferível a um que inventa a
+    loja que serve.
+
+    tomllib é da biblioteca padrão desde o 3.11 -- zero dependências novas.
+    """
+    if not caminho.is_file():
+        sys.exit(f"Não encontrei o {caminho}. Uma loja sem loja.toml não é uma loja.")
+    with caminho.open("rb") as f:
+        return tomllib.load(f)
+
+
+def carregar_config(dry_run_flag: bool | None) -> Config:
+    load_dotenv()
+    # Uma variável decide a loja; as quatro abaixo derivam dela. Continuam a
+    # poder ser sobrepostas uma a uma (correr a mesma loja contra outra base
+    # de conhecimento, por exemplo), mas ninguém precisa de acertar em cinco
+    # variáveis para instalar uma loja -- e era acertar em quatro de cinco
+    # que produzia o assistente meio-desta-loja, meio-da-anterior.
+    raiz = pasta_da_loja()
+    estado = pasta_de_estado(raiz)
+    loja = carregar_loja(Path(os.environ.get("LOJA_FILE", str(raiz / "loja.toml"))))
+
+    def da_loja(seccao: str, chave: str, omissao):
+        """O .env ganha ao loja.toml, e o loja.toml ganha à omissão do código.
+
+        Esta ordem existe para uma instalação poder sobrepor um valor sem
+        editar o ficheiro que é suposto ser igual em todas as máquinas
+        dessa loja.
+        """
+        return loja.get(seccao, {}).get(chave, omissao)
+
+    def obrigatorio(nome: str) -> str:
+        valor = (os.environ.get(nome) or "").strip()
+        if not valor:
+            sys.exit(f"Falta {nome} no .env")
+        return valor
+
+    def ligado(nome: str, omissao: str) -> bool:
+        return os.environ.get(nome, omissao).strip().lower() in {"1", "true", "yes", "sim"}
+
+    dry = ligado("DRY_RUN", "true")
+    return Config(
+        api_key=obrigatorio("ANTHROPIC_API_KEY"),
+        tenant_id=obrigatorio("GRAPH_TENANT_ID"),
+        client_id=obrigatorio("GRAPH_CLIENT_ID"),
+        client_secret=obrigatorio("GRAPH_CLIENT_SECRET"),
+        shopify_store=obrigatorio("SHOPIFY_STORE"),
+        shopify_client_id=obrigatorio("SHOPIFY_CLIENT_ID"),
+        shopify_client_secret=obrigatorio("SHOPIFY_CLIENT_SECRET"),
+        mailbox=obrigatorio("MAILBOX").lower(),
+        # Sonnet 5 por omissão. A base de conhecimento cacheia nos dois modelos:
+        # medido com count_tokens a 26/08/2026, são 28929 tokens no Sonnet 5
+        # (mínimo 1024) e 22092 no Haiku 4.5 (mínimo 4096). A nota antiga aqui
+        # dizia que no Haiku nunca chegaria a ser cacheada -- era verdade quando
+        # foi escrita e deixou de ser à medida que a base de conhecimento
+        # dessa loja cresceu. Os números são de uma loja concreta: meça na
+        # sua antes de assumir que são iguais.
+        #
+        # A escolha entre os dois não é de mecânica de cache, é de qualidade: no
+        # subconjunto de 23 casos delicados do eval, o Haiku manteve o recall
+        # (91%) e não perdeu clientes, mas a precisão de escalação caiu de 91%
+        # para 77% -- escala casos que sabia resolver. Custa ~3x menos.
+        modelo=os.environ.get("MODELO", "claude-sonnet-5").strip(),
+        knowledge_dir=Path(os.environ.get("KNOWLEDGE_DIR", str(raiz / "knowledge"))),
+        blocklist=Path(os.environ.get("BLOCKLIST_FILE", str(raiz / "blocklist.txt"))),
+        # Uma base por loja, derivada da pasta da loja. Era "assistente.db"
+        # fixo: duas lojas na mesma máquina escreviam para o mesmo ficheiro e
+        # partilhavam o cursor, e a que corresse depois fazia a outra saltar
+        # emails em silêncio. Ver pasta_de_estado().
+        db=Path(os.environ.get("DB_FILE", str(estado / "assistente.db"))),
+        max_body=int(os.environ.get("MAX_BODY_CHARS", "4000")),
+        # Oito mensagens cobrem os fios reais que vimos, incluindo um de 18 que
+        # se arrastou 11 dias: o que interessa é o fim, não o início.
+        fio_mensagens=int(os.environ.get("THREAD_MESSAGES", "8")),
+        # 800 e não 400: com o bodyPreview (255 fixos) o 400 nunca chegava a
+        # aplicar-se. Escolhido sobre a distribuição real de 93 mensagens --
+        # a 255 cortavam-se 45%, a 800 cortam-se 6,5%, por mais ~29 tokens
+        # por mensagem. Ver Graph.historico().
+        fio_chars=int(os.environ.get("THREAD_CHARS", "800")),
+        dry_run=dry if dry_run_flag is None else dry_run_flag,
+        empresa=os.environ.get("COMPANY_NAME", da_loja("loja", "nome", "a loja")).strip(),
+        # Sem omissão codificada: uma instalação que se esqueça disto assinaria
+        # os emails com o nome de outra loja.
+        assinatura=os.environ.get(
+            "SIGNATURE", da_loja("loja", "assinatura", da_loja("loja", "nome", ""))
+        ).strip(),
+        cat_rascunho=os.environ.get(
+            "DRAFTED_CATEGORY", da_loja("outlook", "categoria_rascunho", "IA-Rascunhado")
+        ).strip(),
+        cat_humano=os.environ.get(
+            "ESCALATED_CATEGORY", da_loja("outlook", "categoria_humano", "Precisa de humano")
+        ).strip(),
+        # Salvaguarda: se esta linha aparecer num email enviado a um cliente,
+        # ficamos a saber no próprio dia que ninguém está a rever. Esvaziar a
+        # variável desliga-a, quando a revisão estiver estabelecida.
+        aviso=os.environ.get(
+            "DRAFT_PREFIX",
+            da_loja("outlook", "prefixo_rascunho",
+                    "--- rascunho automático · rever e apagar esta linha ---"),
+        ),
+        saudacao=str(da_loja("loja", "saudacao", "Olá")),
+        prazo_devolucao_dias=int(da_loja("politica", "prazo_devolucao_dias", 14)),
+        limiar_urgencia_eur=int(da_loja("politica", "limiar_urgencia_eur", 150)),
+        frequencia_urgente=str(
+            da_loja("politica", "frequencia_urgente", "cerca de duas vezes por semana")
+        ),
+        prompt_dir=Path(os.environ.get("PROMPT_DIR", str(raiz / "prompt"))),
+        raiz=raiz,
+        estado=estado,
+        # Resolução de identidade por níveis. Desligada dá o comportamento
+        # anterior: só encontra a encomenda com número mais email exato.
+        resolver_identidade=ligado("ENABLE_ORDER_IDENTITY_RESOLUTION", "true"),
+        # Rascunho de retenção nos casos escalados: o texto que quem revê pode
+        # enviar enquanto trata do caso. Desligado, um caso escalado leva só a
+        # marca de que precisa de humano, sem texto nenhum preparado.
+        pre_rascunhos=ligado("ENABLE_PRE_DRAFTS", "true"),
+        registo_compromissos=ligado("ENABLE_COMMITMENT_REGISTRY", "true"),
+        # Respostas parciais: rascunhar a parte coberta de um email com vários
+        # assuntos, em vez de escalar o email todo. Desligar volta ao
+        # comportamento anterior, em que um assunto descoberto deitava fora a
+        # resposta à parte que se sabia.
+        respostas_parciais=ligado("ENABLE_PARTIAL_ANSWERS", "true"),
+        # Fotografias anexadas (ex.: prova de defeito) passadas ao modelo como
+        # imagem. Desligar volta ao comportamento anterior: anexos existem mas
+        # nunca são vistos, como se o email não os tivesse.
+        processar_imagens=ligado("ENABLE_IMAGE_ATTACHMENTS", "true"),
+        # Endereço de outra caixa real do mesmo inquilino, só para
+        # verificar_restricao_diaria() confirmar que a aplicação continua sem
+        # lhe conseguir aceder -- a prova de que o New-ApplicationAccessPolicy
+        # ainda restringe Mail.ReadWrite a esta caixa. Vazio por omissão: não
+        # há um endereço genérico que sirva para qualquer instalação, isto é
+        # sempre um endereço real do inquilino do cliente.
+        outra_caixa_verificacao=os.environ.get("OUTRA_CAIXA_VERIFICACAO", "").strip().lower(),
+    )

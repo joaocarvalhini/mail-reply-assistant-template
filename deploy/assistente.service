@@ -1,0 +1,40 @@
+[Unit]
+Description=Assistente de rascunhos de apoio ao cliente
+Documentation=file:///opt/assistente/docs/template/README.md
+After=network-online.target
+Wants=network-online.target
+# Antes disto, uma falha só se via a olhar para o journalctl à mão -- ver
+# Finding M-6. assistente-alerta.service escreve sempre para o
+# journal (visível mesmo sem configuração) e, se ALERTA_WEBHOOK_URL estiver
+# no .env, envia também um aviso para fora da máquina.
+OnFailure=assistente-alerta.service
+
+[Service]
+# Uma passagem e sai. Não é um serviço permanente — quem agenda é o .timer.
+Type=oneshot
+
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/assistente.py
+
+# Uma passagem normal demora segundos. Dez minutos significa que encravou.
+TimeoutStartSec=600
+
+# Nada disto é preciso para ler uma caixa de correio e falar com duas APIs.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+# A única coisa que precisa de escrever: o SQLite e os logs.
+ReadWritePaths=/opt/assistente
+
+# O stdout vai para o journal: journalctl -u assistente -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

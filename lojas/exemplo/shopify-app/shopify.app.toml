@@ -1,0 +1,43 @@
+# Manifesto da app privada da loja na Shopify.
+#
+# Este ficheiro é da LOJA, não do template: o client_id é emitido quando a app
+# é criada no Dev Dashboard da loja e é diferente em cada loja. Preencha-o
+# depois de criar a app; o client secret vive no .env e nunca aqui.
+#
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = ""                      # preencher com o da app desta loja
+name = "Assistente de Apoio ao Cliente"
+application_url = ""                # o domínio público da loja
+embedded = false
+
+[webhooks]
+api_version = "2026-07"
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+#
+# read_orders sozinho só dá acesso aos últimos 60 dias de encomendas. É um
+# limite da Shopify, não uma escolha: uma encomenda mais antiga do que isso
+# simplesmente não é encontrada, e o caso escala em vez de ser respondido.
+#
+# Quanto custa na prática depende da loja — de quanto duram os fios de apoio e
+# de quão antigas são as encomendas que os clientes mencionam. Numa loja já
+# medida deu cerca de 1 caso em 10 a cair fora da janela. Meça na sua antes de
+# assumir que é igual: o método está documentado em docs/, na secção de
+# integrações.
+#
+# Ver mais de 60 dias para trás exige read_all_orders, que é um scope
+# protegido. Declará-lo aqui não chega: tem de ser pedido e aprovado primeiro,
+# pelo dono da app no Dev Dashboard, em API access → Access requests. Depois de
+# aprovado, acrescentar aqui e voltar a publicar.
+#
+# Nunca declare scopes de escrita. A app lê encomendas e mais nada: cancelar,
+# alterar e reembolsar escalam sempre para uma pessoa, e é a ausência da
+# permissão que o garante.
+scopes = "read_orders"
+optional_scopes = [ ]
+use_legacy_install_flow = false
+
+[auth]
+redirect_urls = [ ]
