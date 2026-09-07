@@ -54,7 +54,11 @@ Register-ScheduledTask `
 
 Write-Host ""
 Write-Host "Registada: $nome (de 2 em 2 minutos)"
-Write-Host "Logs em:   $(Join-Path $projeto 'logs')"
+# O caminho exato depende do LOJA_DIR, e quem o resolve é o correr.ps1, uma vez
+# por passagem. Não se repete o cálculo aqui: era uma cópia dele, deixada para
+# trás quando os logs passaram para estado/<loja>/, que mandava quem instalava
+# olhar para uma pasta 'logs' na raiz que já não existe.
+Write-Host "Logs em:   $(Join-Path $projeto 'estado\<loja>\logs')   (<loja> = ultimo segmento do LOJA_DIR)"
 Write-Host ""
 Write-Host "Correr agora sem esperar:   Start-ScheduledTask -TaskName $nome"
 Write-Host "Ver o estado:               Get-ScheduledTask -TaskName $nome"

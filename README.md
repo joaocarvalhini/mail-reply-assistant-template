@@ -352,7 +352,8 @@ PowerShell **como administrador**, na pasta do projeto:
 ```
 
 Regista a tarefa `assistente`, de 2 em 2 minutos, sem janela de consola
-a piscar. Os logs ficam em `logs/assistente-AAAA-MM.log`.
+a piscar. Os logs ficam em `estado/<loja>/logs/assistente-AAAA-MM.log` — por
+loja, pela mesma razão que a base de dados.
 
 ```powershell
 Start-ScheduledTask -TaskName assistente        # correr já
@@ -366,20 +367,57 @@ onde estava e a passagem seguinte apanha tudo o que chegou entretanto.
 
 ### Linux — para produção
 
+São quatro unidades, e as quatro estão em `deploy/`. Copiar só o
+`assistente.service` deixa o assistente a correr — mas sem aviso nenhum quando
+falha e sem cache quente, e os dois sintomas são silenciosos.
+
 ```bash
-sudo cp deploy/assistente.* /etc/systemd/system/
+sudo cp deploy/assistente*.service deploy/assistente*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now assistente.timer
+sudo systemctl enable --now assistente.timer assistente-aquecer.timer
+
+# Só depois de PERGUNTAS_WEBHOOK_URL estar no .env — ver a nota abaixo.
+sudo systemctl enable --now assistente-perguntas.timer
 ```
 
-Assume o projeto em `/opt/assistente` e um utilizador `assistente`. Ajustar no
+| Unidade | Cadência | O que faz | Se ficar por instalar |
+|---|---|---|---|
+| `assistente.timer` | 2 em 2 min | A passagem: lê a caixa, decide, escreve rascunhos | Não há assistente nenhum |
+| `assistente-aquecer.timer` | 20 em 20 min | Mantém a cache do prompt quente (`aquecer.py`) | Corre na mesma, e cada passagem depois de 60 min de silêncio paga escrita de cache (2× a entrada) em vez de leitura (0,1×). Só se vê na fatura |
+| `assistente-perguntas.timer` | 19:00, diário | Manda ao lojista até três perguntas sobre os rascunhos que ele editou (`aprender.py --perguntar`) | O ciclo de melhoria da base de conhecimento nunca arranca |
+| `assistente-alerta.service` | — | Avisa quando a passagem falha (`deploy/alertar.py`) | O `OnFailure=` do serviço principal aponta para uma unidade inexistente: **uma falha deixa de avisar seja quem for** |
+
+O `assistente-alerta.service` não se ativa nem tem timer — quem o invoca é o
+`OnFailure=` do `assistente.service`. Mas tem de estar instalado: sem o
+ficheiro, o systemd não tem para onde saltar, e a falha passa despercebida, que
+é exatamente o que este alerta existe para evitar.
+
+> [!WARNING] O timer das perguntas precisa do webhook antes de ser ativado
+> A unidade corre `aprender.py --perguntar 3 --enviar`, e o `--enviar` sem
+> `PERGUNTAS_WEBHOOK_URL` não tem para onde enviar: sai com erro, e a unidade
+> fica marcada como falhada todas as noites. Uma unidade cronicamente falhada
+> é o que treina uma equipa a ignorar `systemctl --failed` — e é daí que vem
+> o aviso de que o assistente parou.
+>
+> Enquanto não houver canal decidido, deixe o timer desativado e corra
+> `aprender.py --perguntar 3` à mão: compõe a mensagem e imprime-a para
+> copiar, sem tentar enviar nada.
+
+Assume o projeto em `/opt/assistente` e um utilizador `assistente`. Ajustar nos
 `.service` se for outro sítio.
 
 ```bash
-systemctl list-timers assistente.timer   # próxima passagem
+systemctl list-timers 'assistente*'      # as três próximas passagens
 journalctl -u assistente -f              # logs em direto
-sudo systemctl disable --now assistente.timer
+sudo systemctl disable --now assistente.timer assistente-aquecer.timer assistente-perguntas.timer
 ```
+
+> [!IMPORTANT] O `deploy/enviar.sh` não toca nas unidades
+> O envio é um `git archive` para `/opt/assistente`: o código chega, os
+> ficheiros de `deploy/` chegam, mas o que está em `/etc/systemd/system/` fica
+> como estava. Se alterar um `.service` ou um `.timer`, repita o `cp` e o
+> `daemon-reload` à mão — senão continua a correr a versão antiga, sem nada o
+> assinalar.
 
 O timer usa `OnUnitActiveSec`, e não `OnCalendar`, para que duas passagens nunca
 se sobreponham se uma demorar mais do que o intervalo. No Windows, o equivalente
@@ -404,12 +442,18 @@ python manutencao.py              # cópia de segurança + purga; é o que o cro
 Uma linha no crontab do utilizador `assistente`, a correr de madrugada:
 
 ```cron
-30 4 * * * cd /opt/assistente && .venv/bin/python manutencao.py >> logs/manutencao.log 2>&1
+30 4 * * * cd /opt/assistente && .venv/bin/python manutencao.py 2>&1 | logger -t manutencao
 ```
+
+A saída vai para o journal (`journalctl -t manutencao`) e não para um ficheiro:
+o caminho de um log por loja é `estado/<loja>/logs/`, deriva do `LOJA_DIR` e
+não é conhecido pelo crontab. Escrever para uma pasta fixa era a forma de duas
+lojas na mesma máquina voltarem a partilhar um ficheiro.
 
 **A cópia de segurança** usa a API de backup do SQLite, e não um `cp`, para não
 apanhar a base a meio de uma escrita — o timer corre de dois em dois minutos e
-não vale a pena coordenar os dois. Guarda as últimas 14 em `backups/`.
+não vale a pena coordenar os dois. Guarda as últimas 14 em
+`estado/<loja>/backups/`.
 
 Perder o `assistente.db` não é perder histórico: é perder o sítio onde o
 assistente ia. Uma reinstalação sem cursor começa em "agora" e **salta em

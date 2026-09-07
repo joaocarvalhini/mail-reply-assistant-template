@@ -251,10 +251,17 @@ falhar.
 > do servidor da loja anterior — um deploy distraído escrevia o código de uma
 > loja por cima da de outra.
 
-As unidades systemd em `deploy/` chamam-se `assistente.*`. Se correr mais do
-que uma loja no mesmo servidor, renomeie-as por loja (`assistente-nome.*`),
-ajuste o `Unit=` dos `.timer` e dê a cada uma o seu `.env` com o seu
-`LOJA_DIR`.
+São **quatro** as unidades systemd em `deploy/`, e as quatro têm de ser
+copiadas para `/etc/systemd/system/` — o passo está no
+[`README.md`](../../README.md#linux--para-produção), com a tabela do que cada
+uma faz e do que acontece se ficar por instalar. O erro fácil é copiar só o
+`assistente.service`: o sistema arranca na mesma, mas o `OnFailure=` aponta
+para uma unidade inexistente e uma falha deixa de avisar ninguém.
+
+Se correr mais do que uma loja no mesmo servidor, renomeie-as por loja
+(`assistente-nome.*`, `assistente-nome-aquecer.*`, …), ajuste o `Unit=` de cada
+`.timer` e o `OnFailure=` do serviço principal, e dê a cada instalação o seu
+`.env` com o seu `LOJA_DIR`.
 
 > [!IMPORTANT] Várias lojas no mesmo servidor: o que NÃO é preciso separar
 > A base de dados, as cópias e os logs separam-se sozinhos — vêm todos de
@@ -284,7 +291,8 @@ O procedimento, por ordem:
 ```bash
 # 1. Parar o serviço (ou desativar a tarefa agendada). Sem isto, uma passagem
 #    a meio da mudança escreve num sítio e lê noutro.
-sudo systemctl stop assistente.timer assistente.service
+sudo systemctl stop assistente.timer assistente-aquecer.timer \
+                    assistente-perguntas.timer assistente.service
 
 # 2. Mover as duas pastas, a de configuração e a de estado.
 mv lojas/nome-antigo  lojas/nome-novo
@@ -301,7 +309,8 @@ echo lojas/nome-novo > estado/nome-novo/loja.txt
 python -m unittest test_assistente
 LOJA_DIR=lojas/nome-novo python verificar.py
 
-sudo systemctl start assistente.timer
+sudo systemctl start assistente.timer assistente-aquecer.timer \
+                     assistente-perguntas.timer
 ```
 
 O passo 3 pode ser feito apagando o `loja.txt`, que é recriado — mas escrever
