@@ -27,6 +27,7 @@ import httpx
 
 import assistente as a
 from nucleo.custo import precos_de
+from nucleo.protocolos import ErroCorreio
 
 OK, FALHA, AVISO = "  OK  ", " FALHA", " AVISO"
 
@@ -117,6 +118,7 @@ def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
         r.falha("Chave da Anthropic", f"{type(exc).__name__}: {str(exc)[:160]}")
         return
     r.ok("Chave da Anthropic", f"{cfg.modelo} respondeu")
+
     # Que o modelo responda não quer dizer que se saiba quanto custa. Sem
     # preço na tabela, o registo grava 0.0 em cada linha e o metricas.py
     # imprime "$0.0000 por email" -- um zero que ninguém questiona. Aviso e
@@ -127,7 +129,6 @@ def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
             f"{cfg.modelo} não está em nucleo/custo.py: o custo vai ficar "
             "gravado a zero em todas as linhas. Acrescentar à tabela PRECOS",
         )
-
 
 
 def verificar_shopify(r: Relatorio, cfg: a.Config) -> None:
@@ -160,25 +161,29 @@ def verificar_graph(r: Relatorio, cfg: a.Config, outra: str | None) -> None:
         r.falha("Ligação ao Graph", f"{type(exc).__name__}: {str(exc)[:160]}")
         return
 
+    # verificar_ligacao() faz as duas coisas por esta ordem: pede o token e lê
+    # uma mensagem da caixa alvo. Qual delas falhou lê-se no tipo da exceção,
+    # e é por isso que continuam a dar duas linhas no relatório -- no dia da
+    # instalação, "o segredo está errado" e "a caixa não é esta" são
+    # diagnósticos diferentes e as correções também.
     try:
-        graph._token()
+        graph.verificar_ligacao()
     except SystemExit as exc:
+        # Só o _token() sai por aqui: o MSAL não devolveu token nenhum.
         r.falha("Autenticação no Graph", str(exc))
         return
-    except Exception as exc:
-        r.falha("Autenticação no Graph", f"{type(exc).__name__}: {exc}")
-        return
-    r.ok("Autenticação no Graph", "token obtido")
-
-    try:
-        graph._pedir(
-            "GET",
-            f"{graph.base}/mailFolders/inbox/messages",
-            params={"$select": "id", "$top": "1"},
-        )
-    except Exception as exc:
+    except ErroCorreio as exc:
+        # Um ErroCorreio nasce sempre de uma resposta HTTP ao pedido da caixa,
+        # e esse pedido só acontece com o token já obtido.
+        r.ok("Autenticação no Graph", "token obtido")
         r.falha("Leitura da caixa alvo", f"{type(exc).__name__}: {str(exc)[:160]}")
         return
+    except Exception as exc:
+        # Rede, DNS, TLS. Não se sabe em qual dos dois passos foi, e inventar
+        # um dos dois mandava quem instala corrigir a coisa errada.
+        r.falha("Ligação ao Graph", f"{type(exc).__name__}: {str(exc)[:160]}")
+        return
+    r.ok("Autenticação no Graph", "token obtido")
     r.ok("Leitura da caixa alvo", cfg.mailbox)
 
     verificar_restricao(r, cfg, graph, outra)
@@ -200,31 +205,35 @@ def verificar_restricao(
         r.aviso("Restrição a uma caixa", "--outra-caixa é a própria caixa alvo")
         return
 
-    url = f"{a.GRAPH}/users/{outra}/mailFolders/inbox/messages"
+    # A mesma sonda que a passagem repete uma vez por dia (Finding P0-2), e o
+    # mesmo vocabulário de três valores. Estava aqui refeita à mão, com
+    # `"403" in str(exc)` -- que é precisamente o que as exceções tipadas de
+    # nucleo/protocolos.py existem para não haver: a comparação por texto
+    # dava "resposta inesperada" a qualquer 403 cuja mensagem mudasse de
+    # forma, e "resposta inesperada" aqui lê-se como "não confirmei nada".
     try:
-        graph._pedir("GET", url, params={"$select": "id", "$top": "1"})
-    except RuntimeError as exc:
-        texto = str(exc)
-        if "403" in texto:
-            r.ok("Restrição a uma caixa", f"acesso a {outra} negado, como deve ser")
-        elif "404" in texto:
-            r.aviso(
-                "Restrição a uma caixa",
-                f"{outra} devolveu 404 — a caixa pode não existir, o que não prova "
-                "nada. Usar um endereço real do inquilino",
-            )
-        else:
-            r.aviso("Restrição a uma caixa", f"resposta inesperada: {texto[:120]}")
+        resultado = graph.consegue_ler_caixa(outra)
+    except ErroCorreio as exc:
+        r.aviso("Restrição a uma caixa", f"resposta inesperada: {str(exc)[:120]}")
         return
     except httpx.HTTPError as exc:
         r.aviso("Restrição a uma caixa", f"{type(exc).__name__}: {exc}")
         return
 
-    r.falha(
-        "Restrição a uma caixa",
-        f"a aplicação LEU {outra}. A política de acesso não está a restringir — "
-        "correr New-ApplicationAccessPolicy antes de continuar",
-    )
+    if resultado == "negado":
+        r.ok("Restrição a uma caixa", f"acesso a {outra} negado, como deve ser")
+    elif resultado == "inexistente":
+        r.aviso(
+            "Restrição a uma caixa",
+            f"{outra} devolveu 404 — a caixa pode não existir, o que não prova "
+            "nada. Usar um endereço real do inquilino",
+        )
+    else:
+        r.falha(
+            "Restrição a uma caixa",
+            f"a aplicação LEU {outra}. A política de acesso não está a restringir — "
+            "correr New-ApplicationAccessPolicy antes de continuar",
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

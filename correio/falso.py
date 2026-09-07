@@ -51,6 +51,7 @@ class CorreioFalso:
         detalhe_rascunho: dict | None | Exception = "omisso",
         pedir_respostas: dict[str, dict] | None = None,
         novas: list[dict] | Exception | None = None,
+        token: Exception | None = None,
     ) -> None:
         # `resultado`: usado só por verificar_restricao_diaria() via _pedir()
         # -- None simula sucesso (200, a caixa foi lida, o cenário mau).
@@ -67,11 +68,27 @@ class CorreioFalso:
         self._detalhe_rascunho = detalhe_rascunho
         self._pedir_respostas = pedir_respostas or {}
         self._novas = novas
+        self._erro_token = token
         # Só usado para montar URLs em chamadas que o dublê não intercepta
         # diretamente (buscar_email(), resposta_real() em medir_deriva.py) --
         # o conteúdo não importa, _pedir() decide a resposta pelo $filter.
         self.base = "https://graph.example/v1.0/me"
         self.chamadas: list[tuple[object, ...]] = []
+
+    def _token(self) -> str:
+        """O outro lado do transporte, a par do _pedir.
+
+        Faltava, e não se via: o único método emprestado que o chama é o
+        verificar_ligacao, e esse não era chamado por ninguém. Agora que o
+        verificar.py passou a usá-lo em vez de refazer o pedido à mão, um
+        falso sem _token dava AttributeError em vez do erro que se quer
+        testar. `token` levanta, para o ramo de autenticação falhada ser tão
+        fácil de exercitar como os outros.
+        """
+        self.chamadas.append(("_token",))
+        if self._erro_token is not None:
+            raise self._erro_token
+        return "token-falso"
 
     def _pedir(self, metodo: str, url: str, **kw: object) -> dict:
         self.chamadas.append(("_pedir", metodo))

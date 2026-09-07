@@ -30,8 +30,19 @@ class Correio(Protocol):
     criar_rascunho(message_id, corpo_html) · marcar(msg, *categorias)
     detalhe_rascunho(rascunho_id) · por_message_id(message_id, com_link=False)
     mensagens_do_fio(conversation_id, top, com_corpo) · listar_pasta(pasta)
-    verificar_ligacao() · consegue_ler_caixa(endereco)
+    verificar_ligacao() · consegue_ler_caixa(endereco) · _pedir(metodo, url, **kw)
 ```
+
+O `_pedir` está na lista apesar do underscore: várias ferramentas offline o
+chamam diretamente, e o `ConformidadeDoCorreio` exige-o. É o transporte, e é o
+único ponto que um dublê precisa de substituir para o resto se poder emprestar
+ao adaptador real — é assim que o `CorreioFalso` funciona.
+
+As duas últimas são as do dia da instalação, e o `verificar.py` corre-as por
+essa ordem. **O `verificar_ligacao()` esteve fora do protocolo**, só no
+adaptador do Graph: o `ConformidadeDoCorreio` não o exigia, e um adaptador que
+o não implementasse passava a suite inteira e só rebentava no `verificar.py`,
+no dia em que era preciso.
 
 **Não existe `enviar`.** Nem um stub. Se o seu adaptador acrescentar um, está a
 desfazer a propriedade que torna o sistema tolerável para um lojista, e o teste
@@ -104,6 +115,13 @@ documentada como tal.
 `correio/falso.py` aceita, em cada método, um valor de retorno **ou** uma
 exceção, e regista tudo o que foi chamado. É o que permite testar os ramos de
 erro tão facilmente como os de sucesso, e é como os testes correm sem rede.
+
+O falso substitui só o transporte — `_token()` e `_pedir()` — e empresta ao
+adaptador real tudo o que é classificação de resposta. Se acrescentar ao seu
+adaptador um método que os testes usem, verifique que o falso lhe dá o que ele
+chama: o `_token()` faltou-lhe durante meses e não se viu, porque o único
+método emprestado que o chamava era o `verificar_ligacao()`, e nada o chamava
+a ele.
 
 Um adaptador novo deve passar os mesmos testes. E use o `CorreioFalso` como
 referência do que os testes esperam: ele existe no pacote, e não no ficheiro de

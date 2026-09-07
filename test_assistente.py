@@ -55,11 +55,18 @@ from aquecer import (
 from exportar import anonimizar, anonimizar_endereco, palpitar
 from medir_deriva import comparar_gravado, fechar_ciclo
 from verificar_kb import analisar_base
+import httpx
+import verificar
 from correio.falso import CorreioFalso
 import nucleo.config
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
 from nucleo.custo import precos_de
-from nucleo.protocolos import AcessoNegado, Correio, MensagemNaoEncontrada
+from nucleo.protocolos import (
+    AcessoNegado,
+    Correio,
+    ErroCorreio,
+    MensagemNaoEncontrada,
+)
 
 from assistente import (
     CATEGORIAS,
@@ -3680,6 +3687,74 @@ class FerramentasLocais(unittest.TestCase):
         self.addCleanup(con.close)
         colunas = {l[1] for l in con.execute("PRAGMA table_info(processados)")}
         self.assertIn("revisto_em", colunas)
+
+
+class VerificacaoPrevia(unittest.TestCase):
+    """O que corre no dia da instalação, em verificar.py.
+
+    Passou a ir pelo protocolo -- verificar_ligacao() e consegue_ler_caixa()
+    -- em vez de refazer os pedidos com _token()/_pedir() e classificar a
+    resposta com `"403" in str(exc)`. Era a única comparação por texto que
+    restava no repositório, e nucleo/protocolos.py diz por escrito que o
+    `estado: int` existe para não haver nenhuma.
+    """
+
+    def relatar(self, g: object, outra: str | None, **over: object) -> verificar.Relatorio:
+        r = verificar.Relatorio()
+        with contextlib.redirect_stdout(io.StringIO()):
+            verificar.verificar_restricao(r, cfg(**over), g, outra)
+        return r
+
+    def test_a_ligacao_pede_o_token_e_so_depois_le_a_caixa(self) -> None:
+        g = CorreioFalso()
+        g.verificar_ligacao()
+        self.assertEqual(g.chamadas, [("_token",), ("_pedir", "GET")])
+
+    def test_sem_token_nao_se_chega_a_ler_a_caixa(self) -> None:
+        """As duas linhas do relatório distinguem-se pelo tipo da exceção, e
+        é isso que diz a quem instala qual das duas coisas corrigir."""
+        g = CorreioFalso(token=SystemExit("Graph: sem token"))
+        with self.assertRaises(SystemExit):
+            g.verificar_ligacao()
+        self.assertEqual(g.chamadas, [("_token",)])
+
+    def test_negado_e_o_resultado_que_se_quer(self) -> None:
+        r = self.relatar(CorreioFalso(AcessoNegado(403, "negado")), "colega@empresa.example")
+        self.assertEqual((r.falhas, r.avisos), (0, 0))
+
+    def test_inexistente_nao_prova_nem_desmente(self) -> None:
+        g = CorreioFalso(MensagemNaoEncontrada(404, "não encontrado"))
+        r = self.relatar(g, "pessoa-que-ja-saiu@empresa.example")
+        self.assertEqual((r.falhas, r.avisos), (0, 1))
+
+    def test_ler_a_outra_caixa_e_a_falha_que_trava_a_instalacao(self) -> None:
+        """O cenário que este ficheiro existe para apanhar: a aplicação leu
+        uma caixa que não é a sua, logo o New-ApplicationAccessPolicy não
+        está no sítio."""
+        r = self.relatar(CorreioFalso(), "colega@empresa.example")
+        self.assertEqual((r.falhas, r.avisos), (1, 0))
+
+    def test_erro_inesperado_avisa_mas_nao_confirma_nada(self) -> None:
+        r = self.relatar(CorreioFalso(ErroCorreio(500, "falha do servidor")),
+                         "colega@empresa.example")
+        self.assertEqual((r.falhas, r.avisos), (0, 1))
+
+    def test_falha_de_transporte_avisa_mas_nao_confirma_nada(self) -> None:
+        r = self.relatar(CorreioFalso(httpx.ConnectError("sem rede")),
+                         "colega@empresa.example")
+        self.assertEqual((r.falhas, r.avisos), (0, 1))
+
+    def test_sem_endereco_nao_se_sonda_nada(self) -> None:
+        g = CorreioFalso(AcessoNegado(403, "negado"))
+        r = self.relatar(g, None)
+        self.assertEqual((r.falhas, r.avisos), (0, 1))
+        self.assertEqual(g.chamadas, [])
+
+    def test_a_propria_caixa_alvo_nao_prova_restricao_nenhuma(self) -> None:
+        g = CorreioFalso(AcessoNegado(403, "negado"))
+        r = self.relatar(g, CAIXA)
+        self.assertEqual((r.falhas, r.avisos), (0, 1))
+        self.assertEqual(g.chamadas, [])
 
 
 class ConformidadeDoCorreio(unittest.TestCase):
