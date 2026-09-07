@@ -1,0 +1,46 @@
+# O mesmo par de verificações que o deploy/enviar.sh exige antes de escrever em
+# produção, agora também em cada push e em cada pull request.
+#
+# Porque existe: o gate do M-5 vive no script de deploy, e corre na máquina de
+# quem faz o deploy. Uma alteração que nunca passe por lá -- um merge, um
+# commit de outra pessoa -- não era verificada por ninguém.
+#
+# Não instala nada além do requirements.txt. Os testes correm na biblioteca
+# padrão (sem pytest, sem linter, sem verificador de tipos) e é essa a razão de
+# isto ser tão curto: faz parte do que torna o projeto entregável a um cliente
+# que o tem de manter sozinho.
+#
+# Nenhuma das duas etapas fala com a rede nem precisa de credenciais: a
+# triagem é determinística, e o carregar_config() aceita correr sem os
+# segredos quando a ferramenta declara não precisar deles (ver SO_A_BASE em
+# nucleo/config.py).
+name: testes
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependências de runtime
+        run: python -m pip install --upgrade pip -r requirements.txt
+
+      - name: Testes
+        run: python -m unittest test_assistente
+
+      # Zero clientes perdidos é o requisito de primeira ordem do sistema, e
+      # esta etapa reprova sozinha se algum caso que devia gerar rascunho ou
+      # escalação for descartado na triagem.
+      - name: Banco de ensaio (só triagem, sem custo)
+        env:
+          LOJA_DIR: lojas/exemplo
+        run: python eval.py --triagem
