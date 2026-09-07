@@ -25,6 +25,7 @@ configuração de cada loja vive em `lojas/<nome>/`, o estado dela em
 > | perceber como está organizado | [`docs/template/README.md`](docs/template/README.md) |
 > | acrescentar uma loja | [`docs/template/como-acrescentar-uma-loja.md`](docs/template/como-acrescentar-uma-loja.md) |
 > | usar Gmail ou IMAP em vez do Outlook | [`docs/template/como-acrescentar-um-fornecedor.md`](docs/template/como-acrescentar-um-fornecedor.md) |
+> | usar WooCommerce em vez da Shopify | [`docs/template/como-acrescentar-uma-plataforma-de-comercio.md`](docs/template/como-acrescentar-uma-plataforma-de-comercio.md) |
 >
 > O resto deste ficheiro é o manual de referência do sistema: o que faz, como
 > se instala, e que variáveis existem. Os exemplos usam domínios fictícios.

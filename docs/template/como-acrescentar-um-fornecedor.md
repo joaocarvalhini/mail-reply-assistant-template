@@ -126,3 +126,9 @@ a ele.
 Um adaptador novo deve passar os mesmos testes. E use o `CorreioFalso` como
 referência do que os testes esperam: ele existe no pacote, e não no ficheiro de
 testes, precisamente para isso.
+
+## Related
+
+- [[README|O template — arquitetura]]
+- [[como-acrescentar-uma-plataforma-de-comercio|Como acrescentar uma plataforma de comércio]]
+- [[como-acrescentar-uma-loja|Como acrescentar uma loja]]

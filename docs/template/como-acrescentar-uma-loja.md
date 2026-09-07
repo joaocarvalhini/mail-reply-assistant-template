@@ -339,3 +339,4 @@ enganar no passo 2 fica sem nada a assinalá-lo.
 
 - [[README|O template — arquitetura]]
 - [[como-acrescentar-um-fornecedor|Como acrescentar um fornecedor de correio]]
+- [[como-acrescentar-uma-plataforma-de-comercio|Como acrescentar uma plataforma de comércio]]

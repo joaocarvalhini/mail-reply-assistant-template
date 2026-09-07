@@ -14,7 +14,7 @@ fazer, a outra conta o que aconteceu uma vez.
 
 | Área | O que é | Usar para |
 |---|---|---|
-| [`template/`](template/README.md) | A documentação do produto | **Tudo.** Perceber a arquitetura, criar uma loja nova, trocar de fornecedor de correio |
+| [`template/`](template/README.md) | A documentação do produto | **Tudo.** Perceber a arquitetura, criar uma loja nova, trocar de fornecedor de correio ou de plataforma de comércio |
 | [`case-study/tripat3s/`](case-study/tripat3s/README.md) | A auditoria da primeira instalação, congelada | Perceber *porquê* — custos medidos, métricas reais, decisões e o que se perdeu com cada uma |
 
 ## Comece aqui
@@ -24,6 +24,7 @@ fazer, a outra conta o que aconteceu uma vez.
 | perceber como isto está organizado | [`template/README.md`](template/README.md) |
 | pôr o assistente numa loja nova | [`template/como-acrescentar-uma-loja.md`](template/como-acrescentar-uma-loja.md) |
 | usar Gmail ou IMAP em vez do Outlook | [`template/como-acrescentar-um-fornecedor.md`](template/como-acrescentar-um-fornecedor.md) |
+| usar WooCommerce em vez da Shopify | [`template/como-acrescentar-uma-plataforma-de-comercio.md`](template/como-acrescentar-uma-plataforma-de-comercio.md) |
 | saber quanto isto custa a correr, com números reais | [`case-study/tripat3s/06-engineering/cost-optimization.md`](case-study/tripat3s/06-engineering/cost-optimization.md) |
 | saber o que o sistema **não** faz | [`case-study/tripat3s/06-engineering/limitations.md`](case-study/tripat3s/06-engineering/limitations.md) |
 

@@ -1,0 +1,75 @@
+"""Uma plataforma de comércio falsa, para testar sem rede nem loja.
+
+Camada 3, irmã do correio/falso.py e pelas mesmas razões. Vive no pacote e
+não no ficheiro de testes de propósito: é parte do que o template entrega.
+Quem escrever um adaptador novo (WooCommerce, PrestaShop) testa-o contra os
+mesmos testes que este passa, e quem escrever código que usa o Comercio não
+precisa de uma loja a sério para o exercitar.
+
+Esteve dentro do test_assistente.py enquanto o CorreioFalso já vivia no
+pacote -- uma assimetria sem razão, que deixava metade do contrato sem
+dublê utilizável de fora dos testes.
+
+Cada método aceita um valor de retorno **ou** levanta, para os ramos de erro
+serem tão fáceis de exercitar como os de sucesso. Tudo o que é chamado fica
+em self.chamadas, por ordem.
+"""
+
+from __future__ import annotations
+
+from comercio.shopify import emails_iguais
+
+
+class ShopifyFalsa:
+    """Dublê da Shopify. Não há rede nos testes."""
+
+    def __init__(self, por_numero=None, por_email=None, rebenta=False, data_entrega=None):
+        self._numero = por_numero or []
+        self._email = por_email or []
+        self._rebenta = rebenta
+        self._data_entrega = data_entrega
+        self.chamadas = []
+        # Só para montar URLs em código que o dublê não intercepta. O mesmo
+        # papel que o base do CorreioFalso; o .invalid é TLD reservado.
+        self.base = "https://loja-falsa.invalid/admin/api/2026-07"
+
+    def _obter_token(self) -> str:
+        """O outro lado do transporte. O adaptador real pede um token antes
+        de cada chamada; o falso não fala com ninguém, mas o método faz
+        parte do contrato e o verificar.py chama-o."""
+        self.chamadas.append(("_obter_token",))
+        if self._rebenta:
+            raise RuntimeError("Shopify 500")
+        return "token-falso"
+
+    def por_numero(self, numero):
+        self.chamadas.append(("numero", numero))
+        if self._rebenta:
+            raise RuntimeError("Shopify 500")
+        return list(self._numero)
+
+    def por_email(self, email):
+        self.chamadas.append(("email", email))
+        if self._rebenta:
+            raise RuntimeError("Shopify 500")
+        return list(self._email)
+
+    def encomenda(self, numero, email_remetente):
+        """Modo de compatibilidade (ENABLE_ORDER_IDENTITY_RESOLUTION=false):
+        espelha Shopify.encomenda() -- número mais email exato da compra,
+        sobre os mesmos resultados de por_numero()."""
+        self.chamadas.append(("encomenda", numero, email_remetente))
+        if self._rebenta:
+            raise RuntimeError("Shopify 500")
+        for enc in self._numero:
+            if emails_iguais(enc.get("email"), email_remetente) or emails_iguais(
+                enc.get("contact_email"), email_remetente
+            ):
+                return enc
+        return None
+
+    def data_entrega(self, order_id, fulfillment_id):
+        self.chamadas.append(("data_entrega", order_id, fulfillment_id))
+        if self._rebenta:
+            raise RuntimeError("Shopify 500")
+        return self._data_entrega

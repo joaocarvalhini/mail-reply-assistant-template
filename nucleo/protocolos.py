@@ -106,3 +106,41 @@ class Correio(Protocol):
     def verificar_ligacao(self) -> None: ...
     def consegue_ler_caixa(self, endereco: str) -> str: ...
     def _pedir(self, metodo: str, url: str, **kw: Any) -> Any: ...
+
+
+class Comercio(Protocol):
+    """As operações que o núcleo precisa da plataforma de comércio.
+
+    Existe pela mesma razão que o Correio: dizer o que um adaptador novo
+    (WooCommerce, PrestaShop) teria de fornecer. É deliberadamente pequeno
+    -- o resolver_encomenda() faz todo o trabalho de decisão em cima destas
+    quatro chamadas, e é código genérico que não muda com a plataforma.
+
+    **Só leitura, e é essa a garantia que interessa.** Não há aqui cancelar,
+    alterar nem reembolsar: a app da Shopify declara `read_orders` e mais
+    nada, e esses pedidos escalam sempre para uma pessoa. Um método de
+    escrita neste protocolo desfazia isso, e o ConformidadeDoComercio falha
+    se aparecer um.
+
+    O que **não** está aqui, de propósito: a resolução de identidade por
+    níveis de confiança. Essa é a peça que impede mostrar a encomenda de uma
+    pessoa a outra, e vive em código genérico (resolver_encomenda) e não em
+    cada adaptador -- um adaptador novo não pode enganar-se nela porque não
+    lhe toca.
+
+    As encomendas viajam como dict cru da plataforma. É o formato que o
+    resumir_encomenda() e o _sinais_de_identidade() leem, e um adaptador
+    novo tem de o produzir com as mesmas chaves: `name`, `email`,
+    `contact_email`, `created_at`, `financial_status`, `fulfillment_status`,
+    `total_price`, `currency`, `shipping_address`, `line_items`,
+    `fulfillments`. Um campo em falta não rebenta -- o prompt está escrito
+    para não adivinhar o que não vem.
+    """
+
+    base: str
+
+    def por_numero(self, numero: str) -> list[dict]: ...
+    def por_email(self, email: str) -> list[dict]: ...
+    def encomenda(self, numero: str, email_remetente: str) -> dict | None: ...
+    def data_entrega(self, order_id: int, fulfillment_id: int) -> str | None: ...
+    def _obter_token(self) -> str: ...

@@ -57,12 +57,15 @@ from medir_deriva import comparar_gravado, fechar_ciclo
 from verificar_kb import analisar_base
 import httpx
 import verificar
+from comercio.shopify import Shopify
+from comercio.falsa import ShopifyFalsa
 from correio.falso import CorreioFalso
 import nucleo.config
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
 from nucleo.custo import precos_de
 from nucleo.protocolos import (
     AcessoNegado,
+    Comercio,
     Correio,
     ErroCorreio,
     MensagemNaoEncontrada,
@@ -1142,49 +1145,6 @@ class HistoricoDoFio(unittest.TestCase):
         )
         self.assertNotIn("\n\n", saida)
         self.assertIn("olá boa tarde", saida)
-
-
-class ShopifyFalsa:
-    """Dublê da Shopify. Não há rede nos testes."""
-
-    def __init__(self, por_numero=None, por_email=None, rebenta=False, data_entrega=None):
-        self._numero = por_numero or []
-        self._email = por_email or []
-        self._rebenta = rebenta
-        self._data_entrega = data_entrega
-        self.chamadas = []
-
-    def por_numero(self, numero):
-        self.chamadas.append(("numero", numero))
-        if self._rebenta:
-            raise RuntimeError("Shopify 500")
-        return list(self._numero)
-
-    def por_email(self, email):
-        self.chamadas.append(("email", email))
-        if self._rebenta:
-            raise RuntimeError("Shopify 500")
-        return list(self._email)
-
-    def encomenda(self, numero, email_remetente):
-        """Modo de compatibilidade (ENABLE_ORDER_IDENTITY_RESOLUTION=false):
-        espelha Shopify.encomenda() -- número mais email exato da compra,
-        sobre os mesmos resultados de por_numero()."""
-        self.chamadas.append(("encomenda", numero, email_remetente))
-        if self._rebenta:
-            raise RuntimeError("Shopify 500")
-        for enc in self._numero:
-            if emails_iguais(enc.get("email"), email_remetente) or emails_iguais(
-                enc.get("contact_email"), email_remetente
-            ):
-                return enc
-        return None
-
-    def data_entrega(self, order_id, fulfillment_id):
-        self.chamadas.append(("data_entrega", order_id, fulfillment_id))
-        if self._rebenta:
-            raise RuntimeError("Shopify 500")
-        return self._data_entrega
 
 
 def encomenda_falsa(**over):
@@ -3757,6 +3717,24 @@ class VerificacaoPrevia(unittest.TestCase):
         self.assertEqual(g.chamadas, [])
 
 
+def superficie_do_protocolo(protocolo: object) -> set[str]:
+    """Os nomes que um adaptador tem mesmo de implementar.
+
+    O fallback para Python < 3.12 (antes do __protocol_attrs__) apanhava o
+    _abc_impl e o _is_protocol, que o typing põe na classe e que nenhum
+    adaptador implementa -- nessas versões o teste acusava os dois como
+    métodos em falta. Nunca se viu porque o CI corre 3.12 e o
+    desenvolvimento 3.14; era uma compatibilidade afirmada e não exercitada.
+    """
+    nomes = set(getattr(protocolo, "__protocol_attrs__", ()))
+    if not nomes:  # Python < 3.12
+        nomes = {
+            n for n in vars(protocolo)
+            if not n.startswith("__") and n not in {"_abc_impl", "_is_protocol"}
+        }
+    return {n for n in nomes if n != "base"}
+
+
 class ConformidadeDoCorreio(unittest.TestCase):
     """O adaptador real e o falso têm de cobrir o mesmo contrato.
 
@@ -3767,10 +3745,7 @@ class ConformidadeDoCorreio(unittest.TestCase):
     """
 
     def superficie(self) -> set[str]:
-        nomes = set(getattr(Correio, "__protocol_attrs__", ()))
-        if not nomes:  # Python < 3.12
-            nomes = {n for n in vars(Correio) if not n.startswith("__")}
-        return {n for n in nomes if n != "base"}
+        return superficie_do_protocolo(Correio)
 
     def test_o_protocolo_nao_tem_forma_nenhuma_de_enviar(self) -> None:
         """A ausência é a garantia: a aplicação nunca pediu Mail.Send, e um
@@ -3787,6 +3762,46 @@ class ConformidadeDoCorreio(unittest.TestCase):
         em_falta = self.superficie() - set(dir(CorreioFalso))
         self.assertEqual(em_falta, set(),
                          f"CorreioFalso não implementa {sorted(em_falta)}")
+
+
+class ConformidadeDoComercio(unittest.TestCase):
+    """O mesmo que o ConformidadeDoCorreio, para a outra metade.
+
+    O correio tinha protocolo, dublê no pacote e este teste; o comércio não
+    tinha nenhuma das três, e a Shopify era a única implementação sem nada
+    a dizer o que um adaptador novo teria de fornecer.
+    """
+
+    def superficie(self) -> set[str]:
+        return superficie_do_protocolo(Comercio)
+
+    def test_o_protocolo_nao_tem_forma_nenhuma_de_escrever(self) -> None:
+        """A app declara read_orders e mais nada. Cancelar, alterar e
+        reembolsar escalam sempre para uma pessoa, e é a ausência da
+        permissão que o garante -- um método de escrita aqui desfazia isso."""
+        suspeitos = {
+            n for n in self.superficie()
+            if any(v in n for v in ("cancelar", "criar", "alterar", "atualizar",
+                                    "reembolsar", "apagar", "cancel", "refund",
+                                    "update", "create", "delete"))
+        }
+        self.assertEqual(suspeitos, set())
+
+    def test_o_adaptador_real_cobre_o_protocolo(self) -> None:
+        em_falta = self.superficie() - set(dir(Shopify))
+        self.assertEqual(em_falta, set(), f"Shopify não implementa {sorted(em_falta)}")
+
+    def test_o_falso_cobre_o_protocolo(self) -> None:
+        em_falta = self.superficie() - set(dir(ShopifyFalsa))
+        self.assertEqual(em_falta, set(),
+                         f"ShopifyFalsa não implementa {sorted(em_falta)}")
+
+    def test_o_dossie_de_identidade_nao_esta_no_protocolo(self) -> None:
+        """A decisão de revelar ou não os dados vive em código genérico
+        (resolver_encomenda), e não em cada adaptador. Um adaptador novo não
+        se pode enganar nela porque não lhe toca."""
+        self.assertNotIn("resolver_encomenda", self.superficie())
+        self.assertNotIn("pode_revelar", self.superficie())
 
 
 if __name__ == "__main__":

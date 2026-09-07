@@ -41,10 +41,10 @@ ficheiros com `ast` e falha se alguma seta apontar ao contrário.
 
 | Camada | Pasta | O que é |
 |---|---|---|
-| 0 | `nucleo/protocolos.py` | O contrato do fornecedor de correio. Não importa nada |
+| 0 | `nucleo/protocolos.py` | Os contratos: `Correio` e `Comercio`. Não importa nada |
 | 1 | `nucleo/{texto,http,taxonomia,esquemas,custo}.py` | Folhas. Não importam nada do projeto |
 | 2 | `nucleo/{config,triagem,prompt,registo,anexos,modelo}.py` | O motor. Não conhece nem o Outlook nem a Shopify |
-| 3 | `correio/`, `comercio/` | Os adaptadores. Irmãos: nenhum importa o outro |
+| 3 | `correio/`, `comercio/` | Os adaptadores e os seus dublês. Irmãos: nenhum importa o outro |
 | 4 | `passagem.py` | A raiz de composição. O único que precisa dos dois |
 | 5 | `assistente.py` | A fachada. 190 linhas de reexport |
 
@@ -199,3 +199,4 @@ torna isto entregável a um cliente que o tem de manter sozinho.
 
 - [[como-acrescentar-uma-loja|Como acrescentar uma loja]]
 - [[como-acrescentar-um-fornecedor|Como acrescentar um fornecedor de correio]]
+- [[como-acrescentar-uma-plataforma-de-comercio|Como acrescentar uma plataforma de comércio]]
