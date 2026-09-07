@@ -98,8 +98,9 @@ Três percursos, consoante o que precisas de perceber.
 - [[future-architecture|Arquitetura futura]] — o que teria de mudar, e quando
 
 ### Para reuniões com o cliente
-- [[automation-overview|Automação de atendimento — visão geral]] — guião de reunião, sem jargão:
-  o que faz, porque escala, e o que já vale hoje
+Havia aqui um `automation-overview` — um guião de reunião sem jargão. Não faz
+parte deste repositório: era material comercial dessa instalação e ficou de
+fora quando o template foi separado dela. O link apontava a nada.
 
 ---
 

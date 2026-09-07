@@ -46,7 +46,7 @@ ficheiros com `ast` e falha se alguma seta apontar ao contrário.
 | 2 | `nucleo/{config,triagem,prompt,registo,anexos,modelo}.py` | O motor. Não conhece nem o Outlook nem a Shopify |
 | 3 | `correio/`, `comercio/` | Os adaptadores e os seus dublês. Irmãos: nenhum importa o outro |
 | 4 | `passagem.py` | A raiz de composição. O único que precisa dos dois |
-| 5 | `assistente.py` | A fachada. 190 linhas de reexport |
+| 5 | `assistente.py` | A fachada. ~200 linhas de reexport |
 
 Nenhum módulo de `nucleo/` conhece uma loja. `ConfiguracaoDaLoja` percorre
 todas as lojas de `lojas/` e falha se o nome comercial de alguma aparecer
@@ -187,7 +187,7 @@ prova, e é exatamente aí que um engano mostra a encomenda de outra pessoa.
 ## Testes
 
 ```bash
-python -m unittest test_assistente               # 350, sem rede, sem credenciais
+python -m unittest test_assistente               # 372, sem rede, sem credenciais
 LOJA_DIR=lojas/exemplo python eval.py --triagem  # a triagem determinística, grátis
 ```
 

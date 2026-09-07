@@ -147,14 +147,18 @@ e carrega em Enviar.
 
 ```
 assistente.py        tudo: config, triagem, texto, prompt, SQLite, Graph, Shopify, Claude
+aquecer.py           mantém a cache do prompt quente; corre de 20 em 20 minutos
+aprender.py          o que aprender com as edições do lojista, e as perguntas a fazer-lhe
 verificar.py         verificação prévia, para o dia da instalação
+verificar_kb.py      procura contradições na base de conhecimento, antes do commit
+manutencao.py        cópia de segurança da base e purga do texto livre antigo
 exportar.py          exporta emails reais anonimizados + conta a distribuição
 reprocessar.py       repassa decisões antigas pelo código de hoje, sem escrever
-medir_deriva.py       compara rascunhos regenerados com o que o lojista respondeu
+medir_deriva.py      compara rascunhos regenerados com o que o lojista respondeu
 lacunas.py           a fila de lacunas de conhecimento e o peso de cada causa
-casos_antigos.py       pares pergunta-resposta do histórico, sem passar pelo modelo
-metricas.py           taxa de escalação, categorias, custo e taxa de "Urgente"
-test_assistente.py   350 testes, biblioteca padrão, sem rede
+casos_antigos.py     pares pergunta-resposta do histórico, sem passar pelo modelo
+metricas.py          taxa de escalação, categorias, custo e taxa de "Urgente"
+test_assistente.py   372 testes, biblioteca padrão, sem rede
 eval.py              banco de ensaio: mede o que o assistente decide
 lojas/exemplo/       o esqueleto de uma loja, de onde se copia
 lojas/<nome>/        uma loja: loja.toml, knowledge/, prompt/, blocklist, casos
@@ -469,7 +473,7 @@ assistente de responder duas vezes ao mesmo email.
 ## Testes e avaliação
 
 ```bash
-python -m unittest test_assistente          # 160 testes, sem rede nem credenciais
+python -m unittest test_assistente          # 372 testes, sem rede nem credenciais
 python eval.py --triagem                    # regras determinísticas, grátis
 python eval.py --casos <LOJA_DIR>/subset.json   # um subconjunto, mais barato
 python eval.py                              # os 81, contra o modelo real
@@ -744,6 +748,21 @@ no arranque, antes de gastar a chamada ao modelo. Em produção é o
 `assistente-perguntas.timer` que corre isto, e por isso esse timer só deve ser
 ativado depois de haver canal.
 
+### Procurar contradições na base de conhecimento
+
+```bash
+python verificar_kb.py    # uma chamada ao modelo, offline, antes do commit
+```
+
+Lê os ficheiros de `knowledge/` e devolve uma lista estruturada de
+contradições — duas regras que dizem coisas diferentes sobre o mesmo assunto.
+Não entra no caminho de produção e não custa nada por email: custa uma chamada,
+cada vez que se corre. O sítio para o correr é depois de editar a base e antes
+de comitar.
+
+Uma base que se contradiz não faz o assistente falhar de forma visível: faz-lhe
+escolher uma das duas versões, email a email, sem nada o assinalar.
+
 ---
 
 ## Custos
@@ -789,6 +808,22 @@ ao cliente, piora a poupança de trabalho à equipa.
 > Os identificadores com data (`claude-haiku-4-5-20251001`) são reconhecidos.
 > Um modelo novo tem de ser acrescentado à mão — o `verificar.py` avisa se o
 > `MODELO` configurado não for tarifável.
+
+### Manter a cache quente
+
+```bash
+python aquecer.py            # não faz nada se a cache ainda está quente
+```
+
+A cache do prompt dura 60 minutos. Numa caixa de pouco volume, o intervalo
+entre emails ultrapassa isso com frequência, e cada passagem depois desse
+silêncio volta a **pagar a escrita** do prefixo inteiro (2× o preço de
+entrada) em vez da leitura (0,1×).
+
+O `aquecer.py` olha para o registo, vê há quanto tempo foi a última chamada e
+só gasta uma chamada mínima se a cache estiver prestes a expirar. Em produção
+é o `assistente-aquecer.timer` que o corre, de 20 em 20 minutos — não de 40
+em 40, para haver folga entre a decisão de aquecer e o fim do TTL.
 
 ---
 
