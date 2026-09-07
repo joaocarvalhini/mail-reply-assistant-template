@@ -182,6 +182,7 @@ from nucleo.custo import (  # noqa: E402
     _MULT_CACHE_ESCRITA_1H,
     _MULT_CACHE_LEITURA,
     custo_estimado,
+    precos_de,
 )
 
 

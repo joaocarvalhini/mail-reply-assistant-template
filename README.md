@@ -710,6 +710,16 @@ escalação (91%) e **não perdeu nenhum cliente**, mas a precisão caiu de 91%
 para 77% — escala casos que sabia resolver. Traduzido: não piora as respostas
 ao cliente, piora a poupança de trabalho à equipa.
 
+> [!IMPORTANT] Um modelo fora da tabela de preços não tem custo medido
+> O custo por email é calculado no momento em que a decisão é gravada, a
+> partir dos tokens que a API reportou, e a tabela está em `nucleo/custo.py`.
+> Um `MODELO` que não esteja lá grava `0.0` em todas as linhas, e o
+> `metricas.py` passa a mostrar `$0.0000` sem se queixar.
+>
+> Os identificadores com data (`claude-haiku-4-5-20251001`) são reconhecidos.
+> Um modelo novo tem de ser acrescentado à mão — o `verificar.py` avisa se o
+> `MODELO` configurado não for tarifável.
+
 ---
 
 ## Decisões de desenho

@@ -58,6 +58,7 @@ from verificar_kb import analisar_base
 from correio.falso import CorreioFalso
 import nucleo.config
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
+from nucleo.custo import precos_de
 from nucleo.protocolos import AcessoNegado, Correio, MensagemNaoEncontrada
 
 from assistente import (
@@ -2256,6 +2257,31 @@ class CustoEstimado(unittest.TestCase):
             custo_estimado("claude-haiku-4-5", uso),
             custo_estimado("claude-sonnet-5", uso),
         )
+
+    def test_id_datado_custa_o_mesmo_que_o_alias(self) -> None:
+        """Quem fixa a versão exata escreve o id datado. Era o caso mais
+        provável de todos e dava custo zero, gravado assim em cada linha do
+        registo -- e um zero não levanta suspeitas a ninguém."""
+        uso = {"entrada": 100_000, "saida": 10_000}
+        for alias, datado in (
+            ("claude-haiku-4-5", "claude-haiku-4-5-20251001"),
+            ("claude-sonnet-5", "claude-sonnet-5-20250929"),
+        ):
+            with self.subTest(modelo=datado):
+                self.assertEqual(custo_estimado(datado, uso),
+                                 custo_estimado(alias, uso))
+                self.assertGreater(custo_estimado(datado, uso), 0.0)
+
+    def test_uma_versao_nova_nao_herda_o_preco_da_anterior(self) -> None:
+        """Só um sufixo de data se corta. "claude-opus-5-1" é outro modelo e
+        outro preço: dar-lhe o do "claude-opus-5" era inventar um número."""
+        self.assertIsNone(precos_de("claude-opus-5-1"))
+        self.assertEqual(custo_estimado("claude-opus-5-1", {"entrada": 999}), 0.0)
+
+    def test_precos_de_diz_quando_nao_sabe(self) -> None:
+        self.assertIsNone(precos_de("modelo-que-nao-existe"))
+        self.assertIsNone(precos_de(""))
+        self.assertIsNotNone(precos_de("claude-sonnet-5"))
 
 
 class RegistoDeCusto(unittest.TestCase):

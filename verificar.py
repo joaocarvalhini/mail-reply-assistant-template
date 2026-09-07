@@ -26,6 +26,7 @@ import sys
 import httpx
 
 import assistente as a
+from nucleo.custo import precos_de
 
 OK, FALHA, AVISO = "  OK  ", " FALHA", " AVISO"
 
@@ -116,6 +117,17 @@ def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
         r.falha("Chave da Anthropic", f"{type(exc).__name__}: {str(exc)[:160]}")
         return
     r.ok("Chave da Anthropic", f"{cfg.modelo} respondeu")
+    # Que o modelo responda não quer dizer que se saiba quanto custa. Sem
+    # preço na tabela, o registo grava 0.0 em cada linha e o metricas.py
+    # imprime "$0.0000 por email" -- um zero que ninguém questiona. Aviso e
+    # não falha: o assistente funciona na mesma, só fica sem contabilidade.
+    if precos_de(cfg.modelo) is None:
+        r.aviso(
+            "Preço do modelo",
+            f"{cfg.modelo} não está em nucleo/custo.py: o custo vai ficar "
+            "gravado a zero em todas as linhas. Acrescentar à tabela PRECOS",
+        )
+
 
 
 def verificar_shopify(r: Relatorio, cfg: a.Config) -> None:
