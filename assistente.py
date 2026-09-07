@@ -62,7 +62,14 @@ from correio.outlook import (  # noqa: E402
 )
 
 from nucleo.http import _HTTP_TRANSITORIO, _com_retentativa  # noqa: E402
-from nucleo.config import Config, carregar_config  # noqa: E402
+from nucleo.config import (  # noqa: E402
+    Config,
+    SEGREDOS_DA_ANTHROPIC,
+    SEGREDOS_DA_SHOPIFY,
+    SEGREDOS_DO_GRAPH,
+    SO_A_BASE,
+    carregar_config,
+)
 from nucleo.texto import (  # noqa: E402
     LIMITE_DISCORD,
     agora,
@@ -117,6 +124,7 @@ from nucleo.prompt import (  # noqa: E402
 from nucleo.registo import (  # noqa: E402
     COLUNAS_NOVAS,
     abrir_db,
+    abrir_db_existente,
     compromissos_do_fio,
     cursor_atual,
     cursor_seguro,

@@ -254,22 +254,21 @@ def main(argv: list[str] | None = None) -> int:
     # dela.
     a.load_dotenv()
 
-    # Nenhuma etapa do ensaio toca no Graph nem na Shopify, por isso exigir
-    # estas credenciais bloquearia uma execução que tem tudo o que precisa.
-    for nome in (
-        "GRAPH_TENANT_ID", "GRAPH_CLIENT_ID", "GRAPH_CLIENT_SECRET",
-        "SHOPIFY_STORE", "SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET",
-    ):
-        os.environ.setdefault(nome, "nao-usado-pelo-eval")
     # Só quando não há .env nenhum: uma caixa de recurso, para o ensaio poder
     # correr numa árvore acabada de clonar.
     os.environ.setdefault("MAILBOX", "apoio@loja.pt")
     if args.caixa:
         os.environ["MAILBOX"] = args.caixa
-    if args.triagem:
-        os.environ.setdefault("ANTHROPIC_API_KEY", "nao-usado-na-triagem")
 
-    cfg = a.carregar_config(True)
+    # Nenhuma etapa do ensaio toca no Graph nem na Shopify, por isso exigir
+    # essas credenciais bloquearia uma execução que tem tudo o que precisa.
+    # A chave da Anthropic é a única que muda com a etapa: sem --triagem há
+    # chamadas a sério, e aí ela é mesmo obrigatória.
+    dispensados = a.SEGREDOS_DO_GRAPH + a.SEGREDOS_DA_SHOPIFY
+    if args.triagem:
+        dispensados += a.SEGREDOS_DA_ANTHROPIC
+
+    cfg = a.carregar_config(True, dispensados)
     caminho_casos = args.casos or (cfg.raiz / "casos.json")
     try:
         casos = json.loads(caminho_casos.read_text(encoding="utf-8"))

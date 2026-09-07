@@ -44,8 +44,11 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     a.saida_utf8()
-    cfg = a.carregar_config(True)
-    con = sqlite3.connect(cfg.db)
+    # Esta ferramenta lê a base e mais nada: nenhuma chamada ao modelo, ao
+    # Graph ou à Shopify. Exigir esses segredos impedia inspecionar uma cópia
+    # da base numa máquina que não seja o servidor -- ver SO_A_BASE.
+    cfg = a.carregar_config(True, a.SO_A_BASE)
+    con = a.abrir_db_existente(cfg.db)
 
     if args.categorias:
         linhas = con.execute(

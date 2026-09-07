@@ -8,6 +8,7 @@ serem acrescentadas com ALTER TABLE em vez de a base ser recriada.
 from __future__ import annotations
 
 import sqlite3
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -112,6 +113,31 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
             con.execute(f"ALTER TABLE processados ADD COLUMN {nome} {tipo}")
     con.commit()
     return con
+
+
+def abrir_db_existente(caminho: Path) -> sqlite3.Connection:
+    """Como o abrir_db(), mas recusa-se a criar uma base que não existia.
+
+    É o que as ferramentas de leitura querem. As três que leem o registo --
+    metricas.py, lacunas.py e manutencao.py -- usavam sqlite3.connect()
+    diretamente, e isso tem dois defeitos de uma vez: cria um ficheiro
+    assistente.db de 0 bytes só por se ter perguntado pelas métricas (e a
+    seguir o manutencao.py já não avisa que não há base, porque passou a
+    haver uma, vazia), e rebenta com "no such table: processados" em vez de
+    dizer o que se passa.
+
+    Existindo, passa pelo abrir_db() -- é ele que acrescenta as colunas em
+    falta numa base antiga. Sem isso, uma ferramenta rebenta em qualquer
+    instalação onde o assistente ainda não correu desde a última migração,
+    que foi a razão de o aprender.py já o fazer.
+    """
+    if not caminho.is_file():
+        sys.exit(
+            f"Não encontrei a base em {caminho}.\n"
+            "O assistente ainda não correu para esta loja, ou o LOJA_DIR "
+            "aponta para outra."
+        )
+    return abrir_db(caminho)
 
 
 def cursor_atual(con: sqlite3.Connection) -> str:

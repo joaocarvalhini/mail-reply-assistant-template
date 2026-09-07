@@ -57,7 +57,7 @@ from medir_deriva import comparar_gravado, fechar_ciclo
 from verificar_kb import analisar_base
 from correio.falso import CorreioFalso
 import nucleo.config
-from nucleo.config import carregar_loja, pasta_da_loja, pasta_de_estado
+from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
 from nucleo.protocolos import AcessoNegado, Correio, MensagemNaoEncontrada
 
 from assistente import (
@@ -84,6 +84,7 @@ from assistente import (
     resolver_encomenda,
     resumir_compromissos,
     abrir_db,
+    abrir_db_existente,
     carregar_blocklist,
     cortar_citacao,
     carregar_config,
@@ -3586,6 +3587,73 @@ class LojaNova(unittest.TestCase):
         Só é possível substituir o que se copiou: o molde tem de os trazer."""
         self.assertTrue((self.raiz / "casos.json").is_file())
         self.assertTrue((self.raiz / "fixtures").is_dir())
+
+
+class FerramentasLocais(unittest.TestCase):
+    """As que leem a base e mais nada têm de correr sem os segredos de rede.
+
+    O carregar_config() exigia os oito sempre, e o metricas.py recusava-se a
+    arrancar com "Falta ANTHROPIC_API_KEY" para ler um ficheiro SQLite. O
+    eval.py já tinha contornado isso à sua maneira; isto é o mecanismo
+    declarado que os dois passaram a usar.
+    """
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.tmp = Path(pasta.name)
+        guardado = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(guardado)))
+        for nome in nucleo.config.SO_A_BASE:
+            os.environ.pop(nome, None)
+        os.environ["LOJA_DIR"] = "lojas/exemplo"
+
+    def test_sem_um_unico_segredo_a_config_carrega(self) -> None:
+        c = carregar_config(True, nucleo.config.SO_A_BASE)
+        self.assertEqual(c.api_key, nucleo.config.NAO_PEDIDO)
+        self.assertEqual(c.mailbox, nucleo.config.CAIXA_NAO_PEDIDA)
+
+    def test_o_que_nao_foi_dispensado_continua_obrigatorio(self) -> None:
+        """A dispensa é por nome. Dispensar o Graph não dispensa a Anthropic
+        -- senão uma ferramenta que chama o modelo arrancava sem chave e só
+        rebentava lá à frente."""
+        with self.assertRaises(SystemExit) as e:
+            carregar_config(True, nucleo.config.SEGREDOS_DO_GRAPH)
+        self.assertIn("ANTHROPIC_API_KEY", str(e.exception))
+
+    def test_o_env_ganha_a_dispensa(self) -> None:
+        """No servidor os valores a sério estão lá, e são esses que valem."""
+        os.environ["ANTHROPIC_API_KEY"] = "sk-ant-verdadeira"
+        c = carregar_config(True, nucleo.config.SO_A_BASE)
+        self.assertEqual(c.api_key, "sk-ant-verdadeira")
+
+    def test_o_valor_de_recurso_nao_passa_por_uma_caixa_a_serio(self) -> None:
+        """Se alguém o usar por engano, tem de dar erro e não silêncio: o
+        .invalid é TLD reservado e nunca casa com um domínio verdadeiro."""
+        c = carregar_config(True, nucleo.config.SO_A_BASE)
+        self.assertTrue(c.dominio.endswith(".invalid"))
+        self.assertIn(nucleo.config.NAO_PEDIDO, c.mailbox)
+
+    def test_uma_ferramenta_de_leitura_nao_cria_base_nenhuma(self) -> None:
+        """sqlite3.connect() criava um assistente.db de 0 bytes só por se
+        perguntar pelas métricas -- e a seguir o manutencao.py deixava de
+        avisar que não havia base, porque passava a haver uma, vazia."""
+        caminho = self.tmp / "nao-existe" / "assistente.db"
+        with self.assertRaises(SystemExit) as e:
+            abrir_db_existente(caminho)
+        self.assertIn("Não encontrei a base", str(e.exception))
+        self.assertFalse(caminho.exists())
+        self.assertFalse(caminho.parent.exists())
+
+    def test_uma_base_existente_abre_e_migra(self) -> None:
+        """Existindo, passa pelo abrir_db() -- que é quem acrescenta as
+        colunas em falta numa base antiga."""
+        caminho = self.tmp / "assistente.db"
+        abrir_db(caminho).close()
+        con = abrir_db_existente(caminho)
+        self.addCleanup(con.close)
+        colunas = {l[1] for l in con.execute("PRAGMA table_info(processados)")}
+        self.assertIn("revisto_em", colunas)
 
 
 class ConformidadeDoCorreio(unittest.TestCase):

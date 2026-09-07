@@ -70,6 +70,37 @@ class Config:
         return self.mailbox.partition("@")[2].lower()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Segredos que uma ferramenta pode declarar não precisar
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# O carregar_config() exigia os oito, sempre. Mas o metricas.py, o lacunas.py
+# e o manutencao.py leem um ficheiro SQLite e mais nada -- e recusavam-se a
+# arrancar com "Falta ANTHROPIC_API_KEY no .env". Além do incómodo, obrigava
+# quem só quisesse ver métricas de uma cópia da base a ter à mão a chave da
+# Anthropic e o client secret do Graph, o que é o contrário do resto do
+# projeto (ver a regra do Mail.ReadWrite).
+#
+# O eval.py já tinha resolvido isto sozinho, enchendo o os.environ de valores
+# falsos, com um comentário a dizer exatamente porquê. Isto é a mesma ideia
+# declarada em vez de improvisada, e o eval.py passou a usá-la.
+SEGREDOS_DO_GRAPH = ("GRAPH_TENANT_ID", "GRAPH_CLIENT_ID", "GRAPH_CLIENT_SECRET")
+SEGREDOS_DA_SHOPIFY = ("SHOPIFY_STORE", "SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET")
+SEGREDOS_DA_ANTHROPIC = ("ANTHROPIC_API_KEY",)
+# A caixa não é um segredo, mas também não serve para nada a quem só lê a
+# base -- e exigi-la impedia inspecionar uma cópia noutra máquina.
+SO_A_BASE = (
+    SEGREDOS_DO_GRAPH + SEGREDOS_DA_SHOPIFY + SEGREDOS_DA_ANTHROPIC + ("MAILBOX",)
+)
+
+# O que fica no lugar de um segredo dispensado. Não é vazio de propósito: uma
+# string vazia dá um 401 sem explicação se alguém a usar por engano, e este
+# aparece inteiro na mensagem de erro a dizer o que aconteceu. O ".invalid" é
+# TLD reservado -- a caixa nunca casa com um domínio a sério.
+NAO_PEDIDO = "nao-pedido-por-ferramenta-local"
+CAIXA_NAO_PEDIDA = f"{NAO_PEDIDO}@ferramenta-local.invalid"
+
+
 # Onde vivem as lojas. Não há loja por omissão, de propósito: ver
 # pasta_da_loja() abaixo.
 LOJAS = Path("lojas")
@@ -184,7 +215,17 @@ def carregar_loja(caminho: Path) -> dict:
         return tomllib.load(f)
 
 
-def carregar_config(dry_run_flag: bool | None) -> Config:
+def carregar_config(
+    dry_run_flag: bool | None, sem_segredos: tuple[str, ...] = ()
+) -> Config:
+    """A configuração desta instalação.
+
+    `sem_segredos` nomeia o que esta ferramenta declara não precisar -- use
+    as constantes acima (SO_A_BASE, SEGREDOS_DO_GRAPH, ...) em vez de
+    escrever os nomes à mão. O que for dispensado deixa de ser obrigatório e
+    fica com um valor reconhecível; tudo o resto continua a parar o arranque
+    se faltar, que é o comportamento que se quer numa passagem a sério.
+    """
     load_dotenv()
     # Uma variável decide a loja; as quatro abaixo derivam dela. Continuam a
     # poder ser sobrepostas uma a uma (correr a mesma loja contra outra base
@@ -206,9 +247,14 @@ def carregar_config(dry_run_flag: bool | None) -> Config:
 
     def obrigatorio(nome: str) -> str:
         valor = (os.environ.get(nome) or "").strip()
-        if not valor:
-            sys.exit(f"Falta {nome} no .env")
-        return valor
+        if valor:
+            return valor
+        if nome in sem_segredos:
+            # Dispensado por quem chamou. O .env continua a ganhar se lá
+            # estiver: uma ferramenta local corrida no servidor usa os
+            # valores a sério, e só numa máquina sem .env é que cai aqui.
+            return CAIXA_NAO_PEDIDA if nome == "MAILBOX" else NAO_PEDIDO
+        sys.exit(f"Falta {nome} no .env")
 
     def ligado(nome: str, omissao: str) -> bool:
         return os.environ.get(nome, omissao).strip().lower() in {"1", "true", "yes", "sim"}

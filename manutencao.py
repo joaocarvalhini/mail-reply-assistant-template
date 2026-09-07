@@ -144,7 +144,10 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     a.saida_utf8()
-    cfg = a.carregar_config(True)
+    # Esta ferramenta lê a base e mais nada: nenhuma chamada ao modelo, ao
+    # Graph ou à Shopify. Exigir esses segredos impedia inspecionar uma cópia
+    # da base numa máquina que não seja o servidor -- ver SO_A_BASE.
+    cfg = a.carregar_config(True, a.SO_A_BASE)
     pasta_backups = args.pasta or (cfg.estado / "backups")
 
     # Sem nenhuma das duas escolhida, faz as duas: é o caso do cron.
@@ -160,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"cópias antigas apagadas: {len(apagadas)}")
 
     if fazer_purga:
-        con = sqlite3.connect(cfg.db)
+        con = a.abrir_db_existente(cfg.db)
         try:
             quantas = purgar(con, args.dias, args.simular)
         finally:
