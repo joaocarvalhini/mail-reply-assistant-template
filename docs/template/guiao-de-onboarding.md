@@ -21,6 +21,25 @@ Este guião não substitui o
 custaram tempo a descobrir em produção, para as antecipar em vez de as
 encontrar depois.
 
+## A versão para usar ao vivo
+
+Este documento tem uma versão interativa em [`guiao-de-onboarding.html`](guiao-de-onboarding.html)
+— checklist com checkboxes, campos que crescem enquanto escreve, e um botão
+que gera o rascunho de `politicas.md` no fim, pronto a colar.
+
+Há duas formas de a abrir, e não são equivalentes:
+
+- **Publicada em claude.ai** — é a versão a usar nas chamadas a sério.
+  Guarda o histórico de cada loja numa base de dados partilhada: fecha a
+  aba, volta amanhã, o progresso continua lá, em qualquer computador onde
+  faça login. Peça o link a quem gerou este guião, ou publique
+  `guiao-de-onboarding.html` como Artifact para obter um novo.
+- **Abrindo `guiao-de-onboarding.html` diretamente no browser** (duplo
+  clique, ou `file://`) — funciona sem ligação nenhuma, mas cada loja fica
+  guardada só no `localStorage` desse browser nessa máquina. É a cópia de
+  reserva: útil offline ou como arquivo, não para usar em várias máquinas
+  ou perder o histórico ao trocar de browser.
+
 ## O princípio: confirmar, não perguntar
 
 A forma mais lenta de fazer isto é abrir o `.template` e ler as perguntas ao
