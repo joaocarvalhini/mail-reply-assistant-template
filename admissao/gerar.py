@@ -106,11 +106,29 @@ def plano(ficha: Ficha, destino: Path, producao: bool) -> list[Ficheiro]:
     for relativo in A_COPIAR:
         origem = MOLDE / relativo
         conteudo = origem.read_bytes().decode("utf-8") if origem.is_file() else ""
+        if relativo.endswith("shopify.app.toml"):
+            conteudo = _shopify(conteudo, fonte)
         alvo = destino / relativo
-        estado = "copiado" if not alvo.is_file() else "inalterado"
+        estado = "copiado" if not alvo.is_file() else _estado(
+            destino, relativo, conteudo, ficha)
         ficheiros.append(Ficheiro(relativo, conteudo, estado))
 
     return ficheiros
+
+
+def _shopify(molde: str, ficha: Ficha) -> str:
+    """Preenche os dois campos vazios da app da Shopify, se forem conhecidos.
+
+    São identificadores, não segredos: o client secret vive no .env e não passa
+    por aqui. Um campo por responder fica vazio, como no molde -- nunca
+    inventado.
+    """
+    for chave, campo in (("tec.shopify_client_id", "client_id"),
+                         ("tec.shopify_app_url", "application_url")):
+        valor = ficha.valor(chave)
+        if valor:
+            molde = molde.replace(f'{campo} = ""', f'{campo} = "{valor}"')
+    return molde
 
 
 def verificar(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> None:

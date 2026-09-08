@@ -67,6 +67,7 @@ from admissao import gerar as gerar_admissao
 from admissao import guardas as guardas_admissao
 from admissao import moldes as moldes_admissao
 from admissao import validacao as validacao_admissao
+import criar_loja
 from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
@@ -4646,6 +4647,65 @@ class EsqueletoConsistente(unittest.TestCase):
         for pergunta, chave in self.EQUIVALENTES.items():
             with self.subTest(pergunta=pergunta):
                 self.assertIn(chave, campos_admissao.POR_CHAVE)
+
+
+class ConfiguracaoTecnica(unittest.TestCase):
+    """O terceiro momento da admissão, e a linha que os segredos não passam.
+
+    Veio da ficha de cliente novo que existia em HTML: o que ela recolhia --
+    modelo, segunda caixa de verificação, identificadores do Graph e da
+    Shopify, canais de alerta -- passou para a tabela de campos, para haver
+    uma definição só. O que ela gerava passou para o criar_loja.py, para haver
+    um dono só de cada output.
+    """
+
+    def test_a_fase_tecnica_existe_e_esta_separada(self) -> None:
+        """Três formulários para três momentos: pedir credenciais a quem ainda
+        não decidiu comprar é como um formulário volta vazio."""
+        tecnica = campos_admissao.da_fase("tecnica")
+        self.assertTrue(tecnica)
+        for campo in tecnica:
+            with self.subTest(campo=campo.chave):
+                self.assertTrue(campo.chave.startswith("tec."))
+
+    def test_nenhum_campo_tecnico_pede_um_segredo(self) -> None:
+        # Só a pergunta: a ajuda fala de segredos de propósito, para dizer que
+        # não passam por aqui. É a explicação da fronteira, não um pedido.
+        proibidos = ("secret", "password", "senha", "api_key", "token", "chave da api")
+        for campo in campos_admissao.da_fase("tecnica"):
+            texto = (campo.chave + " " + campo.pergunta).lower()
+            for proibido in proibidos:
+                with self.subTest(campo=campo.chave, proibido=proibido):
+                    self.assertNotIn(proibido, texto)
+
+    def test_os_campos_que_vieram_da_ficha_antiga_estao_todos(self) -> None:
+        """Nenhum deles se perde na aposentação do HTML."""
+        for chave in ("tec.modelo", "tec.outra_caixa", "tec.graph_tenant_id",
+                      "tec.graph_client_id", "tec.shopify_dominio",
+                      "tec.shopify_client_id", "tec.webhook_alertas",
+                      "tec.webhook_perguntas", "qual.volume_emails_dia"):
+            with self.subTest(campo=chave):
+                self.assertIn(chave, campos_admissao.POR_CHAVE)
+
+    def test_o_fragmento_do_env_traz_identificadores_e_nao_segredos(self) -> None:
+        """Identificadores vivem na ficha; chaves e client secrets nunca."""
+        f = ficha_ouro()
+        fragmento = criar_loja._fragmento_env(f)
+        self.assertIn("MODELO=claude-sonnet-5", fragmento)
+        self.assertIn("OUTRA_CAIXA_VERIFICACAO=", fragmento)
+        for variavel, _nota in criar_loja._SEGREDOS:
+            with self.subTest(variavel=variavel):
+                self.assertIn(f"{variavel}=  ", fragmento)
+
+    def test_a_ficha_nunca_guarda_um_segredo(self) -> None:
+        for campo in campos_admissao.CAMPOS:
+            with self.subTest(campo=campo.chave):
+                self.assertNotIn(campo.destino, [v for v, _ in criar_loja._SEGREDOS])
+
+    def test_a_armadilha_do_pack_passou_a_ser_perguntada(self) -> None:
+        """Era a pergunta que faltou no primeiro cliente, e estava documentada
+        no playbook sem estar no formulário."""
+        self.assertIn("dev.valor_artigo_em_pack", campos_admissao.POR_CHAVE)
 
 
 if __name__ == "__main__":

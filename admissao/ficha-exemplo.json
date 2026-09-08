@@ -1,5 +1,5 @@
 {
-  "atualizada_em": "2026-09-08T18:55:52Z",
+  "atualizada_em": "2026-09-08T20:22:39Z",
   "campos": {
     "cont.horario": {
       "estado": "confirmado",
@@ -524,6 +524,26 @@
     "reemb.prazo_dias_uteis": {
       "estado": "confirmado",
       "valor": 14
+    },
+    "tec.graph_tenant_id": {
+      "estado": "confirmado",
+      "valor": "00000000-0000-0000-0000-000000000000"
+    },
+    "tec.modelo": {
+      "estado": "confirmado",
+      "valor": "claude-sonnet-5"
+    },
+    "tec.outra_caixa": {
+      "estado": "confirmado",
+      "valor": "financeiro@loja-nova.example"
+    },
+    "tec.shopify_dominio": {
+      "estado": "confirmado",
+      "valor": "loja-nova.myshopify.com"
+    },
+    "tec.webhook_alertas": {
+      "estado": "confirmado",
+      "valor": "https://discord.com/api/webhooks/x"
     },
     "voz.aberturas": {
       "estado": "confirmado",

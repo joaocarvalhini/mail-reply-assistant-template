@@ -182,6 +182,30 @@ def primeira_volta(nome_loja: str = "") -> str:
     )
 
 
+_INTRO_TECNICA = """A parte técnica da instalação: onde está o correio, onde está a loja online, e
+que canais usamos para avisar de falhas. É a conversa com quem administra os
+sistemas, e não com quem responde aos clientes — por isso está separada das
+perguntas sobre políticas.
+
+**Nada aqui é secreto.** Pedimos identificadores — o tenant, o client id, o
+domínio da loja — que não abrem porta nenhuma sozinhos. As chaves e os client
+secrets nunca passam por um formulário, por um ficheiro guardado, nem por nós:
+são colados diretamente no `.env` da máquina onde o assistente corre, por quem
+faz a instalação."""
+
+
+def tecnica(nome_loja: str = "") -> str:
+    """A configuração técnica, o terceiro momento.
+
+    Separada da ficha de propósito: são perguntas para outra pessoa, noutro
+    momento, e juntá-las era pedir credenciais a quem ainda nem decidiu comprar
+    e políticas a quem só quer instalar.
+    """
+    campos = [c for c in da_fase("tecnica") if c.apresentado]
+    titulo = f"Configuração técnica — {nome_loja}" if nome_loja else "Configuração técnica"
+    return render_formulario(campos, titulo, _INTRO_TECNICA)
+
+
 def seguimento(
     chaves: list[str],
     nome_loja: str = "",

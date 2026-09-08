@@ -16,6 +16,22 @@ Escrito para quem nunca fez isto. O objetivo é que outra pessoa consiga admitir
 um cliente sem depender de nada que esteja só na cabeça de quem montou o
 sistema.
 
+**É por aqui que se começa.** Não há um segundo ponto de partida:
+
+```
+QUALIFICAÇÃO  →  ONBOARDING OPERACIONAL  →  CONFIGURAÇÃO TÉCNICA
+      ↓                    ↓                        ↓
+  antes do preço    políticas, voz,           correio, comércio,
+                    exceções, exemplos        modelo, canais
+
+         →  GERAÇÃO  →  DRY-RUN  →  GO-LIVE  →  MELHORIA CONTÍNUA
+```
+
+Os três primeiros momentos são formulários diferentes, para pessoas diferentes,
+em alturas diferentes. Não se juntam: pedir credenciais a quem ainda não
+decidiu comprar, ou políticas a quem só quer instalar, é como um formulário
+volta vazio.
+
 ---
 
 ## O que este processo separa
@@ -164,10 +180,27 @@ mão, o gerador recusa reescrevê-lo e diz como o entregar de vez:
 python criar_loja.py --adotar knowledge/politicas.md --loja a-nova-loja
 ```
 
-## 9 · Acessos técnicos — canal separado
+## 9 · Configuração técnica, e os acessos
 
-**Nunca peça credenciais pelo formulário.** Chaves, segredos e tokens não passam
-por uma ferramenta que escreve ficheiros. O que é preciso, e de quem:
+```bash
+python criar_loja.py --tecnica --loja a-nova-loja   # o formulário
+python criar_loja.py --env     --loja a-nova-loja   # o fragmento, para colar
+python criar_loja.py --custo   --loja a-nova-loja   # quanto custa por mês
+```
+
+O terceiro momento, e o terceiro formulário: onde está o correio, onde está a
+loja online, que modelo serve esta loja, para onde vão os alertas, e qual é a
+segunda caixa que prova que o assistente não lê mais nenhuma.
+
+O `--env` imprime o fragmento com os identificadores já preenchidos, e deixa
+três linhas por escrever. **Imprime, não escreve**: um ficheiro com credenciais
+criado por uma ferramenta que versiona ficheiros é uma questão de tempo até ser
+commitado.
+
+**Nunca peça credenciais pelo formulário.** Identificadores — tenant, client id,
+domínio — não são segredos e vivem na ficha. Chaves, client secrets e tokens não
+passam por formulário, por ficha, nem por ficheiro nenhum desta ferramenta. O
+que é preciso, e de quem:
 
 | O quê | Quem faz | Onde fica |
 |---|---|---|

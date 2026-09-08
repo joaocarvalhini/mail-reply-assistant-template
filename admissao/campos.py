@@ -57,7 +57,11 @@ ESTADOS_UTILIZAVEIS = ("indicado", "confirmado")
 # fora de `lojas/`, e mais nada.
 ESTADO_DE_PRODUCAO = "confirmado"
 
-FASES = ("qualificacao", "ficha", "complemento")
+# Três momentos, e não um formulário gigante: a qualificação e para antes do
+# preço, a ficha e o complemento sao o que a loja diz, e a técnica e o que a
+# loja usa -- correio, comércio, modelo. Misturá-los era pedir credenciais a
+# quem ainda nem decidiu comprar, e políticas a quem so quer instalar.
+FASES = ("qualificacao", "ficha", "complemento", "tecnica")
 
 TIPOS = (
     "texto", "texto_longo", "inteiro", "moeda", "sim_nao",
@@ -517,6 +521,17 @@ _DEVOLUCOES: tuple[Campo, ...] = (
     Campo("dev.credito_antes_reembolso", "Devoluções e trocas", "sim_nao",
           "A loja tenta oferecer crédito de loja antes de devolver o dinheiro?",
           escolhas=SIM_NAO, destino="knowledge > Devoluções e trocas", insercao="frase"),
+    Campo("dev.valor_artigo_em_pack", "Devoluções e trocas", "texto_longo",
+          "Se vendem packs ou kits: como se calcula o valor de UM artigo "
+          "devolvido de dentro de um pack?",
+          condicao=Condicao("dev.aceita", igual="sim"),
+          exemplo="divisão igual pelo total do pack, ou o preço individual do artigo",
+          destino="knowledge > Devoluções e trocas", insercao="linha",
+          critico=True, publico=True,
+          ajuda="Foi a pergunta que faltou no primeiro cliente. E tem uma segunda "
+                "metade, que é a que costuma faltar: calculado esse valor, o "
+                "assistente pode escrevê-lo ao cliente, ou fica em rascunho para "
+                "alguém rever, como qualquer outro reembolso?"),
     Campo("dev.categorias_regra_propria", "Devoluções e trocas", "texto_longo",
           "Há categorias de produto com regras próprias de devolução?",
           exemplo="fones e relógios: por higiene, só troca e nunca reembolso",
@@ -776,6 +791,60 @@ _CORREIO: tuple[Campo, ...] = (
           ajuda="Uma regra que arquive o que o assistente etiqueta esconde o trabalho feito."),
 )
 
+_TECNICA: tuple[Campo, ...] = (
+    Campo("tec.modelo", "Configuração técnica", "escolha",
+          "Que modelo vai servir esta loja?",
+          fase="tecnica", obrigatorio=True,
+          escolhas=("claude-sonnet-5", "claude-haiku-4-5", "claude-opus-5"),
+          destino=".env MODELO",
+          ajuda="O Sonnet 5 é a omissão. O Haiku custa cerca de três vezes menos e "
+                "não perde clientes, mas escala casos que sabia resolver."),
+    Campo("tec.outra_caixa", "Configuração técnica", "email",
+          "Qual é o endereço de uma segunda caixa do mesmo domínio, que o "
+          "assistente nunca deve conseguir ler?",
+          fase="tecnica", obrigatorio=True,
+          exemplo="financeiro@a-sua-loja.pt",
+          destino=".env OUTRA_CAIXA_VERIFICACAO", critico=True,
+          ajuda="É com ela que se prova, no dia da instalação e uma vez por dia "
+                "depois disso, que a aplicação só lê a caixa de apoio. Sem uma "
+                "segunda caixa a restrição não fica provada nem desmentida."),
+    Campo("tec.graph_tenant_id", "Configuração técnica", "texto",
+          "Qual é o Directory (tenant) ID do registo da aplicação?",
+          fase="tecnica", condicao=Condicao("qual.fornecedor_email",
+                                            igual="Microsoft 365 / Outlook"),
+          destino=".env GRAPH_TENANT_ID",
+          ajuda="É um identificador, não um segredo. O client secret nunca passa "
+                "por aqui: vai direto para o .env, à mão."),
+    Campo("tec.graph_client_id", "Configuração técnica", "texto",
+          "E o Application (client) ID?",
+          fase="tecnica", condicao=Condicao("qual.fornecedor_email",
+                                            igual="Microsoft 365 / Outlook"),
+          destino=".env GRAPH_CLIENT_ID"),
+    Campo("tec.shopify_dominio", "Configuração técnica", "texto",
+          "Qual é o domínio *.myshopify.com da loja?",
+          fase="tecnica", condicao=Condicao("qual.plataforma", igual="Shopify"),
+          exemplo="a-sua-loja.myshopify.com", destino=".env SHOPIFY_STORE",
+          ajuda="É o domínio interno da Shopify, não o endereço público."),
+    Campo("tec.shopify_client_id", "Configuração técnica", "texto",
+          "E o client ID da app privada?",
+          fase="tecnica", condicao=Condicao("qual.plataforma", igual="Shopify"),
+          destino="shopify-app/shopify.app.toml"),
+    Campo("tec.shopify_app_url", "Configuração técnica", "url",
+          "E o application_url dessa app?",
+          fase="tecnica", condicao=Condicao("qual.plataforma", igual="Shopify"),
+          destino="shopify-app/shopify.app.toml"),
+    Campo("tec.webhook_alertas", "Configuração técnica", "url",
+          "Para onde devem ir os alertas de falha?",
+          fase="tecnica", destino=".env ALERTA_WEBHOOK_URL",
+          ajuda="Discord, ntfy, ou outro. Sem canal, uma execução agendada falha "
+                "sem ninguém saber."),
+    Campo("tec.webhook_perguntas", "Configuração técnica", "url",
+          "E as perguntas diárias ao lojista?",
+          fase="tecnica", destino=".env PERGUNTAS_WEBHOOK_URL",
+          ajuda="É por aqui que o ciclo de melhoria contínua fala com a loja "
+                "depois do go-live."),
+)
+
 _FONTES: tuple[Campo, ...] = (
     Campo("font.url_envio", "Fontes", "url",
           "Qual é a página com a política de envios?",
@@ -893,6 +962,7 @@ CAMPOS: tuple[Campo, ...] = _com_fases(
     + _ESCALAMENTO
     + _PROIBIDO
     + _CORREIO
+    + _TECNICA
     + _FONTES
     + _EXEMPLOS
 )

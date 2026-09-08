@@ -11,34 +11,29 @@ tags:
 # Guião de onboarding de uma loja nova
 
 > **Pergunta que este documento responde:** o que perguntar ao lojista, por
-> que ordem, e que armadilhas antecipar — para o passo 6 do
-> [[como-acrescentar-uma-loja|guia de instalação]] deixar de ser "conte com
-> dias" e passar a ser uma chamada de 30-40 minutos.
+> que ordem, e que armadilhas antecipar — para a chamada de descoberta render
+> em 30-40 minutos o que antes eram dias.
 
-Este guião não substitui o
-[`politicas.md.template`](../../lojas/exemplo/knowledge/politicas.md.template)
-— dá-lhe uma ordem, uma técnica de entrevista, e as armadilhas que já
-custaram tempo a descobrir em produção, para as antecipar em vez de as
-encontrar depois.
+**Isto é um playbook de entrevista, não uma fonte da base de conhecimento.**
+A ordem, a técnica e as armadilhas aqui descritas são para conduzir a
+conversa; o que sair dela vai para a ficha estruturada da loja, e é o
+`criar_loja.py` que a transforma em ficheiros. Não há um segundo caminho de
+uma chamada para o `politicas.md` — houve, e ter dois donos do mesmo output
+é como duas versões da mesma política acabam a coexistir sem ninguém dar por
+isso.
 
-## A versão para usar ao vivo
+A cadeia inteira está em [[admissao-de-uma-loja|Admissão de uma loja]]. Este
+documento é o que fazer no meio dela, quando se está ao telefone com o
+lojista.
 
-Este documento tem uma versão interativa em [`guiao-de-onboarding.html`](guiao-de-onboarding.html)
-— checklist com checkboxes, campos que crescem enquanto escreve, e um botão
-que gera o rascunho de `politicas.md` no fim, pronto a colar.
-
-Há duas formas de a abrir, e não são equivalentes:
-
-- **Publicada em claude.ai** — é a versão a usar nas chamadas a sério.
-  Guarda o histórico de cada loja numa base de dados partilhada: fecha a
-  aba, volta amanhã, o progresso continua lá, em qualquer computador onde
-  faça login. Peça o link a quem gerou este guião, ou publique
-  `guiao-de-onboarding.html` como Artifact para obter um novo.
-- **Abrindo `guiao-de-onboarding.html` diretamente no browser** (duplo
-  clique, ou `file://`) — funciona sem ligação nenhuma, mas cada loja fica
-  guardada só no `localStorage` desse browser nessa máquina. É a cópia de
-  reserva: útil offline ou como arquivo, não para usar em várias máquinas
-  ou perder o histórico ao trocar de browser.
+> [!NOTE] A versão interativa foi aposentada
+> Houve um `guiao-de-onboarding.html` e uma `ficha-de-cliente-novo.html`, com
+> estado guardado por loja e um botão que gerava o `politicas.md` e o
+> `loja.toml`. O que eles faziam passou para o `criar_loja.py`, que tem a
+> mesma definição de campos que a validação e o formulário usam — os HTML
+> tinham a sua própria, e duas definições dos mesmos campos divergem sempre.
+> As perguntas técnicas que só existiam na ficha HTML vivem hoje na fase
+> `tecnica` da tabela de campos: `criar_loja.py --tecnica`.
 
 ## O princípio: confirmar, não perguntar
 
@@ -62,8 +57,11 @@ só se veem lendo o corpo. Só vale a pena estreitar com `--contem` depois de
 ver, na amostra larga, que os clientes desta loja escrevem assuntos
 descritivos.
 
-A partir do que encontrar, escreva um rascunho de `politicas.md`, com cada
-linha marcada `(rascunho, a confirmar)`.
+A partir do que encontrar, preencha a ficha da loja com o que conseguir
+deduzir, em `indicado` — que é o estado para "há resposta, ainda ninguém a
+confirmou". Um campo `indicado` dá para pré-visualizar a base
+(`criar_loja.py --preview`) e não chega para a escrever a sério: é
+exatamente a distinção que esta técnica precisa.
 Na chamada, a pergunta deixa de ser "quais são as vossas políticas de
 devolução?" e passa a ser **"encontrei isto em três emails vossos — ainda é
 assim?"** — mais rápido para os dois, e apanha regras que ninguém pensaria em
@@ -77,11 +75,13 @@ clientes com elas.
 
 ## Antes da chamada
 
-- [ ] `cp -r lojas/exemplo lojas/a-nova-loja`, `loja.toml` preenchido (passo 2)
-- [ ] Credenciais no `.env`, `verificar.py` a passar (passo 3)
-- [ ] `casos_antigos.py -n 50` corrido, rascunho de `politicas.md` escrito a
-      partir do que apareceu
-- [ ] Uma lista das secções que ficaram vazias — é o guião da chamada
+- [ ] Ficha aberta: `criar_loja.py --nova <loja>`
+- [ ] Formulário enviado e respondido: `criar_loja.py --formulario --loja <loja>`
+- [ ] Credenciais no `.env`, `verificar.py` a passar (passo 3 da instalação)
+- [ ] `casos_antigos.py -n 50` corrido, e o que apareceu transcrito para a
+      ficha em `indicado`
+- [ ] `criar_loja.py --validar --loja <loja>` — a lista do que está em falta
+      **é** o guião da chamada
 
 ## A chamada, secção a secção
 
@@ -197,22 +197,32 @@ de um email já ter saído.
 
 ## Depois da chamada
 
+Cada resposta confirmada na chamada passa na ficha de `indicado` a
+`confirmado`, **com o nome de quem confirmou e a data**. Não é disciplina: um
+campo confirmado sem os dois é inválido na validação, e a loja não passa a
+"pronta para dry-run" enquanto os campos críticos não estiverem confirmados.
+É o que lhe permite saber, meses depois, quais regras precisam de
+reconfirmação quando uma política muda e quais continuam sólidas.
+
 ```bash
-LOJA_DIR=lojas/a-nova-loja python verificar_kb.py       # contradições, 1 chamada
+python criar_loja.py --validar --loja a-nova-loja        # grátis, o que falta
+python criar_loja.py --seguimento --loja a-nova-loja     # só as perguntas em aberto
+python criar_loja.py --gerar --loja a-nova-loja --escrever
+LOJA_DIR=lojas/a-nova-loja python verificar_kb.py        # contradições, 1 chamada
 LOJA_DIR=lojas/a-nova-loja python eval.py --triagem      # grátis
-LOJA_DIR=lojas/a-nova-loja python eval.py                # com os casos da loja
 ```
 
-Marque cada linha do `politicas.md` final com proveniência —
-`(Confirmado pelo lojista, <data>)` ou `(Caso real de produção, <data>)`.
-Com uma loja é disciplina; com várias é o que lhe permite saber, meses
-depois, quais regras precisam de reconfirmação quando uma política muda e
-quais continuam sólidas.
+O que a chamada apurar e não couber num campo — as peculiaridades de produto,
+as exceções que só aparecem com casos reais — escreve-se à mão por baixo do
+que foi gerado, com a marca de proveniência de sempre. O gerador não toca num
+ficheiro que tenha sido editado à mão.
 
 ## Related
 
-- [[como-acrescentar-uma-loja|Como acrescentar uma loja]] — o guia completo,
-  onde este documento substitui o passo 6
+- [[admissao-de-uma-loja|Admissão de uma loja]] — a cadeia inteira, do sim do
+  cliente ao go-live. É por aí que se começa
+- [[como-acrescentar-uma-loja|Como acrescentar uma loja]] — o caminho manual
+  da instalação
 - [[ficha-de-cliente-novo|Ficha de cliente novo]] — a outra metade, sobre a
   configuração técnica em vez das políticas
 - [[README|O template — arquitetura]]

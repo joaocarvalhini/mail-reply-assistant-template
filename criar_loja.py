@@ -8,6 +8,9 @@
     python criar_loja.py --formulario --loja <nome>  a 1.ª volta, para o cliente
     python criar_loja.py --validar    --loja <nome>  o que falta, o que se contradiz
     python criar_loja.py --seguimento --loja <nome>  a 2.ª volta, só com o que falta
+    python criar_loja.py --tecnica    --loja <nome>  a configuração técnica
+    python criar_loja.py --env        --loja <nome>  o fragmento de .env, para colar
+    python criar_loja.py --custo      --loja <nome>  o custo mensal estimado
     python criar_loja.py --ficha-publica --loja <nome>   a parte versionável da ficha
 
 Porque existe
@@ -162,6 +165,107 @@ def _registar_metricas(f: ficheiro.Ficha) -> None:
         saida.write(linha + "\n")
 
 
+# Os segredos que o fragmento deixa por preencher, de propósito. Nenhum deles
+# entra num formulário, numa ficha, ou num ficheiro que esta ferramenta escreva.
+_SEGREDOS = (
+    ("ANTHROPIC_API_KEY", "a chave da conta da agência"),
+    ("GRAPH_CLIENT_SECRET", "o segredo do registo no Entra"),
+    ("SHOPIFY_CLIENT_SECRET", "o segredo da app privada"),
+)
+
+
+def _fragmento_env(f: ficheiro.Ficha) -> str:
+    """O .env a partir do que a ficha sabe, com os segredos por preencher.
+
+    Impresso, nunca escrito: um ficheiro com credenciais escrito por uma
+    ferramenta que versiona ficheiros é uma questão de tempo até ser
+    commitado. Quem instala cola isto no .env da máquina e preenche as três
+    linhas que faltam.
+    """
+    linhas = [
+        "# Fragmento gerado da ficha. Cole no .env e preencha os segredos.",
+        f"LOJA_DIR=lojas/{f.loja}",
+    ]
+    por_variavel: dict[str, str] = {}
+    for campo in tabela.CAMPOS:
+        if not campo.destino.startswith(".env "):
+            continue
+        valor = f.valor(campo.chave)
+        if valor is not None:
+            por_variavel[campo.destino.split(" ", 1)[1]] = str(valor)
+    caixa = f.valor("qual.caixa_apoio")
+    if caixa:
+        por_variavel["MAILBOX"] = str(caixa)
+    for variavel in sorted(por_variavel):
+        linhas.append(f"{variavel}={por_variavel[variavel]}")
+    linhas.append("")
+    for variavel, nota in _SEGREDOS:
+        linhas.append(f"{variavel}=          # {nota}")
+    em_falta = [c.chave for c in tabela.da_fase("tecnica")
+                if c.destino.startswith(".env ") and f.valor(c.chave) is None]
+    if em_falta:
+        linhas.append("")
+        linhas.append("# Por responder na ficha, e por isso não vêm preenchidos:")
+        for chave in em_falta:
+            linhas.append(f"#   {chave} -> {tabela.POR_CHAVE[chave].destino}")
+    return chr(10).join(linhas)
+
+
+def _custo(f: ficheiro.Ficha, nome: str) -> str:
+    """Quanto custa por mês, a partir do volume e do prompt desta loja.
+
+    Não inventa preços nem pressupostos: os preços vêm do nucleo/custo.py, os
+    multiplicadores de cache também, e o tamanho do prefixo é medido no prompt
+    que esta loja gerou. O que fica de fora fica dito -- a saída do modelo não
+    se estima sem dados desta loja, e este número é um piso, não uma fatura.
+    """
+    from nucleo.custo import _MULT_CACHE_LEITURA, precos_de
+    from nucleo.prompt import carregar_base, montar_prompt
+
+    pasta = Path("lojas") / nome
+    if not (pasta / "prompt" / "voz.md").is_file():
+        return ("Ainda não há loja gerada para medir o prompt." + chr(10)
+                + f"  python criar_loja.py --gerar --loja {nome} --escrever")
+    modelo = str(f.valor("tec.modelo") or "claude-sonnet-5")
+    volume = f.valor("qual.volume_emails_dia")
+    if volume is None:
+        return "Falta qual.volume_emails_dia na ficha; sem volume não há estimativa."
+
+    precos = precos_de(modelo)
+    if precos is None:
+        return f"O modelo {modelo} não está na tabela de preços do nucleo/custo.py."
+    entrada, _saida = precos
+
+    prompt = montar_prompt(
+        str(f.valor("neg.nome_comercial") or nome),
+        str(f.valor("voz.assinatura") or ""),
+        carregar_base(pasta / "knowledge"),
+        pasta / "prompt",
+        int(f.valor("esc.limiar_urgencia_eur") or 150),
+        str(f.valor("esc.frequencia_urgente") or ""),
+    )
+    # A mesma aproximação que o verificar.py usa quando não pode contar tokens
+    # a sério: três caracteres por token.
+    tokens = len(prompt) // 3
+    por_email = tokens * _MULT_CACHE_LEITURA * entrada / 1_000_000
+    mes = por_email * int(volume) * 30
+
+    return chr(10).join([
+        f"Loja {nome} · modelo {modelo} · {volume} emails por dia",
+        "",
+        f"  prefixo do prompt      ~{tokens} tokens",
+        f"  leitura de cache       {_MULT_CACHE_LEITURA:g}x o preço de entrada "
+        f"({entrada:.2f} $/M)",
+        f"  por email              ~{por_email:.4f} $",
+        f"  por mês (30 dias)      ~{mes:.2f} $",
+        "",
+        "É um piso, não uma fatura: conta a leitura do prefixo em cache, que é o",
+        "termo dominante, e deixa de fora a saída do modelo, o histórico do fio e",
+        "as escritas de cache. Esses só se medem com tráfego a sério, e o",
+        "metricas.py mostra-os a partir do registo.",
+    ])
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description="Admissão de uma loja: formulários, ficha e validação.",
@@ -192,6 +296,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="gera para entregas/, a partir do que está só indicado")
     p.add_argument("--adotar", default="", metavar="FICHEIRO",
                    help="entrega um ficheiro gerado aos humanos, para sempre")
+    p.add_argument("--tecnica", action="store_true",
+                   help="o formulário da configuração técnica")
+    p.add_argument("--env", action="store_true",
+                   help="o fragmento de .env com os identificadores já preenchidos")
+    p.add_argument("--custo", action="store_true",
+                   help="quanto custa por mês, a partir do volume e do prompt gerado")
     p.add_argument("--tudo", action="store_true",
                    help="no relatório, mostra também os campos que estão bem")
     p.add_argument("--para", default="",
@@ -202,7 +312,8 @@ def main(argv: list[str] | None = None) -> int:
 
     acoes = [args.contagem, args.qualificacao, args.mapa, args.formulario,
              args.validar, args.seguimento, args.ficha_publica, bool(args.nova),
-             args.gerar, args.preview, bool(args.adotar)]
+             args.gerar, args.preview, bool(args.adotar), args.tecnica,
+             args.env, args.custo]
     if sum(bool(x) for x in acoes) != 1:
         p.error("escolha uma ação (ver --help)")
 
@@ -251,6 +362,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.loja:
         p.error("esta ação precisa de --loja")
     nome = _nome_da_loja(args.loja)
+
+    if args.tecnica:
+        destino = Path(args.para) if args.para else ENTREGAS / nome / "configuracao-tecnica.md"
+        _gravar(destino, formulario.tecnica(nome))
+        print(f"Configuração técnica em {destino}")
+        print("Identificadores, não segredos: chaves, client secrets e tokens não")
+        print("passam por aqui nem pela ficha. Vão à mão para o .env, na máquina.")
+        return 0
 
     if args.formulario:
         destino = Path(args.para) if args.para else ENTREGAS / nome / "ficha-1a-volta.md"
@@ -347,6 +466,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("Nada mudou: nenhum ficheiro foi tocado, e a cache do prompt")
             print("continua quente.")
+        return 0
+
+    if args.env:
+        print()
+        print(_fragmento_env(f))
+        return 0
+
+    if args.custo:
+        print()
+        print(_custo(f, nome))
         return 0
 
     # --ficha-publica

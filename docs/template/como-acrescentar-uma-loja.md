@@ -19,14 +19,17 @@ falha se alguma vez for preciso mexer no núcleo para isso.
 O passo que demora mais é o 6, e não é técnico. Conte com **dias**, não horas —
 é o que a experiência da primeira loja mostrou.
 
-> [!IMPORTANT] Há um caminho mais curto para os passos 1, 2, 4, 5 e 6
-> O `criar_loja.py` recolhe as respostas do cliente numa ficha estruturada e
-> gera a partir dela o `loja.toml`, a base de conhecimento e a voz — com um
-> relatório do que ficou por responder e do que se contradiz. Ver
-> [`admissao-de-uma-loja.md`](admissao-de-uma-loja.md).
+> [!IMPORTANT] Comece pela admissão, não por aqui
+> Para admitir um cliente novo, a cadeia é
+> [`admissao-de-uma-loja.md`](admissao-de-uma-loja.md): qualificação,
+> onboarding operacional, configuração técnica, geração, dry-run, go-live. O
+> `criar_loja.py` recolhe as respostas numa ficha estruturada e gera a partir
+> dela o `loja.toml`, a base de conhecimento e a voz, com um relatório do que
+> ficou por responder e do que se contradiz.
 >
-> Este documento continua a valer: é o caminho manual, e é o que descreve o
-> que o gerador faz por baixo. Os passos 0, 3, 7 e 8 são os mesmos nos dois.
+> Este documento é a **referência do caminho manual**: o que cada variável
+> significa, e o que o gerador faz por baixo. Os passos 0, 3, 7 e 8 são os
+> mesmos nos dois caminhos.
 
 ---
 
@@ -103,10 +106,11 @@ está a rever. Esvazia-se quando a revisão estiver estabelecida, não antes.
 
 ## 3 · As credenciais e a loja, no `.env`
 
-Se já recolheu as credenciais numa conversa com o cliente, a
-[[ficha-de-cliente-novo|Ficha de Cliente Novo]] gera o `.env` e o `loja.toml`
-a partir do que preencheu — cole em vez de escrever à mão. O resto desta
-secção continua a valer como referência do que cada variável significa.
+Se já recolheu a configuração técnica na ficha da loja, o
+`criar_loja.py --env --loja <nome>` imprime o fragmento com os
+identificadores já preenchidos — cole-o e escreva à mão só as três linhas
+de segredos, que nunca passam por ficheiro nenhum desta ferramenta. O resto
+desta secção continua a valer como referência do que cada variável significa.
 
 > A loja usa Gmail e não Outlook? **Pare aqui.** As quatro perguntas de
 > viabilidade — e o que muda entre Workspace e conta gratuita — estão em
@@ -225,7 +229,7 @@ os ficheiros da pasta por ordem alfabética.
 funcionar, `casos_antigos.py` lê pares pergunta-resposta reais da caixa dele
 antes de a chamada acontecer, e transforma "quais são as vossas políticas?"
 em "encontrei isto — ainda é assim?", que é mais rápido para os dois. O
-[[guiao-de-onboarding|guião de onboarding]] tem a ordem das perguntas, a
+[[guiao-de-onboarding|playbook de entrevista]] tem a ordem das perguntas, a
 técnica para forçar as exceções à superfície, e as armadilhas já conhecidas
 (o envio de devolução, os packs, a data de entrega vs. expedição) — comece
 por ele em vez do `.template` sozinho.
@@ -382,6 +386,7 @@ enganar no passo 2 fica sem nada a assinalá-lo.
 ## Related
 
 - [[README|O template — arquitetura]]
-- [[guiao-de-onboarding|Guião de onboarding de uma loja nova]] — a chamada do passo 6
+- [[admissao-de-uma-loja|Admissão de uma loja]] — a cadeia inteira, e o ponto de partida
+- [[guiao-de-onboarding|Guião de onboarding de uma loja nova]] — o playbook da chamada
 - [[como-acrescentar-um-fornecedor|Como acrescentar um fornecedor de correio]]
 - [[como-acrescentar-uma-plataforma-de-comercio|Como acrescentar uma plataforma de comércio]]
