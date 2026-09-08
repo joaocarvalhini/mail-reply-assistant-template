@@ -936,9 +936,17 @@
     atualizarContagemSeccoes();
     marcarAGuardar();
     if(!slugAtual) return;
-    clearTimeout(saveDebounceMap[campoId]);
-    saveDebounceMap[campoId]=setTimeout(function(){
-      Store.guardarCampo(slugAtual, campoId, valor, confirmado).then(marcarGuardado);
+    /* A chave do debounce inclui a loja, e o slug alvo fica capturado
+       aqui -- não lido de slugAtual dentro do setTimeout. Sem isto:
+       marcar um campo, trocar de loja dentro dos 500ms, e a gravação
+       atrasada lia o slugAtual JÁ TROCADO e escrevia a resposta da
+       loja antiga por cima da nova, no mesmo campoId (todas as lojas
+       partilham os mesmos ids de campo). */
+    var slugAlvo = slugAtual;
+    var chave = slugAlvo + "::" + campoId;
+    clearTimeout(saveDebounceMap[chave]);
+    saveDebounceMap[chave]=setTimeout(function(){
+      Store.guardarCampo(slugAlvo, campoId, valor, confirmado).then(marcarGuardado);
     }, 500);
   }
 
