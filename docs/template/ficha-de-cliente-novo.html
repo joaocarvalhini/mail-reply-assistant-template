@@ -1,0 +1,901 @@
+<title>Ficha de Cliente Novo</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,400;0,500;0,600;1,400;1,500&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  :root{
+    --bg:#f5f7f6;
+    --surface:#ffffff;
+    --surface-2:#eaeeec;
+    --ink:#142420;
+    --ink-soft:#4c5d58;
+    --ink-faint:#657570;
+    --border:#d8e0dc;
+    --border-soft:#e6ebe8;
+    --accent:#0e6e5f;
+    --accent-ink:#0a5a4e;
+    --accent-soft:#e2f0ec;
+    --accent-soft-border:#bfdcd3;
+    --warn:#9a5b0a;
+    --warn-soft:#faeedc;
+    --warn-soft-border:#e8cd9c;
+    --danger:#a23b34;
+    --danger-soft:#fbe9e7;
+    --danger-soft-border:#eec3bd;
+    --secret:#6a4fa0;
+    --secret-soft:#efeafb;
+    --secret-soft-border:#d3c5f0;
+    --radius:10px;
+    --serif: "Newsreader", Georgia, "Times New Roman", serif;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#0f1613; --surface:#161f1c; --surface-2:#1c2622;
+      --ink:#e7ede9; --ink-soft:#a9bab3; --ink-faint:#93a29d;
+      --border:#2a3733; --border-soft:#212b27;
+      --accent:#4fc4ac; --accent-ink:#7fd9c4; --accent-soft:#153029; --accent-soft-border:#2c5147;
+      --warn:#e0a94a; --warn-soft:#2e2414; --warn-soft-border:#5a4623;
+      --danger:#e2897f; --danger-soft:#301917; --danger-soft-border:#5a332e;
+      --secret:#b6a1e6; --secret-soft:#211c33; --secret-soft-border:#453a68;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#0f1613; --surface:#161f1c; --surface-2:#1c2622;
+    --ink:#e7ede9; --ink-soft:#a9bab3; --ink-faint:#93a29d;
+    --border:#2a3733; --border-soft:#212b27;
+    --accent:#4fc4ac; --accent-ink:#7fd9c4; --accent-soft:#153029; --accent-soft-border:#2c5147;
+    --warn:#e0a94a; --warn-soft:#2e2414; --warn-soft-border:#5a4623;
+    --danger:#e2897f; --danger-soft:#301917; --danger-soft-border:#5a332e;
+    --secret:#b6a1e6; --secret-soft:#211c33; --secret-soft-border:#453a68;
+  }
+
+  *{box-sizing:border-box;}
+  body{ background:var(--bg); color:var(--ink); font-family:var(--serif); font-size:16px; line-height:1.5; -webkit-font-smoothing:antialiased; }
+  ::selection{ background:var(--accent-soft); }
+  .wrap{ max-width:760px; margin:0 auto; padding:28px 20px 130px; }
+
+  .intro{ padding:6px 0 22px; border-bottom:1px solid var(--border-soft); margin-bottom:22px; }
+  .eyebrow{ font-family:var(--mono); font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--accent-ink); font-weight:600; margin:0 0 8px; }
+  h1{ font-family:var(--serif); font-weight:600; font-size:clamp(26px,4vw,32px); line-height:1.15; letter-spacing:-.01em; margin:0 0 10px; text-wrap:balance; }
+  .intro p{ color:var(--ink-soft); font-size:15px; max-width:62ch; margin:0 0 6px; }
+  .intro code{ font-family:var(--mono); font-size:.86em; background:var(--surface-2); padding:.1em .4em; border-radius:4px; color:var(--ink); }
+
+  .metabar{ position:sticky; top:0; z-index:20; background:var(--bg); padding:12px 0 14px; border-bottom:1px solid var(--border); margin-bottom:26px; display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px; }
+  .metabar::before{ content:""; position:absolute; left:-20px; right:-20px; top:0; bottom:0; background:var(--bg); z-index:-1; }
+  .field-inline{ display:flex; flex-direction:column; gap:3px; }
+  .field-inline .fi-label{ font-family:var(--mono); font-size:10px; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-faint); }
+  select.loja-select{ font-family:var(--mono); font-size:13px; color:var(--ink); background:var(--surface); border:1px solid var(--border); border-radius:7px; padding:7px 10px; min-width:190px; }
+  .btn{ font-family:var(--mono); font-size:12.5px; letter-spacing:.02em; border:1px solid var(--border); background:var(--surface); color:var(--ink); border-radius:7px; padding:7px 12px; cursor:pointer; transition:background .12s,border-color .12s,color .12s; white-space:nowrap; }
+  .btn:hover{ border-color:var(--accent-soft-border); background:var(--accent-soft); color:var(--accent-ink); }
+  .btn:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible{ outline:2px solid var(--accent); outline-offset:1px; }
+  .btn.primary{ background:var(--accent); border-color:var(--accent); color:#fff; }
+  .btn.primary:hover{ background:var(--accent-ink); border-color:var(--accent-ink); color:#fff; }
+  .btn.ghost{ border-color:transparent; background:transparent; }
+  .btn.ghost:hover{ background:var(--surface-2); border-color:var(--border); color:var(--ink); }
+  .btn.small{ padding:5px 9px; font-size:11.5px; }
+  .novaloja-row{ display:flex; align-items:center; gap:6px; }
+  .novaloja-row input[type=text]{ font-family:var(--serif); font-size:14px; padding:6px 9px; border:1px solid var(--accent-soft-border); background:var(--accent-soft); border-radius:7px; color:var(--ink); width:180px; }
+  .save-status{ font-family:var(--mono); font-size:10.5px; color:var(--ink-faint); letter-spacing:.03em; margin-left:auto; }
+  .save-status.saving{ color:var(--warn); }
+  .save-status.saved{ color:var(--accent-ink); }
+  .save-status.local{ color:var(--ink-faint); }
+
+  .principio{ display:flex; gap:14px; align-items:flex-start; background:var(--secret-soft); border:1px solid var(--secret-soft-border); border-radius:var(--radius); padding:16px 18px; margin-bottom:34px; }
+  .principio .marca{ font-family:var(--mono); font-size:10.5px; font-weight:600; letter-spacing:.1em; color:var(--secret); border:1px solid var(--secret-soft-border); background:var(--surface); border-radius:5px; padding:3px 7px; white-space:nowrap; margin-top:2px; }
+  .principio p{ margin:0; font-size:14.5px; color:var(--ink); }
+  .principio p + p{ margin-top:6px; color:var(--ink-soft); font-size:13.5px; }
+
+  section.seccao{ margin-bottom:40px; }
+  .seccao-head{ display:flex; align-items:baseline; gap:10px; margin-bottom:16px; padding-bottom:10px; border-bottom:1px solid var(--border); }
+  .seccao-num{ font-family:var(--mono); font-size:12.5px; color:var(--ink-faint); letter-spacing:.04em; }
+  .seccao-head h2{ font-family:var(--serif); font-weight:600; font-size:21px; margin:0; letter-spacing:-.005em; }
+  .seccao-head .seccao-sub{ margin-left:auto; font-family:var(--mono); font-size:10.5px; color:var(--ink-faint); }
+
+  .grelha{ display:grid; grid-template-columns:1fr 1fr; gap:16px 18px; }
+  .grelha .full{ grid-column:1 / -1; }
+  @media (max-width:520px){ .grelha{ grid-template-columns:1fr; } }
+
+  .campo{ display:flex; flex-direction:column; gap:5px; }
+  .campo label{ font-family:var(--mono); font-size:11px; letter-spacing:.02em; color:var(--ink-soft); display:flex; align-items:center; gap:6px; }
+  .campo label .req{ color:var(--danger); }
+  .campo label .tag-secreto{ font-size:9px; letter-spacing:.06em; text-transform:uppercase; color:var(--secret); border:1px solid var(--secret-soft-border); background:var(--secret-soft); border-radius:4px; padding:1px 5px; }
+  .campo input, .campo select, .campo textarea{
+    font-family:var(--serif); font-size:15px; color:var(--ink); background:var(--surface);
+    border:1px solid var(--border); border-radius:8px; padding:9px 12px;
+  }
+  .campo.secreto input{ background:var(--secret-soft); border-color:var(--secret-soft-border); font-family:var(--mono); font-size:13.5px; }
+  .campo input:focus, .campo select:focus, .campo textarea:focus{ border-color:var(--accent); }
+  .campo input::placeholder, .campo textarea::placeholder{ color:var(--ink-faint); font-style:italic; }
+  .campo .campo-hint{ font-family:var(--serif); font-style:italic; font-size:12.5px; color:var(--ink-faint); }
+  .campo select{ font-family:var(--mono); font-size:13.5px; }
+
+  .aviso{ border-radius:var(--radius); padding:14px 16px; margin:14px 0 4px; border:1px solid; grid-column:1/-1; }
+  .aviso-bloqueio{ background:var(--danger-soft); border-color:var(--danger-soft-border); }
+  .aviso-info{ background:var(--warn-soft); border-color:var(--warn-soft-border); }
+  .aviso-marca{ display:inline-block; font-family:var(--mono); font-size:10px; font-weight:600; letter-spacing:.1em; padding:2px 7px; border-radius:4px; margin-bottom:7px; }
+  .aviso-bloqueio .aviso-marca{ background:var(--danger); color:#fff; }
+  .aviso-info .aviso-marca{ background:var(--warn); color:#fff; }
+  .aviso p{ font-size:13.5px; color:var(--ink-soft); margin:0; }
+  .aviso p + p{ margin-top:6px; }
+  .aviso code{ font-family:var(--mono); font-size:.9em; background:var(--surface); padding:.1em .35em; border-radius:4px; }
+
+  .avancado summary{ font-family:var(--mono); font-size:12px; letter-spacing:.03em; color:var(--ink-soft); cursor:pointer; padding:8px 0; list-style:none; display:flex; align-items:center; gap:6px; }
+  .avancado summary::-webkit-details-marker{ display:none; }
+  .avancado summary::before{ content:"▸"; color:var(--ink-faint); transition:transform .12s; }
+  .avancado[open] summary::before{ transform:rotate(90deg); }
+  .avancado .grelha{ margin-top:14px; }
+
+  .custo-caixa{ background:var(--accent-soft); border:1px solid var(--accent-soft-border); border-radius:var(--radius); padding:14px 16px; margin-top:16px; grid-column:1/-1; }
+  .custo-linha{ display:flex; align-items:baseline; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .custo-valor{ font-family:var(--mono); font-size:20px; font-weight:600; color:var(--accent-ink); font-variant-numeric:tabular-nums; }
+  .custo-nota{ font-size:12.5px; color:var(--ink-soft); margin-top:8px; }
+
+  .limpar-segredos{ margin-top:8px; }
+
+  .exportar{ margin-top:52px; padding-top:28px; border-top:1px solid var(--border); }
+  .exportar h2{ font-family:var(--serif); font-weight:600; font-size:21px; margin:0 0 6px; }
+  .exportar > p{ color:var(--ink-soft); font-size:14px; max-width:60ch; margin:0 0 18px; }
+  .ficheiro{ margin-bottom:26px; }
+  .ficheiro-head{ display:flex; align-items:center; gap:10px; margin-bottom:8px; flex-wrap:wrap; }
+  .ficheiro-nome{ font-family:var(--mono); font-size:13px; color:var(--ink); background:var(--surface-2); border-radius:6px; padding:4px 9px; }
+  .ficheiro-botoes{ display:flex; gap:6px; margin-left:auto; }
+  textarea.saida{ width:100%; min-height:170px; font-family:var(--mono); font-size:12px; line-height:1.55; color:var(--ink); background:var(--surface-2); border:1px solid var(--border); border-radius:8px; padding:13px; resize:vertical; white-space:pre; }
+  .ficheiro-status{ font-family:var(--mono); font-size:11px; color:var(--ink-faint); margin-top:6px; min-height:14px; }
+
+  footer.rodape{ margin-top:56px; padding-top:18px; border-top:1px solid var(--border-soft); font-family:var(--mono); font-size:11px; color:var(--ink-faint); display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+</style>
+
+<div class="wrap">
+
+  <div class="intro">
+    <p class="eyebrow">Mail Reply Assistant · configuração técnica</p>
+    <h1>Ficha de Cliente Novo</h1>
+    <p>Tudo o que é preciso para montar a instalação de uma loja: fornecedor de
+      email, Shopify, credenciais, volume esperado. No fim gera o
+      <code>.env</code> e o <code>loja.toml</code> prontos a colar em
+      <code>lojas/&lt;nome&gt;/</code>.</p>
+    <p>Para as políticas da loja (prazos, devoluções, garantia), use o
+      <a href="#" id="link-guiao">Guião de Onboarding</a> — são duas fichas
+      diferentes, para dois momentos diferentes da conversa com o cliente.</p>
+  </div>
+
+  <div class="metabar" id="metabar">
+    <div class="field-inline">
+      <span class="fi-label">Cliente</span>
+      <select class="loja-select" id="seletor-loja"></select>
+    </div>
+    <div id="novaloja-btn-wrap">
+      <span class="fi-label" style="visibility:hidden;display:block;">.</span>
+      <button class="btn" id="btn-nova-loja" type="button">+ Novo cliente</button>
+    </div>
+    <div class="novaloja-row" id="novaloja-row" hidden>
+      <span class="fi-label" style="visibility:hidden;display:block;">.</span>
+      <input type="text" id="novaloja-nome" placeholder="Nome da loja" maxlength="80">
+      <button class="btn primary small" id="novaloja-criar" type="button">Criar</button>
+      <button class="btn ghost small" id="novaloja-cancelar" type="button">Cancelar</button>
+    </div>
+    <span class="save-status" id="save-status">&nbsp;</span>
+  </div>
+
+  <div class="principio">
+    <span class="marca">segredos</span>
+    <div>
+      <p>Os campos marcados <strong>SÓ LOCAL</strong> nunca saem deste
+        navegador — não são sincronizados, não vão para lado nenhum além do
+        ficheiro que descarrega no fim.</p>
+      <p>É a mesma regra que o projeto já segue: <code>loja.toml</code> é
+        partilhado e versionado, o <code>.env</code> nunca sai da máquina que
+        o usa. O resto dos campos (nome, fornecedor, IDs de aplicação) fica
+        guardado para reencontrar este cliente noutro dia.</p>
+    </div>
+  </div>
+
+  <main id="seccoes"></main>
+
+  <div class="exportar">
+    <h2>Ficheiros</h2>
+    <p>Gerados a partir do que estiver preenchido. Um campo em falta fica
+      marcado com um comentário no ficheiro — nunca inventado.</p>
+
+    <div class="ficheiro">
+      <div class="ficheiro-head">
+        <span class="ficheiro-nome">.env</span>
+        <div class="ficheiro-botoes">
+          <button class="btn primary small" data-gerar="env" type="button">Gerar</button>
+          <button class="btn small" data-copiar="env" type="button">Copiar</button>
+          <button class="btn small" data-descarregar="env" type="button" hidden>Descarregar</button>
+        </div>
+      </div>
+      <textarea class="saida" id="saida-env" readonly placeholder="Preencha os campos acima e carregue em «Gerar»."></textarea>
+      <div class="ficheiro-status" id="status-env"></div>
+    </div>
+
+    <div class="ficheiro">
+      <div class="ficheiro-head">
+        <span class="ficheiro-nome">lojas/&lt;nome&gt;/loja.toml</span>
+        <div class="ficheiro-botoes">
+          <button class="btn primary small" data-gerar="toml" type="button">Gerar</button>
+          <button class="btn small" data-copiar="toml" type="button">Copiar</button>
+          <button class="btn small" data-descarregar="toml" type="button" hidden>Descarregar</button>
+        </div>
+      </div>
+      <textarea class="saida" id="saida-toml" readonly placeholder="Preencha os campos acima e carregue em «Gerar»."></textarea>
+      <div class="ficheiro-status" id="status-toml"></div>
+    </div>
+
+    <div class="ficheiro" id="bloco-shopify-toml" hidden>
+      <div class="ficheiro-head">
+        <span class="ficheiro-nome">lojas/&lt;nome&gt;/shopify-app/shopify.app.toml</span>
+        <div class="ficheiro-botoes">
+          <button class="btn primary small" data-gerar="shopify" type="button">Gerar</button>
+          <button class="btn small" data-copiar="shopify" type="button">Copiar</button>
+          <button class="btn small" data-descarregar="shopify" type="button" hidden>Descarregar</button>
+        </div>
+      </div>
+      <textarea class="saida" id="saida-shopify" readonly placeholder="Preencha os campos acima e carregue em «Gerar»."></textarea>
+      <div class="ficheiro-status" id="status-shopify"></div>
+    </div>
+  </div>
+
+  <footer class="rodape">
+    <span>ficha de cliente novo · lojas/&lt;nome&gt;/</span>
+    <span id="rodape-slug">&nbsp;</span>
+  </footer>
+
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* =========================================================
+     Utilidades
+     ========================================================= */
+  function slugify(s){
+    return (s||"").toString().normalize("NFD").replace(/[̀-ͯ]/g,"")
+      .toLowerCase().trim().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"") || "loja";
+  }
+  function nowMs(){ return Date.now(); }
+  function hoje(){
+    var d=new Date();
+    return String(d.getDate()).padStart(2,"0")+"/"+String(d.getMonth()+1).padStart(2,"0")+"/"+d.getFullYear();
+  }
+  function num(v, omissao){
+    var n=parseFloat(v);
+    return isNaN(n) ? omissao : n;
+  }
+  function euro(n){
+    return n.toLocaleString("pt-PT", {minimumFractionDigits:2, maximumFractionDigits:2});
+  }
+  function get(id){ return document.getElementById(id); }
+  function val(id){ var e=get(id); return e ? e.value.trim() : ""; }
+
+  /* =========================================================
+     Campos: quais são segredos (nunca vão para a db) e quais não
+     ========================================================= */
+  var CAMPOS_SECRETOS = [
+    "graph_client_secret", "shopify_client_secret", "anthropic_api_key",
+    "alerta_webhook", "perguntas_webhook"
+  ];
+  var CAMPOS_NAO_SECRETOS = [
+    "nome", "site", "contacto", "assinatura", "saudacao",
+    "fornecedor", "mailbox", "outra_caixa", "graph_tenant_id", "graph_client_id",
+    "usa_shopify", "shopify_store", "shopify_client_id",
+    "modelo", "volume_diario",
+    "prazo_devolucao_dias", "limiar_urgencia_eur", "frequencia_urgente",
+    "categoria_rascunho", "categoria_humano", "prefixo_rascunho"
+  ];
+  var TODOS_CAMPOS = CAMPOS_NAO_SECRETOS.concat(CAMPOS_SECRETOS);
+
+  /* =========================================================
+     Persistência
+     Não-secretos -> db (partilhado) com cache em localStorage.
+     Secretos     -> só localStorage, nunca tocam na db.
+     ========================================================= */
+  var dbNS=null, downloadsNS=null;
+
+  function lsListaGet(){ try{ return JSON.parse(localStorage.getItem("ficha:lista")||"[]"); }catch(e){ return []; } }
+  function lsListaSet(l){ try{ localStorage.setItem("ficha:lista", JSON.stringify(l)); }catch(e){} }
+  function lsListaUpsert(entry){
+    var lista=lsListaGet();
+    var i=lista.findIndex(function(x){ return x.slug===entry.slug; });
+    if(i>=0) lista[i]=entry; else lista.unshift(entry);
+    lista.sort(function(a,b){ return (b.atualizadoEm||0)-(a.atualizadoEm||0); });
+    lsListaSet(lista);
+    return lista;
+  }
+  function lsDocGet(slug){ try{ return JSON.parse(localStorage.getItem("ficha:doc:"+slug)||"null"); }catch(e){ return null; } }
+  function lsDocSet(slug, doc){ try{ localStorage.setItem("ficha:doc:"+slug, JSON.stringify(doc)); }catch(e){} }
+  function lsSecretosGet(slug){ try{ return JSON.parse(localStorage.getItem("ficha:segredos:"+slug)||"{}"); }catch(e){ return {}; } }
+  function lsSecretosSet(slug, obj){ try{ localStorage.setItem("ficha:segredos:"+slug, JSON.stringify(obj)); }catch(e){} }
+  function lsSecretosLimpar(slug){ try{ localStorage.removeItem("ficha:segredos:"+slug); }catch(e){} }
+
+  var Store={
+    listar: function(){
+      if(dbNS){
+        return dbNS.collection("clientes").orderBy("atualizadoEm","desc").limit(50).get()
+          .then(function(snap){
+            return snap.docs.map(function(d){
+              var v=d.data()||{};
+              return {slug:d.id, nome:v.nome||d.id, atualizadoEm:v.atualizadoEm||0};
+            });
+          }).catch(function(){ return lsListaGet(); });
+      }
+      return Promise.resolve(lsListaGet());
+    },
+    obter: function(slug){
+      if(dbNS){
+        return dbNS.doc("clientes/"+slug).get().then(function(snap){
+          if(snap.exists){
+            /* snap.data() vem congelado -- clonar antes de guardar em
+               estado que vai ser mutado. Ver a correção do outro
+               guião: mutar o objeto congelado rebenta, silenciosamente,
+               na primeira alteração depois de trocar de cliente. */
+            return JSON.parse(JSON.stringify(snap.data()));
+          }
+          return lsDocGet(slug);
+        }).catch(function(){ return lsDocGet(slug); });
+      }
+      return Promise.resolve(lsDocGet(slug));
+    },
+    criar: function(nome){
+      var lista=lsListaGet().concat(dbListaCache);
+      var base=slugify(nome), slug=base, n=2;
+      while(lista.some(function(x){ return x.slug===slug; })){ slug=base+"-"+n; n++; }
+      var t=nowMs();
+      var doc={nome:nome, campos:{}, criadoEm:t, atualizadoEm:t};
+      lsDocSet(slug, doc);
+      lsListaUpsert({slug:slug, nome:nome, atualizadoEm:t});
+      var p = dbNS ? dbNS.doc("clientes/"+slug).set(doc).catch(function(){}) : Promise.resolve();
+      return p.then(function(){ return {slug:slug, doc:doc}; });
+    },
+    guardarCampo: function(slug, campoId, valor){
+      var doc=lsDocGet(slug) || {nome:slug, campos:{}};
+      doc.campos=doc.campos||{};
+      doc.campos[campoId]=valor;
+      doc.atualizadoEm=nowMs();
+      if(campoId==="nome") doc.nome=valor||doc.nome;
+      lsDocSet(slug, doc);
+      lsListaUpsert({slug:slug, nome:doc.nome, atualizadoEm:doc.atualizadoEm});
+      if(dbNS){
+        var patch={atualizadoEm:doc.atualizadoEm, campos:{}};
+        patch.campos[campoId]=valor;
+        if(campoId==="nome") patch.nome=valor;
+        return dbNS.doc("clientes/"+slug).update(patch).catch(function(){
+          return dbNS.doc("clientes/"+slug).set(doc).catch(function(){});
+        });
+      }
+      return Promise.resolve();
+    }
+  };
+  var dbListaCache=[];
+
+  /* =========================================================
+     Estado
+     ========================================================= */
+  var slugAtual=null;
+  var docAtual=null;      // {nome, campos:{...não-secretos}}
+  var segredosAtual={};   // {...secretos}, só localStorage
+
+  function valorCampo(campoId){
+    if(CAMPOS_SECRETOS.indexOf(campoId)!==-1) return segredosAtual[campoId] || "";
+    return (docAtual && docAtual.campos && docAtual.campos[campoId]) || "";
+  }
+
+  /* =========================================================
+     Estrutura do formulário
+     ========================================================= */
+  var elSeccoes=get("seccoes");
+  elSeccoes.innerHTML =
+    // 1 · Identificação
+    '<section class="seccao" data-seccao="id">'+
+      '<div class="seccao-head"><span class="seccao-num">1</span><h2>Identificação</h2></div>'+
+      '<div class="grelha">'+
+        '<div class="campo"><label>Nome comercial <span class="req">*</span></label>'+
+          '<input type="text" data-campo="nome" placeholder="ex.: Loja Exemplo"></div>'+
+        '<div class="campo"><label>Site público</label>'+
+          '<input type="text" data-campo="site" placeholder="https://a-loja.pt"></div>'+
+        '<div class="campo"><label>Contacto do lado do cliente</label>'+
+          '<input type="text" data-campo="contacto" placeholder="nome, email ou telefone"></div>'+
+        '<div class="campo"><label>Assinatura dos rascunhos</label>'+
+          '<input type="text" data-campo="assinatura" placeholder="ex.: Equipa Loja Exemplo"></div>'+
+        '<div class="campo"><label>Saudação</label>'+
+          '<input type="text" data-campo="saudacao" placeholder="Olá"></div>'+
+      '</div>'+
+    '</section>'+
+
+    // 2 · Correio
+    '<section class="seccao" data-seccao="correio">'+
+      '<div class="seccao-head"><span class="seccao-num">2</span><h2>Correio</h2>'+
+      '<span class="seccao-sub">como recebe e responde aos clientes</span></div>'+
+      '<div class="grelha">'+
+        '<div class="campo full"><label>Fornecedor de email <span class="req">*</span></label>'+
+          '<select data-campo="fornecedor">'+
+            '<option value="">— escolher —</option>'+
+            '<option value="outlook">Microsoft 365 / Outlook</option>'+
+            '<option value="gmail">Gmail / Google Workspace</option>'+
+            '<option value="outro">Outro</option>'+
+          '</select></div>'+
+        '<div class="aviso aviso-bloqueio" id="aviso-fornecedor" hidden></div>'+
+        '<div class="campo" id="campo-mailbox"><label>Caixa de apoio ao cliente</label>'+
+          '<input type="text" data-campo="mailbox" placeholder="apoio@a-loja.pt"></div>'+
+        '<div class="campo" id="campo-outra-caixa"><label>Outra caixa do mesmo inquilino</label>'+
+          '<input type="text" data-campo="outra_caixa" placeholder="colega@a-loja.pt">'+
+          '<span class="campo-hint">para a verificação diária de que o acesso continua restrito a esta caixa</span></div>'+
+        '<div class="campo" id="campo-tenant" hidden><label>GRAPH_TENANT_ID</label>'+
+          '<input type="text" data-campo="graph_tenant_id" placeholder="00000000-0000-0000-0000-000000000000"></div>'+
+        '<div class="campo" id="campo-clientid-graph" hidden><label>GRAPH_CLIENT_ID</label>'+
+          '<input type="text" data-campo="graph_client_id" placeholder="00000000-0000-0000-0000-000000000000"></div>'+
+        '<div class="campo secreto full" id="campo-secret-graph" hidden>'+
+          '<label>GRAPH_CLIENT_SECRET <span class="tag-secreto">só local</span></label>'+
+          '<input type="text" data-campo="graph_client_secret" autocomplete="off" spellcheck="false" placeholder="valor do segredo do registo de aplicação"></div>'+
+      '</div>'+
+    '</section>'+
+
+    // 3 · Comércio
+    '<section class="seccao" data-seccao="comercio">'+
+      '<div class="seccao-head"><span class="seccao-num">3</span><h2>Comércio</h2>'+
+      '<span class="seccao-sub">estado de encomendas</span></div>'+
+      '<div class="grelha">'+
+        '<div class="campo full"><label>Usa Shopify? <span class="req">*</span></label>'+
+          '<select data-campo="usa_shopify">'+
+            '<option value="">— escolher —</option>'+
+            '<option value="sim">Sim</option>'+
+            '<option value="nao">Não</option>'+
+            '<option value="outra">Outra plataforma</option>'+
+          '</select></div>'+
+        '<div class="aviso aviso-bloqueio" id="aviso-outra-plataforma" hidden></div>'+
+        '<div class="aviso aviso-info" id="aviso-sem-shopify" hidden></div>'+
+        '<div class="campo" id="campo-shopify-store" hidden><label>SHOPIFY_STORE</label>'+
+          '<input type="text" data-campo="shopify_store" placeholder="xxxxxx.myshopify.com"></div>'+
+        '<div class="campo" id="campo-shopify-clientid" hidden><label>SHOPIFY_CLIENT_ID</label>'+
+          '<input type="text" data-campo="shopify_client_id" placeholder="client_id da app"></div>'+
+        '<div class="campo secreto full" id="campo-shopify-secret" hidden>'+
+          '<label>SHOPIFY_CLIENT_SECRET <span class="tag-secreto">só local</span></label>'+
+          '<input type="text" data-campo="shopify_client_secret" autocomplete="off" spellcheck="false" placeholder="client secret da app"></div>'+
+      '</div>'+
+    '</section>'+
+
+    // 4 · Modelo e custo
+    '<section class="seccao" data-seccao="modelo">'+
+      '<div class="seccao-head"><span class="seccao-num">4</span><h2>Modelo e custo</h2></div>'+
+      '<div class="grelha">'+
+        '<div class="campo secreto full"><label>ANTHROPIC_API_KEY <span class="tag-secreto">só local</span></label>'+
+          '<input type="text" data-campo="anthropic_api_key" autocomplete="off" spellcheck="false" placeholder="sk-ant-..."></div>'+
+        '<div class="campo"><label>Modelo</label>'+
+          '<select data-campo="modelo">'+
+            '<option value="claude-sonnet-5">Sonnet 5 — mais preciso a escalar</option>'+
+            '<option value="claude-haiku-4-5">Haiku 4.5 — ~3× mais barato</option>'+
+          '</select></div>'+
+        '<div class="campo"><label>Emails a que a equipa responde por dia</label>'+
+          '<input type="number" min="0" step="1" data-campo="volume_diario" placeholder="ex.: 15">'+
+          '<span class="campo-hint">só os que chegam a merecer resposta — a triagem descarta newsletters e automáticos antes de custarem algo</span></div>'+
+        '<div class="custo-caixa full" id="caixa-custo" hidden>'+
+          '<div class="custo-linha"><span>Inferência estimada</span><span class="custo-valor" id="custo-valor">—</span></div>'+
+          '<div class="custo-nota">Faixa entre cache quente (rajadas) e cache fria (o normal numa loja pequena) — medido numa loja real, não uma garantia. '+
+          'Confirme com <code>metricas.py</code> depois de correr uma semana. Não inclui o servidor.</div>'+
+        '</div>'+
+      '</div>'+
+    '</section>'+
+
+    // 5 · Políticas iniciais
+    '<section class="seccao" data-seccao="politicas">'+
+      '<div class="seccao-head"><span class="seccao-num">5</span><h2>Políticas iniciais</h2>'+
+      '<span class="seccao-sub">loja.toml → [politica]</span></div>'+
+      '<div class="grelha">'+
+        '<div class="campo"><label>Prazo de devolução (dias)</label>'+
+          '<input type="number" min="0" step="1" data-campo="prazo_devolucao_dias" placeholder="30">'+
+          '<span class="campo-hint">tem de bater certo com a base de conhecimento — há um teste que confirma isso</span></div>'+
+        '<div class="campo"><label>Limiar de urgência (EUR)</label>'+
+          '<input type="number" min="0" step="1" data-campo="limiar_urgencia_eur" placeholder="80"></div>'+
+        '<div class="campo full"><label>Frequência esperada de casos urgentes</label>'+
+          '<input type="text" data-campo="frequencia_urgente" placeholder="ex.: uma ou duas vezes por mês"></div>'+
+      '</div>'+
+    '</section>'+
+
+    // 6 · Avançado
+    '<section class="seccao" data-seccao="avancado">'+
+      '<details class="avancado"><summary>Avançado — categorias do Outlook e alertas</summary>'+
+        '<div class="grelha">'+
+          '<div class="campo"><label>Categoria dos rascunhos</label>'+
+            '<input type="text" data-campo="categoria_rascunho" placeholder="IA-Rascunhado"></div>'+
+          '<div class="campo"><label>Categoria de escalação</label>'+
+            '<input type="text" data-campo="categoria_humano" placeholder="Precisa de humano"></div>'+
+          '<div class="campo full"><label>Prefixo de segurança do rascunho</label>'+
+            '<input type="text" data-campo="prefixo_rascunho" placeholder="--- rascunho automático · rever e apagar esta linha ---"></div>'+
+          '<div class="campo secreto"><label>ALERTA_WEBHOOK_URL <span class="tag-secreto">só local</span></label>'+
+            '<input type="text" data-campo="alerta_webhook" autocomplete="off" spellcheck="false" placeholder="https://ntfy.sh/..."></div>'+
+          '<div class="campo secreto"><label>PERGUNTAS_WEBHOOK_URL <span class="tag-secreto">só local</span></label>'+
+            '<input type="text" data-campo="perguntas_webhook" autocomplete="off" spellcheck="false" placeholder="opcional"></div>'+
+        '</div>'+
+        '<div class="limpar-segredos"><button class="btn small" id="btn-limpar-segredos" type="button">Limpar segredos guardados neste browser</button></div>'+
+      '</details>'+
+    '</section>';
+
+  /* =========================================================
+     Preenchimento / leitura do formulário
+     ========================================================= */
+  function preencherFormulario(){
+    TODOS_CAMPOS.forEach(function(campoId){
+      var el=document.querySelector('[data-campo="'+campoId+'"]');
+      if(el) el.value = valorCampo(campoId);
+    });
+    aplicarGating();
+    atualizarCusto();
+  }
+
+  function aplicarGating(){
+    var fornecedor=val2("fornecedor");
+    var avisoForn=get("aviso-fornecedor");
+    if(fornecedor && fornecedor!=="outlook"){
+      avisoForn.hidden=false;
+      avisoForn.innerHTML = '<span class="aviso-marca">não suportado ainda</span>'+
+        '<p>Hoje só existe adaptador para o Microsoft Graph (Outlook 365). '+
+        (fornecedor==="gmail" ? "Gmail" : "Esse fornecedor")+
+        ' precisa de um adaptador novo antes de haver instalação — não se '+
+        'constrói sem uma conta real para validar. Ver '+
+        '<code>docs/template/como-acrescentar-um-fornecedor.md</code>.</p>';
+    } else { avisoForn.hidden=true; }
+
+    var mostraOutlook = fornecedor==="outlook";
+    ["campo-tenant","campo-clientid-graph","campo-secret-graph"].forEach(function(id){
+      get(id).hidden = !mostraOutlook;
+    });
+
+    var shopify=val2("usa_shopify");
+    var avisoOutra=get("aviso-outra-plataforma");
+    var avisoSem=get("aviso-sem-shopify");
+    var mostraShopify = shopify==="sim";
+    ["campo-shopify-store","campo-shopify-clientid","campo-shopify-secret"].forEach(function(id){
+      get(id).hidden = !mostraShopify;
+    });
+    avisoOutra.hidden = shopify!=="outra";
+    if(shopify==="outra"){
+      avisoOutra.innerHTML = '<span class="aviso-marca">não suportado ainda</span>'+
+        '<p>Hoje só existe adaptador para a Shopify. Ver '+
+        '<code>docs/template/como-acrescentar-uma-plataforma-de-comercio.md</code>.</p>';
+    }
+    avisoSem.hidden = shopify!=="nao";
+    if(shopify==="nao"){
+      avisoSem.innerHTML = '<span class="aviso-marca">workaround, não oficial</span>'+
+        '<p>As três variáveis SHOPIFY_* são obrigatórias para o assistente '+
+        'arrancar, mesmo sem loja de comércio nenhuma — é uma lacuna atual, '+
+        'não uma opção desenhada. O <code>.env</code> gerado preenche-as com '+
+        'valores de reserva: uma falha de autenticação Shopify já é apanhada '+
+        'e absorvida em qualquer email, e o assistente escala pedidos sobre '+
+        'encomendas como fazia antes de a integração existir.</p>';
+    }
+
+    get("bloco-shopify-toml").hidden = !mostraShopify;
+  }
+  function val2(campoId){
+    var el=document.querySelector('[data-campo="'+campoId+'"]');
+    return el ? el.value : "";
+  }
+
+  function atualizarCusto(){
+    var vol=num(val2("volume_diario"), null);
+    var caixa=get("caixa-custo");
+    if(vol===null || vol<=0){ caixa.hidden=true; return; }
+    caixa.hidden=false;
+    var DIAS_MES=30.44, QUENTE=0.02, FRIO=0.12;
+    var divisor = val2("modelo")==="claude-haiku-4-5" ? 3 : 1;
+    var min=(vol*DIAS_MES*QUENTE)/divisor;
+    var max=(vol*DIAS_MES*FRIO)/divisor;
+    get("custo-valor").textContent = "~"+euro(min)+" € a ~"+euro(max)+" €/mês";
+  }
+
+  /* =========================================================
+     Eventos dos campos
+     ========================================================= */
+  var saveDebounceMap={};
+  var saveStatusEl=get("save-status");
+  function marcarAGuardar(){ saveStatusEl.textContent = dbNS ? "a guardar…" : "guardado (só neste navegador)"; saveStatusEl.className="save-status "+(dbNS?"saving":"local"); }
+  function marcarGuardado(){ saveStatusEl.textContent = dbNS ? "guardado" : "guardado (só neste navegador)"; saveStatusEl.className="save-status "+(dbNS?"saved":"local"); }
+
+  function aoMudarCampo(campoId, valor){
+    if(CAMPOS_SECRETOS.indexOf(campoId)!==-1){
+      segredosAtual[campoId]=valor;
+      if(slugAtual) lsSecretosSet(slugAtual, segredosAtual);
+      aplicarGating();
+      atualizarCusto();
+      return; // nunca vai para a db, nunca passa pelo debounce partilhado
+    }
+    docAtual = docAtual || {nome:"", campos:{}};
+    docAtual.campos = docAtual.campos || {};
+    docAtual.campos[campoId]=valor;
+    aplicarGating();
+    atualizarCusto();
+    marcarAGuardar();
+    if(!slugAtual) return;
+    var slugAlvo=slugAtual;
+    var chave=slugAlvo+"::"+campoId;
+    clearTimeout(saveDebounceMap[chave]);
+    saveDebounceMap[chave]=setTimeout(function(){
+      Store.guardarCampo(slugAlvo, campoId, valor).then(marcarGuardado);
+    }, 500);
+  }
+
+  elSeccoes.addEventListener("input", function(e){
+    var t=e.target;
+    if(t.matches("[data-campo]")) aoMudarCampo(t.getAttribute("data-campo"), t.value);
+  });
+  elSeccoes.addEventListener("change", function(e){
+    var t=e.target;
+    if(t.tagName==="SELECT" && t.matches("[data-campo]")) aoMudarCampo(t.getAttribute("data-campo"), t.value);
+  });
+
+  get("btn-limpar-segredos").addEventListener("click", function(){
+    if(!slugAtual) return;
+    segredosAtual={};
+    lsSecretosLimpar(slugAtual);
+    CAMPOS_SECRETOS.forEach(function(id){
+      var el=document.querySelector('[data-campo="'+id+'"]');
+      if(el) el.value="";
+    });
+    aplicarGating();
+  });
+
+  /* =========================================================
+     Seletor de cliente / criação
+     ========================================================= */
+  var elSel=get("seletor-loja");
+  var elRodapeSlug=get("rodape-slug");
+
+  function renderSeletor(lista){
+    dbListaCache=lista;
+    elSel.innerHTML = lista.map(function(x){ return '<option value="'+x.slug+'">'+(x.nome||x.slug)+'</option>'; }).join("");
+  }
+
+  function carregarCliente(slug){
+    slugAtual=slug;
+    return Store.obter(slug).then(function(doc){
+      docAtual = doc || {nome:slug, campos:{}};
+      segredosAtual = lsSecretosGet(slug);
+      elRodapeSlug.textContent = "lojas/"+slug+"/";
+      preencherFormulario();
+      marcarGuardado();
+    });
+  }
+
+  function abrirNovoCliente(){
+    get("novaloja-btn-wrap").hidden=true;
+    get("novaloja-row").hidden=false;
+    var i=get("novaloja-nome"); i.value=""; i.focus();
+  }
+  function fecharNovoCliente(){
+    get("novaloja-row").hidden=true;
+    get("novaloja-btn-wrap").hidden=false;
+  }
+  function criarCliente(){
+    var nome=get("novaloja-nome").value.trim();
+    if(!nome) return;
+    Store.criar(nome).then(function(r){
+      var opt=document.createElement("option");
+      opt.value=r.slug; opt.textContent=nome;
+      elSel.insertBefore(opt, elSel.firstChild);
+      elSel.value=r.slug;
+      fecharNovoCliente();
+      return carregarCliente(r.slug);
+    });
+  }
+  get("btn-nova-loja").addEventListener("click", abrirNovoCliente);
+  get("novaloja-cancelar").addEventListener("click", fecharNovoCliente);
+  get("novaloja-criar").addEventListener("click", criarCliente);
+  get("novaloja-nome").addEventListener("keydown", function(e){
+    if(e.key==="Enter") criarCliente();
+    if(e.key==="Escape") fecharNovoCliente();
+  });
+  elSel.addEventListener("change", function(){ carregarCliente(elSel.value); });
+
+  /* =========================================================
+     Geração de ficheiros
+     ========================================================= */
+  function porPreencherOuValor(v, omissao){
+    v=(v||"").trim();
+    return v ? v : (omissao!==undefined ? omissao : "");
+  }
+  function comentarioSeVazio(v, textoAviso){
+    return (v||"").trim() ? "" : "  # "+textoAviso;
+  }
+
+  function gerarEnv(){
+    var d=docAtual&&docAtual.campos||{};
+    var slug=slugAtual||"a-sua-loja";
+    var fornecedor=d.fornecedor||"";
+    var shopify=d.usa_shopify||"";
+    var l=[];
+    l.push("# .env de "+ (d.nome||slug) +" — gerado pela Ficha de Cliente Novo em "+hoje()+".");
+    l.push("# Confirme cada valor antes de usar. Nunca comitar este ficheiro.");
+    l.push("");
+    if(fornecedor && fornecedor!=="outlook"){
+      l.push("# ATENÇÃO: fornecedor de email escolhido foi \""+fornecedor+"\", que não tem");
+      l.push("# adaptador ainda. As variáveis GRAPH_* abaixo não servem para nada até");
+      l.push("# existir um. Ver docs/template/como-acrescentar-um-fornecedor.md.");
+      l.push("");
+    }
+    l.push("LOJA_DIR=lojas/"+slug);
+    l.push("");
+    l.push("ANTHROPIC_API_KEY="+porPreencherOuValor(segredosAtual.anthropic_api_key, "sk-ant-...")+comentarioSeVazio(segredosAtual.anthropic_api_key,"por preencher"));
+    l.push("MODELO="+(d.modelo||"claude-sonnet-5"));
+    l.push("");
+    l.push("GRAPH_TENANT_ID="+porPreencherOuValor(d.graph_tenant_id,"00000000-0000-0000-0000-000000000000")+comentarioSeVazio(d.graph_tenant_id,"por preencher"));
+    l.push("GRAPH_CLIENT_ID="+porPreencherOuValor(d.graph_client_id,"00000000-0000-0000-0000-000000000000")+comentarioSeVazio(d.graph_client_id,"por preencher"));
+    l.push("GRAPH_CLIENT_SECRET="+porPreencherOuValor(segredosAtual.graph_client_secret,"")+comentarioSeVazio(segredosAtual.graph_client_secret,"por preencher"));
+    l.push("MAILBOX="+porPreencherOuValor(d.mailbox,"apoio@a-sua-loja.pt")+comentarioSeVazio(d.mailbox,"por preencher"));
+    l.push("");
+    if(shopify==="nao"){
+      l.push("# Sem Shopify: valores de reserva -- ver o aviso na secção 3 da ficha.");
+      l.push("# Uma falha de autenticação é absorvida; o assistente escala pedidos");
+      l.push("# sobre encomendas em vez de os resolver, como antes desta integração.");
+      l.push("SHOPIFY_STORE=sem-loja-de-comercio.myshopify.com");
+      l.push("SHOPIFY_CLIENT_ID=sem-loja-de-comercio");
+      l.push("SHOPIFY_CLIENT_SECRET=sem-loja-de-comercio");
+    } else if(shopify==="outra"){
+      l.push("# Plataforma de comércio não suportada ainda -- ver");
+      l.push("# docs/template/como-acrescentar-uma-plataforma-de-comercio.md.");
+      l.push("# Valores de reserva, para o assistente pelo menos arrancar:");
+      l.push("SHOPIFY_STORE=nao-suportado.myshopify.com");
+      l.push("SHOPIFY_CLIENT_ID=nao-suportado");
+      l.push("SHOPIFY_CLIENT_SECRET=nao-suportado");
+    } else {
+      l.push("SHOPIFY_STORE="+porPreencherOuValor(d.shopify_store,"xxxxxx.myshopify.com")+comentarioSeVazio(d.shopify_store,"por preencher"));
+      l.push("SHOPIFY_CLIENT_ID="+porPreencherOuValor(d.shopify_client_id,"")+comentarioSeVazio(d.shopify_client_id,"por preencher"));
+      l.push("SHOPIFY_CLIENT_SECRET="+porPreencherOuValor(segredosAtual.shopify_client_secret,"")+comentarioSeVazio(segredosAtual.shopify_client_secret,"por preencher"));
+    }
+    l.push("");
+    l.push("DRY_RUN=true  # primeira semana. Só passar a false depois de o lojista rever rascunhos.");
+    l.push("");
+    l.push("OUTRA_CAIXA_VERIFICACAO="+(d.outra_caixa||"")+comentarioSeVazio(d.outra_caixa,"recomendado -- ver o guia de instalação, passo 3"));
+    if(segredosAtual.alerta_webhook) l.push("ALERTA_WEBHOOK_URL="+segredosAtual.alerta_webhook);
+    if(segredosAtual.perguntas_webhook) l.push("PERGUNTAS_WEBHOOK_URL="+segredosAtual.perguntas_webhook);
+    l.push("");
+    return l.join("\n")+"\n";
+  }
+
+  function gerarToml(){
+    var d=docAtual&&docAtual.campos||{};
+    var nome=d.nome||"";
+    var l=[];
+    l.push("[loja]");
+    l.push('nome       = "'+(nome||"POR PREENCHER")+'"');
+    l.push('assinatura = "'+porPreencherOuValor(d.assinatura, "Equipa "+(nome||"..."))+'"');
+    l.push('saudacao   = "'+porPreencherOuValor(d.saudacao,"Olá")+'"');
+    l.push("");
+    l.push("[outlook]");
+    l.push('categoria_rascunho = "'+porPreencherOuValor(d.categoria_rascunho,"IA-Rascunhado")+'"');
+    l.push('categoria_humano   = "'+porPreencherOuValor(d.categoria_humano,"Precisa de humano")+'"');
+    l.push('prefixo_rascunho   = "'+porPreencherOuValor(d.prefixo_rascunho,"--- rascunho automático · rever e apagar esta linha ---")+'"');
+    l.push("");
+    l.push("[politica]");
+    l.push("prazo_devolucao_dias = "+num(d.prazo_devolucao_dias,30));
+    l.push("limiar_urgencia_eur  = "+num(d.limiar_urgencia_eur,80));
+    l.push('frequencia_urgente   = "'+porPreencherOuValor(d.frequencia_urgente,"uma ou duas vezes por mês")+'"');
+    l.push("");
+    return l.join("\n");
+  }
+
+  function gerarShopifyToml(){
+    var d=docAtual&&docAtual.campos||{};
+    var l=[];
+    l.push('client_id = "'+(d.shopify_client_id||"")+'"'+(d.shopify_client_id?"":"  # preencher com o da app desta loja"));
+    l.push('name = "Assistente de Apoio ao Cliente"');
+    l.push('application_url = "'+(d.site||"")+'"'+(d.site?"":"  # o domínio público da loja"));
+    l.push("embedded = false");
+    l.push("");
+    l.push("[webhooks]");
+    l.push('api_version = "2026-07"');
+    l.push("");
+    l.push("[access_scopes]");
+    l.push('scopes = "read_orders"');
+    l.push("optional_scopes = [ ]");
+    l.push("use_legacy_install_flow = false");
+    l.push("");
+    l.push("[auth]");
+    l.push("redirect_urls = [ ]");
+    l.push("");
+    return l.join("\n");
+  }
+
+  var GERADORES={ env:gerarEnv, toml:gerarToml, shopify:gerarShopifyToml };
+  var NOMES_FICHEIRO={ env:"env", toml:"loja.toml", shopify:"shopify.app.toml" };
+
+  document.querySelectorAll("[data-gerar]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var tipo=btn.getAttribute("data-gerar");
+      get("saida-"+tipo).value = GERADORES[tipo]();
+    });
+  });
+  document.querySelectorAll("[data-copiar]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var tipo=btn.getAttribute("data-copiar");
+      var area=get("saida-"+tipo), status=get("status-"+tipo);
+      var texto=area.value;
+      if(!texto){ status.textContent="Gere o ficheiro primeiro."; return; }
+      function fallback(){
+        area.focus(); area.select();
+        try{ document.execCommand("copy"); status.textContent="Copiado."; }
+        catch(e){ status.textContent="Não copiou sozinho -- o texto já está selecionado (Ctrl+C)."; }
+      }
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(texto).then(function(){ status.textContent="Copiado."; }).catch(fallback);
+      } else fallback();
+    });
+  });
+  document.querySelectorAll("[data-descarregar]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var tipo=btn.getAttribute("data-descarregar");
+      var area=get("saida-"+tipo), status=get("status-"+tipo);
+      if(!area.value){ status.textContent="Gere o ficheiro primeiro."; return; }
+      if(!downloadsNS) return;
+      var nomeFich = tipo==="env" ? ".env-"+(slugAtual||"loja") :
+                     tipo==="toml" ? "loja-"+(slugAtual||"loja")+".toml" :
+                     "shopify.app-"+(slugAtual||"loja")+".toml";
+      downloadsNS.save({filename:nomeFich, data:area.value})
+        .then(function(){ status.textContent="Ficheiro guardado."; })
+        .catch(function(err){
+          if(err && err.code==="declined") return;
+          status.textContent="Não foi possível descarregar -- use «Copiar».";
+        });
+    });
+  });
+
+  /* =========================================================
+     Ligação ao Guião de Onboarding, se este cliente já lá existir
+     ========================================================= */
+  get("link-guiao").addEventListener("click", function(e){
+    e.preventDefault();
+    window.open("https://claude.ai/code/artifact/68eecb82-4a70-4ac6-b84e-6539a81be32d", "_blank", "noopener");
+  });
+
+  /* =========================================================
+     Arranque
+     ========================================================= */
+  function iniciar(){
+    Store.listar().then(function(lista){
+      renderSeletor(lista);
+      if(lista.length){
+        elSel.value=lista[0].slug;
+        carregarCliente(lista[0].slug);
+      } else {
+        preencherFormulario();
+        abrirNovoCliente();
+      }
+    });
+  }
+  iniciar();
+
+  if(window.claude && window.claude.use){
+    Promise.all([
+      window.claude.use("db").catch(function(){ return null; }),
+      window.claude.use("downloads").catch(function(){ return null; })
+    ]).then(function(res){
+      dbNS=res[0]; downloadsNS=res[1];
+      if(downloadsNS){ document.querySelectorAll("[data-descarregar]").forEach(function(b){ b.hidden=false; }); }
+      if(!dbNS) return;
+      dbNS.collection("clientes").orderBy("atualizadoEm","desc").limit(50).get()
+        .then(function(snap){ return snap.docs.map(function(d){ return d.id; }); })
+        .catch(function(){ return null; })
+        .then(function(idsNaDb){
+          if(idsNaDb===null) return;
+          var emFalta=lsListaGet().filter(function(x){ return idsNaDb.indexOf(x.slug)===-1; });
+          return Promise.all(emFalta.map(function(x){
+            var doc=lsDocGet(x.slug);
+            return doc ? dbNS.doc("clientes/"+x.slug).set(doc).catch(function(){}) : null;
+          }));
+        })
+        .then(function(){ return Store.listar(); })
+        .then(function(lista){
+          if(!lista.length) return;
+          renderSeletor(lista);
+          if(slugAtual && lista.some(function(x){ return x.slug===slugAtual; })){
+            elSel.value=slugAtual;
+          } else {
+            elSel.value=lista[0].slug;
+            carregarCliente(lista[0].slug);
+          }
+        });
+    });
+  }
+
+})();
+</script>

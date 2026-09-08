@@ -199,5 +199,6 @@ torna isto entregável a um cliente que o tem de manter sozinho.
 
 - [[como-acrescentar-uma-loja|Como acrescentar uma loja]]
 - [[guiao-de-onboarding|Guião de onboarding de uma loja nova]]
+- [[ficha-de-cliente-novo|Ficha de cliente novo]]
 - [[como-acrescentar-um-fornecedor|Como acrescentar um fornecedor de correio]]
 - [[como-acrescentar-uma-plataforma-de-comercio|Como acrescentar uma plataforma de comércio]]

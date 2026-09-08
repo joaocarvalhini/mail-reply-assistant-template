@@ -90,6 +90,11 @@ está a rever. Esvazia-se quando a revisão estiver estabelecida, não antes.
 
 ## 3 · As credenciais e a loja, no `.env`
 
+Se já recolheu as credenciais numa conversa com o cliente, a
+[[ficha-de-cliente-novo|Ficha de Cliente Novo]] gera o `.env` e o `loja.toml`
+a partir do que preencheu — cole em vez de escrever à mão. O resto desta
+secção continua a valer como referência do que cada variável significa.
+
 Copie o `.env.example`. A variável mais importante é a que diz qual é a loja:
 
 ```

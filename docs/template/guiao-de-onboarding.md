@@ -213,4 +213,6 @@ quais continuam sólidas.
 
 - [[como-acrescentar-uma-loja|Como acrescentar uma loja]] — o guia completo,
   onde este documento substitui o passo 6
+- [[ficha-de-cliente-novo|Ficha de cliente novo]] — a outra metade, sobre a
+  configuração técnica em vez das políticas
 - [[README|O template — arquitetura]]
