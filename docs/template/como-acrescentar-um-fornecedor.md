@@ -138,9 +138,9 @@ Antes de escrever um adaptador IMAP, decida estas duas. São desenho, não códi
 ## As ferramentas que ficam de fora
 
 O caminho quente — `passagem.py`, e o `reprocessar.py` que o repete contra
-decisões antigas — usa só o protocolo. **Cinco ferramentas satélite não**: montam
-URLs do Graph à mão, com `_pedir`, e num fornecedor novo não funcionam sem serem
-reescritas.
+decisões antigas — usa só o protocolo, e o `verificar.py` passou a usá-lo também.
+**Quatro ferramentas satélite não**: montam URLs do Graph à mão, com `_pedir`, e
+num fornecedor novo não funcionam sem serem reescritas.
 
 | Ferramenta | Porque fica de fora |
 |---|---|
@@ -148,7 +148,6 @@ reescritas.
 | `casos_antigos.py` | Percorre pastas da caixa por `$filter` do Graph |
 | `medir_deriva.py` | Procura a resposta real da loja no fio, por `conversationId` |
 | `aprender.py` | Herda o anterior: as perguntas ao lojista saem daí |
-| `verificar.py` | Sonda outra caixa de propósito, para provar a restrição |
 
 Pô-las atrás do protocolo obrigava a inventar um método que existe só para elas e
 que nenhum outro adaptador saberia implementar honestamente. Cada uma tem a marca

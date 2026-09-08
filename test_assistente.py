@@ -3861,7 +3861,10 @@ class EscolhaDoFornecedor(unittest.TestCase):
             nucleo.config, "load_dotenv", lambda *a, **k: False
         ):
             cfg_sem_graph = carregar_config(None)
-        self.assertEqual(cfg_sem_graph.tenant_id, "")
+        # Não vazio: o valor dispensado é reconhecível, e aparece inteiro numa
+        # mensagem de erro se alguém o usar por engano. Uma string vazia dava
+        # um 401 sem explicação.
+        self.assertEqual(cfg_sem_graph.tenant_id, nucleo.config.NAO_PEDIDO)
         self.assertEqual(cfg_sem_graph.fornecedor, "gmail")
 
     def test_a_seccao_outlook_antiga_continua_a_ser_lida(self) -> None:

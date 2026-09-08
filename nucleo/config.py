@@ -264,19 +264,20 @@ def carregar_config(
         return os.environ.get(nome, omissao).strip().lower() in {"1", "true", "yes", "sim"}
 
     fornecedor = (os.environ.get("FORNECEDOR") or "outlook").strip().lower()
-    # As credenciais do Graph só são obrigatórias para quem usa o Graph.
-    # Enquanto isto foi incondicional, uma instalação de outro fornecedor
-    # nem chegava a arrancar para dizer que lhe faltava o adaptador.
-    do_graph = obrigatorio if fornecedor == "outlook" else (
-        lambda nome: (os.environ.get(nome) or "").strip()
-    )
+    if fornecedor != "outlook":
+        # Uma instalação de outro fornecedor não usa o Graph, e exigir-lhe as
+        # credenciais dele era pará-la antes de ela poder dizer que lhe falta
+        # o adaptador. É a mesma pergunta que uma ferramenta local faz quando
+        # declara que só vai ler a base -- e uma pergunta só precisa de um
+        # mecanismo, não de dois a fazerem o mesmo em sítios diferentes.
+        sem_segredos = tuple(dict.fromkeys(sem_segredos + SEGREDOS_DO_GRAPH))
 
     dry = ligado("DRY_RUN", "true")
     return Config(
         api_key=obrigatorio("ANTHROPIC_API_KEY"),
-        tenant_id=do_graph("GRAPH_TENANT_ID"),
-        client_id=do_graph("GRAPH_CLIENT_ID"),
-        client_secret=do_graph("GRAPH_CLIENT_SECRET"),
+        tenant_id=obrigatorio("GRAPH_TENANT_ID"),
+        client_id=obrigatorio("GRAPH_CLIENT_ID"),
+        client_secret=obrigatorio("GRAPH_CLIENT_SECRET"),
         shopify_store=obrigatorio("SHOPIFY_STORE"),
         shopify_client_id=obrigatorio("SHOPIFY_CLIENT_ID"),
         shopify_client_secret=obrigatorio("SHOPIFY_CLIENT_SECRET"),

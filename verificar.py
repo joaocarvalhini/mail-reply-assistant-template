@@ -156,8 +156,6 @@ def verificar_graph(r: Relatorio, cfg: a.Config, outra: str | None) -> None:
     try:
         # O construtor do MSAL faz descoberta do tenant e falha aqui, não na
         # primeira chamada — um tenant errado rebenta antes de haver pedido.
-        # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
-        # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
         graph = a.Graph(cfg)
     except Exception as exc:
         r.falha("Ligação ao Graph", f"{type(exc).__name__}: {str(exc)[:160]}")
