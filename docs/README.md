@@ -23,6 +23,7 @@ fazer, a outra conta o que aconteceu uma vez.
 |---|---|
 | perceber como isto está organizado | [`template/README.md`](template/README.md) |
 | pôr o assistente numa loja nova | [`template/como-acrescentar-uma-loja.md`](template/como-acrescentar-uma-loja.md) |
+| preparar a chamada com um lojista novo | [`template/guiao-de-onboarding.md`](template/guiao-de-onboarding.md) |
 | usar Gmail ou IMAP em vez do Outlook | [`template/como-acrescentar-um-fornecedor.md`](template/como-acrescentar-um-fornecedor.md) |
 | usar WooCommerce em vez da Shopify | [`template/como-acrescentar-uma-plataforma-de-comercio.md`](template/como-acrescentar-uma-plataforma-de-comercio.md) |
 | saber quanto isto custa a correr, com números reais | [`case-study/tripat3s/06-engineering/cost-optimization.md`](case-study/tripat3s/06-engineering/cost-optimization.md) |

@@ -195,6 +195,15 @@ no `politicas.md`, por cima do esqueleto que lá está.
 Divida em vários `.md` quando passar de duas páginas — o carregador junta todos
 os ficheiros da pasta por ordem alfabética.
 
+**Não interrogue o lojista às cegas.** Com as credenciais do passo 3 já a
+funcionar, `casos_antigos.py` lê pares pergunta-resposta reais da caixa dele
+antes de a chamada acontecer, e transforma "quais são as vossas políticas?"
+em "encontrei isto — ainda é assim?", que é mais rápido para os dois. O
+[[guiao-de-onboarding|guião de onboarding]] tem a ordem das perguntas, a
+técnica para forçar as exceções à superfície, e as armadilhas já conhecidas
+(o envio de devolução, os packs, a data de entrega vs. expedição) — comece
+por ele em vez do `.template` sozinho.
+
 Três regras que custaram a aprender:
 
 **Uma pergunta simples não é uma regra simples.** "Quem paga o envio da
@@ -347,5 +356,6 @@ enganar no passo 2 fica sem nada a assinalá-lo.
 ## Related
 
 - [[README|O template — arquitetura]]
+- [[guiao-de-onboarding|Guião de onboarding de uma loja nova]] — a chamada do passo 6
 - [[como-acrescentar-um-fornecedor|Como acrescentar um fornecedor de correio]]
 - [[como-acrescentar-uma-plataforma-de-comercio|Como acrescentar uma plataforma de comércio]]
