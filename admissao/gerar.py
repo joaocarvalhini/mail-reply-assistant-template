@@ -1,0 +1,176 @@
+"""Da ficha para os ficheiros da loja, sem escrever nada por engano.
+
+Ordem, e não é negociável: **renderiza-se tudo em memória, correm-se as
+guardas, e só depois se escreve**. Não há como desfazer a escrita de um
+ficheiro cujos bytes são a chave da cache do prompt.
+
+Três recusas deliberadas
+------------------------
+O `prompt/exemplos.md` e o `casos.json` **não se geram**. Exemplos são
+especificação de comportamento, não factos: um exemplo inventado ensina o
+modelo a inventar. E um banco de ensaio derivado das mesmas respostas que
+geraram a base não testa nada -- passa sempre, e não diz nada sobre a
+realidade. Os dois são copiados do molde e assinalados como trabalho humano.
+
+O `.env` nunca é escrito. Segredos não passam por uma ferramenta que versiona
+ficheiros.
+
+E `lojas/exemplo` é intocável: dois sha256 congelados e a suite inteira
+dependem dela byte a byte.
+
+Posse dos ficheiros
+-------------------
+A ficha guarda o sha256 de cada ficheiro tal como o gerador o escreveu. Se o
+ficheiro no disco não bate nem com o novo nem com o registado, foi editado à
+mão -- e aí recusa-se, porque a base de conhecimento real cresce sobretudo à
+mão, e um gerador que apague um mês de trabalho por cima é pior do que não
+haver gerador nenhum.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from admissao import guardas, moldes
+from admissao.campos import BLOQUEANTES
+from admissao.ficha import Ficha
+
+MOLDE = Path("lojas/exemplo")
+
+# Copiados do molde e nunca gerados: ou são trabalho humano (exemplos, casos),
+# ou não têm conteúdo de loja nenhum (blocklist, app da Shopify).
+A_COPIAR = (
+    "prompt/exemplos.md",
+    "casos.json",
+    "blocklist.txt",
+    "shopify-app/shopify.app.toml",
+)
+
+
+@dataclass
+class Ficheiro:
+    relativo: str
+    conteudo: str
+    estado: str  # novo · alterado · inalterado · editado · retido · copiado
+
+
+def _sha(texto: str) -> str:
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+def _estado(destino: Path, relativo: str, conteudo: str, ficha: Ficha) -> str:
+    alvo = destino / relativo
+    if not alvo.is_file():
+        return "novo"
+    atual = alvo.read_bytes().decode("utf-8")
+    if atual == conteudo:
+        return "inalterado"
+    registado = ficha.gerados.get(relativo)
+    if registado is not None and _sha(atual) == registado:
+        return "alterado"
+    return "editado"
+
+
+def plano(ficha: Ficha, destino: Path, producao: bool) -> list[Ficheiro]:
+    """O que seria escrito, sem escrever nada.
+
+    `producao` decide de que estado se lê: em produção só entra o que está
+    `confirmado`; numa pré-visualização entra também o que está `indicado`. É
+    por isso que a pré-visualização vive fora de `lojas/` -- não existe nenhum
+    caminho por onde um valor por confirmar chegue a um cliente.
+    """
+    fonte = ficha.confirmados() if producao else ficha
+    ficheiros: list[Ficheiro] = []
+
+    base = moldes.base_de_conhecimento(fonte)
+    voz = moldes.voz(fonte)
+    ficheiros.append(Ficheiro("knowledge/politicas.md", base,
+                              _estado(destino, "knowledge/politicas.md", base, ficha)))
+    ficheiros.append(Ficheiro("prompt/voz.md", voz,
+                              _estado(destino, "prompt/voz.md", voz, ficha)))
+
+    faltam = [c for c in BLOQUEANTES if fonte.valor(c) is None]
+    if faltam:
+        # Sem loja.toml a pasta não é vista pelo `_todas_as_lojas()` da suite,
+        # e uma admissão a meio não deixa testes vermelhos para quem fizer o
+        # próximo pull. A retenção é a funcionalidade, não uma limitação.
+        ficheiros.append(Ficheiro("loja.toml", "", "retido"))
+    else:
+        toml = moldes.loja_toml(fonte)
+        ficheiros.append(Ficheiro("loja.toml", toml,
+                                  _estado(destino, "loja.toml", toml, ficha)))
+
+    for relativo in A_COPIAR:
+        origem = MOLDE / relativo
+        conteudo = origem.read_bytes().decode("utf-8") if origem.is_file() else ""
+        alvo = destino / relativo
+        estado = "copiado" if not alvo.is_file() else "inalterado"
+        ficheiros.append(Ficheiro(relativo, conteudo, estado))
+
+    return ficheiros
+
+
+def verificar(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> None:
+    """Todas as guardas, antes de qualquer escrita. Levanta `GuardaFalhou`."""
+    guardas.confirmar_fora_do_exemplo(destino)
+
+    por_nome = {f.relativo: f for f in ficheiros}
+    base = por_nome["knowledge/politicas.md"].conteudo
+    voz = por_nome["prompt/voz.md"].conteudo
+    exemplos = por_nome["prompt/exemplos.md"].conteudo
+
+    guardas.confirmar_chavetas(voz, "prompt/voz.md")
+    guardas.confirmar_lf(base, "knowledge/politicas.md")
+    guardas.confirmar_lf(voz, "prompt/voz.md")
+    guardas.confirmar_fim(voz, "\n\n", "prompt/voz.md")
+    guardas.confirmar_fim(exemplos, "\n", "prompt/exemplos.md")
+    guardas.confirmar_knowledge_plana([destino / f.relativo for f in ficheiros])
+
+    prazo = ficha.confirmados().valor("dev.prazo_dias")
+    if prazo is not None and por_nome["loja.toml"].estado != "retido":
+        guardas.confirmar_prazo(base, int(prazo))
+
+    guardas.provar_prompt(voz, exemplos, base)
+
+
+def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str]:
+    """Escreve o que mudou, e devolve o que foi tocado.
+
+    Idempotente por comparação de bytes: correr duas vezes seguidas não toca em
+    ficheiro nenhum, e portanto não reescreve o prefixo em cache -- que custa
+    cerca de vinte cêntimos de cada vez, sem nada o reportar.
+
+    `write_bytes` e nunca `write_text`: no Windows o `write_text` traduz o \\n
+    para \\r\\n, e um ficheiro cujos bytes dependem do sistema operativo deixa
+    de poder ser comparado com o que se acabou de renderizar.
+    """
+    tocados: list[str] = []
+    for ficheiro in ficheiros:
+        if ficheiro.estado in ("retido", "inalterado", "editado"):
+            continue
+        alvo = destino / ficheiro.relativo
+        alvo.parent.mkdir(parents=True, exist_ok=True)
+        alvo.write_bytes(ficheiro.conteudo.encode("utf-8"))
+        tocados.append(ficheiro.relativo)
+        if ficheiro.relativo not in A_COPIAR:
+            ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
+
+    fixtures = MOLDE / "fixtures"
+    if fixtures.is_dir() and not (destino / "fixtures").is_dir():
+        shutil.copytree(fixtures, destino / "fixtures")
+        tocados.append("fixtures/")
+    return tocados
+
+
+def adotar(ficha: Ficha, relativo: str) -> bool:
+    """Entrega um ficheiro aos humanos: o gerador deixa de o conhecer.
+
+    Existe porque a base de conhecimento real cresce sobretudo à mão, depois do
+    go-live. Um ficheiro adotado nunca mais é reescrito nem reportado como
+    alterado -- e isso é um fim de vida normal para um ficheiro gerado, não uma
+    falha.
+    """
+    return ficha.gerados.pop(relativo, None) is not None

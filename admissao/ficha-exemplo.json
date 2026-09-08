@@ -1,0 +1,606 @@
+{
+  "atualizada_em": "2026-09-08T18:55:52Z",
+  "campos": {
+    "cont.horario": {
+      "estado": "confirmado",
+      "valor": "dias úteis, das 9h às 18h"
+    },
+    "cont.morada": {
+      "estado": "confirmado",
+      "valor": "Rua das Flores, 12, 4000-000 Porto"
+    },
+    "cont.prazo_resposta": {
+      "estado": "confirmado",
+      "valor": "até 24 horas úteis"
+    },
+    "cont.telefone": {
+      "estado": "confirmado",
+      "valor": "220 000 000"
+    },
+    "corr.categoria_humano": {
+      "estado": "confirmado",
+      "valor": "Precisa de humano"
+    },
+    "corr.categoria_rascunho": {
+      "estado": "confirmado",
+      "valor": "IA-Rascunhado"
+    },
+    "corr.filtros_existentes": {
+      "estado": "confirmado",
+      "valor": "Não há regras próprias nesta caixa."
+    },
+    "desc.acumulaveis": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "desc.aplicar_apos_compra": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "desc.compensacoes": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "desc.cupao_invalido": {
+      "estado": "confirmado",
+      "valor": "Confirma-se a validade do código e, se tiver expirado, explica-se que não pode ser aplicado."
+    },
+    "desc.desconto_manual_quem": {
+      "estado": "confirmado",
+      "valor": "Só a gerência autoriza descontos fora de campanha."
+    },
+    "desc.tem_codigos": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "dev.aceita": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "dev.categorias_regra_propria": {
+      "estado": "confirmado",
+      "valor": "Fones e relógios, por serem artigos de contacto com a pele, só dão direito a troca."
+    },
+    "dev.como_iniciar": {
+      "estado": "confirmado",
+      "valor": "formulário no site"
+    },
+    "dev.conta_de": {
+      "estado": "confirmado",
+      "valor": "da entrega"
+    },
+    "dev.credito_antes_reembolso": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "dev.embalagem": {
+      "estado": "confirmado",
+      "valor": "A embalagem original é obrigatória."
+    },
+    "dev.estado_artigo": {
+      "estado": "confirmado",
+      "valor": "Sem uso, com a embalagem original e todos os acessórios."
+    },
+    "dev.excluidos": {
+      "estado": "confirmado",
+      "valor": [
+        "artigos de higiene pessoal",
+        "produtos personalizados"
+      ]
+    },
+    "dev.morada": {
+      "estado": "confirmado",
+      "valor": "Loja Nova, Rua das Flores, 12, 4000-000 Porto"
+    },
+    "dev.morada_so_a_pedido": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "dev.ordem_solucao": {
+      "estado": "confirmado",
+      "valor": "Propõe-se primeiro a troca sem custo; só se o cliente a recusar é que se fala em reembolso."
+    },
+    "dev.portes_artigo_errado": {
+      "estado": "confirmado",
+      "valor": "a loja"
+    },
+    "dev.portes_danificado": {
+      "estado": "confirmado",
+      "valor": "a loja"
+    },
+    "dev.portes_desistencia": {
+      "estado": "confirmado",
+      "valor": "o cliente"
+    },
+    "dev.portes_erro_loja": {
+      "estado": "confirmado",
+      "valor": "a loja"
+    },
+    "dev.portes_troca": {
+      "estado": "confirmado",
+      "valor": "o cliente"
+    },
+    "dev.prazo_dias": {
+      "estado": "confirmado",
+      "valor": 30
+    },
+    "dev.troca_valor_diferente": {
+      "estado": "confirmado",
+      "valor": "Se o artigo novo for mais caro, o cliente paga a diferença; se for mais barato, a loja devolve a diferença."
+    },
+    "dev.trocas": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "dev.url_formulario": {
+      "estado": "confirmado",
+      "valor": "https://www.loja-nova.example/pages/devolucoes"
+    },
+    "enc.alteracao_accao": {
+      "estado": "confirmado",
+      "valor": "Verifica-se se já foi expedida antes de responder."
+    },
+    "enc.alteracao_escala": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "enc.artigo_danificado_accao": {
+      "estado": "confirmado",
+      "valor": "Pedem-se fotografias do artigo e da embalagem antes de decidir."
+    },
+    "enc.artigo_danificado_escala": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "enc.artigo_em_falta_accao": {
+      "estado": "confirmado",
+      "valor": "Confirma-se o conteúdo expedido e envia-se o artigo em falta."
+    },
+    "enc.artigo_em_falta_escala": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "enc.artigo_errado_accao": {
+      "estado": "confirmado",
+      "valor": "Pedem-se fotografias e trata-se a troca sem custo para o cliente."
+    },
+    "enc.artigo_errado_escala": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "enc.atrasada_accao": {
+      "estado": "confirmado",
+      "valor": "Confirma-se o seguimento, explica-se o que se vê e diz-se o passo seguinte."
+    },
+    "enc.atrasada_escala": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "enc.cancelamento_accao": {
+      "estado": "confirmado",
+      "valor": "Verifica-se se já foi expedida antes de responder."
+    },
+    "enc.cancelamento_escala": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "enc.duplicada_accao": {
+      "estado": "confirmado",
+      "valor": "Confirma-se com o cliente qual das encomendas quer manter."
+    },
+    "enc.duplicada_escala": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "enc.entregue_nao_recebida_accao": {
+      "estado": "confirmado",
+      "valor": "Pede-se ao cliente que confirme com vizinhos e portaria, e abre-se averiguação."
+    },
+    "enc.entregue_nao_recebida_escala": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "enc.perdida_accao": {
+      "estado": "confirmado",
+      "valor": "Abre-se um pedido de averiguação junto da transportadora."
+    },
+    "enc.perdida_escala": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "envio.alterar_morada_ate": {
+      "estado": "confirmado",
+      "valor": "até a encomenda ser expedida"
+    },
+    "envio.atrasada_a_partir_de": {
+      "estado": "confirmado",
+      "valor": "dois dias úteis depois do prazo indicado"
+    },
+    "envio.conta_de": {
+      "estado": "confirmado",
+      "valor": "da expedição"
+    },
+    "envio.custo_portes": {
+      "estado": "confirmado",
+      "valor": "3,90 EUR para o continente"
+    },
+    "envio.dias_uteis": {
+      "estado": "confirmado",
+      "valor": "dias úteis"
+    },
+    "envio.falha_entrega": {
+      "estado": "confirmado",
+      "valor": "A transportadora tenta a entrega mais uma vez e, se falhar, deixa a encomenda num ponto de recolha durante cinco dias úteis."
+    },
+    "envio.fim_de_semana": {
+      "estado": "confirmado",
+      "valor": "encomendas de sábado e domingo seguem na segunda-feira"
+    },
+    "envio.hora_de_corte": {
+      "estado": "confirmado",
+      "valor": "encomendas até às 14h seguem no próprio dia"
+    },
+    "envio.ilhas": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "envio.internacional": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "envio.morada_errada": {
+      "estado": "confirmado",
+      "valor": "Se a encomenda ainda não seguiu, corrige-se a morada; se já seguiu, espera-se a devolução ao remetente antes de a reenviar."
+    },
+    "envio.paises": {
+      "estado": "confirmado",
+      "valor": [
+        "Espanha",
+        "França",
+        "Alemanha"
+      ]
+    },
+    "envio.perdida_a_partir_de": {
+      "estado": "confirmado",
+      "valor": "15 dias úteis sem movimento no seguimento"
+    },
+    "envio.portes_gratis_acima": {
+      "estado": "confirmado",
+      "valor": 50
+    },
+    "envio.prazo_continente": {
+      "estado": "confirmado",
+      "valor": "2 a 4 dias úteis"
+    },
+    "envio.prazo_ilhas": {
+      "estado": "confirmado",
+      "valor": "5 a 7 dias úteis"
+    },
+    "envio.prazo_internacional": {
+      "estado": "confirmado",
+      "valor": "5 a 7 dias úteis"
+    },
+    "envio.prazo_muda_em_pico": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "envio.produtos_com_producao": {
+      "estado": "confirmado",
+      "valor": "As capas personalizadas seguem o mesmo prazo dos restantes artigos."
+    },
+    "envio.quem_escolhe_transportadora": {
+      "estado": "confirmado",
+      "valor": "o cliente, no checkout"
+    },
+    "envio.seguimento_por": {
+      "estado": "confirmado",
+      "valor": "a transportadora"
+    },
+    "envio.transportadoras": {
+      "estado": "confirmado",
+      "valor": [
+        "CTT Expresso",
+        "DPD"
+      ]
+    },
+    "esc.frequencia_urgente": {
+      "estado": "confirmado",
+      "valor": "cerca de duas vezes por semana"
+    },
+    "esc.limiar_urgencia_eur": {
+      "estado": "confirmado",
+      "valor": 150
+    },
+    "esc.quem_recebe": {
+      "estado": "confirmado",
+      "valor": "Ana Ramos"
+    },
+    "esc.temas_sempre_humano": {
+      "estado": "confirmado",
+      "valor": [
+        "ameaça legal",
+        "chargeback",
+        "suspeita de fraude",
+        "reclamação grave",
+        "pedido fora da política"
+      ]
+    },
+    "ex.anonimizacao_confirmada": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "ex.casos": {
+      "estado": "confirmado",
+      "valor": "Pedido simples: pergunta pelo estado da encomenda. Atraso: encomenda parada ha cinco dias. Devolucao: quer devolver um artigo aberto."
+    },
+    "ex.respostas_boas": {
+      "estado": "confirmado",
+      "valor": "Obrigado pelo seu contacto. A encomenda foi expedida ontem e o seguimento chega por email assim que a transportadora a recolher. Ficamos a aguardar a sua resposta."
+    },
+    "font.url_devolucoes": {
+      "estado": "confirmado",
+      "valor": "https://www.loja-nova.example/pages/devolucoes"
+    },
+    "font.url_envio": {
+      "estado": "confirmado",
+      "valor": "https://www.loja-nova.example/pages/envios"
+    },
+    "font.url_faq": {
+      "estado": "confirmado",
+      "valor": "https://www.loja-nova.example/pages/faq"
+    },
+    "font.url_termos": {
+      "estado": "confirmado",
+      "valor": "https://www.loja-nova.example/pages/termos"
+    },
+    "gar.categorias_diferentes": {
+      "estado": "confirmado",
+      "valor": "Os acessórios têm a mesma garantia dos restantes artigos."
+    },
+    "gar.cobre": {
+      "estado": "confirmado",
+      "valor": "Defeitos de fabrico e avarias que não resultem de mau uso."
+    },
+    "gar.como_acionar": {
+      "estado": "confirmado",
+      "valor": "O cliente contacta o apoio e envia a prova do problema."
+    },
+    "gar.duracao_meses": {
+      "estado": "confirmado",
+      "valor": 24
+    },
+    "gar.nao_cobre": {
+      "estado": "confirmado",
+      "valor": "Danos por queda, contacto com líquidos ou uso indevido."
+    },
+    "gar.portes": {
+      "estado": "confirmado",
+      "valor": "a loja"
+    },
+    "gar.provas": {
+      "estado": "confirmado",
+      "valor": "Uma fotografia do artigo e um vídeo onde se veja o problema a acontecer."
+    },
+    "gar.quando_escala": {
+      "estado": "confirmado",
+      "valor": "Pedidos de reembolso em garantia passam sempre por uma pessoa."
+    },
+    "gar.solucao": {
+      "estado": "confirmado",
+      "valor": "substitui"
+    },
+    "neg.email_responsavel": {
+      "estado": "confirmado",
+      "valor": "ana@loja-nova.example"
+    },
+    "neg.nome_comercial": {
+      "estado": "confirmado",
+      "valor": "Loja Nova"
+    },
+    "neg.o_que_vende": {
+      "estado": "confirmado",
+      "valor": "Acessórios para telemóvel e pequenos aparelhos de som."
+    },
+    "neg.responsavel": {
+      "estado": "confirmado",
+      "valor": "Ana Ramos"
+    },
+    "pag.alterar_dados_faturacao": {
+      "estado": "confirmado",
+      "valor": "Os dados de faturação podem ser corrigidos antes da expedição."
+    },
+    "pag.cobranca_duplicada": {
+      "estado": "confirmado",
+      "valor": "Verifica-se no sistema e, se houver duplicação, devolve-se o valor a mais."
+    },
+    "pag.fatura_empresa": {
+      "estado": "confirmado",
+      "valor": "A fatura em nome de empresa pede-se por email até 24 horas depois da compra."
+    },
+    "pag.fatura_nif": {
+      "estado": "confirmado",
+      "valor": "O NIF pode ser indicado no checkout, antes de finalizar a compra."
+    },
+    "pag.metodos": {
+      "estado": "confirmado",
+      "valor": [
+        "Multibanco",
+        "MB WAY",
+        "Visa",
+        "PayPal"
+      ]
+    },
+    "pag.metodos_regra_propria": {
+      "estado": "confirmado",
+      "valor": "Os reembolsos de compras pagas por MB WAY são feitos por transferência bancária."
+    },
+    "pag.pendente": {
+      "estado": "confirmado",
+      "valor": "Explica-se que a encomenda só é expedida depois de o pagamento ser validado."
+    },
+    "pag.quando_cobrado": {
+      "estado": "confirmado",
+      "valor": "no momento em que a encomenda é feita"
+    },
+    "pag.recusado": {
+      "estado": "confirmado",
+      "valor": "Pede-se ao cliente que confirme os dados com o banco e tente outro método."
+    },
+    "proib.nunca_mencionar": {
+      "estado": "confirmado",
+      "valor": [
+        "concorrentes",
+        "margens",
+        "fornecedores"
+      ]
+    },
+    "proib.nunca_prometer": {
+      "estado": "confirmado",
+      "valor": [
+        "uma data concreta de reembolso",
+        "um desconto",
+        "a aceitação de uma devolução antes de ver a prova"
+      ]
+    },
+    "proib.regras_livres": {
+      "estado": "confirmado",
+      "valor": "Nunca assumir culpa da transportadora antes de confirmar o seguimento."
+    },
+    "qual.caixa_apoio": {
+      "estado": "confirmado",
+      "valor": "apoio@loja-nova.example"
+    },
+    "qual.ferramenta_equipa": {
+      "estado": "confirmado",
+      "valor": "Diretamente no Outlook ou Gmail"
+    },
+    "qual.fornecedor_email": {
+      "estado": "confirmado",
+      "valor": "Microsoft 365 / Outlook"
+    },
+    "qual.idiomas": {
+      "estado": "confirmado",
+      "valor": [
+        "Português",
+        "Inglês"
+      ]
+    },
+    "qual.integracoes": {
+      "estado": "confirmado",
+      "valor": "Nenhuma além da loja online."
+    },
+    "qual.nome_loja": {
+      "estado": "confirmado",
+      "valor": "Loja Nova"
+    },
+    "qual.pessoas_a_responder": {
+      "estado": "confirmado",
+      "valor": 2
+    },
+    "qual.plataforma": {
+      "estado": "confirmado",
+      "valor": "Shopify"
+    },
+    "qual.volume_emails_dia": {
+      "estado": "confirmado",
+      "valor": 30
+    },
+    "qual.website": {
+      "estado": "confirmado",
+      "valor": "https://www.loja-nova.example"
+    },
+    "reemb.comprovativo": {
+      "estado": "confirmado",
+      "valor": "O comprovativo é enviado pela provedora de pagamentos, não pela loja."
+    },
+    "reemb.meio": {
+      "estado": "confirmado",
+      "valor": "pelo mesmo método de pagamento"
+    },
+    "reemb.portes_originais": {
+      "estado": "confirmado",
+      "valor": "não são devolvidos"
+    },
+    "reemb.prazo_dias_uteis": {
+      "estado": "confirmado",
+      "valor": 14
+    },
+    "voz.aberturas": {
+      "estado": "confirmado",
+      "valor": [
+        "Obrigado pelo seu contacto.",
+        "Agradecemos o seu contacto.",
+        "Lamentamos a situação."
+      ]
+    },
+    "voz.assinatura": {
+      "estado": "confirmado",
+      "valor": "Equipa Loja Nova"
+    },
+    "voz.comunicar_atraso": {
+      "estado": "confirmado",
+      "valor": "Pede-se desculpa, diz-se o que se sabe do estado da encomenda e indica-se o passo seguinte."
+    },
+    "voz.comunicar_recusa": {
+      "estado": "confirmado",
+      "valor": "Explica-se a regra e o motivo, sem pedir desculpa por um erro que não houve."
+    },
+    "voz.eixo_detalhe": {
+      "estado": "confirmado",
+      "valor": "2"
+    },
+    "voz.eixo_empatia": {
+      "estado": "confirmado",
+      "valor": "3"
+    },
+    "voz.eixo_formalidade": {
+      "estado": "confirmado",
+      "valor": "4"
+    },
+    "voz.emojis": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "voz.fechos": {
+      "estado": "confirmado",
+      "valor": [
+        "Ficamos a aguardar a sua resposta.",
+        "Continuamos à disposição para qualquer esclarecimento."
+      ]
+    },
+    "voz.markdown": {
+      "estado": "confirmado",
+      "valor": "nao"
+    },
+    "voz.plural": {
+      "estado": "confirmado",
+      "valor": "sim"
+    },
+    "voz.proibidas": {
+      "estado": "confirmado",
+      "valor": [
+        "Atenciosamente",
+        "Não hesite em contactar-nos",
+        "Caro cliente",
+        "Esperamos que esteja bem"
+      ]
+    },
+    "voz.saudacao": {
+      "estado": "confirmado",
+      "valor": "Olá"
+    },
+    "voz.tratamento": {
+      "estado": "confirmado",
+      "valor": "você"
+    }
+  },
+  "ficha": 1,
+  "gerados": {},
+  "loja": "loja-nova",
+  "origem_padrao": {
+    "em": "2026-09-08",
+    "fonte": "formulario",
+    "por": "Ana Ramos",
+    "referencia": "ficha-1a-volta.md"
+  }
+}

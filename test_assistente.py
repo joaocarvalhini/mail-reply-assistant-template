@@ -22,7 +22,7 @@ import shutil
 import sqlite3
 import subprocess
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -60,6 +60,13 @@ import verificar
 from comercio.shopify import Shopify
 from comercio.falsa import ShopifyFalsa
 from correio.falso import CorreioFalso
+from admissao import campos as campos_admissao
+from admissao import formulario as formulario_admissao
+from admissao import ficha as ficha_admissao
+from admissao import gerar as gerar_admissao
+from admissao import guardas as guardas_admissao
+from admissao import moldes as moldes_admissao
+from admissao import validacao as validacao_admissao
 from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
@@ -3060,6 +3067,10 @@ CAMADAS = {
     "nucleo": frozenset(),
     "correio": frozenset({"nucleo"}),
     "comercio": frozenset({"nucleo"}),
+    # A admissão corre antes de existir um .env: pode ler o nucleo (precisa do
+    # montar_prompt para provar as chavetas) e nada mais do projeto. Importar o
+    # assistente puxava o carregar_config, que sai com erro sem chave da API.
+    "admissao": frozenset({"nucleo"}),
 }
 
 
@@ -3882,6 +3893,759 @@ class EscolhaDoFornecedor(unittest.TestCase):
         with patch.object(nucleo.config, "ESTADO", Path(tmp.name) / "estado"):
             lida = self._config(LOJA_DIR=str(loja))
         self.assertEqual(lida.cat_rascunho, "IA-Rascunhado")
+
+
+class TabelaDeCampos(unittest.TestCase):
+    """A tabela de campos é a fonte de cinco artefactos ao mesmo tempo.
+
+    Um engano numa chave não parte nada de imediato: tira uma pergunta do
+    formulário do cliente e uma regra da base de conhecimento, e as duas
+    coisas só se descobrem quando o assistente não sabe responder. Estes
+    testes existem para o engano falhar aqui.
+    """
+
+    def test_as_chaves_nao_se_repetem(self) -> None:
+        chaves = [c.chave for c in campos_admissao.CAMPOS]
+        repetidas = sorted({k for k in chaves if chaves.count(k) > 1})
+        self.assertEqual(repetidas, [], f"chaves repetidas: {repetidas}")
+
+    def test_toda_a_condicao_aponta_para_um_campo_que_existe(self) -> None:
+        """Uma condição para um campo inexistente nunca fica ativa, e a
+        pergunta desaparece do formulário sem ninguém dar por isso."""
+        for c in campos_admissao.CAMPOS:
+            if c.condicao is not None:
+                with self.subTest(campo=c.chave):
+                    self.assertIn(c.condicao.campo, campos_admissao.POR_CHAVE)
+
+    def test_todo_o_campo_tem_pergunta_tipo_fase_e_destino(self) -> None:
+        for c in campos_admissao.CAMPOS:
+            with self.subTest(campo=c.chave):
+                self.assertIn(c.tipo, campos_admissao.TIPOS)
+                self.assertIn(c.fase, campos_admissao.FASES)
+                self.assertIn(c.insercao, campos_admissao.INSERCOES)
+                self.assertTrue(c.destino, "um campo sem destino é uma pergunta para nada")
+                self.assertTrue(
+                    any(c.destino.startswith(d) for d in campos_admissao.DESTINOS),
+                    f"destino desconhecido: {c.destino}",
+                )
+                if c.apresentado:
+                    self.assertTrue(c.pergunta.strip(), "campo apresentado sem pergunta")
+
+    def test_o_campo_derivado_nao_e_perguntado_nem_obrigatorio(self) -> None:
+        for c in campos_admissao.CAMPOS:
+            if c.derivado:
+                with self.subTest(campo=c.chave):
+                    self.assertEqual(c.pergunta, "")
+                    self.assertFalse(c.obrigatorio)
+                    self.assertIsNone(c.condicao)
+
+    def test_so_um_tipo_fechado_entra_a_meio_de_uma_frase(self) -> None:
+        """Português tem concordância: "devolvido " + resposta_livre parte à
+        primeira resposta com um complemento longo. Texto livre só pode sair
+        como linha completa."""
+        for c in campos_admissao.CAMPOS:
+            if c.insercao == "frase":
+                with self.subTest(campo=c.chave):
+                    self.assertIn(c.tipo, campos_admissao.TIPOS_FECHADOS)
+
+    def test_os_tipos_de_escolha_trazem_as_escolhas(self) -> None:
+        for c in campos_admissao.CAMPOS:
+            with self.subTest(campo=c.chave):
+                if c.tipo in ("escolha", "escala"):
+                    self.assertTrue(c.escolhas, "escolha sem opções")
+                if c.tipo == "sim_nao":
+                    self.assertEqual(c.escolhas, campos_admissao.SIM_NAO)
+
+    def test_nenhuma_pergunta_traz_chavetas(self) -> None:
+        """As perguntas atravessam moldes e formulários; uma chaveta solta
+        vira placeholder onde ninguém a espera."""
+        for c in campos_admissao.CAMPOS:
+            with self.subTest(campo=c.chave):
+                self.assertNotIn("{", c.pergunta)
+                self.assertNotIn("}", c.pergunta)
+
+    def test_o_conjunto_bloqueante_existe_todo(self) -> None:
+        """Sem estes campos não se escreve o loja.toml, e sem loja.toml a
+        pasta não é vista pelos testes de loja. Uma chave errada aqui deixava
+        passar uma loja incompleta para produção."""
+        for chave in campos_admissao.BLOQUEANTES:
+            with self.subTest(campo=chave):
+                self.assertIn(chave, campos_admissao.POR_CHAVE)
+
+    def test_a_loja_tipo_so_usa_campos_que_existem(self) -> None:
+        for chave in campos_admissao.LOJA_TIPO:
+            with self.subTest(campo=chave):
+                self.assertIn(chave, campos_admissao.POR_CHAVE)
+
+    def test_a_segunda_volta_nunca_e_obrigatoria(self) -> None:
+        """Se um campo de complemento fosse obrigatório, a primeira volta
+        ficava bloqueada à espera de uma pergunta que não é feita nela."""
+        for c in campos_admissao.da_fase("complemento"):
+            with self.subTest(campo=c.chave):
+                self.assertFalse(c.obrigatorio)
+
+    def test_nada_de_pessoal_vai_para_a_ficha_publica(self) -> None:
+        """A ficha pública é a única parte versionada em git. Leva factos de
+        política; nomes, emails e casos de clientes nunca."""
+        privados = ("neg.responsavel", "neg.email_responsavel", "esc.quem_recebe")
+        for chave in privados:
+            with self.subTest(campo=chave):
+                self.assertFalse(campos_admissao.POR_CHAVE[chave].publico)
+        for c in campos_admissao.CAMPOS:
+            if c.seccao == "Exemplos":
+                with self.subTest(campo=c.chave):
+                    self.assertFalse(c.publico, "exemplos de clientes não são públicos")
+
+    def test_a_contagem_sai_da_tabela(self) -> None:
+        """Nenhum documento escreve estes números à mão -- é a razão de a
+        contagem existir como função."""
+        n = campos_admissao.contagem()
+        self.assertEqual(n["campos"], len(campos_admissao.CAMPOS))
+        self.assertEqual(
+            n["perguntas"] + n["derivados"], n["campos"],
+            "todo o campo ou é perguntado ou é derivado",
+        )
+        vistos = campos_admissao.contagem(campos_admissao.LOJA_TIPO)["apresentados"]
+        self.assertLess(vistos, n["perguntas"],
+                        "as portas têm de fechar alguma coisa numa loja-tipo")
+
+
+class FormularioEMapa(unittest.TestCase):
+    """O formulário do cliente e o validador têm de ser a mesma coisa.
+
+    No processo antigo eram dois documentos: um `politicas.md.template` que o
+    cliente preenchia e a base que alguém escrevia à mão a partir dele. Bastou
+    um mês para o primeiro deixar de descrever o segundo -- e o `politicas.md`
+    que ele mandava criar nunca chegou sequer a existir. Estes testes existem
+    para os artefactos não poderem voltar a divergir: são todos impressões da
+    mesma tabela.
+    """
+
+    def _perguntas_soltas(self, fase: str) -> list:
+        return [c for c in campos_admissao.da_fase(fase)
+                if c.apresentado and not c.bloco]
+
+    def test_a_primeira_volta_tem_uma_pergunta_por_campo(self) -> None:
+        texto = formulario_admissao.primeira_volta("Loja Nova")
+        marcador = chr(10) + "Resposta:"
+        self.assertEqual(texto.count(marcador),
+                         len(self._perguntas_soltas("ficha")))
+
+    def test_os_campos_em_bloco_saem_em_grelha_e_uma_so_vez(self) -> None:
+        """Um bloco tem membros que não são seguidos na tabela: os portes de
+        troca ficam depois da porta que pergunta se a loja aceita trocas. Já
+        saiu o mesmo título duas vezes por causa disso."""
+        texto = formulario_admissao.primeira_volta()
+        blocos = {c.bloco for c in campos_admissao.da_fase("ficha") if c.bloco}
+        for bloco in blocos:
+            with self.subTest(bloco=bloco):
+                self.assertEqual(texto.count(f"### {bloco}"), 1)
+
+    def test_a_qualificacao_nao_traz_perguntas_da_ficha(self) -> None:
+        """São documentos com públicos diferentes: um é de antes do preço."""
+        texto = formulario_admissao.qualificacao()
+        for campo in campos_admissao.da_fase("ficha"):
+            if campo.pergunta:
+                with self.subTest(campo=campo.chave):
+                    self.assertNotIn(campo.pergunta, texto)
+
+    def test_a_segunda_volta_so_traz_o_que_foi_pedido(self) -> None:
+        pedidos = ["envio.prazo_continente", "dev.prazo_dias"]
+        texto = formulario_admissao.seguimento(pedidos, "Loja Nova")
+        for chave in pedidos:
+            with self.subTest(campo=chave):
+                self.assertIn(campos_admissao.POR_CHAVE[chave].pergunta, texto)
+        self.assertNotIn(campos_admissao.POR_CHAVE["gar.cobre"].pergunta, texto)
+
+    def test_a_redacao_e_identica_nas_duas_voltas(self) -> None:
+        """Quando o cliente diz «eu já respondi a isso», a pergunta tem de
+        estar escrita com as mesmas palavras -- senão parece outra."""
+        chave = "envio.prazo_continente"
+        pergunta = campos_admissao.POR_CHAVE[chave].pergunta
+        self.assertIn(pergunta, formulario_admissao.primeira_volta())
+        self.assertIn(pergunta, formulario_admissao.seguimento([chave]))
+
+    def test_a_segunda_volta_ecoa_a_resposta_e_a_contradicao(self) -> None:
+        texto = formulario_admissao.seguimento(
+            ["dev.prazo_dias"],
+            respostas={"dev.prazo_dias": "30 dias"},
+            notas={"dev.prazo_dias": "O site diz 14 dias."},
+        )
+        self.assertIn("Respondeu: «30 dias»", texto)
+        self.assertIn("O site diz 14 dias.", texto)
+
+    def test_o_mapa_tem_uma_linha_por_campo(self) -> None:
+        """É a folha para montar o mesmo formulário noutra ferramenta. Um
+        campo que falte aqui é uma pergunta que o Tally não faz e o validador
+        continua a exigir."""
+        texto = formulario_admissao.mapa()
+        for campo in campos_admissao.CAMPOS:
+            with self.subTest(campo=campo.chave):
+                self.assertIn(f"| `{campo.chave}` |", texto)
+
+    def test_o_cabecalho_do_mapa_bate_com_a_tabela(self) -> None:
+        """A contagem não pode divergir da realidade porque é lida dela."""
+        n = campos_admissao.contagem()
+        self.assertIn(f"**{n['campos']} campos**", formulario_admissao.mapa())
+
+    def test_a_condicao_aparece_ao_cliente_e_ao_construtor(self) -> None:
+        campo = campos_admissao.POR_CHAVE["envio.prazo_ilhas"]
+        self.assertIn(campo.condicao.texto(), formulario_admissao.primeira_volta())
+        self.assertIn(campo.condicao.para_tally(), formulario_admissao.mapa())
+
+    def test_o_formulario_diz_as_tres_saidas(self) -> None:
+        """Sem elas, uma pergunta a que o cliente não sabe responder trava o
+        formulário todo -- e um formulário travado volta vazio."""
+        texto = formulario_admissao.primeira_volta()
+        for saida in ("não sei", "não se aplica", "está nesta página"):
+            with self.subTest(saida=saida):
+                self.assertIn(saida, texto)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Admissão de uma loja
+# ─────────────────────────────────────────────────────────────────────────────
+
+FICHA_OURO = Path("admissao/ficha-exemplo.json")
+
+
+def ficha_ouro():
+    """A ficha de referência, completa e confirmada. Vive fora de lojas/ para
+    não ser apanhada pelos testes que percorrem as lojas a sério."""
+    return ficha_admissao.de_ficheiro(FICHA_OURO)
+
+
+class MoldesDeProsa(unittest.TestCase):
+    """Toda a frase que este sistema pode escrever numa base de conhecimento
+    está no ficheiro dos moldes. Se um marcador apontar para um campo que não
+    existe, a linha desaparece em silêncio -- e a regra que ela dizia deixa de
+    estar na base sem ninguém dar por isso."""
+
+    def _itens(self):
+        for seccao in moldes_admissao.CONHECIMENTO:
+            for item in seccao.linhas:
+                yield seccao.titulo, item
+        for item in moldes_admissao.VOZ:
+            yield "voz", item
+
+    def test_todo_o_marcador_aponta_para_um_campo_que_existe(self) -> None:
+        for titulo, item in self._itens():
+            texto = getattr(item, "texto", "")
+            for chave in moldes_admissao._MARCADOR.findall(texto):
+                with self.subTest(seccao=titulo, campo=chave):
+                    self.assertIn(chave, campos_admissao.POR_CHAVE)
+
+    def test_todo_o_campo_de_lista_ou_livre_existe(self) -> None:
+        for titulo, item in self._itens():
+            chave = getattr(item, "chave", "")
+            if chave:
+                with self.subTest(seccao=titulo, campo=chave):
+                    self.assertIn(chave, campos_admissao.POR_CHAVE)
+
+    def test_toda_a_condicao_de_molde_aponta_para_um_campo(self) -> None:
+        for titulo, item in self._itens():
+            quando = getattr(item, "quando", None)
+            if quando is not None:
+                with self.subTest(seccao=titulo):
+                    self.assertIn(quando.campo, campos_admissao.POR_CHAVE)
+
+    def test_duas_linhas_do_mesmo_grupo_nunca_saem_juntas(self) -> None:
+        """Os portes por motivo saem como par, com as duas situações na mesma
+        frase. Em bullets separados, cada um lido fora de contexto contradiz o
+        outro -- foi a lição do primeiro cliente."""
+        f = ficha_ouro()
+        for titulo, itens in moldes_admissao.render(moldes_admissao.CONHECIMENTO, f):
+            grupos = [getattr(i, "grupo", "") for _, i in self._itens()]
+            self.assertEqual(len(itens), len(set(itens)), f"linhas repetidas em {titulo}")
+
+    def test_so_a_linha_do_prazo_de_devolucao_fala_em_prazo_de_n_dias(self) -> None:
+        """O ConfiguracaoDaLoja reprova a base que tenha dois «prazo de N dias»
+        diferentes. Um molde que introduza o segundo deixa a suite vermelha para
+        quem fizer o próximo pull, e não para quem o escreveu."""
+        textos = [getattr(i, "texto", "") for _, i in self._itens()]
+        padrao = re.compile(r"prazo de (@@[a-z_.]+@@|\d+) dias")
+        com_prazo = [t for t in textos if padrao.search(t)]
+        self.assertEqual(len(com_prazo), 1, f"moldes com «prazo de N dias»: {com_prazo}")
+        self.assertIn("@@dev.prazo_dias@@", com_prazo[0])
+
+    def test_a_voz_nao_escreve_a_saudacao(self) -> None:
+        """A saudação vive no loja.toml e entra em cada pedido pelo modelo.
+        Escrita também na voz, eram duas fontes para o mesmo valor -- e a loja
+        acabava a dizer «Olá» num sítio e «Bom dia» no outro."""
+        texto = moldes_admissao.voz(ficha_ouro())
+        self.assertNotIn("Olá", texto)
+
+
+class ValidacaoDaFicha(unittest.TestCase):
+    """Os seis resultados da validação, e a diferença entre eles.
+
+    O que esta classe protege é sobretudo uma distinção: «não respondeu» e «não
+    se aplica» não são a mesma coisa. Perguntar a uma loja que não envia para
+    as ilhas qual é o prazo das ilhas é como se perde a segunda volta."""
+
+    def test_a_ficha_de_referencia_esta_pronta(self) -> None:
+        estagio, motivos = validacao_admissao.prontidao(ficha_ouro())
+        self.assertEqual(estagio, "pronto_dry_run", motivos)
+
+    def test_um_obrigatorio_por_responder_e_lacuna_e_nao_erro(self) -> None:
+        f = ficha_admissao.Ficha(loja="vazia")
+        resultados = validacao_admissao.avaliar(f)
+        self.assertEqual(resultados["dev.aceita"].estado, "em_falta")
+
+    def test_um_opcional_por_responder_nao_bloqueia(self) -> None:
+        f = ficha_admissao.Ficha(loja="vazia")
+        resultado = validacao_admissao.avaliar(f)["cont.morada"]
+        self.assertEqual(resultado.estado, "opcional_em_falta")
+        self.assertNotIn(resultado.estado, validacao_admissao.BLOQUEIA)
+
+    def test_uma_condicao_inativa_da_nao_aplicavel_e_nunca_em_falta(self) -> None:
+        f = ficha_admissao.Ficha(loja="continental")
+        f.responder("envio.ilhas", "nao", estado="confirmado", por="Ana", em="2026-09-08")
+        self.assertEqual(
+            validacao_admissao.avaliar(f)["envio.prazo_ilhas"].estado, "nao_aplicavel")
+
+    def test_responder_com_a_porta_fechada_e_contradicao(self) -> None:
+        f = ficha_admissao.Ficha(loja="incoerente")
+        f.responder("envio.ilhas", "nao", estado="confirmado", por="Ana", em="2026-09-08")
+        f.responder("envio.prazo_ilhas", "5 dias", estado="confirmado",
+                    por="Ana", em="2026-09-08")
+        self.assertEqual(
+            validacao_admissao.avaliar(f)["envio.prazo_ilhas"].estado, "contradicao")
+
+    def test_uma_resposta_vazia_nao_e_resposta(self) -> None:
+        f = ficha_admissao.Ficha(loja="vazia")
+        f.responder("cont.horario", "   ", estado="indicado")
+        self.assertEqual(validacao_admissao.avaliar(f)["cont.horario"].estado, "invalido")
+
+    def test_confirmado_sem_quem_e_quando_e_invalido(self) -> None:
+        """A proveniência é estrutural, não opcional: sem nome e data,
+        «confirmado» é só uma palavra."""
+        f = ficha_admissao.Ficha(loja="sem-proveniencia")
+        f.responder("cont.horario", "das 9h às 18h", estado="confirmado")
+        self.assertEqual(validacao_admissao.avaliar(f)["cont.horario"].estado, "invalido")
+
+    def test_a_proveniencia_por_omissao_chega(self) -> None:
+        f = ficha_admissao.Ficha(loja="com-omissao",
+                                 origem_padrao={"por": "Ana", "em": "2026-09-08"})
+        f.responder("cont.horario", "das 9h às 18h", estado="confirmado")
+        self.assertEqual(validacao_admissao.avaliar(f)["cont.horario"].estado, "ok")
+
+    def test_um_numero_escrito_por_extenso_e_invalido(self) -> None:
+        f = ficha_admissao.Ficha(loja="x", origem_padrao={"por": "A", "em": "2026-09-08"})
+        f.responder("dev.aceita", "sim", estado="confirmado")
+        f.responder("dev.prazo_dias", "trinta", estado="confirmado")
+        self.assertEqual(validacao_admissao.avaliar(f)["dev.prazo_dias"].estado, "invalido")
+
+    def test_uma_chaveta_numa_resposta_e_invalida(self) -> None:
+        """Os fragmentos gerados passam por um str.format(); uma chaveta solta
+        levanta KeyError e mata a passagem inteira, não um email."""
+        f = ficha_admissao.Ficha(loja="x", origem_padrao={"por": "A", "em": "2026-09-08"})
+        f.responder("cont.horario", "das {9} às 18h", estado="confirmado")
+        self.assertEqual(validacao_admissao.avaliar(f)["cont.horario"].estado, "invalido")
+
+    def test_um_campo_fora_de_validade_nao_vale(self) -> None:
+        """Nada usa isto ainda. Está escrito e testado agora para o ciclo
+        pós-go-live não obrigar a mexer no contrato de dados."""
+        f = ficha_admissao.Ficha(loja="x", origem_padrao={"por": "A", "em": "2026-09-08"})
+        f.responder("cont.horario", "das 9h às 18h", estado="confirmado",
+                    valido_ate="2020-01-01")
+        self.assertIsNone(f.valor("cont.horario"))
+
+    def test_acentos_e_aspas_sobrevivem_a_ida_e_volta(self) -> None:
+        f = ficha_admissao.Ficha(loja="x")
+        original = 'Ação: "não" à terça — três, ç, ü'
+        f.responder("cont.horario", original, estado="indicado")
+        de_volta = json.loads(f.para_json())
+        self.assertEqual(de_volta["campos"]["cont.horario"]["valor"], original)
+
+    def test_o_indicado_nao_chega_para_producao(self) -> None:
+        f = ficha_admissao.Ficha(loja="x")
+        f.responder("cont.horario", "das 9h às 18h", estado="indicado")
+        self.assertIsNotNone(f.valor("cont.horario"))
+        self.assertIsNone(f.confirmados().valor("cont.horario"))
+
+
+class CoerenciaEntreCampos(unittest.TestCase):
+    """Duas respostas da mesma ficha que não podem ser ambas verdade.
+
+    Cada regra devolve uma pergunta para o cliente, nunca uma resolução: o
+    sistema inteiro assenta em nunca resolver uma ambiguidade sozinho. E
+    nenhuma delas sabe direito -- não há mínimos legais aqui dentro."""
+
+    def _base(self):
+        f = ficha_admissao.Ficha(loja="x", origem_padrao={"por": "A", "em": "2026-09-08"})
+        f.responder("dev.aceita", "sim", estado="confirmado")
+        f.responder("dev.prazo_dias", 30, estado="confirmado")
+        return f
+
+    def test_prazo_repetido_em_texto_livre(self) -> None:
+        f = self._base()
+        f.responder("pag.fatura_nif", "Aplica-se o prazo de 60 dias.", estado="confirmado")
+        conflitos = validacao_admissao.contradicoes(f)
+        self.assertEqual(len(conflitos), 1)
+        self.assertIn("60", conflitos[0].descricao)
+        self.assertTrue(conflitos[0].pergunta.endswith("?"))
+
+    def test_prazo_igual_nao_e_conflito(self) -> None:
+        f = self._base()
+        f.responder("pag.fatura_nif", "Vale o prazo de 30 dias.", estado="confirmado")
+        self.assertEqual(validacao_admissao.contradicoes(f), [])
+
+    def test_portes_invertidos(self) -> None:
+        f = self._base()
+        f.responder("dev.portes_desistencia", "a loja", estado="confirmado")
+        f.responder("dev.portes_erro_loja", "o cliente", estado="confirmado")
+        self.assertEqual(len(validacao_admissao.contradicoes(f)), 1)
+
+    def test_portes_normais_nao_sao_conflito(self) -> None:
+        f = self._base()
+        f.responder("dev.portes_desistencia", "o cliente", estado="confirmado")
+        f.responder("dev.portes_erro_loja", "a loja", estado="confirmado")
+        self.assertEqual(validacao_admissao.contradicoes(f), [])
+
+    def test_credito_sem_meio_de_reembolso(self) -> None:
+        f = self._base()
+        f.responder("dev.credito_antes_reembolso", "sim", estado="confirmado")
+        self.assertEqual(len(validacao_admissao.contradicoes(f)), 1)
+
+    def test_nenhuma_regra_sabe_direito(self) -> None:
+        """Uma garantia curta é assinalada para revisão humana, e nunca
+        corrigida nem declarada ilegal: esta ferramenta não é fonte de direito
+        e o que a lei obriga muda sem avisar o código."""
+        f = self._base()
+        f.responder("gar.duracao_meses", 6, estado="confirmado")
+        self.assertEqual(validacao_admissao.contradicoes(f), [])
+        rever = [r.campo for r in validacao_admissao.a_rever(f)]
+        self.assertIn("gar.duracao_meses", rever)
+
+
+class GeracaoDaLoja(unittest.TestCase):
+    """Gerar uma loja a partir de uma ficha, sem tocar em nada que não seja dela."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.destino = Path(self.tmp.name) / "lojas" / "gerada"
+        self.f = ficha_ouro()
+
+    def _gerar(self, producao: bool = True):
+        ficheiros = gerar_admissao.plano(self.f, self.destino, producao)
+        gerar_admissao.verificar(ficheiros, self.destino, self.f)
+        gerar_admissao.escrever(ficheiros, self.destino, self.f)
+        return ficheiros
+
+    def test_gerar_duas_vezes_nao_altera_byte_nenhum(self) -> None:
+        """Reescrever um ficheiro do prompt custa cerca de vinte cêntimos de
+        cache, e nada no sistema reporta isso."""
+        self._gerar()
+        antes = {p: p.read_bytes() for p in self.destino.rglob("*") if p.is_file()}
+        segundos = gerar_admissao.plano(self.f, self.destino, True)
+        tocados = gerar_admissao.escrever(segundos, self.destino, self.f)
+        depois = {p: p.read_bytes() for p in self.destino.rglob("*") if p.is_file()}
+        self.assertEqual(tocados, [])
+        self.assertEqual(antes, depois)
+
+    def test_a_mesma_ficha_da_sempre_o_mesmo_texto(self) -> None:
+        primeiro = moldes_admissao.base_de_conhecimento(self.f, quando=date(2026, 9, 8))
+        segundo = moldes_admissao.base_de_conhecimento(self.f, quando=date(2026, 9, 8))
+        self.assertEqual(primeiro, segundo)
+
+    def test_um_campo_desconhecido_nao_produz_frase(self) -> None:
+        """É a forma mecânica de «desconhecido continua desconhecido»."""
+        f = ficha_ouro()
+        f.campos.pop("gar.duracao_meses")
+        base = moldes_admissao.base_de_conhecimento(f)
+        self.assertNotIn("meses de garantia", base)
+        self.assertIn("A garantia cobre", base)
+
+    def test_o_voz_gerado_monta_o_prompt(self) -> None:
+        """A prova a sério: o mesmo caminho de código que corre em produção.
+        Um KeyError aqui seria um KeyError na primeira passagem, para todos os
+        emails ao mesmo tempo."""
+        voz = moldes_admissao.voz(self.f)
+        exemplos = (Path("lojas/exemplo/prompt/exemplos.md")
+                    .read_bytes().decode("utf-8"))
+        guardas_admissao.provar_prompt(voz, exemplos, "# BASE\n")
+
+    def test_os_ficheiros_gerados_nao_tem_cr(self) -> None:
+        """O .gitattributes existe porque uma conversão de fim de linha num
+        checkout mudava o prefixo em cache sem aviso nenhum."""
+        self._gerar()
+        for caminho in self.destino.rglob("*.md"):
+            with self.subTest(ficheiro=caminho.name):
+                self.assertNotIn(b"\r", caminho.read_bytes())
+
+    def test_o_voz_acaba_em_duas_mudancas_de_linha(self) -> None:
+        """O molde genérico cola um cabeçalho logo a seguir."""
+        self.assertTrue(moldes_admissao.voz(self.f).endswith("\n\n"))
+
+    def test_a_base_gerada_passa_o_teste_do_prazo(self) -> None:
+        """As duas asserções que o ConfiguracaoDaLoja faz, mas antes dele."""
+        base = moldes_admissao.base_de_conhecimento(self.f)
+        dias = self.f.valor("dev.prazo_dias")
+        self.assertIn(f"{dias} dias", base)
+        outros = set(re.findall(r"prazo de (\d+) dias", base)) - {str(dias)}
+        self.assertEqual(outros, set())
+
+    def test_um_prazo_diferente_em_texto_livre_aborta_a_geracao(self) -> None:
+        f = ficha_ouro()
+        f.responder("pag.fatura_nif", "Vale o prazo de 60 dias.", estado="confirmado",
+                    por="Ana", em="2026-09-08")
+        ficheiros = gerar_admissao.plano(f, self.destino, True)
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            gerar_admissao.verificar(ficheiros, self.destino, f)
+        self.assertFalse(self.destino.exists(), "não pode ter escrito nada")
+
+    def test_o_exemplos_e_o_casos_sao_copiados_e_nao_gerados(self) -> None:
+        """Um exemplo gerado ensina o modelo a inventar, e um banco de ensaio
+        feito das mesmas respostas que geraram a base passa sempre."""
+        self._gerar()
+        for relativo in ("prompt/exemplos.md", "casos.json"):
+            with self.subTest(ficheiro=relativo):
+                self.assertEqual(
+                    (self.destino / relativo).read_bytes(),
+                    (Path("lojas/exemplo") / relativo).read_bytes(),
+                )
+
+    def test_a_loja_gerada_nao_herda_a_identidade_do_exemplo(self) -> None:
+        """Uma loja a responder a clientes com a assinatura de outra empresa é
+        a falha mais cara que este sistema pode ter."""
+        self._gerar()
+        molde = carregar_loja(Path("lojas/exemplo/loja.toml"))
+        for caminho in self.destino.rglob("*"):
+            if not caminho.is_file() or caminho.suffix not in (".md", ".toml"):
+                continue
+            if caminho.name == "exemplos.md":
+                continue
+            texto = caminho.read_text(encoding="utf-8")
+            with self.subTest(ficheiro=caminho.name):
+                self.assertNotIn(molde["loja"]["assinatura"], texto)
+
+    def test_o_ficheiro_editado_a_mao_nao_e_reescrito(self) -> None:
+        """A base real cresce sobretudo à mão, depois do go-live. Um gerador
+        que apague um mês de trabalho por cima é pior do que não haver
+        gerador."""
+        self._gerar()
+        alvo = self.destino / "knowledge/politicas.md"
+        alvo.write_bytes(alvo.read_bytes() + b"- Regra escrita a mao.\n")
+        conteudo = alvo.read_bytes()
+        ficheiros = gerar_admissao.plano(self.f, self.destino, True)
+        estados = {x.relativo: x.estado for x in ficheiros}
+        self.assertEqual(estados["knowledge/politicas.md"], "editado")
+        gerar_admissao.escrever(ficheiros, self.destino, self.f)
+        self.assertEqual(alvo.read_bytes(), conteudo)
+
+    def test_adotar_entrega_o_ficheiro_aos_humanos(self) -> None:
+        self._gerar()
+        self.assertTrue(gerar_admissao.adotar(self.f, "knowledge/politicas.md"))
+        self.assertNotIn("knowledge/politicas.md", self.f.gerados)
+
+    def test_a_previsualizacao_usa_o_indicado_e_a_producao_nao(self) -> None:
+        """É o que torna seguro gerar a partir do que ainda não foi confirmado:
+        a pré-visualização não sai de entregas/."""
+        f = ficha_ouro()
+        f.responder("cont.telefone", "910 000 000", estado="indicado")
+        previa = gerar_admissao.plano(f, self.destino, producao=False)
+        producao = gerar_admissao.plano(f, self.destino, producao=True)
+        texto_previa = [x for x in previa if x.relativo.endswith("politicas.md")][0]
+        texto_producao = [x for x in producao if x.relativo.endswith("politicas.md")][0]
+        self.assertIn("910 000 000", texto_previa.conteudo)
+        self.assertNotIn("910 000 000", texto_producao.conteudo)
+
+
+class LojaIncompleta(unittest.TestCase):
+    """Uma admissão a meio não pode deixar a suite vermelha para a equipa.
+
+    O `_todas_as_lojas()` só recolhe pastas que já têm `loja.toml`, e indexa
+    o prazo de devolução diretamente. Reter o `loja.toml` até haver resposta
+    usa essa invariante em vez de inventar outra."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.destino = Path(self.tmp.name) / "lojas" / "meio"
+
+    def test_sem_o_conjunto_bloqueante_nao_ha_loja_toml(self) -> None:
+        f = ficha_ouro()
+        f.campos.pop("dev.prazo_dias")
+        ficheiros = gerar_admissao.plano(f, self.destino, True)
+        estados = {x.relativo: x.estado for x in ficheiros}
+        self.assertEqual(estados["loja.toml"], "retido")
+        gerar_admissao.escrever(ficheiros, self.destino, f)
+        self.assertFalse((self.destino / "loja.toml").exists())
+        self.assertTrue((self.destino / "knowledge/politicas.md").exists())
+
+    def test_com_o_conjunto_completo_o_loja_toml_aparece(self) -> None:
+        f = ficha_ouro()
+        ficheiros = gerar_admissao.plano(f, self.destino, True)
+        gerar_admissao.escrever(ficheiros, self.destino, f)
+        self.assertTrue((self.destino / "loja.toml").exists())
+        loja = carregar_loja(self.destino / "loja.toml")
+        for seccao in ("loja", "correio", "politica"):
+            self.assertIn(seccao, loja)
+        dias = loja["politica"]["prazo_devolucao_dias"]
+        base = (self.destino / "knowledge/politicas.md").read_text(encoding="utf-8")
+        self.assertIn(f"{dias} dias", base)
+
+    def test_o_relatorio_diz_o_que_retem_o_loja_toml(self) -> None:
+        f = ficha_ouro()
+        f.campos.pop("dev.prazo_dias")
+        estagio, motivos = validacao_admissao.prontidao(f)
+        self.assertNotEqual(estagio, "pronto_dry_run")
+        self.assertTrue(any("dev.prazo_dias" in m for m in motivos), motivos)
+
+
+class ExemploIntocavel(unittest.TestCase):
+    """Dois sha256 congelados e cerca de duzentas chamadas de teste dependem de
+    lojas/exemplo byte a byte."""
+
+    def test_gerar_para_o_exemplo_e_recusado(self) -> None:
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            guardas_admissao.confirmar_fora_do_exemplo(Path("lojas/exemplo"))
+
+    def test_gerar_para_dentro_do_exemplo_e_recusado(self) -> None:
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            guardas_admissao.confirmar_fora_do_exemplo(Path("lojas/exemplo/knowledge"))
+
+    def test_outra_loja_passa(self) -> None:
+        guardas_admissao.confirmar_fora_do_exemplo(Path("lojas/outra-qualquer"))
+
+
+class GuardasDoPrompt(unittest.TestCase):
+    """As invariantes correm antes de escrever. Depois de escrever não há
+    volta atrás: os bytes são a chave da cache."""
+
+    def test_uma_chaveta_desconhecida_e_recusada(self) -> None:
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            guardas_admissao.confirmar_chavetas("olá {prazo}", "teste")
+
+    def test_as_chavetas_conhecidas_passam(self) -> None:
+        guardas_admissao.confirmar_chavetas("olá {empresa} e {assinatura}", "teste")
+
+    def test_as_chavetas_duplicadas_passam(self) -> None:
+        guardas_admissao.confirmar_chavetas('{{"acao": "escalar"}}', "teste")
+
+    def test_o_exemplos_dentro_da_voz_e_recusado(self) -> None:
+        """A voz é substituída primeiro; um {exemplos} lá dentro seria
+        substituído pela segunda passagem, num sítio onde ninguém o espera."""
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            guardas_admissao.confirmar_chavetas("{exemplos}", "teste")
+
+    def test_um_ficheiro_com_cr_e_recusado(self) -> None:
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            guardas_admissao.confirmar_lf("linha\r\n", "teste")
+
+    def test_a_knowledge_e_plana_e_so_md(self) -> None:
+        """O carregador lê knowledge/**/* e aceita .txt, mas o deploy e o teste
+        do prazo só olham para knowledge/*.md no topo. Um ficheiro fora dessa
+        interseção entra no prompt pago e é invisível às duas verificações."""
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            guardas_admissao.confirmar_knowledge_plana([Path("lojas/x/knowledge/sub/a.md")])
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            guardas_admissao.confirmar_knowledge_plana([Path("lojas/x/knowledge/a.txt")])
+        guardas_admissao.confirmar_knowledge_plana([Path("lojas/x/knowledge/a.md")])
+
+
+class KnowledgePlana(unittest.TestCase):
+    """A mesma regra, aplicada às lojas que existem mesmo."""
+
+    def test_nenhuma_loja_tem_knowledge_em_subpastas_nem_txt(self) -> None:
+        for pasta in _todas_as_lojas():
+            knowledge = pasta / "knowledge"
+            if not knowledge.is_dir():
+                continue
+            for caminho in knowledge.rglob("*"):
+                if not caminho.is_file() or caminho.suffix == ".template":
+                    continue
+                with self.subTest(ficheiro=str(caminho)):
+                    self.assertEqual(caminho.parent, knowledge, "sem subpastas")
+                    self.assertEqual(caminho.suffix, ".md", "só .md")
+
+
+class FichaSemSegredos(unittest.TestCase):
+    """A ficha é o único sítio da admissão que guarda respostas, e a ficha
+    pública é a única parte versionada. Nenhuma das duas leva credenciais."""
+
+    SUSPEITAS = ("password", "senha", "api_key", "apikey", "client_secret",
+                 "token", "secret")
+
+    def test_nenhum_campo_da_tabela_pede_uma_credencial(self) -> None:
+        for campo in campos_admissao.CAMPOS:
+            texto = (campo.chave + " " + campo.pergunta).lower()
+            for suspeita in self.SUSPEITAS:
+                with self.subTest(campo=campo.chave, suspeita=suspeita):
+                    self.assertNotIn(suspeita, texto)
+
+    def test_a_ficha_de_referencia_nao_tem_nada_com_forma_de_chave(self) -> None:
+        cru = FICHA_OURO.read_text(encoding="utf-8").lower()
+        for suspeita in self.SUSPEITAS:
+            with self.subTest(suspeita=suspeita):
+                self.assertNotIn(suspeita, cru)
+        self.assertNotIn("sk-ant", cru)
+
+    def test_a_ficha_publica_nao_leva_contactos_nem_casos(self) -> None:
+        publica = json.loads(ficha_admissao.publica(ficha_ouro()))
+        for chave in publica["campos"]:
+            campo = campos_admissao.POR_CHAVE[chave]
+            with self.subTest(campo=chave):
+                self.assertTrue(campo.publico)
+                self.assertNotEqual(campo.seccao, "Exemplos")
+        self.assertNotIn("neg.responsavel", publica["campos"])
+        self.assertNotIn("ex.respostas_boas", publica["campos"])
+
+
+class EsqueletoConsistente(unittest.TestCase):
+    """O formulário antigo é aposentado como instrumento, não apagado.
+
+    O `politicas.md.template` era a única lista do que a primeira admissão
+    perguntava. Transformá-lo numa asserção é como se aposenta um documento num
+    repositório sem dependências de desenvolvimento: se o formulário novo
+    deixar de cobrir uma daquelas perguntas, este teste diz qual."""
+
+    EQUIVALENTES = {
+        "Prazo para Portugal continental": "envio.prazo_continente",
+        "Prazo para ilhas": "envio.prazo_ilhas",
+        "Prazo para a União Europeia": "envio.prazo_internacional",
+        "Custo de portes e valor a partir do qual são gratuitos": "envio.custo_portes",
+        "Transportadora utilizada e forma de seguimento da encomenda": "envio.transportadoras",
+        "O que acontece se a encomenda não for entregue à primeira tentativa": "envio.falha_entrega",
+        "Prazo para devolver": "dev.prazo_dias",
+        "Estado em que o artigo tem de ser devolvido": "dev.estado_artigo",
+        "Quem paga os portes de devolução": "dev.portes_desistencia",
+        "Prazo de reembolso após receção do artigo devolvido": "reemb.prazo_dias_uteis",
+        "Artigos que não podem ser devolvidos": "dev.excluidos",
+        "Duração da garantia": "gar.duracao_meses",
+        "O que a garantia cobre e o que não cobre": "gar.cobre",
+        "Processo para acionar a garantia": "gar.como_acionar",
+        "Métodos de pagamento aceites": "pag.metodos",
+        "Quando é que o pagamento é cobrado": "pag.quando_cobrado",
+        "Política de faturação (NIF, fatura em nome de empresa)": "pag.fatura_nif",
+        "Como consultar o estado de uma encomenda": "enc.como_consultar",
+        "Até quando é possível alterar ou cancelar uma encomenda": "enc.cancelamento_accao",
+        "O que fazer se chegou um artigo errado ou danificado": "enc.artigo_errado_accao",
+        "Horário de atendimento": "cont.horario",
+        "Telefone": "cont.telefone",
+        "Prazo habitual de resposta a emails": "cont.prazo_resposta",
+        "Morada da loja física, se existir": "cont.morada",
+    }
+
+    def _perguntas_do_esqueleto(self) -> list[str]:
+        texto = Path("lojas/exemplo/knowledge/politicas.md.template").read_text(
+            encoding="utf-8")
+        return [m.group(1).strip()
+                for m in re.finditer(r"^- (.+):$", texto, flags=re.MULTILINE)]
+
+    def test_o_esqueleto_continua_a_ter_as_perguntas_que_se_conhecem(self) -> None:
+        perguntas = self._perguntas_do_esqueleto()
+        self.assertTrue(perguntas, "o esqueleto deixou de ter perguntas")
+        for pergunta in perguntas:
+            with self.subTest(pergunta=pergunta):
+                self.assertIn(pergunta, self.EQUIVALENTES)
+
+    def test_cada_pergunta_antiga_tem_um_campo_novo(self) -> None:
+        for pergunta, chave in self.EQUIVALENTES.items():
+            with self.subTest(pergunta=pergunta):
+                self.assertIn(chave, campos_admissao.POR_CHAVE)
 
 
 if __name__ == "__main__":

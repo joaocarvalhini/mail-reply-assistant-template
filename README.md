@@ -23,7 +23,8 @@ configuração de cada loja vive em `lojas/<nome>/`, o estado dela em
 > | Quero... | Ler |
 > |---|---|
 > | perceber como está organizado | [`docs/template/README.md`](docs/template/README.md) |
-> | acrescentar uma loja | [`docs/template/como-acrescentar-uma-loja.md`](docs/template/como-acrescentar-uma-loja.md) |
+> | admitir um cliente novo, do formulário à geração | [`docs/template/admissao-de-uma-loja.md`](docs/template/admissao-de-uma-loja.md) |
+> | acrescentar uma loja à mão | [`docs/template/como-acrescentar-uma-loja.md`](docs/template/como-acrescentar-uma-loja.md) |
 > | usar Gmail ou IMAP em vez do Outlook | [`docs/template/como-acrescentar-um-fornecedor.md`](docs/template/como-acrescentar-um-fornecedor.md) |
 > | usar WooCommerce em vez da Shopify | [`docs/template/como-acrescentar-uma-plataforma-de-comercio.md`](docs/template/como-acrescentar-uma-plataforma-de-comercio.md) |
 >
@@ -147,6 +148,7 @@ e carrega em Enviar.
 
 ```
 assistente.py        tudo: config, triagem, texto, prompt, SQLite, Graph, Shopify, Claude
+criar_loja.py        admissão: formulários, ficha, lacunas e geração da loja
 aquecer.py           mantém a cache do prompt quente; corre de 20 em 20 minutos
 aprender.py          o que aprender com as edições do lojista, e as perguntas a fazer-lhe
 verificar.py         verificação prévia, para o dia da instalação
@@ -158,8 +160,9 @@ medir_deriva.py      compara rascunhos regenerados com o que o lojista respondeu
 lacunas.py           a fila de lacunas de conhecimento e o peso de cada causa
 casos_antigos.py     pares pergunta-resposta do histórico, sem passar pelo modelo
 metricas.py          taxa de escalação, categorias, custo e taxa de "Urgente"
-test_assistente.py   372 testes, biblioteca padrão, sem rede
+test_assistente.py   testes, biblioteca padrão, sem rede
 eval.py              banco de ensaio: mede o que o assistente decide
+admissao/            a tabela de campos da admissão, a validação e os moldes
 lojas/exemplo/       o esqueleto de uma loja, de onde se copia
 lojas/<nome>/        uma loja: loja.toml, knowledge/, prompt/, blocklist, casos
 estado/<nome>/       o estado dessa loja: base de dados, cópias, logs. Fora do git

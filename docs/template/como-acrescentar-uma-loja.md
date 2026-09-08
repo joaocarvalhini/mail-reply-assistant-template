@@ -19,6 +19,15 @@ falha se alguma vez for preciso mexer no núcleo para isso.
 O passo que demora mais é o 6, e não é técnico. Conte com **dias**, não horas —
 é o que a experiência da primeira loja mostrou.
 
+> [!IMPORTANT] Há um caminho mais curto para os passos 1, 2, 4, 5 e 6
+> O `criar_loja.py` recolhe as respostas do cliente numa ficha estruturada e
+> gera a partir dela o `loja.toml`, a base de conhecimento e a voz — com um
+> relatório do que ficou por responder e do que se contradiz. Ver
+> [`admissao-de-uma-loja.md`](admissao-de-uma-loja.md).
+>
+> Este documento continua a valer: é o caminho manual, e é o que descreve o
+> que o gerador faz por baixo. Os passos 0, 3, 7 e 8 são os mesmos nos dois.
+
 ---
 
 ## 0 · Preparar o ambiente
@@ -39,6 +48,10 @@ correm na biblioteca padrão.
 ```bash
 cp -r lojas/exemplo lojas/a-nova-loja
 ```
+
+Pelo caminho gerado, isto não se faz: o `criar_loja.py --gerar` escreve a pasta
+de raiz e copia do molde só o que não tem conteúdo de loja. Copiar a pasta
+inteira à mão é o que arrisca deixar lá texto da loja anterior.
 
 Fica com uma pasta completa para preencher:
 
@@ -199,9 +212,11 @@ Depois substitua-os por casos reais da loja. O campo `expect` é `rascunhar`,
 não inventa políticas, não procura na internet, não deduz. O que não estiver lá
 não existe, e o caso escala.
 
-Comece pelo `knowledge/politicas.md.template`, que é um formulário de
-onboarding. O sufixo `.template` mantém-no fora do prompt. Escreva as respostas
-no `politicas.md`, por cima do esqueleto que lá está.
+Pelo caminho gerado, as secções de factos saem do `criar_loja.py --gerar`, a
+partir das respostas da ficha, e o que se escreve à mão é o que exige
+julgamento. À mão, comece pelo `knowledge/politicas.md.template`: o sufixo
+`.template` mantém-no fora do prompt, e as respostas escrevem-se no
+`politicas.md`, por cima do esqueleto.
 
 Divida em vários `.md` quando passar de duas páginas — o carregador junta todos
 os ficheiros da pasta por ordem alfabética.

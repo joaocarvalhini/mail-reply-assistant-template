@@ -22,6 +22,7 @@ fazer, a outra conta o que aconteceu uma vez.
 | Quero… | Ler |
 |---|---|
 | perceber como isto está organizado | [`template/README.md`](template/README.md) |
+| admitir um cliente novo | [`template/admissao-de-uma-loja.md`](template/admissao-de-uma-loja.md) |
 | pôr o assistente numa loja nova | [`template/como-acrescentar-uma-loja.md`](template/como-acrescentar-uma-loja.md) |
 | preparar a chamada com um lojista novo | [`template/guiao-de-onboarding.md`](template/guiao-de-onboarding.md) |
 | recolher o que é preciso para configurar um cliente novo | [`template/ficha-de-cliente-novo.md`](template/ficha-de-cliente-novo.md) |

@@ -47,6 +47,7 @@ ficheiros com `ast` e falha se alguma seta apontar ao contrário.
 | 3 | `correio/`, `comercio/` | Os adaptadores e os seus dublês. Irmãos: nenhum importa o outro |
 | 4 | `passagem.py` | A raiz de composição. O único que precisa dos dois |
 | 5 | `assistente.py` | A fachada. ~200 linhas de reexport |
+| 3 | `admissao/` | A admissão de uma loja. Importa o `nucleo` e nada mais; **nunca o `assistente`**, porque corre antes de haver `.env` |
 
 Nenhum módulo de `nucleo/` conhece uma loja. `ConfiguracaoDaLoja` percorre
 todas as lojas de `lojas/` e falha se o nome comercial de alguma aparecer
@@ -197,6 +198,7 @@ torna isto entregável a um cliente que o tem de manter sozinho.
 
 ## Related
 
+- [[admissao-de-uma-loja|Admissão de uma loja]]
 - [[como-acrescentar-uma-loja|Como acrescentar uma loja]]
 - [[guiao-de-onboarding|Guião de onboarding de uma loja nova]]
 - [[ficha-de-cliente-novo|Ficha de cliente novo]]
