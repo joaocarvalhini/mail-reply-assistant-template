@@ -443,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Não encontrei nenhum registo com esse message_id: {args.marcar}")
         return 1
 
+    # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
+    # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
     casos = recolher(a.Graph(cfg), cfg, con, args.tudo)
     if not casos:
         print("\nNada por rever: ou não há divergências, ou já foram todas "

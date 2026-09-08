@@ -317,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"A ler {cfg.mailbox} (só leitura, sem custo)...")
     try:
+        # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
+        # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
         graph = a.Graph(cfg)
         brutos = recolher(graph, args.quantos, args.desde)
     except Exception as exc:

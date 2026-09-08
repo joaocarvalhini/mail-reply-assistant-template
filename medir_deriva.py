@@ -312,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
 
     a.saida_utf8()
     cfg = a.carregar_config(True)
+    # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
+    # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
     graph = a.Graph(cfg)
 
     if args.fechar_ciclo:

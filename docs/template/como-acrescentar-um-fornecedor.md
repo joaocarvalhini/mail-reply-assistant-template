@@ -12,14 +12,45 @@ tags:
 > **Pergunta que este documento responde:** o que é preciso escrever para isto
 > funcionar com Gmail, ou IMAP, em vez do Outlook?
 
-Hoje só existe o adaptador do Microsoft Graph. **Isso é uma decisão, não uma
-omissão:** escrever adaptadores para Gmail e IMAP sem uma conta de cada para os
+Hoje só existe o adaptador do Microsoft Graph, e `FORNECEDOR=outlook` é a omissão.
+**Isso é uma decisão, não um esquecimento:** escrever adaptadores para Gmail e IMAP sem uma conta de cada para os
 validar produziria código que ninguém correu, e código que ninguém correu numa
 integração de email não funciona.
 
 O que existe em vez disso é o contrato, em `nucleo/protocolos.py`, e este
 documento — a lista exata do que teria de fornecer, e os dois sítios onde o
 IMAP não tem equivalente.
+
+## Antes de escrever código: o que perguntar ao cliente
+
+O adaptador é a parte pequena e previsível. O que decide se uma instalação Gmail
+é trabalho de dias ou um processo com terceiros são quatro respostas, e todas se
+obtêm numa chamada — **antes de dar preço ou prazo**.
+
+| # | Pergunta | O que a resposta decide |
+|---|---|---|
+| 1 | Tem Google Workspace com domínio próprio, ou é uma conta `@gmail.com` gratuita? | Com Workspace: conta de serviço com delegação em todo o domínio, configurada pelo admin do cliente, **sem verificação da Google**. Numa conta gratuita não há esse caminho: obriga a uma app publicada, e `gmail.readonly` e `gmail.compose` são *restricted scopes* — verificação da Google mais avaliação de segurança anual e paga. É a pergunta que muda a proposta comercial |
+| 2 | Quem é o super-administrador do Workspace, e está disponível para configurar a delegação? | Sem essa pessoa não há instalação, por muito código que exista. É o equivalente ao passo do Entra no Outlook |
+| 3 | A caixa de apoio é a de um utilizador, ou é um Grupo do Google / caixa colaborativa? | A API do Gmail cria rascunhos numa conta de utilizador. Um Grupo não tem pasta de Rascunhos: se o apoio vive num grupo, o desenho muda antes de haver código |
+| 4 | A equipa trabalha dentro do Gmail, ou por cima dele (Front, Hiver, Missive, Gmelius, caixa colaborativa)? | O produto entrega um rascunho na caixa. Se quem revê vive noutra ferramenta, o rascunho aparece onde ninguém olha — e o assistente passa a não servir para nada sem nada falhar |
+
+Respondidas estas, as restantes são de instalação e não de viabilidade:
+
+- [ ] Quem revê e envia os rascunhos, e em que conta? É essa que tem de os ver.
+- [ ] Enviam com um alias ("Send As", ex.: `apoio@` a partir de outra conta)?
+      O rascunho tem de sair do endereço certo, não da conta que o criou.
+- [ ] Que dois nomes quer nas etiquetas, no lugar das categorias do Outlook?
+      São o que o lojista lê na lista **e** o sinal de idempotência: um email
+      já etiquetado não volta a ser processado.
+- [ ] Já usam etiquetas e filtros próprios? Um filtro que arquive o que o
+      assistente etiqueta esconde o trabalho feito.
+- [ ] Os emails do formulário do site chegam reencaminhados ou do próprio
+      domínio? Decide triagem e agrupamento do fio, tal como no Outlook.
+- [ ] Quantos emails de clientes por dia? É o que dá o custo mensal.
+
+O que **não** muda com o fornecedor, e por isso não precisa de ser perguntado
+outra vez: a base de conhecimento, a voz, o banco de ensaio, a integração
+Shopify e o facto de nunca haver envio automático.
 
 ## O contrato
 
@@ -73,7 +104,9 @@ Duas chaves merecem nota:
 3. Levantar `ErroCorreio`, `MensagemNaoEncontrada` (404) e `AcessoNegado` (403)
    de `nucleo/protocolos`. Não invente exceções novas: o código que as apanha já
    existe e distingue-as pelo tipo.
-4. Uma linha em `passagem.main()` a escolher a classe.
+4. Uma entrada em `FORNECEDORES`, em `correio/__init__.py`, e
+   `FORNECEDOR=<nome>` no `.env`. Nenhum outro ficheiro nomeia o adaptador:
+   quem precisa de um chama `correio.criar(cfg)`.
 5. Correr `ConformidadeDoCorreio` — falha se faltar um método.
 
 ## Gmail
@@ -102,13 +135,26 @@ lista de mensagens.
 
 Antes de escrever um adaptador IMAP, decida estas duas. São desenho, não código.
 
-## Um sítio que fica de fora
+## As ferramentas que ficam de fora
 
-O `exportar.py` continua a usar `Graph._pedir` diretamente. Precisa de JSON cru
-do Graph para o anonimizar à sua maneira, e pô-lo atrás do protocolo obrigava a
-inventar um método que existe só para ele e que nenhum outro adaptador saberia
-implementar honestamente. É uma ferramenta específica do Outlook e está
-documentada como tal.
+O caminho quente — `passagem.py`, e o `reprocessar.py` que o repete contra
+decisões antigas — usa só o protocolo. **Cinco ferramentas satélite não**: montam
+URLs do Graph à mão, com `_pedir`, e num fornecedor novo não funcionam sem serem
+reescritas.
+
+| Ferramenta | Porque fica de fora |
+|---|---|
+| `exportar.py` | Precisa do JSON cru do Graph para o anonimizar à sua maneira |
+| `casos_antigos.py` | Percorre pastas da caixa por `$filter` do Graph |
+| `medir_deriva.py` | Procura a resposta real da loja no fio, por `conversationId` |
+| `aprender.py` | Herda o anterior: as perguntas ao lojista saem daí |
+| `verificar.py` | Sonda outra caixa de propósito, para provar a restrição |
+
+Pô-las atrás do protocolo obrigava a inventar um método que existe só para elas e
+que nenhum outro adaptador saberia implementar honestamente. Cada uma tem a marca
+no sítio onde constrói o `Graph`. Um adaptador novo dá-lhe o assistente a
+funcionar; dá-lhe a ronda de aprendizagem e a medição de deriva só depois de as
+portar — e é trabalho de a sério, não de uma linha.
 
 ## Testar sem uma conta
 

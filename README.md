@@ -282,9 +282,10 @@ clientes de uma loja online usa Gmail.
 |---|---|---|
 | `LOJA_DIR` | — | **Obrigatória.** A pasta da loja, ex.: `lojas/a-sua-loja`. Sem omissão |
 | `ANTHROPIC_API_KEY` | — | Chave da API |
-| `GRAPH_TENANT_ID` | — | Directory (tenant) ID |
-| `GRAPH_CLIENT_ID` | — | Application (client) ID |
-| `GRAPH_CLIENT_SECRET` | — | Client secret |
+| `FORNECEDOR` | `outlook` | Adaptador de correio. Um nome desconhecido pára o arranque |
+| `GRAPH_TENANT_ID` | — | Directory (tenant) ID. Obrigatória só com `FORNECEDOR=outlook` |
+| `GRAPH_CLIENT_ID` | — | Application (client) ID. Idem |
+| `GRAPH_CLIENT_SECRET` | — | Client secret. Idem |
 | `SHOPIFY_STORE` | — | Domínio `*.myshopify.com` da loja |
 | `SHOPIFY_CLIENT_ID` | — | Client ID da app privada (Dev Dashboard) |
 | `SHOPIFY_CLIENT_SECRET` | — | Client secret da app privada |

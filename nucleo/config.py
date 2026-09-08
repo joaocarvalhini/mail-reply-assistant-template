@@ -64,6 +64,10 @@ class Config:
     # A pasta de estado desta loja: base de dados, cópias de segurança, logs.
     # Ver pasta_de_estado() para a razão de ser separada da raiz.
     estado: Path = Path("estado/exemplo")
+    # Este não vem do loja.toml, vem do .env -- mas leva omissão pela
+    # mesma razão que os de cima. Ver correio/__init__.py: um nome
+    # desconhecido pára o arranque em vez de escolher por si.
+    fornecedor: str = "outlook"
 
     @property
     def dominio(self) -> str:
@@ -259,16 +263,25 @@ def carregar_config(
     def ligado(nome: str, omissao: str) -> bool:
         return os.environ.get(nome, omissao).strip().lower() in {"1", "true", "yes", "sim"}
 
+    fornecedor = (os.environ.get("FORNECEDOR") or "outlook").strip().lower()
+    # As credenciais do Graph só são obrigatórias para quem usa o Graph.
+    # Enquanto isto foi incondicional, uma instalação de outro fornecedor
+    # nem chegava a arrancar para dizer que lhe faltava o adaptador.
+    do_graph = obrigatorio if fornecedor == "outlook" else (
+        lambda nome: (os.environ.get(nome) or "").strip()
+    )
+
     dry = ligado("DRY_RUN", "true")
     return Config(
         api_key=obrigatorio("ANTHROPIC_API_KEY"),
-        tenant_id=obrigatorio("GRAPH_TENANT_ID"),
-        client_id=obrigatorio("GRAPH_CLIENT_ID"),
-        client_secret=obrigatorio("GRAPH_CLIENT_SECRET"),
+        tenant_id=do_graph("GRAPH_TENANT_ID"),
+        client_id=do_graph("GRAPH_CLIENT_ID"),
+        client_secret=do_graph("GRAPH_CLIENT_SECRET"),
         shopify_store=obrigatorio("SHOPIFY_STORE"),
         shopify_client_id=obrigatorio("SHOPIFY_CLIENT_ID"),
         shopify_client_secret=obrigatorio("SHOPIFY_CLIENT_SECRET"),
         mailbox=obrigatorio("MAILBOX").lower(),
+        fornecedor=fornecedor,
         # Sonnet 5 por omissão. A base de conhecimento cacheia nos dois modelos:
         # medido com count_tokens a 26/08/2026, são 28929 tokens no Sonnet 5
         # (mínimo 1024) e 22092 no Haiku 4.5 (mínimo 4096). A nota antiga aqui
@@ -306,18 +319,23 @@ def carregar_config(
             "SIGNATURE", da_loja("loja", "assinatura", da_loja("loja", "nome", ""))
         ).strip(),
         cat_rascunho=os.environ.get(
-            "DRAFTED_CATEGORY", da_loja("outlook", "categoria_rascunho", "IA-Rascunhado")
+            "DRAFTED_CATEGORY",
+            da_loja("correio", "categoria_rascunho",
+                    da_loja("outlook", "categoria_rascunho", "IA-Rascunhado")),
         ).strip(),
         cat_humano=os.environ.get(
-            "ESCALATED_CATEGORY", da_loja("outlook", "categoria_humano", "Precisa de humano")
+            "ESCALATED_CATEGORY",
+            da_loja("correio", "categoria_humano",
+                    da_loja("outlook", "categoria_humano", "Precisa de humano")),
         ).strip(),
         # Salvaguarda: se esta linha aparecer num email enviado a um cliente,
         # ficamos a saber no próprio dia que ninguém está a rever. Esvaziar a
         # variável desliga-a, quando a revisão estiver estabelecida.
         aviso=os.environ.get(
             "DRAFT_PREFIX",
-            da_loja("outlook", "prefixo_rascunho",
-                    "--- rascunho automático · rever e apagar esta linha ---"),
+            da_loja("correio", "prefixo_rascunho",
+                    da_loja("outlook", "prefixo_rascunho",
+                            "--- rascunho automático · rever e apagar esta linha ---")),
         ),
         saudacao=str(da_loja("loja", "saudacao", "Olá")),
         prazo_devolucao_dias=int(da_loja("politica", "prazo_devolucao_dias", 14)),

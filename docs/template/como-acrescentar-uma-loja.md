@@ -67,7 +67,7 @@ nome       = "Nome comercial"     # entra no prompt
 assinatura = "Como assina"        # assina os rascunhos
 saudacao   = "Olá"
 
-[outlook]
+[correio]
 categoria_rascunho = "IA-Rascunhado"
 categoria_humano   = "Precisa de humano"
 prefixo_rascunho   = "--- rascunho automático · rever e apagar esta linha ---"
@@ -94,6 +94,12 @@ Se já recolheu as credenciais numa conversa com o cliente, a
 [[ficha-de-cliente-novo|Ficha de Cliente Novo]] gera o `.env` e o `loja.toml`
 a partir do que preencheu — cole em vez de escrever à mão. O resto desta
 secção continua a valer como referência do que cada variável significa.
+
+> A loja usa Gmail e não Outlook? **Pare aqui.** As quatro perguntas de
+> viabilidade — e o que muda entre Workspace e conta gratuita — estão em
+> [`como-acrescentar-um-fornecedor.md`](como-acrescentar-um-fornecedor.md),
+> secção "Antes de escrever código". Respondê-las depois de prometer prazo
+> é o erro caro.
 
 Copie o `.env.example`. A variável mais importante é a que diz qual é a loja:
 

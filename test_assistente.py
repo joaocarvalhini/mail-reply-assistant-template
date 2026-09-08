@@ -60,6 +60,7 @@ import verificar
 from comercio.shopify import Shopify
 from comercio.falsa import ShopifyFalsa
 from correio.falso import CorreioFalso
+from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
 from nucleo.custo import precos_de
@@ -3582,7 +3583,7 @@ class LojaNova(unittest.TestCase):
         self.assertNotIn("Copie este ficheiro para `politicas.md`", montado)
 
     def test_a_configuracao_da_loja_nova_carrega_inteira(self) -> None:
-        for seccao in ("loja", "outlook", "politica"):
+        for seccao in ("loja", "correio", "politica"):
             self.assertIn(seccao, self.loja)
         self.assertEqual(self.loja["politica"]["prazo_devolucao_dias"], 30)
 
@@ -3813,6 +3814,71 @@ class ConformidadeDoComercio(unittest.TestCase):
         se pode enganar nela porque não lhe toca."""
         self.assertNotIn("resolver_encomenda", self.superficie())
         self.assertNotIn("pode_revelar", self.superficie())
+class EscolhaDoFornecedor(unittest.TestCase):
+    """Trocar de fornecedor de correio é uma variável, não uma edição.
+
+    O guia prometia "uma linha em passagem.main()" e havia sete sítios a
+    fazer Graph(cfg) à mão: a costura estava desenhada e não estava ligada.
+    Estes testes existem para a promessa e o código não voltarem a divergir
+    em silêncio -- que é a única forma como isto se estraga.
+    """
+
+    def _config(self, **ambiente: str):
+        base = dict(CREDENCIAIS_FALSAS, LOJA_DIR="lojas/exemplo")
+        base.update(ambiente)
+        with patch.dict(os.environ, base), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            return carregar_config(None)
+
+    def test_a_omissao_e_o_outlook(self) -> None:
+        """Uma instalação que não conheça a variável continua a funcionar."""
+        self.assertEqual(self._config().fornecedor, "outlook")
+
+    def test_o_nome_do_fornecedor_e_normalizado(self) -> None:
+        self.assertEqual(self._config(FORNECEDOR=" Outlook ").fornecedor, "outlook")
+
+    def test_o_registo_aponta_para_o_adaptador_real(self) -> None:
+        """Sem instanciar: o construtor do Graph fala com o MSAL, e um
+        teste não vai à rede para verificar um dicionário."""
+        self.assertIs(FORNECEDORES["outlook"](), Graph)
+
+    def test_um_fornecedor_desconhecido_para_a_instalacao(self) -> None:
+        """E a mensagem diz quais existem: quem escreveu o nome errado
+        está a instalar, e é isso que lhe falta ver nesse momento."""
+        with self.assertRaises(SystemExit) as erro:
+            criar_correio(self._config(FORNECEDOR="gmail"))
+        self.assertIn("outlook", str(erro.exception))
+
+    def test_fora_do_outlook_as_credenciais_do_graph_nao_sao_obrigatorias(self) -> None:
+        """Enquanto foram incondicionais, uma instalação de outro
+        fornecedor nem chegava a arrancar para dizer que lhe faltava o
+        adaptador -- morria a pedir um GRAPH_TENANT_ID que não usa."""
+        ambiente = {c: v for c, v in CREDENCIAIS_FALSAS.items()
+                    if not c.startswith("GRAPH_")}
+        ambiente.update(LOJA_DIR="lojas/exemplo", FORNECEDOR="gmail")
+        with patch.dict(os.environ, ambiente, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            cfg_sem_graph = carregar_config(None)
+        self.assertEqual(cfg_sem_graph.tenant_id, "")
+        self.assertEqual(cfg_sem_graph.fornecedor, "gmail")
+
+    def test_a_seccao_outlook_antiga_continua_a_ser_lida(self) -> None:
+        """A secção passou a chamar-se [correio]. As lojas instaladas com
+        o nome antigo não têm de mudar nada -- e é isso que se testa."""
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        loja = Path(tmp.name) / "lojas" / "antiga"
+        shutil.copytree(Path("lojas/exemplo"), loja)
+        toml = loja / "loja.toml"
+        toml.write_text(
+            toml.read_text(encoding="utf-8").replace("[correio]", "[outlook]"),
+            encoding="utf-8",
+        )
+        with patch.object(nucleo.config, "ESTADO", Path(tmp.name) / "estado"):
+            lida = self._config(LOJA_DIR=str(loja))
+        self.assertEqual(lida.cat_rascunho, "IA-Rascunhado")
 
 
 if __name__ == "__main__":

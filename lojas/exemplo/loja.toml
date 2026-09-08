@@ -27,7 +27,11 @@ assinatura = "Equipa Loja Exemplo"   # assina os rascunhos, como {assinatura}
 # forma barata de parecer automático.
 saudacao   = "Olá"
 
-[outlook]
+[correio]
+# Chamava-se [outlook] e o nome era uma promessa que a secção não cumpre:
+# categorias e prefixo de rascunho existem em qualquer fornecedor (no Gmail
+# são etiquetas). O nome antigo continua a ser lido, para as lojas já
+# instaladas não terem de mudar nada.
 # Os nomes que o lojista vê na lista de mensagens. São também o sinal de
 # idempotência: um email já categorizado não volta a ser processado.
 categoria_rascunho = "IA-Rascunhado"

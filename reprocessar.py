@@ -26,7 +26,7 @@ import anthropic
 import assistente as a
 
 
-def buscar_email(graph: a.Graph, message_id: str) -> dict | None:
+def buscar_email(graph: a.Correio, message_id: str) -> dict | None:
     """Vai buscar a mensagem à caixa pelo Message-ID, esteja em que pasta estiver."""
     return graph.por_message_id(message_id)
 
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     if not linhas:
         sys.exit(f"Nenhuma decisão {args.acao!r} no registo.")
 
-    graph = a.Graph(cfg)
+    graph = a.criar_correio(cfg)
     shopify = a.Shopify(cfg)
     cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
     prompt = a.construir_prompt(cfg)

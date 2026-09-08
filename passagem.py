@@ -28,8 +28,9 @@ from comercio.shopify import (
     resolver_encomenda,
     resumir_encomenda,
 )
-from correio.outlook import GRAPH, Graph, resumir_historico
-from nucleo.protocolos import MensagemNaoEncontrada
+from correio import criar as criar_correio
+from correio.outlook import resumir_historico
+from nucleo.protocolos import Correio, MensagemNaoEncontrada
 from nucleo.anexos import (
     _TAMANHO_MAX_ANEXO,
     nota_anexos_ignorados,
@@ -66,7 +67,7 @@ from nucleo.triagem import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def processar(msg: dict, cfg: Config, graph: Graph, shopify: Shopify,
+def processar(msg: dict, cfg: Config, graph: Correio, shopify: Shopify,
               con: sqlite3.Connection, cliente: object, prompt: str,
               bloqueados: frozenset[str]) -> str:
     if ja_processado(con, msg["message_id"]):
@@ -382,7 +383,8 @@ def processar(msg: dict, cfg: Config, graph: Graph, shopify: Shopify,
     return "saltado"
 
 
-def verificar_restricao_diaria(con: sqlite3.Connection, cfg: Config, graph: "Graph") -> None:
+def verificar_restricao_diaria(con: sqlite3.Connection, cfg: Config,
+                               graph: Correio) -> None:
     """P0-2: confirma, uma vez por dia, que a aplicação continua sem conseguir
     ler outra caixa do inquilino -- a única prova de que o
     New-ApplicationAccessPolicy (uma política do Exchange, fora deste
@@ -499,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # O construtor do MSAL faz descoberta do tenant, portanto uma
         # configuração errada falha aqui e não na primeira chamada.
-        graph = Graph(cfg)
+        graph = criar_correio(cfg)
         mensagens = graph.novas(cursor)
     except Exception as exc:
         log("erro-graph", erro=f"{type(exc).__name__}: {exc}")

@@ -52,6 +52,8 @@ import httpx
 import msal
 from dotenv import load_dotenv
 
+from correio import criar as criar_correio  # noqa: E402
+from nucleo.protocolos import Correio  # noqa: E402
 from correio.outlook import (  # noqa: E402
     CAMPOS_LISTA,
     GRAPH,
