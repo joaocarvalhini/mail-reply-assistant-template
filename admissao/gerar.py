@@ -131,8 +131,22 @@ def _shopify(molde: str, ficha: Ficha) -> str:
     return molde
 
 
-def verificar(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> None:
-    """Todas as guardas, antes de qualquer escrita. Levanta `GuardaFalhou`."""
+def verificar(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha,
+              producao: bool = True) -> None:
+    """As guardas, antes de qualquer escrita. Levanta `GuardaFalhou`.
+
+    Duas famílias, e a distinção importa. As estruturais -- chavetas, fins de
+    ficheiro, LF, a knowledge plana, o exemplo intocável -- correm sempre: só
+    disparam com um erro nos moldes, e um molde partido não deve chegar a
+    lado nenhum, nem a uma pré-visualização.
+
+    A do prazo é outra coisa: depende da **coerência das respostas do
+    cliente**, e essas são incoerentes durante a semana de recolha inteira.
+    Corria também na pré-visualização, e uma contradição em texto livre
+    impedia de ver a base -- exatamente no momento para que a
+    pré-visualização existe. Fica só na escrita para `lojas/`; no rascunho, a
+    mesma contradição aparece no relatório de lacunas, que é onde se trata.
+    """
     guardas.confirmar_fora_do_exemplo(destino)
 
     por_nome = {f.relativo: f for f in ficheiros}
@@ -148,7 +162,7 @@ def verificar(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> None:
     guardas.confirmar_knowledge_plana([destino / f.relativo for f in ficheiros])
 
     prazo = ficha.confirmados().valor("dev.prazo_dias")
-    if prazo is not None and por_nome["loja.toml"].estado != "retido":
+    if producao and prazo is not None and por_nome["loja.toml"].estado != "retido":
         guardas.confirmar_prazo(base, int(prazo))
 
     guardas.provar_prompt(voz, exemplos, base)

@@ -302,6 +302,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="o fragmento de .env com os identificadores já preenchidos")
     p.add_argument("--custo", action="store_true",
                    help="quanto custa por mês, a partir do volume e do prompt gerado")
+    p.add_argument("--com-complemento", action="store_true", dest="com_complemento",
+                   help="no seguimento, junta as perguntas opcionais que ficaram por fazer")
     p.add_argument("--tudo", action="store_true",
                    help="no relatório, mostra também os campos que estão bem")
     p.add_argument("--para", default="",
@@ -389,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         return codigo
 
     if args.seguimento:
-        chaves = validacao.por_resolver(f)
+        chaves = validacao.por_resolver(f, complemento=args.com_complemento)
         if not chaves:
             print(f"Nada por resolver em {nome}. Não há segunda volta a enviar.")
             return 0
@@ -401,12 +403,20 @@ def main(argv: list[str] | None = None) -> int:
                 respostas[chave] = str(f.bruto(chave))
                 notas[chave] = resultados[chave].mensagem
         for conflito in validacao.contradicoes(f):
+            pergunta = conflito.pergunta[0].upper() + conflito.pergunta[1:]
             for chave in conflito.campos:
-                notas[chave] = f"{conflito.descricao}. {conflito.pergunta}"
+                notas[chave] = f"{conflito.descricao}. {pergunta}"
         destino = Path(args.para) if args.para else ENTREGAS / nome / "ficha-2a-volta.md"
         _gravar(destino, formulario.seguimento(chaves, nome, respostas, notas))
         print(f"Segunda volta em {destino}")
-        print(f"{len(chaves)} perguntas, contra {tabela.contagem()['ficha']} da primeira.")
+        if args.com_complemento:
+            print(f"{len(chaves)} perguntas: o que bloqueia mais o complemento.")
+        else:
+            opcionais = len(validacao.por_resolver(f, complemento=True)) - len(chaves)
+            print(f"{len(chaves)} perguntas — só o que bloqueia a loja.")
+            if opcionais:
+                print(f"Ficam de fora {opcionais} opcionais, que sem resposta fazem o")
+                print("assistente escalar e não errar. Para as juntar: --com-complemento")
         return 0
 
     if args.adotar:
@@ -434,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         try:
             ficheiros = gerador.plano(f, destino, producao)
-            gerador.verificar(ficheiros, destino, f)
+            gerador.verificar(ficheiros, destino, f, producao)
         except guardas.GuardaFalhou as erro:
             print()
             print(f"ABORTADO, nada foi escrito: {erro}")
@@ -482,7 +492,9 @@ def main(argv: list[str] | None = None) -> int:
     destino = Path(args.para) if args.para else Path("lojas") / nome / "ficha-publica.json"
     _gravar(destino, ficheiro.publica(f))
     print(f"Ficha pública em {destino}")
-    print("Só factos de política: sem contactos, sem nomes de pessoas, sem casos.")
+    print("Leva os factos que a loja já publica no site — políticas, prazos, horário,")
+    print("telefone de apoio. Não leva nomes de pessoas, emails internos, moradas,")
+    print("credenciais nem casos de clientes.")
     return 0
 
 

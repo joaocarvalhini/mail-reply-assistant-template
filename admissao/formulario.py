@@ -13,6 +13,16 @@ from __future__ import annotations
 
 from admissao.campos import CAMPOS, Campo, POR_CHAVE, contagem, da_fase
 
+# O que a ficha guarda e o que o cliente lê são coisas diferentes. A ficha
+# guarda "sim"/"nao" -- sem acentos, comparáveis, estáveis; o formulário
+# mostra "Sim"/"Não". Um valor interno à vista num documento que vai para o
+# cliente parece um erro de quem o escreveu, e é.
+_ROTULOS = {"sim": "Sim", "nao": "Não"}
+
+
+def rotulo(valor: str) -> str:
+    return _ROTULOS.get(valor, valor)
+
 # As três saídas que o cliente tem sempre, e que nenhuma pergunta pode tirar.
 # Sem elas, uma pergunta a que ele não sabe responder trava o formulário
 # inteiro -- e um formulário travado volta uma semana depois, vazio.
@@ -69,7 +79,7 @@ def _linhas_de_apoio(campo: Campo) -> list[str]:
     if campo.condicao is not None:
         linhas.append(f"*{campo.condicao.texto()}*")
     if campo.escolhas:
-        linhas.append("Escolha uma: " + " · ".join(campo.escolhas))
+        linhas.append("Escolha uma: " + " · ".join(rotulo(e) for e in campo.escolhas))
     if campo.tipo == "lista" and not campo.escolhas:
         linhas.append("Pode indicar várias, separadas por ponto e vírgula.")
     if campo.exemplo:
@@ -88,7 +98,7 @@ def _pergunta(campo: Campo, numero: int, resposta: str = "", nota: str = "") -> 
     if nota:
         fora.append(f"**{nota}**")
     if resposta:
-        fora.append(f"Respondeu: «{resposta}». Confirma, ou corrige?")
+        fora.append(f"Respondeu: «{rotulo(resposta)}». Confirma, ou corrige?")
     fora.append("")
     fora.append("Resposta:")
     fora.append("")
@@ -113,7 +123,7 @@ def _grelha(campos: list[Campo], titulo: str) -> list[str]:
     for campo in campos:
         opcoes = ""
         if campo.escolhas:
-            opcoes = " *(" + " / ".join(campo.escolhas) + ")*"
+            opcoes = " *(" + " / ".join(rotulo(e) for e in campo.escolhas) + ")*"
         fora.append(f"| {campo.pergunta}{opcoes} | |")
     fora.append("")
     return fora

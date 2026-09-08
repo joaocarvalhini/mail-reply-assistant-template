@@ -154,8 +154,13 @@ respostas ainda não confirmadas.
 python criar_loja.py --seguimento --loja a-nova-loja
 ```
 
-Só o que ficou por fechar, na redação exata da primeira volta, mais os campos de
-complemento que nunca foram perguntados. Tipicamente meia dúzia de perguntas.
+Só o que **bloqueia** a loja: obrigatórios em falta, respostas inválidas, os dois
+lados de cada contradição, e os campos críticos que ainda estão por confirmar.
+Tipicamente meia dúzia de perguntas, na redação exata da primeira volta.
+
+As perguntas opcionais que ficaram por fazer não entram: sem resposta, o
+assistente escala, que é o comportamento seguro. Pedem-se quando houver espaço,
+com `--com-complemento`.
 
 ## 8 · Gerar
 
@@ -248,8 +253,10 @@ E, no mesmo dia, gerar a ficha pública para o histórico ficar em git:
 python criar_loja.py --ficha-publica --loja a-nova-loja
 ```
 
-Só factos de política, sem contactos, sem nomes e sem casos. É também a rede
-contra perder a ficha: recupera-se a política, não os dados pessoais.
+Leva o que a loja já publica no site — políticas, prazos, horário, telefone de
+apoio. Não leva nomes de pessoas, emails internos, morada, credenciais nem
+casos de clientes. É também a rede contra perder a ficha: recupera-se a
+política, não os dados pessoais.
 
 ---
 

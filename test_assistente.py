@@ -4441,6 +4441,27 @@ class GeracaoDaLoja(unittest.TestCase):
         self.assertTrue(gerar_admissao.adotar(self.f, "knowledge/politicas.md"))
         self.assertNotIn("knowledge/politicas.md", self.f.gerados)
 
+    def test_a_previsualizacao_nao_e_bloqueada_por_uma_contradicao(self) -> None:
+        """A guarda do prazo depende da coerência das respostas do cliente, e
+        essas são incoerentes durante a semana de recolha inteira. Corria
+        também na pré-visualização, e impedia de ver a base exatamente no
+        momento para que a pré-visualização existe."""
+        f = ficha_ouro()
+        f.responder("pag.fatura_nif", "Vale o prazo de 60 dias.", estado="confirmado",
+                    por="Ana", em="2026-09-08")
+        ficheiros = gerar_admissao.plano(f, self.destino, producao=False)
+        gerar_admissao.verificar(ficheiros, self.destino, f, producao=False)
+        gerar_admissao.escrever(ficheiros, self.destino, f)
+        self.assertTrue((self.destino / "knowledge/politicas.md").is_file())
+
+    def test_mas_a_escrita_para_lojas_continua_bloqueada(self) -> None:
+        f = ficha_ouro()
+        f.responder("pag.fatura_nif", "Vale o prazo de 60 dias.", estado="confirmado",
+                    por="Ana", em="2026-09-08")
+        ficheiros = gerar_admissao.plano(f, self.destino, producao=True)
+        with self.assertRaises(guardas_admissao.GuardaFalhou):
+            gerar_admissao.verificar(ficheiros, self.destino, f, producao=True)
+
     def test_a_previsualizacao_usa_o_indicado_e_a_producao_nao(self) -> None:
         """É o que torna seguro gerar a partir do que ainda não foi confirmado:
         a pré-visualização não sai de entregas/."""
@@ -4584,6 +4605,16 @@ class FichaSemSegredos(unittest.TestCase):
                 self.assertNotIn(suspeita, cru)
         self.assertNotIn("sk-ant", cru)
 
+    def test_a_ficha_publica_leva_o_que_a_loja_ja_publica(self) -> None:
+        """O telefone e o horário entram de propósito: são o que está no site
+        da loja, e é o histórico deles que dá valor ao ficheiro versionado. O
+        que não entra é o que ninguém publicou."""
+        publica = json.loads(ficha_admissao.publica(ficha_ouro()))["campos"]
+        self.assertIn("cont.telefone", publica)
+        for chave in ("neg.responsavel", "neg.email_responsavel", "cont.morada",
+                      "esc.quem_recebe", "ex.respostas_boas"):
+            with self.subTest(campo=chave):
+                self.assertNotIn(chave, publica)
     def test_a_ficha_publica_nao_leva_contactos_nem_casos(self) -> None:
         publica = json.loads(ficha_admissao.publica(ficha_ouro()))
         for chave in publica["campos"]:
@@ -4706,6 +4737,90 @@ class ConfiguracaoTecnica(unittest.TestCase):
         """Era a pergunta que faltou no primeiro cliente, e estava documentada
         no playbook sem estar no formulário."""
         self.assertIn("dev.valor_artigo_em_pack", campos_admissao.POR_CHAVE)
+
+
+class SegundaVolta(unittest.TestCase):
+    """A segunda volta tem de caber numa sessão, senão volta vazia.
+
+    Trazia tudo o que faltava, incluindo os cinquenta e tal campos de
+    complemento que nunca chegaram a ser perguntados -- 51 perguntas contra 83
+    da primeira, quando a documentação prometia meia dúzia. Uma segunda volta
+    do tamanho da primeira não é uma segunda volta.
+    """
+
+    def _ficha_com_buracos(self):
+        f = ficha_ouro()
+        f.campos.pop("gar.provas")                       # obrigatório em falta
+        f.responder("gar.solucao", "talvez", estado="confirmado",
+                    por="Ana", em="2026-09-08")          # inválido
+        f.responder("dev.excluidos", ["nada"], estado="indicado")  # crítico por confirmar
+        return f
+
+    def test_traz_so_o_que_bloqueia(self) -> None:
+        f = self._ficha_com_buracos()
+        chaves = validacao_admissao.por_resolver(f)
+        self.assertIn("gar.provas", chaves)
+        self.assertIn("gar.solucao", chaves)
+        self.assertIn("dev.excluidos", chaves)
+        for chave in chaves:
+            with self.subTest(campo=chave):
+                self.assertNotEqual(campos_admissao.POR_CHAVE[chave].fase, "complemento")
+
+    def test_um_critico_so_indicado_entra(self) -> None:
+        """É o que impede a loja de passar a produção: tem de ser perguntado."""
+        f = self._ficha_com_buracos()
+        self.assertIn("dev.excluidos", validacao_admissao.por_resolver(f))
+
+    def test_com_complemento_traz_tambem_os_opcionais(self) -> None:
+        f = self._ficha_com_buracos()
+        curta = validacao_admissao.por_resolver(f)
+        longa = validacao_admissao.por_resolver(f, complemento=True)
+        self.assertGreater(len(longa), len(curta))
+        self.assertTrue(set(curta) <= set(longa))
+
+    def test_os_dois_lados_de_uma_contradicao_entram(self) -> None:
+        f = ficha_ouro()
+        f.responder("pag.fatura_nif", "Vale o prazo de 60 dias.", estado="confirmado",
+                    por="Ana", em="2026-09-08")
+        chaves = validacao_admissao.por_resolver(f)
+        self.assertIn("dev.prazo_dias", chaves)
+        self.assertIn("pag.fatura_nif", chaves)
+
+
+class LinguagemParaOCliente(unittest.TestCase):
+    """O que a ficha guarda e o que o cliente lê são coisas diferentes.
+
+    O formulário mostrava "Escolha uma: sim · nao" -- um valor interno, sem
+    til, num documento que vai para o lojista. Parece um erro de quem o
+    escreveu, e é.
+    """
+
+    def test_o_formulario_mostra_sim_e_nao_em_portugues(self) -> None:
+        texto = formulario_admissao.primeira_volta("Loja Nova")
+        self.assertIn("Escolha uma: Sim · Não", texto)
+        self.assertNotIn("Escolha uma: sim · nao", texto)
+
+    def test_as_grelhas_tambem(self) -> None:
+        texto = formulario_admissao.primeira_volta()
+        self.assertNotIn("*(sim / nao)*", texto)
+
+    def test_a_ficha_guarda_a_forma_canonica(self) -> None:
+        """Se a forma que o cliente lê chegasse à ficha, uma condição como
+        `dev.aceita = sim` deixava de casar e a secção das devoluções
+        desaparecia da base sem uma única mensagem de erro."""
+        f = ficha_admissao.Ficha(loja="x")
+        for escrito in ("Não", "NAO", " não "):
+            with self.subTest(escrito=escrito):
+                f.responder("dev.aceita", escrito, estado="indicado")
+                self.assertEqual(f.valor("dev.aceita"), "nao")
+        f.responder("dev.aceita", "Sim", estado="indicado")
+        self.assertEqual(f.valor("dev.aceita"), "sim")
+
+    def test_a_condicao_casa_com_o_que_foi_escrito_pelo_cliente(self) -> None:
+        f = ficha_admissao.Ficha(loja="x")
+        f.responder("dev.aceita", "Sim", estado="indicado")
+        condicao = campos_admissao.POR_CHAVE["dev.prazo_dias"].condicao
+        self.assertTrue(condicao.ativa(f.utilizaveis()))
 
 
 if __name__ == "__main__":

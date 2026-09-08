@@ -334,19 +334,27 @@ def prontidao(ficha: Ficha) -> tuple[str, list[str]]:
     return "pronto_dry_run", []
 
 
-def por_resolver(ficha: Ficha) -> list[str]:
+def por_resolver(ficha: Ficha, complemento: bool = False) -> list[str]:
     """As chaves que a segunda volta deve trazer.
 
-    O que ficou em falta, o que veio inválido, o que se contradiz -- mais os
-    campos de complemento, que nunca chegaram a ser perguntados.
+    Por omissão, só o que **bloqueia**: obrigatórios em falta, inválidos, os
+    dois lados de cada contradição, e os campos críticos que ainda estão
+    apenas indicados e por isso não deixam a loja passar a produção.
+
+    Os campos de complemento entram só com `complemento=True`. Entravam
+    sempre, e uma segunda volta de cinquenta perguntas não é uma segunda
+    volta: é a primeira outra vez, e volta vazia pela mesma razão. O
+    complemento não bloqueia nada -- sem resposta o assistente escala, que é
+    o comportamento seguro -- e pede-se quando houver espaço para o pedir.
     """
     resultados = avaliar(ficha)
     chaves = [k for k, r in resultados.items() if r.estado in BLOQUEIA]
     for conflito in contradicoes(ficha):
         chaves.extend(conflito.campos)
+    chaves.extend(criticos_por_confirmar(ficha))
     valores = ficha.utilizaveis()
     for campo in CAMPOS:
-        if campo.fase != "complemento" or not campo.apresentado:
+        if not complemento or campo.fase != "complemento" or not campo.apresentado:
             continue
         if ficha.estado(campo.chave) != "desconhecido":
             continue
@@ -380,4 +388,5 @@ def metricas(ficha: Ficha) -> dict[str, int | str]:
         "contradicoes": len(contradicoes(ficha)),
         "criticos_por_confirmar": len(criticos_por_confirmar(ficha)),
         "perguntas_no_seguimento": len(por_resolver(ficha)),
+        "perguntas_com_complemento": len(por_resolver(ficha, complemento=True)),
     }

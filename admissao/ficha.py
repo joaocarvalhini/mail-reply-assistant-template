@@ -44,7 +44,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from admissao.campos import ESTADOS, ESTADOS_UTILIZAVEIS, POR_CHAVE
+import unicodedata
+
+from admissao.campos import ESTADOS, ESTADOS_UTILIZAVEIS, POR_CHAVE, SIM_NAO
 from nucleo.config import pasta_de_estado
 
 FICHA_VERSAO = 1
@@ -167,7 +169,7 @@ class Ficha:
             raise ValueError(f"estado desconhecido: {estado}")
         envelope: dict[str, object] = {"estado": estado}
         if estado != "desconhecido":
-            envelope["valor"] = valor
+            envelope["valor"] = _canonico(chave, valor)
         for k, v in proveniencia.items():
             if v:
                 envelope[k] = v
@@ -186,6 +188,23 @@ class Ficha:
             "campos": self.campos,
         }
         return json.dumps(corpo, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def _canonico(chave: str, valor: object) -> object:
+    """"Não" e "NAO" entram na ficha como "nao".
+
+    O formulário mostra "Sim"/"Não" ao cliente e a ficha guarda "sim"/"nao".
+    Se a forma que ele lê chegasse à ficha, uma condição como
+    `dev.aceita = sim` deixava de casar e a secção inteira das devoluções
+    desaparecia da base sem uma mensagem de erro -- que é a pior falha que
+    este sistema pode ter.
+    """
+    campo = POR_CHAVE.get(chave)
+    if campo is None or campo.tipo != "sim_nao" or not isinstance(valor, str):
+        return valor
+    sem_acentos = unicodedata.normalize("NFKD", valor.strip().lower())
+    sem_acentos = "".join(c for c in sem_acentos if not unicodedata.combining(c))
+    return sem_acentos if sem_acentos in SIM_NAO else valor
 
 
 def pasta(nome: str) -> Path:
@@ -279,10 +298,11 @@ def gravar(ficha: Ficha, origem: str = "admissao") -> Path:
 def publica(ficha: Ficha) -> str:
     """A ficha sanitizada, a única parte que pode ser versionada.
 
-    Só campos marcados `publico` na tabela -- factos de política. Sem contactos,
-    sem nomes de pessoas, sem casos de clientes, sem referências privadas: a
-    proveniência é reduzida à fonte e à data, que é o que dá valor ao histórico
-    sem expor quem respondeu.
+    Só campos marcados `publico` na tabela: o que a loja já publica no site --
+    políticas, prazos, horário de atendimento, telefone de apoio. Fora ficam os
+    nomes de pessoas, os emails internos, a morada, as credenciais e os casos de
+    clientes. A proveniência é reduzida à fonte e à data, que é o que dá valor
+    ao histórico sem expor quem respondeu.
     """
     campos: dict[str, dict] = {}
     for chave, envelope in sorted(ficha.campos.items()):
