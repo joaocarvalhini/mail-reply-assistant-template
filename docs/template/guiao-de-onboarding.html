@@ -732,7 +732,21 @@
     obter: function(slug){
       if(dbNS){
         return dbNS.doc("onboardings/"+slug).get().then(function(snap){
-          if(snap.exists) return snap.data();
+          if(snap.exists){
+            /* snap.data() vem congelado (Object.freeze) -- é a própria
+               API que avisa: "clone a body before editing it for a
+               write". docAtual ficava a apontar direto para esse
+               objeto, e a primeira alteração a seguir (marcar,
+               desmarcar, escrever) rebentava em modo estrito ao tentar
+               docAtual.campos=... -- a exceção parava a função antes
+               de chegar a atualizarProgresso(), por isso o número
+               ficava parado enquanto a checkbox mudava à mesma (isso é
+               o browser, não o JS). Só acontecia depois de trocar de
+               loja porque é aí que a página passa a ler a loja pela
+               db em vez do localStorage do arranque, que devolve
+               sempre um objeto novo e sem congelar. */
+            return JSON.parse(JSON.stringify(snap.data()));
+          }
           return lsDocGet(slug);
         }).catch(function(){ return lsDocGet(slug); });
       }
