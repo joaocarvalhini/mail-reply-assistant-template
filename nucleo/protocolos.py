@@ -111,10 +111,11 @@ class Correio(Protocol):
 class Modelo(Protocol):
     """O que o núcleo precisa de um fornecedor de IA.
 
-    Um método. É deliberadamente pequeno, e o que fica de fora é o que
-    interessa: o prompt, o esquema e o texto do email não estão aqui porque
-    são iguais em qualquer fornecedor -- são o que se pede, e quem pede é o
-    motor.
+    Dois métodos: `responder()`, que é o caminho quente, e `contar_tokens()`,
+    que a instalação usa uma vez. É deliberadamente pequeno, e o que fica de
+    fora é o que interessa: o prompt, o esquema e o texto do email não estão
+    aqui porque são iguais em qualquer fornecedor -- são o que se pede, e
+    quem pede é o motor.
 
     O que está aqui é o que muda de fornecedor para fornecedor: como se
     marca um prefixo para cache, como se pede JSON com um esquema, como se
@@ -156,9 +157,14 @@ class Modelo(Protocol):
 
         Está no contrato porque a instalação precisa dele: um prompt abaixo
         do mínimo cacheável faz cada email pagar o prefixo inteiro, e o
-        verificar.py avisa disso no dia da instalação. Um adaptador que não
-        saiba contar levanta NotImplementedError -- quem chama já trata a
-        falha, porque a chamada também pode não ter rede.
+        verificar.py avisa disso no dia da instalação.
+
+        **Um adaptador tem de o implementar.** Este corpo não levanta nada:
+        um adaptador que não traga o método falha com AttributeError na
+        chamada, e um que herde deste Protocol sem o escrever devolve None
+        em silêncio -- que é pior, porque o número segue para quem o
+        comparar. Quem chama trata a falha na mesma (a chamada vai à rede e
+        pode não ter), mas trata-a como falha, não como zero.
         """
 
 
