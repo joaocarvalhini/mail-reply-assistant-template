@@ -15,6 +15,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from nucleo.taxonomia import REGIMES
+from nucleo.texto import definir_loja
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuração
@@ -247,6 +248,11 @@ def carregar_config(
     # variáveis para instalar uma loja -- e era acertar em quatro de cinco
     # que produzia o assistente meio-desta-loja, meio-da-anterior.
     raiz = pasta_da_loja()
+    # Aqui, e não em cada entrada: toda a gente passa por este funil -- a
+    # passagem, o verificar, o reprocessar, as ferramentas locais -- e nenhuma
+    # delas se pode esquecer de o fazer. A partir desta linha, cada linha de
+    # log diz de que loja é.
+    definir_loja(raiz.name)
     estado = pasta_de_estado(raiz)
     loja = carregar_loja(Path(os.environ.get("LOJA_FILE", str(raiz / "loja.toml"))))
 

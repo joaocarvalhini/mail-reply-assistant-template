@@ -72,6 +72,7 @@ import criar_loja
 from comercio import PLATAFORMAS, criar as criar_comercio
 from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
+import nucleo.texto
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
 from nucleo.custo import precos_de
 from nucleo.protocolos import (
@@ -3786,6 +3787,57 @@ class FerramentasLocais(unittest.TestCase):
         self.addCleanup(con.close)
         colunas = {l[1] for l in con.execute("PRAGMA table_info(processados)")}
         self.assertIn("revisto_em", colunas)
+
+
+class LogPorLoja(unittest.TestCase):
+    """Cada linha de log diz de que loja é.
+
+    Duas lojas no mesmo servidor escrevem para o mesmo journal, e sem esta
+    marca as linhas são indistinguíveis: "erro-graph" não diz de quem, e
+    nenhuma pergunta de frota -- que lojas falharam ontem, qual está a
+    escalar mais -- tem resposta. Retrofitar depois obrigava a tocar nas 27
+    chamadas espalhadas pelo projeto.
+    """
+
+    def setUp(self) -> None:
+        anterior = nucleo.texto._LOJA
+        self.addCleanup(nucleo.texto.definir_loja, anterior)
+
+    def _linha(self, *args: object, **kw: object) -> str:
+        capturado = io.StringIO()
+        with contextlib.redirect_stdout(capturado):
+            nucleo.texto.log(*args, **kw)  # type: ignore[arg-type]
+        return capturado.getvalue().strip()
+
+    def test_sem_loja_definida_a_linha_fica_como_estava(self) -> None:
+        """As ferramentas que correm antes de haver Config nenhuma continuam
+        a escrever o que escreviam."""
+        nucleo.texto.definir_loja("")
+        self.assertEqual(self._linha("evento", x=1).split(" | ")[1:], ["evento", "x=1"])
+
+    def test_a_loja_vai_primeiro(self) -> None:
+        """Primeiro e não no meio: é por onde se filtra o journal, e um campo
+        que muda de posição conforme o evento não serve para isso."""
+        nucleo.texto.definir_loja("tripat3s")
+        self.assertIn("| loja=tripat3s email=<a@b>", self._linha("rascunho", email="<a@b>"))
+
+    def test_uma_chamada_pode_dizer_de_que_loja_fala(self) -> None:
+        """O caminho que um processo a servir várias lojas usará, por
+        mensagem: o parâmetro ganha ao valor do processo."""
+        nucleo.texto.definir_loja("uma")
+        self.assertIn("loja=outra", self._linha("evento", loja="outra"))
+
+    def test_carregar_config_diz_qual_e_a_loja(self) -> None:
+        """Ninguém tem de se lembrar de o fazer: toda a gente passa pelo
+        carregar_config, e é lá que fica definido."""
+        nucleo.texto.definir_loja("")
+        guardado = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(guardado)))
+        for nome in nucleo.config.SO_A_BASE:
+            os.environ.pop(nome, None)
+        os.environ["LOJA_DIR"] = "lojas/exemplo"
+        carregar_config(True, nucleo.config.SO_A_BASE)
+        self.assertEqual(nucleo.texto._LOJA, "exemplo")
 
 
 class RegimeDaInstalacao(unittest.TestCase):

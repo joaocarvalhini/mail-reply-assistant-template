@@ -89,7 +89,40 @@ def enviar_webhook(url: str, mensagem: str) -> None:
             httpx.post(url, content=pedaco.encode("utf-8"), timeout=10.0)
 
 
+# Qual a loja que este processo serve. Preenchido uma vez pelo
+# carregar_config() e lido por todas as linhas de log a seguir.
+#
+# É estado de módulo, e isso é uma escolha com prazo. Hoje um processo serve
+# uma loja e mais nenhuma -- é o desenho inteiro do template, e o
+# _confirmar_dono() existe para o garantir -- por isso a alternativa era
+# acrescentar `loja=` a 27 chamadas e contar com que ninguém se esquecesse na
+# 28ª. No dia em que um processo servir várias lojas, o parâmetro por chamada
+# já existe (ver abaixo) e é ele que passa a valer; esta variável passa a ser
+# a omissão de quem não o passa.
+_LOJA = ""
+
+
+def definir_loja(nome: str) -> None:
+    """Diz a que loja pertencem as linhas de log deste processo."""
+    global _LOJA
+    _LOJA = nome
+
+
 def log(evento: str, **campos: object) -> None:
+    """Uma linha por acontecimento, para o journal.
+
+    A loja vai primeiro e sempre, quando é conhecida. Sem ela, dois
+    assistentes no mesmo servidor escrevem para o mesmo journal linhas
+    indistinguíveis -- e nenhuma pergunta de frota ("que lojas falharam
+    ontem?") tem resposta. Retrofitar isto depois obrigava a tocar em todas
+    as chamadas, que é a razão de vir agora e não quando fizer falta.
+
+    Uma chamada pode passar `loja=` e sobrepor-se ao valor do processo: é o
+    que um processo que sirva várias lojas terá de fazer, por mensagem.
+    """
+    loja = campos.pop("loja", None) or _LOJA
+    if loja:
+        campos = {"loja": loja, **campos}
     extra = " ".join(f"{k}={v}" for k, v in campos.items())
     print(f"{agora()} | {evento} | {extra}".rstrip(" |"), flush=True)
 
