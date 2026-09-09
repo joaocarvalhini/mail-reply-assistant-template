@@ -4112,10 +4112,23 @@ class FormularioEMapa(unittest.TestCase):
         vir a viver em repositorio proprio, e nesse dia este teste deixa de ter
         o que verificar deste lado. E por isso que o contrato leva um numero de
         versao -- e ele que fica a proteger a fronteira quando esta rede sair.
+
+        A pasta e o ficheiro sao verificados em separado, e a distincao e o
+        ponto todo. Sem website/ nao ha nada que verificar deste lado. Mas um
+        website/ presente sem contrato nao e o cenario da separacao: e um
+        contrato apagado, que e exatamente quando a rede tem de disparar.
+        Olhar so para o ficheiro fazia os dois colapsar no mesmo skip, e o
+        segundo passava despercebido sem nunca dar sinal.
         """
-        alvo = Path(__file__).parent / "website" / "content" / "qualificacao.json"
-        if not alvo.exists():
+        site = Path(__file__).parent / "website"
+        if not site.is_dir():
             self.skipTest("website/ nao esta neste repositorio")
+        alvo = site / "content" / "qualificacao.json"
+        self.assertTrue(
+            alvo.is_file(),
+            "website/ existe mas o contrato nao: "
+            "corra python criar_loja.py --contrato",
+        )
         self.assertEqual(
             alvo.read_bytes().decode("utf-8"),
             formulario_admissao.contrato_qualificacao_json(),
