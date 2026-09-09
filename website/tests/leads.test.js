@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeLead, submitLead } from '../services/leads.js';
-const lead={name:' Teste ',email:'exemplo@example.com',website:'Loja fictícia',volume:'0'};
+import { normalizeLead, submitLead, createLeadSummary, CONTACT_FIELDS } from '../services/leads.js';
+const lead={name:' Teste ',email:'exemplo@example.com',website:'Loja fictícia'};
 const origin='https://example.com',endpoint={mode:'endpoint',endpoint:'/pedidos'};
 test('download funciona sem rede e diz explicitamente que não enviou',async()=>{
  const result=await submitLead(lead,{mode:'download'},{fetchImpl:()=>assert.fail('Não deve enviar dados')});
  assert.equal(result.kind,'download');assert.match(result.text,/Nome: Teste/);assert.match(result.text,/não foi enviado/);
 });
 test('valida campos antes de qualquer envio',async()=>{
- for(const data of [{...lead,email:'inválido'},{...lead,name:''},{...lead,volume:'-1'},{...lead,volume:'1.2'},{...lead,message:'x'.repeat(2001)}]){
+ for(const data of [{...lead,email:'inválido'},{...lead,name:''},{...lead,website:''},{...lead,message:'x'.repeat(2001)}]){
   await assert.rejects(()=>submitLead(data,endpoint,{origin,fetchImpl:()=>assert.fail('Dados inválidos não devem sair')}));
  }
- assert.equal(normalizeLead(lead).volume,'0');
+ assert.deepEqual(Object.keys(normalizeLead(lead)),['name','email','website','message']);
 });
 test('destino ausente ou externo é rejeitado antes da rede',async()=>{
  for(const config of [{mode:'endpoint'}, {...endpoint,endpoint:'https://outside.example/pedidos'},{...endpoint,endpoint:'//outside.example/pedidos'},{mode:'unknown'}]){
@@ -59,4 +59,21 @@ test('a qualificação viaja no corpo do envio, quando houver destino',async()=>
   assert.deepEqual(body.qualificacao,{Pergunta:'Resposta'});
   return {ok:true,json:async()=>({accepted:true})};
  }});
+});
+
+// ── Fase 3 ────────────────────────────────────────────────────────────────
+// O site define os campos de contacto; o contrato define os de qualificação.
+// Não há terceira categoria, e estes testes é que a impedem de aparecer.
+test('os campos de contacto são quatro e nenhum é do contrato',()=>{
+ assert.deepEqual(Object.keys(CONTACT_FIELDS),['name','email','website','message']);
+ for(const key of Object.keys(CONTACT_FIELDS))assert.ok(!key.startsWith('qual.'),key+' parece um campo do contrato');
+});
+test('o normalizeLead ignora tudo o que não seja contacto',()=>{
+ const sujo={...lead,'qual.plataforma':'Shopify','qual.volume_emails_dia':'45',inventado:'x',commerce:'legado',volume:'99'};
+ assert.deepEqual(Object.keys(normalizeLead(sujo)),['name','email','website','message']);
+});
+test('o resumo de um contacto simples não menciona os campos legados',()=>{
+ const texto=createLeadSummary({...lead,message:'Duas lojas na mesma conta.'});
+ assert.match(texto,/Mensagem: Duas lojas na mesma conta\./);
+ for(const rotulo of ['Ecommerce','Plataforma de email','Emails por dia'])assert.doesNotMatch(texto,new RegExp(rotulo));
 });

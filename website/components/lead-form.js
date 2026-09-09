@@ -51,11 +51,6 @@ async function enhance(form,submit){
  const contacto=form.querySelector('#lead-step-contacto');
  if(!fields.length||!contacto)return null;
 
- // The legacy optional block is replaced by the contract-driven steps. It stays
- // in the HTML so a visitor without JavaScript still gets it.
- const extra=form.querySelector('#lead-extra');
- if(extra)extra.hidden=true;
-
  const host=document.createElement('div');
  host.id='lead-steps';
  host.innerHTML=STEP_ORDER.slice(1).map(id=>
@@ -64,6 +59,13 @@ async function enhance(form,submit){
   '<p class="step-note">'+e(stepConfig[id].nota)+'</p>'+
   renderStep(stepFields(contract,id))+'</section>').join('');
  contacto.after(host);
+
+ // `message` is prerendered inside step 1 so the fallback has it, and moves to
+ // the end of the last step once there are questions to ask first. One
+ // definition in the markup, in the right place in both modes.
+ const mensagem=form.querySelector('#lead-message-label');
+ const ultimo=host.querySelector('.lead-step[data-step="contexto"]');
+ if(mensagem&&ultimo)ultimo.append(mensagem);
 
  // Step 1 keeps its prerendered markup and only gains a heading, so the first
  // step and the fallback are literally the same fields and cannot drift apart.

@@ -1,14 +1,37 @@
+// The site owns exactly these four fields. They have no equivalent in the
+// contract, which describes a shop and not the person asking. Everything else
+// the form collects is a qualification answer whose definition lives in
+// website/content/qualificacao.json -- there is no third category, and a test
+// enforces it by comparing the rendered inputs against these keys plus the
+// contract's.
+//
+// `website` and the contract's `qual.website` do describe the same thing. That
+// duplication is deliberate and not an oversight: step 1 is prerendered so it
+// can serve as the fallback, and the contract only exists after a fetch. The
+// site never shows `qual.website`.
+export const CONTACT_FIELDS={
+ name:   {label:'Nome',    required:true,  max:100},
+ email:  {label:'Email',   required:true,  max:254, pattern:/^\S+@\S+\.\S+$/},
+ website:{label:'Website', required:true,  max:200},
+ message:{label:'Mensagem',required:false, max:2000},
+};
+const OBRIGATORIOS='Preencha o nome, um email válido e o website da loja.';
+
 export function normalizeLead(data){
- const result={};for(const key of ['name','email','website','commerce','mail','volume','message'])result[key]=String(data[key]??'').trim();
- if(!result.name||!result.website||!/^\S+@\S+\.\S+$/.test(result.email))throw new Error('Preencha o nome, um email válido e o website da loja.');
- if(result.name.length>100||result.email.length>254||result.website.length>200||result.message.length>2000||result.commerce.length>100||result.mail.length>100)throw new Error('Um dos campos excede o tamanho permitido.');
- if(result.volume!==''&&(!/^\d+$/.test(result.volume)||Number(result.volume)>100000))throw new Error('Indique um volume de emails válido.');
+ const result={};
+ // Qualification answers arrive under their contract keys and are never read
+ // here: they travel through normalizeQualification, labelled by the contract.
+ for(const key of Object.keys(CONTACT_FIELDS))result[key]=String(data[key]??'').trim();
+ for(const [key,rule] of Object.entries(CONTACT_FIELDS)){
+  if(rule.required&&!result[key])throw new Error(OBRIGATORIOS);
+  if(rule.pattern&&!rule.pattern.test(result[key]))throw new Error(OBRIGATORIOS);
+  if(result[key].length>rule.max)throw new Error('Um dos campos excede o tamanho permitido.');
+ }
  return result;
 }
+
 // `qualification` are [question, answer] pairs already labelled with the
-// contract's own wording. They are appended and never merged into the list
-// below: that list is the legacy field set, removed in a later phase, and
-// mixing the two now would make the removal harder to see.
+// contract's own wording, so nothing here needs to know what the questions are.
 export function normalizeQualification(pairs){
  return (pairs||[])
   .map(([question,answer])=>[String(question??'').trim(),String(answer??'').trim()])
@@ -18,14 +41,16 @@ export function normalizeQualification(pairs){
    return [question,answer];
   });
 }
+
 export function createLeadSummary(data,qualification){
  const lead=normalizeLead(data);
- const fields=[['Nome','name'],['Email','email'],['Website','website'],['Ecommerce','commerce'],['Plataforma de email','mail'],['Emails por dia','volume'],['Mensagem','message']];
  const extra=normalizeQualification(qualification);
- const base='MAIL REPLY ASSISTANT\nPedido de avaliação\n\n'+fields.filter(([,key])=>lead[key]).map(([label,key])=>label+': '+lead[key]).join('\n');
+ const base='MAIL REPLY ASSISTANT\nPedido de avaliação\n\n'+Object.entries(CONTACT_FIELDS)
+  .filter(([key])=>lead[key]).map(([key,rule])=>rule.label+': '+lead[key]).join('\n');
  const extras=extra.length?'\n\nQUALIFICAÇÃO\n'+extra.map(([question,answer])=>question+'\n  '+answer).join('\n'):'';
  return base+extras+'\n\nResumo guardado localmente. Este pedido não foi enviado.\n';
 }
+
 export async function submitLead(data,config,{fetchImpl=globalThis.fetch,origin=globalThis.location?.origin,qualification}={}){
  const lead=normalizeLead(data);
  const extra=normalizeQualification(qualification);

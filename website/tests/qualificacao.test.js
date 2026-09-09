@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CONTRACT_VERSION, STEP_KEYS, loadContract, isActive, visibleFields, pruneAnswers, siteFields, stepFields, answeredPairs } from '../services/qualificacao.js';
 import { renderField, renderStep, fieldId } from '../components/qualificacao.js';
+import { renderLeadDialog } from '../components/dialogs.js';
+import { CONTACT_FIELDS } from '../services/leads.js';
 
 const contract = JSON.parse(readFileSync(fileURLToPath(new URL('../content/qualificacao.json', import.meta.url)), 'utf8'));
 const fields = siteFields(contract);
@@ -96,4 +98,21 @@ test('poucas escolhas saem em radios, muitas saem em select', () => {
   assert.match(renderField(byKey(GATE)), /role="radiogroup"/);
   assert.match(renderField(byKey('qual.ferramenta_equipa')), /<select/);
   assert.equal(renderStep(stepFields(contract, 'contexto')).match(/class="field"/g).length, STEP_KEYS.contexto.length);
+});
+
+test('nenhum input do formulário escapa às duas categorias', () => {
+  // A invariante que fecha a porta a uma terceira lista de campos: o que o
+  // markup pré-renderizado recolhe são campos de contacto, e o que os passos
+  // recolhem vem todo do contrato. Um input novo em qualquer dos dois lados sem
+  // declaração faz este teste falhar.
+  const nomes = html => [...new Set([...html.matchAll(/name="([^"]+)"/g)].map(m => m[1]))].sort();
+  assert.deepEqual(nomes(renderLeadDialog()), Object.keys(CONTACT_FIELDS).sort());
+  for (const nome of nomes(renderStep(siteFields(contract)))) {
+    assert.ok(byKey(nome), nome + ' nao existe no contrato');
+  }
+});
+
+test('o site nunca mostra qual.website, que o campo de contacto já cobre', () => {
+  assert.ok(byKey('qual.website'), 'o contrato devia continuar a defini-lo');
+  assert.ok(!Object.values(STEP_KEYS).flat().includes('qual.website'));
 });
