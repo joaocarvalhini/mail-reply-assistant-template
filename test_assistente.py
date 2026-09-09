@@ -3787,6 +3787,27 @@ class ConformidadeDoCorreio(unittest.TestCase):
         self.assertEqual(em_falta, set(),
                          f"CorreioFalso não implementa {sorted(em_falta)}")
 
+    def test_o_token_sem_access_token_sai_com_a_mensagem(self) -> None:
+        """A credencial expirada tem de dar a mensagem escrita, nao um NameError.
+
+        O _token() chamava sys.exit() num modulo que nao importava o sys. O ramo
+        so corre quando a MSAL devolve resposta sem access_token -- segredo
+        rodado, tenant errado, credencial expirada -- e e precisamente o cenario
+        que uma plataforma tem de tratar bem.
+
+        Passou meses despercebido pela razao que o docstring desta classe ja
+        conta: o CorreioFalso substitui o _token() inteiro, portanto nenhum
+        teste chegava a esta linha.
+        """
+        graph = Graph.__new__(Graph)
+        graph.app = type("MsalFalsa", (), {
+            "acquire_token_for_client":
+                lambda self, scopes: {"error_description": "credencial expirada"},
+        })()
+        with self.assertRaises(SystemExit) as capturado:
+            graph._token()
+        self.assertIn("credencial expirada", str(capturado.exception))
+
 
 class ConformidadeDoComercio(unittest.TestCase):
     """O mesmo que o ConformidadeDoCorreio, para a outra metade.
