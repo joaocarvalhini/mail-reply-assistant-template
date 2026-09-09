@@ -3939,6 +3939,127 @@ class EnvioPorLoja(unittest.TestCase):
                              [], "material da agência no deploy")
 
 
+class RestosDeDeploysAntigos(unittest.TestCase):
+    """O aviso sobre ficheiros que a allowlist já não envia tem de aparecer.
+
+    Um servidor que recebeu deploys anteriores à allowlist continua a ter em
+    disco o que já lá foi posto -- o `tar -x` escreve por cima e nunca apaga.
+    Entre isso pode estar `docs/case-study/`, que é material operacional de
+    outro cliente, e por isso o deploy avisa no fim.
+
+    A primeira versão da sonda fazia `ls -d` sobre a lista toda de caminhos.
+    O `ls` imprime os que existem e sai com não-zero se algum faltar, e com
+    `set -o pipefail` o `if` lia esse não-zero como "não há nada" -- o aviso
+    desaparecia exatamente no caso mais provável: um servidor com só um dos
+    caminhos antigos. Estes testes correm o bloco a sério, com o ssh
+    simulado, porque a forma do erro estava na composição e não numa peça.
+    """
+
+    RAIZ = Path(__file__).parent
+    GUIAO = RAIZ / "deploy" / "enviar.sh"
+
+    def setUp(self) -> None:
+        for programa in ("bash", "sh"):
+            if shutil.which(programa) is None:
+                raise unittest.SkipTest(f"{programa} indisponível")
+
+    def bloco(self) -> str:
+        """O bloco da sonda, lido do próprio enviar.sh."""
+        guiao = self.GUIAO.read_text(encoding="utf-8").replace("\r\n", "\n")
+        bloco = guiao.partition('ANTIGOS="docs')[2]
+        self.assertTrue(bloco, "não encontrei o bloco da sonda no enviar.sh")
+        return 'ANTIGOS="docs' + bloco
+
+    def correr(self, destino: Path, estado_ssh: int = 0) -> str:
+        """Corre o bloco com o ssh simulado. Devolve o que ele imprimiu.
+
+        O duplo de ssh deita fora o nome do servidor e corre o resto onde o
+        servidor o correria -- que é a única diferença entre isto e um deploy
+        a sério.
+        """
+        # as_posix e aspas: em Windows o caminho traz barras invertidas, e o
+        # shell come-as antes de o `cd` as ver.
+        guiao = (
+            "set -euo pipefail\n"
+            f"SERVIDOR=servidor-de-teste\nDESTINO='{destino.as_posix()}'\n"
+            "ssh() {\n"
+            f"  if [ {estado_ssh} -ne 0 ]; then return {estado_ssh}; fi\n"
+            '  shift\n  sh -c "$1"\n'
+            "}\n"
+            + self.bloco()
+        )
+        r = subprocess.run(["bash", "-c", guiao], capture_output=True, text=True,
+                           encoding="utf-8", cwd=self.RAIZ, timeout=60)
+        self.assertEqual(r.returncode, 0, f"o bloco saiu com {r.returncode}: {r.stderr}")
+        return r.stdout
+
+    def _servidor(self, *restos: str) -> Path:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        destino = Path(pasta.name)
+        for resto in restos:
+            alvo = destino / resto
+            if resto.endswith(".py") or resto.endswith(".md"):
+                alvo.write_text("resto de um deploy antigo", encoding="utf-8")
+            else:
+                alvo.mkdir()
+        # O que a allowlist envia hoje está lá na mesma, e não pode ser
+        # confundido com resto.
+        (destino / "assistente.py").write_text("# codigo", encoding="utf-8")
+        (destino / "nucleo").mkdir()
+        return destino
+
+    def test_com_um_so_caminho_antigo_o_aviso_aparece(self) -> None:
+        """O caso que o `ls -d` engolia, e o mais provável de todos: um
+        servidor a que só sobrou o docs/."""
+        saida = self.correr(self._servidor("docs"))
+        self.assertIn("AVISO", saida)
+        self.assertIn("docs", saida)
+
+    def test_o_aviso_lista_o_que_encontrou_e_nada_mais(self) -> None:
+        saida = self.correr(self._servidor("docs", "README.md"))
+        self.assertIn("docs", saida)
+        self.assertIn("README.md", saida)
+        for nunca_esteve in ("website", "documentos", "admissao"):
+            with self.subTest(caminho=nunca_esteve):
+                self.assertNotIn(nunca_esteve, saida)
+
+    def test_um_servidor_limpo_nao_leva_aviso_nenhum(self) -> None:
+        """Um caminho que não existe é o caso normal, e não é uma falha."""
+        saida = self.correr(self._servidor())
+        self.assertNotIn("AVISO", saida)
+
+    def test_uma_falha_de_ssh_continua_distinguivel(self) -> None:
+        """Um servidor inacessível não pode passar por servidor limpo: o que
+        se sabe é que ninguém olhou, e é isso que tem de ser dito."""
+        saida = self.correr(self._servidor("docs"), estado_ssh=255)
+        self.assertIn("não consegui verificar", saida)
+        self.assertIn("255", saida)
+        self.assertIn("ninguém olhou", saida)
+
+    def test_a_pasta_de_destino_ausente_diz_o_que_e(self) -> None:
+        """E é diferente das duas anteriores: não é um resto, nem é uma falha
+        de ligação."""
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        saida = self.correr(Path(pasta.name) / "nao-existe")
+        self.assertIn("Não consegui entrar", saida)
+        self.assertNotIn("AVISO", saida)
+
+    def test_a_sonda_nao_volta_a_usar_ls_sobre_a_lista(self) -> None:
+        """A guarda de texto: é a forma do comando que estava errada."""
+        guiao = self.GUIAO.read_text(encoding="utf-8")
+        self.assertNotIn("ls -d docs", guiao)
+        self.assertIn("if [ -e", guiao, "a sonda deixou de testar um a um")
+
+    def test_a_sonda_nunca_apaga_nada(self) -> None:
+        """O que este bloco pode fazer numa máquina de cliente: olhar."""
+        bloco = self.bloco()
+        for destrutivo in ("rm ", "rm -", "unlink", "find ", "mv ", "truncate"):
+            with self.subTest(comando=destrutivo.strip()):
+                self.assertNotIn(destrutivo, bloco)
+
+
 class SqlNumSitioSo(unittest.TestCase):
     """Todo o SQL contra o registo vive no nucleo/registo.py.
 

@@ -237,11 +237,48 @@ echo "pip install no venv do servidor."
 # deploys anteriores a esta allowlist continua a ter em disco o que já lá foi
 # posto -- incluindo docs/ com o case-study de outro cliente. Este script não
 # apaga nada em máquinas de clientes: quem apaga é uma pessoa que olhou
-# primeiro. O comando de baixo só lista.
-if ssh "$SERVIDOR" "cd '$DESTINO' 2>/dev/null && ls -d docs documentos website .agents admissao criar_loja.py test_assistente.py README.md 2>/dev/null" | grep -q .; then
+# primeiro. O que está aqui só olha.
+ANTIGOS="docs documentos website .agents .github admissao criar_loja.py test_assistente.py README.md"
+
+# Um caminho de cada vez, e sai sempre com zero quando conseguiu olhar.
+#
+# Era `ls -d` sobre a lista toda: o `ls` imprime os que existem mas sai com
+# não-zero se *algum* não existir, e com `pipefail` o `if` lia isso como "não
+# há nada". O aviso desaparecia exatamente no caso normal -- um servidor que
+# tenha só o `docs/` a mais. Encontrado na segunda revisão.
+#
+# O 9 é "não cheguei a olhar": separa a pasta que não existe de uma falha de
+# ligação, que o ssh reporta com 255. Sem essa separação, um servidor
+# inacessível ficava indistinguível de um servidor limpo.
+SONDA_DE_RESTOS='
+cd "$DESTINO_REMOTO" 2>/dev/null || exit 9
+for caminho in $ANTIGOS_REMOTOS; do
+  if [ -e "$caminho" ]; then echo "$caminho"; fi
+done
+exit 0
+'
+
+restos=""
+estado_sonda=0
+restos="$(ssh "$SERVIDOR" \
+  "DESTINO_REMOTO='$DESTINO' ANTIGOS_REMOTOS='$ANTIGOS' sh -c '$SONDA_DE_RESTOS'")" \
+  || estado_sonda=$?
+
+if [ "$estado_sonda" -eq 9 ]; then
+  echo
+  echo "Não consegui entrar em $DESTINO para verificar restos de deploys"
+  echo "anteriores. Nada foi alterado por causa disto."
+elif [ "$estado_sonda" -ne 0 ]; then
+  echo
+  echo "AVISO: não consegui verificar restos de deploys anteriores (ssh saiu"
+  echo "com $estado_sonda). Não quer dizer que o servidor esteja limpo -- quer"
+  echo "dizer que ninguém olhou."
+elif [ -n "$restos" ]; then
   echo
   echo "AVISO: este servidor tem ficheiros de deploys anteriores que a allowlist"
-  echo "já não envia. Se algum for de outro cliente (docs/case-study/), tem de sair."
+  echo "já não envia:"
+  echo "$restos" | sed 's/^/  /'
+  echo "Se algum for de outro cliente (docs/case-study/), tem de sair."
   echo "Para ver o que lá está:"
   echo "  ssh $SERVIDOR 'ls -la $DESTINO'"
   echo "A remoção é manual e é uma decisão sua -- este script nunca apaga nada"
