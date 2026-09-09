@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     if total["cache_leitura"] or total["cache_escrita"]:
         a.gravar_meta(con, CHAVE_ULTIMO_AQUECIMENTO, a.agora())
 
-    custo = a.custo_estimado(cfg.modelo, total)
+    custo = a.custo_estimado(cfg.fornecedor_ia, cfg.modelo, total)
     a.log("cache-aquecida", silencio=quando,
           lido=total["cache_leitura"], escrito=total["cache_escrita"],
           custo=f"{custo:.4f}")

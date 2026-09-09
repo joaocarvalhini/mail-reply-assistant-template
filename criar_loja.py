@@ -226,6 +226,7 @@ def _custo(f: ficheiro.Ficha, nome: str) -> str:
     que esta loja gerou. O que fica de fora fica dito -- a saída do modelo não
     se estima sem dados desta loja, e este número é um piso, não uma fatura.
     """
+    from nucleo.config import FORNECEDOR_IA_OMISSAO
     from nucleo.custo import _MULT_CACHE_LEITURA, precos_de
     from nucleo.prompt import carregar_base, montar_prompt
 
@@ -238,7 +239,9 @@ def _custo(f: ficheiro.Ficha, nome: str) -> str:
     if volume is None:
         return "Falta qual.volume_emails_dia na ficha; sem volume não há estimativa."
 
-    precos = precos_de(modelo)
+    # Sem .env, e portanto sem Config: a estimativa é para o fornecedor por
+    # omissão, que é o que a loja vai ter se ninguém disser o contrário.
+    precos = precos_de(FORNECEDOR_IA_OMISSAO, modelo)
     if precos is None:
         return f"O modelo {modelo} não está na tabela de preços do nucleo/custo.py."
     entrada, _saida = precos

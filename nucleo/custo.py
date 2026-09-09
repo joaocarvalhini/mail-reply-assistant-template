@@ -26,10 +26,15 @@ import re
 # dias e o registo subestimou o custo real em 50% nesse período, exatamente
 # como o parágrafo acima avisava que aconteceria. Corrigido a 03/09/2026, com
 # as linhas afetadas recalculadas a partir dos tokens gravados.
+# A chave é o par (fornecedor, modelo) e não o nome do modelo sozinho. O preço
+# é de quem serve: o mesmo "claude-sonnet-5" servido pela Anthropic, pela AWS
+# ou pelo Google tem três tabelas diferentes, e no dia em que houver um segundo
+# fornecedor uma tabela indexada só pelo nome dava o preço do primeiro sem o
+# dizer. É o mesmo par que fica gravado em cada linha do registo.
 PRECOS = {
-    "claude-sonnet-5": (3.00, 15.00),
-    "claude-haiku-4-5": (1.00, 5.00),
-    "claude-opus-5": (5.00, 25.00),
+    ("anthropic", "claude-sonnet-5"): (3.00, 15.00),
+    ("anthropic", "claude-haiku-4-5"): (1.00, 5.00),
+    ("anthropic", "claude-opus-5"): (5.00, 25.00),
 }
 _MULT_CACHE_ESCRITA_1H = 2.0
 _MULT_CACHE_LEITURA = 0.1
@@ -46,20 +51,21 @@ _MULT_CACHE_LEITURA = 0.1
 _DATA_NO_FIM = re.compile(r"-\d{8}$")
 
 
-def precos_de(modelo: str) -> tuple[float, float] | None:
-    """(entrada, saída) por milhão de tokens, ou None se o modelo não é
+def precos_de(fornecedor: str, modelo: str) -> tuple[float, float] | None:
+    """(entrada, saída) por milhão de tokens, ou None se o par não é
     tarifável. O verificar.py usa isto para avisar no dia da instalação."""
-    return PRECOS.get(modelo) or PRECOS.get(_DATA_NO_FIM.sub("", modelo))
+    return (PRECOS.get((fornecedor, modelo))
+            or PRECOS.get((fornecedor, _DATA_NO_FIM.sub("", modelo))))
 
 
-def custo_estimado(modelo: str, uso: dict) -> float:
+def custo_estimado(fornecedor: str, modelo: str, uso: dict) -> float:
     """Custo em dólares de um email, a partir dos tokens que a API reportou.
 
-    Devolve 0.0 para um modelo que não esteja na tabela -- é melhor não
-    mostrar custo nenhum do que mostrar um número inventado com o preço do
-    modelo errado.
+    Devolve 0.0 para um par que não esteja na tabela -- é melhor não mostrar
+    custo nenhum do que mostrar um número inventado com o preço do modelo
+    errado, ou com o preço que outro fornecedor cobra pelo mesmo modelo.
     """
-    precos = precos_de(modelo)
+    precos = precos_de(fornecedor, modelo)
     if not precos:
         return 0.0
     entrada, saida = precos

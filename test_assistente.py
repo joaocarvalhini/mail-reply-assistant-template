@@ -2209,17 +2209,17 @@ class CustoEstimado(unittest.TestCase):
     def test_leitura_de_cache_custa_um_decimo_da_entrada(self) -> None:
         """É a razão de ser do TTL de 1 hora: ler o prefixo em vez de o
         reescrever."""
-        so_leitura = custo_estimado("claude-sonnet-5", {"cache_leitura": 1_000_000})
-        so_entrada = custo_estimado("claude-sonnet-5", {"entrada": 1_000_000})
+        so_leitura = custo_estimado("anthropic", "claude-sonnet-5", {"cache_leitura": 1_000_000})
+        so_entrada = custo_estimado("anthropic", "claude-sonnet-5", {"entrada": 1_000_000})
         self.assertAlmostEqual(so_leitura, so_entrada * 0.1, places=6)
 
     def test_escrita_de_cache_custa_o_dobro_da_entrada(self) -> None:
-        so_escrita = custo_estimado("claude-sonnet-5", {"cache_escrita": 1_000_000})
-        so_entrada = custo_estimado("claude-sonnet-5", {"entrada": 1_000_000})
+        so_escrita = custo_estimado("anthropic", "claude-sonnet-5", {"cache_escrita": 1_000_000})
+        so_entrada = custo_estimado("anthropic", "claude-sonnet-5", {"entrada": 1_000_000})
         self.assertAlmostEqual(so_escrita, so_entrada * 2.0, places=6)
 
     def test_soma_todas_as_componentes(self) -> None:
-        c = custo_estimado("claude-sonnet-5", {
+        c = custo_estimado("anthropic", "claude-sonnet-5", {
             "entrada": 1_000_000, "saida": 1_000_000,
             "cache_escrita": 1_000_000, "cache_leitura": 1_000_000,
         })
@@ -2227,16 +2227,16 @@ class CustoEstimado(unittest.TestCase):
         self.assertAlmostEqual(c, 24.30, places=4)
 
     def test_modelo_desconhecido_devolve_zero_em_vez_de_inventar(self) -> None:
-        self.assertEqual(custo_estimado("modelo-que-nao-existe", {"entrada": 999}), 0.0)
+        self.assertEqual(custo_estimado("anthropic", "modelo-que-nao-existe", {"entrada": 999}), 0.0)
 
     def test_uso_vazio_nao_rebenta(self) -> None:
-        self.assertEqual(custo_estimado("claude-sonnet-5", {}), 0.0)
+        self.assertEqual(custo_estimado("anthropic", "claude-sonnet-5", {}), 0.0)
 
     def test_haiku_e_mais_barato_que_sonnet_no_mesmo_uso(self) -> None:
         uso = {"entrada": 100_000, "saida": 10_000}
         self.assertLess(
-            custo_estimado("claude-haiku-4-5", uso),
-            custo_estimado("claude-sonnet-5", uso),
+            custo_estimado("anthropic", "claude-haiku-4-5", uso),
+            custo_estimado("anthropic", "claude-sonnet-5", uso),
         )
 
     def test_id_datado_custa_o_mesmo_que_o_alias(self) -> None:
@@ -2249,20 +2249,35 @@ class CustoEstimado(unittest.TestCase):
             ("claude-sonnet-5", "claude-sonnet-5-20250929"),
         ):
             with self.subTest(modelo=datado):
-                self.assertEqual(custo_estimado(datado, uso),
-                                 custo_estimado(alias, uso))
-                self.assertGreater(custo_estimado(datado, uso), 0.0)
+                self.assertEqual(custo_estimado("anthropic", datado, uso),
+                                 custo_estimado("anthropic", alias, uso))
+                self.assertGreater(custo_estimado("anthropic", datado, uso), 0.0)
 
     def test_uma_versao_nova_nao_herda_o_preco_da_anterior(self) -> None:
         """Só um sufixo de data se corta. "claude-opus-5-1" é outro modelo e
         outro preço: dar-lhe o do "claude-opus-5" era inventar um número."""
-        self.assertIsNone(precos_de("claude-opus-5-1"))
-        self.assertEqual(custo_estimado("claude-opus-5-1", {"entrada": 999}), 0.0)
+        self.assertIsNone(precos_de("anthropic", "claude-opus-5-1"))
+        self.assertEqual(custo_estimado("anthropic", "claude-opus-5-1", {"entrada": 999}), 0.0)
+
+    def test_o_mesmo_modelo_noutro_fornecedor_nao_herda_o_preco(self) -> None:
+        """O preço é de quem serve. O mesmo nome de modelo revendido por
+        outro tem outra tabela, e dar-lhe a da Anthropic era inventar um
+        número -- exatamente o que a regra do sufixo de data já evitava do
+        outro lado."""
+        self.assertIsNone(precos_de("outro-qualquer", "claude-sonnet-5"))
+        self.assertEqual(
+            custo_estimado("outro-qualquer", "claude-sonnet-5", {"entrada": 999}), 0.0)
+
+    def test_sem_fornecedor_nao_ha_preco(self) -> None:
+        """As linhas gravadas antes de a coluna existir têm o fornecedor
+        vazio. Não se lhes pode atribuir um preço a posteriori: o custo delas
+        já está gravado, e recalculá-lo com um palpite era pior."""
+        self.assertIsNone(precos_de("", "claude-sonnet-5"))
 
     def test_precos_de_diz_quando_nao_sabe(self) -> None:
-        self.assertIsNone(precos_de("modelo-que-nao-existe"))
-        self.assertIsNone(precos_de(""))
-        self.assertIsNotNone(precos_de("claude-sonnet-5"))
+        self.assertIsNone(precos_de("anthropic", "modelo-que-nao-existe"))
+        self.assertIsNone(precos_de("anthropic", ""))
+        self.assertIsNotNone(precos_de("anthropic", "claude-sonnet-5"))
 
 
 class RegistoDeCusto(unittest.TestCase):
@@ -2317,6 +2332,7 @@ class RegistoDeCusto(unittest.TestCase):
     def test_uso_reportado_pela_api_fica_gravado(self) -> None:
         m = msg()
         registar(self.con, m, "rascunhar", "sabia responder", "Olá,", modelo="claude-sonnet-5",
+                 fornecedor_modelo="anthropic",
                  uso={"entrada": 500, "saida": 300, "cache_escrita": 0,
                       "cache_leitura": 29_000, "chamadas": 1})
         modelo, entrada, saida, esc, leit, chamadas, custo = self._custo(m["message_id"])
@@ -2328,10 +2344,12 @@ class RegistoDeCusto(unittest.TestCase):
         """A comparação que justifica o TTL de 1 hora, no próprio registo."""
         quente = msg(message_id="<quente@x>")
         registar(self.con, quente, "rascunhar", "x", "corpo", modelo="claude-sonnet-5",
+                 fornecedor_modelo="anthropic",
                  uso={"entrada": 500, "saida": 300, "cache_escrita": 0,
                       "cache_leitura": 29_000, "chamadas": 1})
         fria = msg(message_id="<fria@x>")
         registar(self.con, fria, "rascunhar", "x", "corpo", modelo="claude-sonnet-5",
+                 fornecedor_modelo="anthropic",
                  uso={"entrada": 500, "saida": 300, "cache_escrita": 29_000,
                       "cache_leitura": 0, "chamadas": 1})
         self.assertLess(self._custo("<quente@x>")[6], self._custo("<fria@x>")[6])

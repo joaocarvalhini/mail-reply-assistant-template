@@ -22,6 +22,12 @@ from nucleo.texto import definir_loja
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+# Quem serve o modelo quando ninguém diz o contrário. Escrito uma vez porque
+# há quem precise dele sem ter uma Config à mão: o criar_loja.py estima o custo
+# de uma loja que ainda não tem .env nenhum.
+FORNECEDOR_IA_OMISSAO = "anthropic"
+
+
 @dataclass(frozen=True)
 class Config:
     api_key: str
@@ -74,7 +80,7 @@ class Config:
     # O mesmo, do outro lado: ver comercio/__init__.py.
     plataforma: str = "shopify"
     # E o terceiro: quem serve o modelo. Ver ia/__init__.py.
-    fornecedor_ia: str = "anthropic"
+    fornecedor_ia: str = FORNECEDOR_IA_OMISSAO
     # "ensaio" enquanto a loja está a ser experimentada, "producao" depois.
     # Fica gravado em cada linha do registo: sem isso, o consumo dos primeiros
     # dias -- que é anormal por construção -- entra na média que descreve a
@@ -282,7 +288,9 @@ def carregar_config(
         return os.environ.get(nome, omissao).strip().lower() in {"1", "true", "yes", "sim"}
 
     plataforma = (os.environ.get("PLATAFORMA") or "shopify").strip().lower()
-    fornecedor_ia = (os.environ.get("FORNECEDOR_IA") or "anthropic").strip().lower()
+    fornecedor_ia = (
+        os.environ.get("FORNECEDOR_IA") or FORNECEDOR_IA_OMISSAO
+    ).strip().lower()
     fornecedor = (os.environ.get("FORNECEDOR") or "outlook").strip().lower()
     if fornecedor != "outlook":
         # Uma instalação de outro fornecedor não usa o Graph, e exigir-lhe as

@@ -111,7 +111,7 @@ def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
     # preço na tabela, o registo grava 0.0 em cada linha e o metricas.py
     # imprime "$0.0000 por email" -- um zero que ninguém questiona. Aviso e
     # não falha: o assistente funciona na mesma, só fica sem contabilidade.
-    if precos_de(cfg.modelo) is None:
+    if precos_de(cfg.fornecedor_ia, cfg.modelo) is None:
         r.aviso(
             "Preço do modelo",
             f"{cfg.modelo} não está em nucleo/custo.py: o custo vai ficar "

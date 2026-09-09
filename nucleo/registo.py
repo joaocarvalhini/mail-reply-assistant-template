@@ -306,7 +306,8 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
             modelo, fornecedor_modelo if modelo else "",
             u.get("entrada", 0), u.get("saida", 0),
             u.get("cache_escrita", 0), u.get("cache_leitura", 0),
-            u.get("chamadas", 0), custo_estimado(modelo, u) if modelo else 0.0,
+            u.get("chamadas", 0),
+            custo_estimado(fornecedor_modelo, modelo, u) if modelo else 0.0,
             urgencia, u.get("latencia_ms", 0), regime,
         ),
     )
