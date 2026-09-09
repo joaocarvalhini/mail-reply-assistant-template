@@ -33,6 +33,13 @@ class ShopifyFalsa:
         # papel que o base do CorreioFalso; o .invalid é TLD reservado.
         self.base = "https://loja-falsa.invalid/admin/api/2026-07"
 
+    def link_admin(self, encomenda: dict | None) -> str:
+        """O mesmo papel que o `base`: montar um endereço sem falar com
+        ninguém. O .invalid é TLD reservado -- nunca resolve."""
+        self.chamadas.append(("link_admin", encomenda))
+        ident = (encomenda or {}).get("id")
+        return f"https://loja-falsa.invalid/admin/orders/{ident}" if ident else ""
+
     def _obter_token(self) -> str:
         """O outro lado do transporte. O adaptador real pede um token antes
         de cada chamada; o falso não fala com ninguém, mas o método faz

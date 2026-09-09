@@ -169,7 +169,6 @@ from comercio.shopify import (  # noqa: E402
     emails_iguais,
     extrair_numero_encomenda,
     extrair_numeros_encomenda,
-    link_admin,
     resolver_encomenda,
     resumir_encomenda,
 )

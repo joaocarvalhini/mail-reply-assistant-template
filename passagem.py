@@ -22,7 +22,6 @@ from comercio.shopify import (
     Correspondencia,
     extrair_numero_encomenda,
     extrair_numeros_encomenda,
-    link_admin,
     resolver_encomenda,
     resumir_encomenda,
 )
@@ -281,7 +280,7 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
         "confianca_encomenda": confianca,
         # O link para o admin continua útil: é para onde quem revê tem de ir
         # quando o caso exige mexer na encomenda.
-        "dossie_link": link_admin(cfg, achado.encomenda) if acao == "escalar" else "",
+        "dossie_link": shopify.link_admin(achado.encomenda) if acao == "escalar" else "",
         "por_responder": decisao["por_responder"] if cfg.respostas_parciais else "",
         "urgencia": decisao.get("urgencia", ""),
         # Só os emails que chegaram ao modelo têm custo -- os saltados pela

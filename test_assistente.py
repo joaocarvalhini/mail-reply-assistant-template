@@ -4469,6 +4469,111 @@ class ConformidadeDoComercio(unittest.TestCase):
         se pode enganar nela porque não lhe toca."""
         self.assertNotIn("resolver_encomenda", self.superficie())
         self.assertNotIn("pode_revelar", self.superficie())
+class LinkAdministrativo(unittest.TestCase):
+    """O endereço do painel é da plataforma, e não do motor.
+
+    O `link_admin(cfg, encomenda)` era uma função do módulo da Shopify,
+    chamada pela raiz de composição. O resultado: uma plataforma nova
+    resolvia a encomenda corretamente -- a resolução é código genérico e
+    funciona -- e a seguir escrevia para o registo um endereço
+    `admin.shopify.com` para uma encomenda que não vive na Shopify. Um link
+    que abre a página errada, ou nada, no dossiê de um caso escalado.
+    """
+
+    class ComercioAlternativo:
+        """Uma plataforma que não é a Shopify, com o formato de link dela.
+
+        É o WooCommerce em espírito: o painel vive no próprio site da loja e
+        o endereço não se parece nada com o da Shopify.
+        """
+
+        base = "https://loja.example/wp-json/wc/v3"
+
+        def __init__(self, encomenda: dict | None = None) -> None:
+            self._encomenda = encomenda
+
+        def por_numero(self, numero):
+            return [self._encomenda] if self._encomenda else []
+
+        def por_email(self, email):
+            return [self._encomenda] if self._encomenda else []
+
+        def encomenda(self, numero, email_remetente):
+            return self._encomenda
+
+        def data_entrega(self, order_id, fulfillment_id):
+            return None
+
+        def _obter_token(self):
+            return "sem-token"
+
+        def link_admin(self, encomenda):
+            ident = (encomenda or {}).get("id")
+            return f"https://loja.example/wp-admin/post.php?post={ident}&action=edit" if ident else ""
+
+    ENCOMENDA = {
+        "id": 987, "name": "#1001", "email": "cliente@cliente.example",
+        "created_at": "2026-09-01T10:00:00Z", "financial_status": "paid",
+        "fulfillment_status": None, "total_price": "39.90", "currency": "EUR",
+        "line_items": [{"title": "Camisola", "quantity": 1}],
+    }
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.con = abrir_db(Path(pasta.name) / "t.db")
+        self.addCleanup(self.con.close)
+
+    def _link_gravado(self, comercio) -> str:
+        m = msg(corpo="Boa tarde, quero cancelar a encomenda #1001.")
+        cliente = ClienteFalso({
+            "acao": "escalar", "motivo": "pede cancelamento",
+            "corpo": "Vamos verificar.", "categoria": "ACAO_SOBRE_ENCOMENDA",
+        })
+        processar(m, cfg(dry_run=True), GraphFalso(), comercio, self.con,
+                  cliente, "prompt", BLOQUEADOS)
+        return self.con.execute(
+            "SELECT dossie_link FROM processados WHERE message_id = ?",
+            (m["message_id"],)
+        ).fetchone()[0]
+
+    def test_o_motor_grava_o_link_da_plataforma_que_esta_a_correr(self) -> None:
+        """O teste que o defeito pedia: com outra plataforma ligada, o link
+        gravado é o dela e não há vestígio da Shopify."""
+        link = self._link_gravado(self.ComercioAlternativo(self.ENCOMENDA))
+        self.assertEqual(link, "https://loja.example/wp-admin/post.php?post=987&action=edit")
+        self.assertNotIn("shopify", link.lower())
+
+    def test_com_a_shopify_o_link_e_o_de_sempre(self) -> None:
+        """A outra metade: quem corre a Shopify continua a receber
+        exatamente o mesmo endereço de antes."""
+        adaptador = criar_comercio(cfg(shopify_store="a-loja.myshopify.com"))
+        self.assertEqual(adaptador.link_admin({"id": 555}),
+                         "https://admin.shopify.com/store/a-loja/orders/555")
+
+    def test_sem_encomenda_nao_ha_link(self) -> None:
+        for comercio in (criar_comercio(cfg()), self.ComercioAlternativo(None),
+                         ShopifyFalsa()):
+            with self.subTest(comercio=type(comercio).__name__):
+                self.assertEqual(comercio.link_admin(None), "")
+                self.assertEqual(comercio.link_admin({}), "")
+
+    def test_o_link_esta_no_contrato(self) -> None:
+        """Se sair do protocolo, um adaptador novo deixa de ser obrigado a
+        fornecê-lo e o motor volta a ter de o inventar."""
+        self.assertIn("link_admin", superficie_do_protocolo(Comercio))
+
+    def test_o_motor_nao_sabe_escrever_enderecos_de_plataforma(self) -> None:
+        """A guarda. O motor não pode voltar a conhecer o formato de nenhuma
+        plataforma -- é assim que este defeito volta."""
+        for ficheiro in (Path("passagem.py"), Path("nucleo") / "prompt.py",
+                         Path("nucleo") / "modelo.py"):
+            texto = ficheiro.read_text(encoding="utf-8")
+            with self.subTest(ficheiro=str(ficheiro)):
+                self.assertNotIn("admin.shopify.com", texto)
+                self.assertNotIn("wp-admin", texto)
+
+
 class EscolhaDoFornecedor(unittest.TestCase):
     """Trocar de fornecedor de correio é uma variável, não uma edição.
 

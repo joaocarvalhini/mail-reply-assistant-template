@@ -167,8 +167,9 @@ class Comercio(Protocol):
 
     Existe pela mesma razão que o Correio: dizer o que um adaptador novo
     (WooCommerce, PrestaShop) teria de fornecer. É deliberadamente pequeno
-    -- o resolver_encomenda() faz todo o trabalho de decisão em cima destas
-    quatro chamadas, e é código genérico que não muda com a plataforma.
+    -- o resolver_encomenda() faz todo o trabalho de decisão em cima das
+    quatro chamadas de leitura, e é código genérico que não muda com a
+    plataforma.
 
     **Só leitura, e é essa a garantia que interessa.** Não há aqui cancelar,
     alterar nem reembolsar: a app da Shopify declara `read_orders` e mais
@@ -198,3 +199,19 @@ class Comercio(Protocol):
     def encomenda(self, numero: str, email_remetente: str) -> dict | None: ...
     def data_entrega(self, order_id: int, fulfillment_id: int) -> str | None: ...
     def _obter_token(self) -> str: ...
+
+    def link_admin(self, encomenda: dict | None) -> str:
+        """O endereço desta encomenda no painel da plataforma. "" se não há.
+
+        Está no protocolo porque o formato é da plataforma e mais de ninguém:
+        o admin da Shopify vive em `admin.shopify.com/store/<loja>/orders/<id>`
+        e o do WooCommerce em `<site>/wp-admin/post.php?post=<id>`. Enquanto
+        isto foi uma função do módulo da Shopify chamada pela raiz de
+        composição, uma plataforma nova resolvia a encomenda corretamente e a
+        seguir escrevia um link da Shopify para ela -- um endereço que abre e
+        mostra a página errada, ou nada.
+
+        Só vai para o registo local, lido pelo dossie.py, e nunca para o
+        rascunho: o rascunho de um caso escalado é a resposta ao cliente e
+        nada à volta. Um adaptador que não tenha painel devolve "".
+        """

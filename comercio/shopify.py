@@ -166,6 +166,20 @@ class Shopify:
                 return enc
         return None
 
+    def link_admin(self, encomenda: dict | None) -> str:
+        """Link para a encomenda no admin da Shopify, para quem vai decidir.
+
+        Era uma função do módulo, chamada pela raiz de composição com a
+        `cfg` -- e por isso o motor sabia como se escreve um endereço da
+        Shopify. Passa a método pela mesma razão que as outras quatro: o
+        formato é da plataforma.
+        """
+        ident = (encomenda or {}).get("id")
+        if not ident:
+            return ""
+        loja = self._cfg.shopify_store.partition(".")[0]
+        return f"https://admin.shopify.com/store/{loja}/orders/{ident}"
+
     def data_entrega(self, order_id: int, fulfillment_id: int) -> str | None:
         """Data real de entrega, a partir do histórico de eventos da
         transportadora -- o fulfillment em si só tem um estado
@@ -394,17 +408,3 @@ def resumir_encomenda(encomenda: dict, shopify: "Shopify | None" = None,
     if valor:
         linhas.append(f"Valor: {valor} {encomenda.get('currency') or ''}".strip())
     return "\n".join(linhas)
-
-
-def link_admin(cfg: Config, encomenda: dict | None) -> str:
-    """Link para a encomenda no admin da Shopify, para quem vai decidir.
-
-    Fica só no registo local, lido pelo dossie.py — nunca no rascunho: o
-    rascunho de um caso escalado é só a resposta sugerida ao cliente, nada
-    mais à volta.
-    """
-    ident = (encomenda or {}).get("id")
-    if not ident:
-        return ""
-    loja = cfg.shopify_store.partition(".")[0]
-    return f"https://admin.shopify.com/store/{loja}/orders/{ident}"
