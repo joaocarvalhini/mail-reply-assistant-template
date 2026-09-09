@@ -1,0 +1,2 @@
+﻿const { chromium } = require(process.env.MRA_PLAYWRIGHT_PATH);
+(async()=>{const b=await chromium.launch({executablePath:process.env.MRA_BROWSER_PATH,headless:true});const p=await b.newPage({viewport:{width:320,height:844}});await p.goto('http://127.0.0.1:4173');await p.waitForTimeout(2300);console.log(await p.evaluate(()=>[...document.querySelectorAll('body *')].map(e=>({tag:e.tagName,c:e.className,r:e.getBoundingClientRect()})).filter(x=>x.r.width&&(x.r.right>innerWidth||x.r.left<0)).map(x=>({tag:x.tag,c:x.c,left:x.r.left,right:x.r.right}))));await b.close()})()
