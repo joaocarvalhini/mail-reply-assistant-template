@@ -127,6 +127,19 @@ class Modelo(Protocol):
     latencia_ms. Traduzir os nomes dentro do adaptador é o que impede o
     resto do sistema de ganhar `cache_creation_input_tokens` no vocabulário.
 
+    **Os quatro contadores de tokens são disjuntos**, e um adaptador novo
+    tem de os separar antes de os devolver:
+
+        entrada          entrada que **não** passou pela cache
+        cache_escrita    o que entrou para a cache nesta chamada
+        cache_leitura    o que foi servido a partir da cache
+        saida            o que o modelo gerou
+
+    A entrada total é `entrada + cache_escrita + cache_leitura`, e é assim
+    que o `nucleo/custo.py` a soma. Um adaptador que devolva `entrada` já a
+    incluir os tokens de cache faz o custo pagar duas vezes os mesmos
+    tokens, e ninguém dá por isso -- o número continua plausível.
+
     Não há aqui nenhuma noção de conversa nem de histórico: cada email é uma
     chamada independente, e o contexto do fio vai no texto.
     """

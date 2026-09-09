@@ -74,6 +74,7 @@ from ia import FORNECEDORES_DE_IA, criar as criar_modelo
 from ia.anthropic import Anthropic
 from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
+import nucleo.custo
 import nucleo.texto
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
 from nucleo.custo import precos_de
@@ -2275,6 +2276,66 @@ class CustoEstimado(unittest.TestCase):
         vazio. Não se lhes pode atribuir um preço a posteriori: o custo delas
         já está gravado, e recalculá-lo com um palpite era pior."""
         self.assertIsNone(precos_de("", "claude-sonnet-5"))
+
+    def test_a_politica_de_cache_e_do_par_e_nao_uma_constante(self) -> None:
+        """Os multiplicadores de cache eram globais: 2,0 e 0,1 aplicados a
+        toda a gente. Assumiam que qualquer fornecedor cobra a cache como a
+        Anthropic, e essa suposição só se descobre errada numa fatura.
+
+        Aqui está um par fictício com outra política -- escrita mais cara,
+        leitura mais cara -- e o custo tem de a seguir.
+        """
+        outro = {("revendedor", "modelo-x"): nucleo.custo.Precos(10.0, 20.0, 1.25, 0.5)}
+        with patch.dict(nucleo.custo.PRECOS, outro):
+            leitura = custo_estimado("revendedor", "modelo-x", {"cache_leitura": 1_000_000})
+            escrita = custo_estimado("revendedor", "modelo-x", {"cache_escrita": 1_000_000})
+        self.assertAlmostEqual(leitura, 10.0 * 0.5, places=6)
+        self.assertAlmostEqual(escrita, 10.0 * 1.25, places=6)
+        # E a Anthropic continua exatamente onde estava.
+        self.assertAlmostEqual(
+            custo_estimado("anthropic", "claude-sonnet-5", {"cache_leitura": 1_000_000}),
+            3.00 * 0.1, places=6)
+
+    def test_um_fornecedor_sem_cache_nao_paga_cache(self) -> None:
+        """Não é hipotético: um fornecedor sem cache nenhuma reporta zero
+        nesses contadores, e mesmo que não reportasse, a política a zero dá o
+        número certo."""
+        sem_cache = {("simples", "modelo-y"): nucleo.custo.Precos(1.0, 2.0, 0.0, 0.0)}
+        with patch.dict(nucleo.custo.PRECOS, sem_cache):
+            c = custo_estimado("simples", "modelo-y",
+                               {"entrada": 1_000_000, "cache_escrita": 1_000_000,
+                                "cache_leitura": 1_000_000})
+        self.assertAlmostEqual(c, 1.0, places=6)
+
+    def test_os_quatro_contadores_nao_se_sobrepoem(self) -> None:
+        """O contrato do usage: entrada, cache_escrita, cache_leitura e saida
+        são disjuntos, e a conta soma-os sem subtrair nada. Se um adaptador
+        devolvesse a entrada já a incluir os tokens de cache, os mesmos
+        tokens eram pagos duas vezes -- e o número continuava plausível.
+
+        A prova é a aditividade: o custo das partes tem de dar o do todo.
+        """
+        partes = [{"entrada": 1_000}, {"cache_escrita": 1_000},
+                  {"cache_leitura": 1_000}, {"saida": 1_000}]
+        junto = {k: v for parte in partes for k, v in parte.items()}
+        soma = sum(custo_estimado("anthropic", "claude-sonnet-5", p) for p in partes)
+        self.assertAlmostEqual(
+            custo_estimado("anthropic", "claude-sonnet-5", junto), soma, places=10)
+
+    def test_a_tabela_da_anthropic_nao_mudou(self) -> None:
+        """A regressão que interessa a quem já corre: os quatro números de
+        cada par continuam os mesmos depois de a forma da tabela mudar."""
+        self.assertEqual(precos_de("anthropic", "claude-sonnet-5"), (3.00, 15.00, 2.0, 0.1))
+        self.assertEqual(precos_de("anthropic", "claude-haiku-4-5"), (1.00, 5.00, 2.0, 0.1))
+        self.assertEqual(precos_de("anthropic", "claude-opus-5"), (5.00, 25.00, 2.0, 0.1))
+
+    def test_os_precos_sao_lidos_pelo_nome(self) -> None:
+        """Um tuplo de quatro posições desempacotado pela ordem errada trocava
+        a escrita pela leitura e ninguém reparava: os dois são números
+        pequenos. Os campos têm nome por isso."""
+        p = precos_de("anthropic", "claude-sonnet-5")
+        self.assertEqual((p.entrada, p.saida), (3.00, 15.00))
+        self.assertEqual((p.cache_escrita, p.cache_leitura), (2.0, 0.1))
 
     def test_precos_de_diz_quando_nao_sabe(self) -> None:
         self.assertIsNone(precos_de("anthropic", "modelo-que-nao-existe"))

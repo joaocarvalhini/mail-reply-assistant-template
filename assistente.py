@@ -200,8 +200,7 @@ from nucleo.anexos import (  # noqa: E402
 
 from nucleo.custo import (  # noqa: E402
     PRECOS,
-    _MULT_CACHE_ESCRITA_1H,
-    _MULT_CACHE_LEITURA,
+    Precos,
     custo_estimado,
     precos_de,
 )

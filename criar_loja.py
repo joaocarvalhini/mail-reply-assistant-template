@@ -227,7 +227,7 @@ def _custo(f: ficheiro.Ficha, nome: str) -> str:
     se estima sem dados desta loja, e este número é um piso, não uma fatura.
     """
     from nucleo.config import FORNECEDOR_IA_OMISSAO
-    from nucleo.custo import _MULT_CACHE_LEITURA, precos_de
+    from nucleo.custo import precos_de
     from nucleo.prompt import (
         carregar_base, documentos_de, fragmentos_de, montar_prompt,
     )
@@ -246,7 +246,7 @@ def _custo(f: ficheiro.Ficha, nome: str) -> str:
     precos = precos_de(FORNECEDOR_IA_OMISSAO, modelo)
     if precos is None:
         return f"O modelo {modelo} não está na tabela de preços do nucleo/custo.py."
-    entrada, _saida = precos
+    entrada = precos.entrada
 
     prompt = montar_prompt(
         str(f.valor("neg.nome_comercial") or nome),
@@ -259,14 +259,14 @@ def _custo(f: ficheiro.Ficha, nome: str) -> str:
     # A mesma aproximação que o verificar.py usa quando não pode contar tokens
     # a sério: três caracteres por token.
     tokens = len(prompt) // 3
-    por_email = tokens * _MULT_CACHE_LEITURA * entrada / 1_000_000
+    por_email = tokens * precos.cache_leitura * entrada / 1_000_000
     mes = por_email * int(volume) * 30
 
     return chr(10).join([
         f"Loja {nome} · modelo {modelo} · {volume} emails por dia",
         "",
         f"  prefixo do prompt      ~{tokens} tokens",
-        f"  leitura de cache       {_MULT_CACHE_LEITURA:g}x o preço de entrada "
+        f"  leitura de cache       {precos.cache_leitura:g}x o preço de entrada "
         f"({entrada:.2f} $/M)",
         f"  por email              ~{por_email:.4f} $",
         f"  por mês (30 dias)      ~{mes:.2f} $",
