@@ -4053,16 +4053,20 @@ class FormularioEMapa(unittest.TestCase):
     def test_a_qualificacao_anuncia_o_numero_de_perguntas_que_traz(self) -> None:
         """O cliente conta as perguntas da pagina; o numero tem de bater certo.
 
-        Dizia "dez perguntas" no titulo e na introducao, com catorze na pagina.
-        Um numero escrito a mao numa cadeia cujo principio e "uma so definicao,
-        tudo o resto e projecao dela" so podia derivar -- e derivou logo no
-        primeiro documento que o cliente le antes de haver preco.
+        Sao duas contagens verdadeiras ao mesmo tempo. Estao catorze perguntas
+        na pagina, e quem usa Microsoft 365 -- o caminho suportado -- salta as
+        quatro de Gmail e responde a dez. O titulo dizia "dez": certo para a
+        loja-tipo, errado para quem tem as catorze a frente. A faixa e o unico
+        numero que nao mente a nenhum dos dois, e sai da tabela como tudo o
+        resto nesta cadeia.
         """
         texto = formulario_admissao.qualificacao()
-        quantas = len(self._perguntas_soltas("qualificacao"))
+        campos = self._perguntas_soltas("qualificacao")
         marcador = chr(10) + "Resposta:"
-        self.assertEqual(texto.count(marcador), quantas)
-        self.assertIn(f"{quantas} perguntas", texto.splitlines()[0])
+        self.assertEqual(texto.count(marcador), len(campos))
+        minimo = len([c for c in campos if not c.condicao])
+        self.assertLess(minimo, len(campos), "sem condicionais nao ha faixa")
+        self.assertIn(f"{minimo} a {len(campos)} perguntas", texto.splitlines()[0])
 
     def test_a_segunda_volta_so_traz_o_que_foi_pedido(self) -> None:
         pedidos = ["envio.prazo_continente", "dev.prazo_dias"]

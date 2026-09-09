@@ -177,12 +177,17 @@ def render_formulario(
 
 def qualificacao() -> str:
     campos = [c for c in da_fase("qualificacao") if c.apresentado]
-    # O número sai da tabela, e não de uma palavra escrita à mão: dizia "dez"
-    # com catorze perguntas na página, e é o cliente que conta.
+    # Duas contagens, e as duas verdadeiras: quem usa Microsoft 365 -- o
+    # caminho suportado -- salta as quatro perguntas de Gmail, e responde a
+    # dez das catorze que estão na página. Uma faixa diz isso sem mentir a
+    # nenhum dos dois; um número só mentia sempre a um deles.
+    minimo = len([c for c in campos if not c.condicao])
+    quantas = (f"{minimo} a {len(campos)}" if minimo != len(campos)
+               else str(len(campos)))
     return render_formulario(
         campos,
-        f"Antes de avançarmos — {len(campos)} perguntas",
-        _INTRO_QUALIFICACAO.format(n=len(campos)),
+        f"Antes de avançarmos — {quantas} perguntas",
+        _INTRO_QUALIFICACAO.format(n=quantas),
     )
 
 

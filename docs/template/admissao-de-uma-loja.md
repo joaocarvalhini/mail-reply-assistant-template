@@ -113,8 +113,9 @@ nome de quem confirmou e data — e não apenas `indicado`.
 python criar_loja.py --qualificacao
 ```
 
-Catorze perguntas. Envie-as antes de falar de prazo ou de preço; três das respostas
-mudam o trabalho todo:
+Catorze perguntas na página, das quais uma loja com Microsoft 365 responde a
+dez — as outras quatro são o ramo do Gmail. Envie-as antes de falar de prazo ou
+de preço; três das respostas mudam o trabalho todo:
 
 - **Fornecedor de email.** Outlook/Microsoft 365 é o caminho suportado. Gmail
   ainda não tem adaptador — ver
