@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import re
-import sqlite3
 import sys
 from collections import Counter
 
@@ -51,10 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     con = a.abrir_db_existente(cfg.db)
 
     if args.categorias:
-        linhas = con.execute(
-            "SELECT COALESCE(NULLIF(categoria,''),'(sem categoria)'), COUNT(*) "
-            "FROM processados WHERE acao='escalar' GROUP BY 1 ORDER BY 2 DESC"
-        ).fetchall()
+        linhas = a.escalacoes_por_categoria(con)
         total = sum(n for _c, n in linhas)
         if not total:
             print("Ainda não há escalações classificadas.")
@@ -70,11 +66,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"para comparações.")
         return 0
 
-    linhas = con.execute(
-        "SELECT lacuna_tema, lacuna_em_falta, assunto, em FROM processados "
-        "WHERE categoria='LACUNA_DE_CONHECIMENTO' AND COALESCE(lacuna_tema,'') != '' "
-        "ORDER BY em DESC"
-    ).fetchall()
+    linhas = a.lacunas_registadas(con)
     if not linhas:
         print("Nenhuma lacuna registada. Ou a base cobre tudo, ou ainda não "
               "passou nenhum email desde que a deteção foi ligada.")

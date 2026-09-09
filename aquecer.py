@@ -71,11 +71,8 @@ def minutos_desde_ultima_chamada(con: sqlite3.Connection, agora: datetime) -> fl
     aquecia a cada passagem do temporizador em vez de a cada 40 minutos --
     pagava-se cinco vezes o que se devia pagar uma.
     """
-    linha = con.execute(
-        "SELECT em FROM processados WHERE chamadas_modelo > 0 "
-        "ORDER BY em DESC LIMIT 1"
-    ).fetchone()
-    candidatos = [_quando(linha[0]) if linha else None,
+    ultima = a.ultima_chamada_ao_modelo(con)
+    candidatos = [_quando(ultima) if ultima else None,
                   _quando(a.ler_meta(con, CHAVE_ULTIMO_AQUECIMENTO))]
     marcos = [c for c in candidatos if c is not None]
     if not marcos:
@@ -115,7 +112,10 @@ def main(argv: list[str] | None = None) -> int:
 
     a.saida_utf8()
     cfg = a.carregar_config(True)
-    con = sqlite3.connect(cfg.db)
+    # abrir_db() e não abrir_db_existente(): isto corre num temporizador, e
+    # numa instalação acabada de montar a base ainda não existe. Falhar de 40
+    # em 40 minutos até ao primeiro email seria acordar alguém por nada.
+    con = a.abrir_db(cfg.db)
     # O registo guarda UTC (ver agora() em assistente.py); compara-se com um
     # UTC sem fuso para o strptime da outra ponta bater certo.
     agora_utc = datetime.now(timezone.utc).replace(tzinfo=None)

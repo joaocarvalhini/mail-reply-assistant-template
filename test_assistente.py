@@ -3728,6 +3728,58 @@ class EnvioPorLoja(unittest.TestCase):
         self.assertEqual(em_falta, [], f"o envio perdeu {em_falta[:5]}")
 
 
+class SqlNumSitioSo(unittest.TestCase):
+    """Todo o SQL contra o registo vive no nucleo/registo.py.
+
+    Sete ferramentas escreviam SQL próprio: o metricas.py, o lacunas.py, o
+    manutencao.py, o medir_deriva.py, o aprender.py, o aquecer.py e o
+    reprocessar.py. Não é arrumação -- é o que decide o custo da mudança
+    seguinte. Com o SQL em sete sítios, trocar o SQLite por outra coisa é uma
+    caça pelo repositório; com ele todo num módulo, é um módulo.
+
+    E corrigia um defeito de hoje: quem chamava sqlite3.connect() diretamente
+    criava uma base de 0 bytes quando o LOJA_DIR estava errado, em vez de
+    falhar -- e a ferramenta seguinte já não avisava que não havia base,
+    porque passava a haver uma, vazia.
+    """
+
+    RAIZ = Path(__file__).parent
+    DONO = RAIZ / "nucleo" / "registo.py"
+    # O manutencao.py tem SQL de manutenção do próprio ficheiro (VACUUM) que
+    # passou também para o registo.py; nada fica de fora.
+    PALAVRAS = ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE TABLE",
+                "ALTER TABLE", "VACUUM")
+
+    def _modulos(self) -> list[Path]:
+        return [f for f in sorted(self.RAIZ.glob("*.py")) + sorted(self.RAIZ.glob("*/*.py"))
+                if f != self.DONO and f.name != "test_assistente.py"
+                and ".venv" not in f.parts]
+
+    def test_ninguem_escreve_sql_fora_do_registo(self) -> None:
+        for ficheiro in self._modulos():
+            texto = ficheiro.read_text(encoding="utf-8")
+            for palavra in self.PALAVRAS:
+                with self.subTest(ficheiro=ficheiro.name, sql=palavra.strip()):
+                    self.assertNotIn(
+                        palavra, texto,
+                        f"{ficheiro.name} escreve SQL: passa pelo nucleo/registo.py")
+
+    def test_ninguem_abre_a_base_por_fora(self) -> None:
+        """sqlite3.connect() fora do registo.py é o defeito da base de 0
+        bytes a voltar. Quem precisa de uma base usa abrir_db() ou
+        abrir_db_existente()."""
+        for ficheiro in self._modulos():
+            arvore = ast.parse(ficheiro.read_text(encoding="utf-8"), str(ficheiro))
+            for no in ast.walk(arvore):
+                if not isinstance(no, ast.Call) or not isinstance(no.func, ast.Attribute):
+                    continue
+                dono = getattr(no.func.value, "id", "")
+                with self.subTest(ficheiro=ficheiro.name, linha=no.lineno):
+                    self.assertFalse(
+                        dono == "sqlite3" and no.func.attr == "connect",
+                        f"{ficheiro.name}:{no.lineno} abre a base por fora")
+
+
 class LojaNova(unittest.TestCase):
     """Acrescentar uma loja não toca no núcleo.
 

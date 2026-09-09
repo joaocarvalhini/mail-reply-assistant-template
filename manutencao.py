@@ -77,15 +77,7 @@ def copiar(origem: Path, pasta: Path, simular: bool) -> Path | None:
         return None
 
     pasta.mkdir(parents=True, exist_ok=True)
-    fonte = sqlite3.connect(f"file:{origem}?mode=ro", uri=True)
-    try:
-        alvo = sqlite3.connect(destino)
-        try:
-            fonte.backup(alvo)
-        finally:
-            alvo.close()
-    finally:
-        fonte.close()
+    a.copiar_base(origem, destino)
     return destino
 
 
@@ -106,25 +98,12 @@ def purgar(con: sqlite3.Connection, dias: int, simular: bool) -> int:
     limite = (datetime.now(timezone.utc) - timedelta(days=dias)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
-    condicao = (
-        "em < ? AND ("
-        + " OR ".join(f"COALESCE({c},'') != ''" for c in COLUNAS_A_PURGAR)
-        + ")"
-    )
-    (quantas,) = con.execute(
-        f"SELECT COUNT(*) FROM processados WHERE {condicao}", (limite,)
-    ).fetchone()
+    quantas = a.contar_por_purgar(con, COLUNAS_A_PURGAR, limite)
     if simular or not quantas:
-        return int(quantas)
+        return quantas
 
-    con.execute(
-        f"UPDATE processados SET {', '.join(f'{c} = NULL' for c in COLUNAS_A_PURGAR)} "
-        f"WHERE {condicao}",
-        (limite,),
-    )
-    con.commit()
-    con.execute("VACUUM")
-    return int(quantas)
+    a.purgar_texto_livre(con, COLUNAS_A_PURGAR, limite)
+    return quantas
 
 
 def main(argv: list[str] | None = None) -> int:

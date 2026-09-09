@@ -335,22 +335,13 @@ def _limpo(texto: object) -> str:
 
 
 def marcar_revisto(con: sqlite3.Connection, message_id: str) -> bool:
-    cur = con.execute(
-        f"UPDATE processados SET {CHAVE_REVISTO} = ? WHERE message_id = ?",
-        (a.agora(), message_id),
-    )
-    con.commit()
-    return cur.rowcount > 0
+    return a.marcar_revisto(con, CHAVE_REVISTO, message_id)
 
 
 def recolher(graph: "a.Graph", cfg: "a.Config", con: sqlite3.Connection,
              tudo: bool) -> list[dict]:
     """As divergências entre o que o assistente escreveu e o que saiu."""
-    condicao = "" if tudo else f" AND COALESCE({CHAVE_REVISTO}, '') = ''"
-    linhas = con.execute(
-        "SELECT message_id, assunto, acao, corpo FROM processados "
-        f"WHERE corpo != '' AND conversation_id != ''{condicao} ORDER BY em DESC"
-    ).fetchall()
+    linhas = a.divergencias(con, CHAVE_REVISTO, tudo)
 
     casos = []
     for message_id, assunto, acao, corpo in linhas:

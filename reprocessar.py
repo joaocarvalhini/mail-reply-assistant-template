@@ -17,7 +17,6 @@ triagem, consulta à Shopify e modelo. Nunca cria rascunhos nem marca categorias
 from __future__ import annotations
 
 import argparse
-import sqlite3
 import sys
 from collections import Counter
 
@@ -38,11 +37,8 @@ def main(argv: list[str] | None = None) -> int:
 
     a.saida_utf8()
     cfg = a.carregar_config(True)
-    con = sqlite3.connect(cfg.db)
-    linhas = con.execute(
-        "SELECT message_id, assunto, motivo FROM processados WHERE acao = ? ORDER BY em DESC",
-        (args.acao,),
-    ).fetchall()
+    con = a.abrir_db_existente(cfg.db)
+    linhas = a.decisoes_com_acao(con, args.acao)
     if args.n:
         linhas = linhas[: args.n]
     if not linhas:

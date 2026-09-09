@@ -316,6 +316,224 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
     con.commit()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# As consultas das ferramentas
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Estavam espalhadas por sete módulos: o metricas.py, o lacunas.py, o
+# manutencao.py, o medir_deriva.py, o aprender.py, o aquecer.py e o
+# reprocessar.py escreviam SQL próprio contra a tabela `processados`.
+#
+# Não é arrumação: é o que decide o custo da mudança seguinte. Enquanto o SQL
+# estiver em sete sítios, trocar o SQLite por outra coisa é uma caça pelo
+# repositório; com ele todo aqui, é um módulo. E há um defeito real hoje --
+# quem chamava sqlite3.connect() diretamente criava uma base de 0 bytes
+# quando o LOJA_DIR estava errado, em vez de falhar (ver abrir_db_existente).
+#
+# Cada função devolve dados simples, e nenhuma imprime nem decide nada: o que
+# se faz com as linhas continua a ser da ferramenta que as pediu.
+
+
+def ultima_chamada_ao_modelo(con: sqlite3.Connection) -> str:
+    """Quando é que um email chegou ao modelo pela última vez. "" se nunca.
+
+    Conta as chamadas reais e os aquecimentos: as duas renovam o TTL da
+    cache na mesma.
+    """
+    linha = con.execute(
+        "SELECT em FROM processados WHERE chamadas_modelo > 0 "
+        "ORDER BY em DESC LIMIT 1"
+    ).fetchone()
+    return linha[0] if linha else ""
+
+
+def decisoes_com_acao(con: sqlite3.Connection, acao: str) -> list[tuple]:
+    """(message_id, assunto, motivo) das decisões desta ação, das mais
+    recentes para as mais antigas."""
+    return con.execute(
+        "SELECT message_id, assunto, motivo FROM processados "
+        "WHERE acao = ? ORDER BY em DESC",
+        (acao,),
+    ).fetchall()
+
+
+def _janela(desde: str) -> tuple[str, list]:
+    """A condição de data partilhada pelas três consultas das métricas."""
+    return ("em >= ?", [desde]) if desde else ("1=1", [])
+
+
+def emails_processados(con: sqlite3.Connection, desde: str = "") -> list[tuple]:
+    """(acao, categoria, urgencia, corpo) na janela pedida."""
+    condicao, valores = _janela(desde)
+    return con.execute(
+        f"SELECT acao, categoria, urgencia, corpo FROM processados "
+        f"WHERE {condicao} ORDER BY em",
+        valores,
+    ).fetchall()
+
+
+def resultados_medidos(con: sqlite3.Connection, desde: str = "") -> list[tuple]:
+    """O estado dos rascunhos cujo ciclo já foi fechado."""
+    condicao, valores = _janela(desde)
+    return con.execute(
+        f"SELECT resultado_estado FROM processados "
+        f"WHERE {condicao} AND COALESCE(resultado_estado, '') != '' "
+        f"  AND resultado_estado != 'pendente'",
+        valores,
+    ).fetchall()
+
+
+def custos_por_email(con: sqlite3.Connection, desde: str = "") -> list[tuple]:
+    """Só os emails que chegaram ao modelo: os outros não custaram nada."""
+    condicao, valores = _janela(desde)
+    return con.execute(
+        f"SELECT acao, custo_estimado, tokens_entrada, tokens_saida, "
+        f"       tokens_cache_escrita, tokens_cache_leitura, chamadas_modelo, "
+        f"       latencia_ms "
+        f"FROM processados WHERE {condicao} AND COALESCE(chamadas_modelo, 0) > 0",
+        valores,
+    ).fetchall()
+
+
+def escalacoes_por_categoria(con: sqlite3.Connection) -> list[tuple]:
+    """(categoria, quantas), da mais frequente para a menos. As anteriores à
+    taxonomia aparecem como "(sem categoria)"."""
+    return con.execute(
+        "SELECT COALESCE(NULLIF(categoria,''),'(sem categoria)'), COUNT(*) "
+        "FROM processados WHERE acao='escalar' GROUP BY 1 ORDER BY 2 DESC"
+    ).fetchall()
+
+
+def lacunas_registadas(con: sqlite3.Connection) -> list[tuple]:
+    """(tema, em falta, assunto, quando) das lacunas de conhecimento."""
+    return con.execute(
+        "SELECT lacuna_tema, lacuna_em_falta, assunto, em FROM processados "
+        "WHERE categoria='LACUNA_DE_CONHECIMENTO' AND COALESCE(lacuna_tema,'') != '' "
+        "ORDER BY em DESC"
+    ).fetchall()
+
+
+def corpos_gravados(con: sqlite3.Connection, acoes: tuple[str, ...]) -> list[tuple]:
+    """(message_id, assunto, corpo) do que a IA escreveu, para comparar com o
+    que acabou por ser enviado."""
+    marcas = ", ".join("?" for _ in acoes)
+    return con.execute(
+        f"SELECT message_id, assunto, corpo FROM processados "
+        f"WHERE acao IN ({marcas}) AND corpo != '' AND conversation_id != '' "
+        f"ORDER BY em DESC",
+        acoes,
+    ).fetchall()
+
+
+def casos_processados(con: sqlite3.Connection, acoes: tuple[str, ...]) -> list[tuple]:
+    """(message_id, assunto) dos emails tratados com estas ações."""
+    marcas = ", ".join("?" for _ in acoes)
+    return con.execute(
+        f"SELECT message_id, assunto FROM processados "
+        f"WHERE acao IN ({marcas}) AND conversation_id != '' ORDER BY em DESC",
+        acoes,
+    ).fetchall()
+
+
+def rascunhos_por_fechar(con: sqlite3.Connection) -> list[tuple]:
+    """(message_id, corpo, rascunho_id) dos rascunhos cujo destino ainda não
+    foi verificado."""
+    return con.execute(
+        "SELECT message_id, corpo, rascunho_id FROM processados "
+        "WHERE rascunho_id != '' "
+        "  AND COALESCE(resultado_estado, '') NOT IN "
+        "      ('enviado-tal-e-qual', 'enviado-editado', 'apagado') "
+        "ORDER BY em DESC"
+    ).fetchall()
+
+
+def gravar_resultado(con: sqlite3.Connection, message_id: str, estado: str,
+                     semelhanca: float) -> None:
+    """O que aconteceu ao rascunho: enviado tal e qual, editado, ou apagado."""
+    con.execute(
+        "UPDATE processados SET resultado_estado = ?, resultado_semelhanca = ?, "
+        "resultado_medido_em = ? WHERE message_id = ?",
+        (estado, semelhanca, agora(), message_id),
+    )
+
+
+def divergencias(con: sqlite3.Connection, coluna_revisto: str,
+                 tudo: bool) -> list[tuple]:
+    """(message_id, assunto, acao, corpo) do que tem corpo gravado e fio.
+
+    `tudo=False` deixa de fora o que já foi olhado e tratado -- sem isso, o
+    aprender.py mostra as mesmas divergências em todas as corridas, muito
+    depois de já terem virado regra.
+    """
+    condicao = "" if tudo else f" AND COALESCE({coluna_revisto}, '') = ''"
+    return con.execute(
+        "SELECT message_id, assunto, acao, corpo FROM processados "
+        f"WHERE corpo != '' AND conversation_id != ''{condicao} ORDER BY em DESC"
+    ).fetchall()
+
+
+def marcar_revisto(con: sqlite3.Connection, coluna_revisto: str,
+                   message_id: str) -> bool:
+    """Diz que esta divergência já foi olhada. False se a linha não existe."""
+    cur = con.execute(
+        f"UPDATE processados SET {coluna_revisto} = ? WHERE message_id = ?",
+        (agora(), message_id),
+    )
+    con.commit()
+    return cur.rowcount > 0
+
+
+def contar_por_purgar(con: sqlite3.Connection, colunas: tuple[str, ...],
+                      limite: str) -> int:
+    """Quantas linhas anteriores a `limite` ainda têm texto livre gravado."""
+    (quantas,) = con.execute(
+        f"SELECT COUNT(*) FROM processados WHERE {_condicao_de_purga(colunas)}",
+        (limite,),
+    ).fetchone()
+    return int(quantas)
+
+
+def purgar_texto_livre(con: sqlite3.Connection, colunas: tuple[str, ...],
+                       limite: str) -> None:
+    """Esvazia essas colunas e devolve o espaço ao disco.
+
+    O VACUUM vem a seguir de propósito: sem ele o ficheiro não encolhe, e o
+    ponto da purga é tanto não guardar texto de clientes como o tamanho.
+    """
+    con.execute(
+        f"UPDATE processados SET {', '.join(f'{c} = NULL' for c in colunas)} "
+        f"WHERE {_condicao_de_purga(colunas)}",
+        (limite,),
+    )
+    con.commit()
+    con.execute("VACUUM")
+
+
+def _condicao_de_purga(colunas: tuple[str, ...]) -> str:
+    return ("em < ? AND ("
+            + " OR ".join(f"COALESCE({c},'') != ''" for c in colunas)
+            + ")")
+
+
+def copiar_base(origem: Path, destino: Path) -> None:
+    """Uma cópia de segurança consistente, com a base a ser usada.
+
+    O .backup() do sqlite3 e não um copy do ficheiro: uma escrita a meio da
+    cópia dava um ficheiro corrompido, e a passagem corre de dois em dois
+    minutos. A origem abre em modo de leitura para a cópia nunca poder
+    alterar o que está a copiar.
+    """
+    fonte = sqlite3.connect(f"file:{origem}?mode=ro", uri=True)
+    try:
+        alvo = sqlite3.connect(destino)
+        try:
+            fonte.backup(alvo)
+        finally:
+            alvo.close()
+    finally:
+        fonte.close()
+
+
 def gravar_rascunho_id(con: sqlite3.Connection, message_id: str, rascunho_id: str) -> None:
     """Só usado no ramo 'escalar', onde o rascunho da resposta sugerida é
     criado depois de registar() já ter corrido -- um UPDATE pequeno em vez de

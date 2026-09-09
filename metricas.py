@@ -16,7 +16,6 @@ ainda há trabalho a fazer?
 from __future__ import annotations
 
 import argparse
-import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -54,29 +53,14 @@ def main(argv: list[str] | None = None) -> int:
     cfg = a.carregar_config(True, a.SO_A_BASE)
     con = a.abrir_db_existente(cfg.db)
 
-    condicao, valores = "1=1", []
+    desde = ""
     if not args.tudo:
-        desde = (datetime.now(timezone.utc) - timedelta(days=args.dias)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        condicao, valores = "em >= ?", [desde]
+        desde = (datetime.now(timezone.utc) - timedelta(days=args.dias)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
 
-    linhas = con.execute(
-        f"SELECT acao, categoria, urgencia, corpo FROM processados "
-        f"WHERE {condicao} ORDER BY em",
-        valores,
-    ).fetchall()
-    resultados_draft = con.execute(
-        f"SELECT resultado_estado FROM processados "
-        f"WHERE {condicao} AND COALESCE(resultado_estado, '') != '' "
-        f"  AND resultado_estado != 'pendente'",
-        valores,
-    ).fetchall()
-    custos = con.execute(
-        f"SELECT acao, custo_estimado, tokens_entrada, tokens_saida, "
-        f"       tokens_cache_escrita, tokens_cache_leitura, chamadas_modelo, "
-        f"       latencia_ms "
-        f"FROM processados WHERE {condicao} AND COALESCE(chamadas_modelo, 0) > 0",
-        valores,
-    ).fetchall()
+    linhas = a.emails_processados(con, desde)
+    resultados_draft = a.resultados_medidos(con, desde)
+    custos = a.custos_por_email(con, desde)
 
     janela = "todo o histórico" if args.tudo else f"últimos {args.dias} dia(s)"
     print(f"\n{len(linhas)} email(is) processado(s) · {janela}\n")

@@ -138,12 +138,8 @@ def comparar_gravado(graph: a.Graph, cfg: a.Config, con: sqlite3.Connection,
     """O que a IA escreveu na altura (gravado em `corpo`) vs. o que foi
     realmente enviado -- sem regenerar nada com o código de hoje. Não chama
     o Claude, só o Graph."""
-    acoes = "('rascunhar','escalar')" if incluir_escalados else "('rascunhar')"
-    linhas = con.execute(
-        f"SELECT message_id, assunto, corpo FROM processados "
-        f"WHERE acao IN {acoes} AND corpo != '' AND conversation_id != '' "
-        f"ORDER BY em DESC"
-    ).fetchall()
+    acoes = ("rascunhar", "escalar") if incluir_escalados else ("rascunhar",)
+    linhas = a.corpos_gravados(con, acoes)
     if limite:
         linhas = linhas[:limite]
     if not linhas:
@@ -189,13 +185,7 @@ def fechar_ciclo(graph: a.Graph, con: sqlite3.Connection, limite: int) -> None:
     """Verifica, pelo id do próprio rascunho, se cada um foi enviado tal e
     qual, editado, apagado sem ser enviado, ou continua pendente -- e grava
     o resultado. Só lê o Graph; não chama o Claude."""
-    linhas = con.execute(
-        "SELECT message_id, corpo, rascunho_id FROM processados "
-        "WHERE rascunho_id != '' "
-        "  AND COALESCE(resultado_estado, '') NOT IN "
-        "      ('enviado-tal-e-qual', 'enviado-editado', 'apagado') "
-        "ORDER BY em DESC"
-    ).fetchall()
+    linhas = a.rascunhos_por_fechar(con)
     if limite:
         linhas = linhas[:limite]
     if not linhas:
@@ -219,11 +209,7 @@ def fechar_ciclo(graph: a.Graph, con: sqlite3.Connection, limite: int) -> None:
             semelhante = semelhanca(corpo_original or "", corpo_final)
             estado = "enviado-tal-e-qual" if semelhante >= _LIMIAR_TAL_E_QUAL else "enviado-editado"
         contagem[estado] += 1
-        con.execute(
-            "UPDATE processados SET resultado_estado = ?, resultado_semelhanca = ?, "
-            "resultado_medido_em = ? WHERE message_id = ?",
-            (estado, semelhante, a.agora(), message_id),
-        )
+        a.gravar_resultado(con, message_id, estado, semelhante)
     con.commit()
 
     print(f"\n{len(linhas)} rascunho(s) verificado(s) pelo id\n")
@@ -239,11 +225,8 @@ def fechar_ciclo(graph: a.Graph, con: sqlite3.Connection, limite: int) -> None:
 def casos_do_registo(graph: a.Graph, cfg: a.Config, con: sqlite3.Connection,
                       incluir_escalados: bool, limite: int) -> tuple[list[tuple[dict, str]], int]:
     """(msg, resposta_real) a partir do que o assistente já processou."""
-    acoes = "('rascunhar','escalar')" if incluir_escalados else "('rascunhar')"
-    linhas = con.execute(
-        f"SELECT message_id, assunto FROM processados "
-        f"WHERE acao IN {acoes} AND conversation_id != '' ORDER BY em DESC"
-    ).fetchall()
+    acoes = ("rascunhar", "escalar") if incluir_escalados else ("rascunhar",)
+    linhas = a.casos_processados(con, acoes)
     if limite:
         linhas = linhas[:limite]
 
@@ -315,11 +298,11 @@ def main(argv: list[str] | None = None) -> int:
     graph = a.criar_correio(cfg)
 
     if args.fechar_ciclo:
-        fechar_ciclo(graph, sqlite3.connect(cfg.db), args.n)
+        fechar_ciclo(graph, a.abrir_db_existente(cfg.db), args.n)
         return 0
 
     if args.comparar_gravado:
-        comparar_gravado(graph, cfg, sqlite3.connect(cfg.db),
+        comparar_gravado(graph, cfg, a.abrir_db_existente(cfg.db),
                           args.incluir_escalados, args.n, args.so_numero)
         return 0
 
@@ -331,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.pasta:
         casos, sem_resposta = casos_da_pasta(graph, cfg, bloqueados, args.pasta, args.n)
     else:
-        con = sqlite3.connect(cfg.db)
+        con = a.abrir_db_existente(cfg.db)
         casos, sem_resposta = casos_do_registo(
             graph, cfg, con, args.incluir_escalados, args.n
         )
