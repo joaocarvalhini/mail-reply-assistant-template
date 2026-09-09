@@ -211,6 +211,7 @@ from nucleo.modelo import decidir  # noqa: E402
 from passagem import (  # noqa: E402
     FALHAS_SEGUIDAS_PARA_ALERTA,
     PASSAGENS_ENTRE_AVISOS,
+    confirmar_costuras,
     deve_alertar,
     falhas_seguidas,
     main,

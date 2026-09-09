@@ -17,7 +17,7 @@ import html
 import sqlite3
 import sys
 
-from comercio import criar as criar_comercio
+from comercio import PLATAFORMAS, criar as criar_comercio
 from comercio.shopify import (
     Correspondencia,
     extrair_numero_encomenda,
@@ -25,9 +25,9 @@ from comercio.shopify import (
     resolver_encomenda,
     resumir_encomenda,
 )
-from correio import criar as criar_correio
+from correio import FORNECEDORES, criar as criar_correio
 from correio.outlook import resumir_historico
-from ia import criar as criar_modelo
+from ia import FORNECEDORES_DE_IA, criar as criar_modelo
 from nucleo.protocolos import Comercio, Correio, MensagemNaoEncontrada
 from nucleo.anexos import (
     _TAMANHO_MAX_ANEXO,
@@ -63,6 +63,33 @@ from nucleo.triagem import (
 # ─────────────────────────────────────────────────────────────────────────────
 # Passagem
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+def confirmar_costuras(cfg: Config) -> None:
+    """Os três nomes configurados existem? Antes de tudo o resto.
+
+    As fábricas já recusam um nome que não conheçam, mas só são chamadas
+    quando há trabalho: o `criar_comercio` e o `criar_modelo` vinham depois
+    do `if not mensagens: return 0`, e o `criar_correio` depois do arranque
+    de cursor vazio. Uma instalação com PLATAFORMA ou FORNECEDOR_IA mal
+    escritos passava dias a correr de dois em dois minutos, a sair com
+    código 0 e a parecer saudável -- e falhava no primeiro email a sério,
+    que é o pior momento possível para descobrir um erro de instalação.
+
+    Só consulta os três registos. Não constrói adaptadores, não abre
+    ligação nenhuma, não lê o disco: é uma pergunta a três dicionários, e
+    pode correr antes de tudo.
+    """
+    for variavel, escolhido, conhecidos in (
+        ("FORNECEDOR", cfg.fornecedor, FORNECEDORES),
+        ("PLATAFORMA", cfg.plataforma, PLATAFORMAS),
+        ("FORNECEDOR_IA", cfg.fornecedor_ia, FORNECEDORES_DE_IA),
+    ):
+        if escolhido not in conhecidos:
+            sys.exit(
+                f"{variavel}={escolhido!r} não existe. "
+                f"Conhecidos: {', '.join(sorted(conhecidos))}."
+            )
 
 
 def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
@@ -491,6 +518,9 @@ def main(argv: list[str] | None = None) -> int:
 
     saida_utf8()
     cfg = carregar_config(args.dry)
+    # Antes da base e antes da rede: um nome mal escrito no .env não pode
+    # sobreviver a uma passagem só porque hoje não havia emails.
+    confirmar_costuras(cfg)
     con = abrir_db(cfg.db)
 
     cursor = cursor_atual(con)

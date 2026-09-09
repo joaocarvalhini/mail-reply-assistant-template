@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -74,6 +75,7 @@ from ia import FORNECEDORES_DE_IA, criar as criar_modelo
 from ia.anthropic import Anthropic
 from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
+import passagem
 import nucleo.custo
 import nucleo.texto
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
@@ -105,6 +107,7 @@ from assistente import (
     _com_retentativa,
     agora,
     compromissos_do_fio,
+    confirmar_costuras,
     decidir,
     emails_iguais,
     gravar_compromisso,
@@ -4469,6 +4472,85 @@ class ConformidadeDoComercio(unittest.TestCase):
         se pode enganar nela porque não lhe toca."""
         self.assertNotIn("resolver_encomenda", self.superficie())
         self.assertNotIn("pode_revelar", self.superficie())
+class CosturasConfirmadasNoArranque(unittest.TestCase):
+    """Um nome mal escrito no .env não pode sobreviver a uma passagem.
+
+    As fábricas recusam um nome que não conheçam, mas só eram chamadas
+    quando havia trabalho: o comércio e o modelo depois do
+    `if not mensagens: return 0`, e o correio depois do arranque de cursor
+    vazio. Uma instalação com PLATAFORMA=shopfy passava dias a correr de dois
+    em dois minutos, a sair com código 0 e a parecer saudável -- e falhava no
+    primeiro email a sério, que é o pior momento para descobrir um erro de
+    instalação.
+    """
+
+    def _cfg(self, **over):
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        return cfg(db=Path(pasta.name) / "t.db", **over)
+
+    def test_os_nomes_de_hoje_passam(self) -> None:
+        confirmar_costuras(self._cfg())  # não levanta
+
+    def test_uma_plataforma_desconhecida_para_o_arranque(self) -> None:
+        with self.assertRaises(SystemExit) as erro:
+            confirmar_costuras(self._cfg(plataforma="shopfy"))
+        self.assertIn("PLATAFORMA", str(erro.exception))
+        self.assertIn("shopify", str(erro.exception))
+
+    def test_um_fornecedor_de_ia_desconhecido_para_o_arranque(self) -> None:
+        with self.assertRaises(SystemExit) as erro:
+            confirmar_costuras(self._cfg(fornecedor_ia="antropic"))
+        self.assertIn("FORNECEDOR_IA", str(erro.exception))
+        self.assertIn("anthropic", str(erro.exception))
+
+    def test_um_fornecedor_de_correio_desconhecido_para_o_arranque(self) -> None:
+        with self.assertRaises(SystemExit) as erro:
+            confirmar_costuras(self._cfg(fornecedor="gmial"))
+        self.assertIn("FORNECEDOR", str(erro.exception))
+        self.assertIn("outlook", str(erro.exception))
+
+    def test_a_confirmacao_nao_abre_ligacao_nenhuma(self) -> None:
+        """A condição que o torna aceitável no arranque: são três consultas a
+        dicionários. Se um dia construir adaptadores, passa a fazer descoberta
+        de tenant a cada dois minutos."""
+        corpo = ast.parse(inspect.getsource(confirmar_costuras)).body[0]
+        chamadas = {
+            no.func.id if isinstance(no.func, ast.Name) else no.func.attr
+            for no in ast.walk(corpo) if isinstance(no, ast.Call)
+            and isinstance(no.func, (ast.Name, ast.Attribute))
+        }
+        for proibida in ("criar", "criar_correio", "criar_comercio", "criar_modelo",
+                         "connect", "Client", "post", "get"):
+            with self.subTest(chamada=proibida):
+                self.assertNotIn(proibida, chamadas)
+
+    def test_a_passagem_confirma_antes_de_tocar_na_base(self) -> None:
+        """O que o defeito pedia: sem mensagens nenhumas -- sem sequer chegar
+        ao Graph -- uma configuração errada tem de parar a passagem."""
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        base = Path(pasta.name) / "t.db"
+        errada = cfg(db=base, plataforma="woocommerce")
+        with patch.object(passagem, "carregar_config", lambda *a, **k: errada):
+            with self.assertRaises(SystemExit) as erro:
+                passagem.main([])
+        self.assertIn("PLATAFORMA", str(erro.exception))
+        # E parou antes de criar o que quer que seja.
+        self.assertFalse(base.exists(), "a base foi criada antes de a config ser validada")
+
+    def test_com_os_nomes_certos_a_passagem_segue(self) -> None:
+        """A outra metade: a confirmação não pode passar a impedir o arranque
+        normal. Cursor vazio dá o mesmo 0 de sempre, sem falar com o Graph."""
+        # ignore_cleanup_errors: o main() não fecha a ligação (em produção o
+        # processo acaba a seguir), e o Windows não apaga um .db aberto.
+        pasta = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(pasta.cleanup)
+        boa = cfg(db=Path(pasta.name) / "t.db")
+        with patch.object(passagem, "carregar_config", lambda *a, **k: boa):
+            self.assertEqual(passagem.main([]), 0)
+
+
 class LinkAdministrativo(unittest.TestCase):
     """O endereço do painel é da plataforma, e não do motor.
 
