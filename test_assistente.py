@@ -3787,6 +3787,108 @@ class FerramentasLocais(unittest.TestCase):
         self.assertIn("revisto_em", colunas)
 
 
+class RegimeDaInstalacao(unittest.TestCase):
+    """Ensaio e produção são números diferentes, e a diferença tem de ficar
+    gravada na altura.
+
+    Os primeiros dias de uma loja são anormais por construção: a base de
+    conhecimento ainda está a ser afinada, o lojista mexe no prompt, e o
+    volume não é o volume real. Se essas linhas ficarem indistinguíveis das
+    outras, contaminam a média que descreve a loja -- e é essa média que
+    depois serve para lhe recomendar um plano.
+
+    Não se recupera depois: o regime muda com uma variável de ambiente e a
+    base não guarda o histórico dessa mudança. Ou fica na linha no dia, ou
+    não fica nunca.
+    """
+
+    def setUp(self) -> None:
+        guardado = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(guardado)))
+        for nome in nucleo.config.SO_A_BASE:
+            os.environ.pop(nome, None)
+        os.environ.pop("REGIME", None)
+        os.environ["LOJA_DIR"] = "lojas/exemplo"
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.con = abrir_db(Path(pasta.name) / "t.db")
+        self.addCleanup(self.con.close)
+
+    def _regime(self, message_id: str) -> str | None:
+        return self.con.execute(
+            "SELECT regime FROM processados WHERE message_id = ?", (message_id,)
+        ).fetchone()[0]
+
+    def test_uma_instalacao_que_nunca_ouviu_falar_disto_esta_em_producao(self) -> None:
+        """A omissão não é "desconhecido": as instalações que já correm hoje
+        estão em produção, e marcá-las de outra forma seria inventar."""
+        self.assertEqual(carregar_config(True, nucleo.config.SO_A_BASE).regime,
+                         "producao")
+
+    def test_o_ensaio_e_declarado(self) -> None:
+        os.environ["REGIME"] = "ensaio"
+        self.assertEqual(carregar_config(True, nucleo.config.SO_A_BASE).regime,
+                         "ensaio")
+
+    def test_o_regime_nao_se_adivinha_a_partir_do_dry_run(self) -> None:
+        """São duas perguntas diferentes: um ensaio escreve rascunhos a sério
+        na caixa, e uma loja em produção pode passar uma semana em simulação
+        depois de uma alteração ao prompt."""
+        os.environ["REGIME"] = "ensaio"
+        self.assertEqual(carregar_config(False, nucleo.config.SO_A_BASE).regime,
+                         "ensaio")
+        os.environ["REGIME"] = "producao"
+        self.assertEqual(carregar_config(True, nucleo.config.SO_A_BASE).regime,
+                         "producao")
+
+    def test_um_regime_desconhecido_para_o_arranque(self) -> None:
+        """Como o fornecedor de correio: um nome que ninguém reconhece pára,
+        em vez de ser gravado em milhares de linhas até alguém reparar."""
+        os.environ["REGIME"] = "testes"
+        with self.assertRaises(SystemExit) as e:
+            carregar_config(True, nucleo.config.SO_A_BASE)
+        self.assertIn("REGIME", str(e.exception))
+
+    def test_o_regime_fica_gravado_em_cada_linha(self) -> None:
+        m = msg()
+        registar(self.con, m, "rascunhar", "x", "Olá,", regime="ensaio")
+        self.assertEqual(self._regime(m["message_id"]), "ensaio")
+
+    def test_um_email_saltado_num_ensaio_tambem_e_do_ensaio(self) -> None:
+        """Ao contrário do custo, isto não é sobre a chamada ao modelo: um
+        email que a triagem descartou foi tratado por esta instalação, neste
+        regime, e conta para o volume."""
+        m = msg(de="newsletter@x.com")
+        processar(m, cfg(regime="ensaio"), GraphFalso(), ShopifyFalsa(), self.con,
+                  ClienteFalso({}), "prompt", BLOQUEADOS)
+        self.assertEqual(self._regime(m["message_id"]), "ensaio")
+
+    def test_nenhuma_gravacao_da_passagem_esquece_o_regime(self) -> None:
+        """A guarda que impede o defeito de voltar por uma porta lateral.
+
+        O registar() tem omissão vazia -- tem de ter, ou as dezenas de
+        chamadas destes testes deixavam de compilar. A consequência é que uma
+        gravação nova que se esqueça do regime não falha: grava vazio, em
+        silêncio, e só se descobre quando alguém for contar. Isto lê o
+        passagem.py e conta as chamadas.
+        """
+        arvore = ast.parse(Path("passagem.py").read_text(encoding="utf-8"),
+                           "passagem.py")
+        chamadas = [no for no in ast.walk(arvore)
+                    if isinstance(no, ast.Call)
+                    and isinstance(no.func, ast.Name) and no.func.id == "registar"]
+        self.assertTrue(chamadas, "não encontrei chamadas ao registar()")
+        for no in chamadas:
+            nomes = {kw.arg for kw in no.keywords}
+            with self.subTest(linha=no.lineno):
+                self.assertTrue(
+                    "regime" in nomes or None in nomes,
+                    f"registar() na linha {no.lineno} não passa o regime")
+        # E o dicionário que as três chamadas com ** desdobram tem-no lá.
+        self.assertIn('"regime": cfg.regime',
+                      Path("passagem.py").read_text(encoding="utf-8"))
+
+
 class VerificacaoPrevia(unittest.TestCase):
     """O que corre no dia da instalação, em verificar.py.
 

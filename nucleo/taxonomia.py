@@ -11,6 +11,13 @@ from __future__ import annotations
 # humano que pega no caso; isto é o que se conta. Sem identificadores fixos, medir
 # o efeito de uma alteração obriga a classificar texto livre com expressões
 # regulares, que foi como se mediu até aqui e não é reproduzível.
+# Em que regime esta instalação está a correr. Não é o mesmo que DRY_RUN: um
+# ensaio produz rascunhos a sério na caixa do lojista, e é suposto produzir --
+# o que o distingue é que os números desses dias não descrevem o uso normal da
+# loja. Sem a distinção gravada, os primeiros dias de cada loja contaminam a
+# média que serve para lhe recomendar um plano.
+REGIMES = ("ensaio", "producao")
+
 CATEGORIAS = (
     "DADOS_ENCOMENDA_EM_FALTA",   # cliente deu um número, a consulta não a encontrou
     "IDENTIDADE_NAO_VERIFICADA",  # há encomenda mas não se prova que é desta pessoa

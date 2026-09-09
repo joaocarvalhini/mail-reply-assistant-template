@@ -75,7 +75,7 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Shopify,
 
     motivo = triar(msg, cfg, bloqueados)
     if motivo:
-        registar(con, msg, "saltar", motivo, "")
+        registar(con, msg, "saltar", motivo, "", regime=cfg.regime)
         return "saltado"
 
     try:
@@ -87,17 +87,18 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Shopify,
         # normal quando o lojista já respondeu ou arquivou manualmente antes
         # de a passagem chegar cá. Sem corpo não há nada a decidir; e um erro
         # aqui não deve derrubar as restantes mensagens da passagem.
-        registar(con, msg, "saltar", "mensagem-desapareceu-antes-do-detalhe", "")
+        registar(con, msg, "saltar", "mensagem-desapareceu-antes-do-detalhe", "",
+                 regime=cfg.regime)
         return "saltado"
     veio_do_formulario_contacto, veio_do_formulario_devolucao, motivo = (
         desembrulhar_formularios(msg)
     )
     if motivo:
-        registar(con, msg, "saltar", motivo, "")
+        registar(con, msg, "saltar", motivo, "", regime=cfg.regime)
         return "saltado"
     motivo = triar_cabecalhos(msg, veio_do_formulario_contacto, veio_do_formulario_devolucao)
     if motivo:
-        registar(con, msg, "saltar", motivo, "")
+        registar(con, msg, "saltar", motivo, "", regime=cfg.regime)
         return "saltado"
 
     imagens: list[dict] = []
@@ -289,6 +290,9 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Shopify,
         # valor certo: não custaram nada.
         "modelo": cfg.modelo,
         "fornecedor_modelo": FORNECEDOR,
+        # Ao contrário do custo, isto vale para todas as linhas: um email
+        # saltado pela triagem durante um ensaio foi tratado em ensaio.
+        "regime": cfg.regime,
         "uso": decisao.get("_uso") or {},
     }
 

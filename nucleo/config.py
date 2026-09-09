@@ -14,6 +14,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from nucleo.taxonomia import REGIMES
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuração
 # ─────────────────────────────────────────────────────────────────────────────
@@ -68,6 +70,12 @@ class Config:
     # mesma razão que os de cima. Ver correio/__init__.py: um nome
     # desconhecido pára o arranque em vez de escolher por si.
     fornecedor: str = "outlook"
+    # "ensaio" enquanto a loja está a ser experimentada, "producao" depois.
+    # Fica gravado em cada linha do registo: sem isso, o consumo dos primeiros
+    # dias -- que é anormal por construção -- entra na média que descreve a
+    # loja. A omissão é "producao" porque uma instalação antiga que nunca
+    # ouviu falar desta variável está, de facto, em produção.
+    regime: str = "producao"
 
     @property
     def dominio(self) -> str:
@@ -272,6 +280,19 @@ def carregar_config(
         # mecanismo, não de dois a fazerem o mesmo em sítios diferentes.
         sem_segredos = tuple(dict.fromkeys(sem_segredos + SEGREDOS_DO_GRAPH))
 
+    # O regime não se adivinha a partir do DRY_RUN: um ensaio a sério escreve
+    # rascunhos na caixa, e uma loja em produção pode passar uma semana em
+    # simulação depois de uma alteração ao prompt. São duas perguntas
+    # diferentes e ambas ficam gravadas.
+    regime = (os.environ.get("REGIME") or "producao").strip().lower()
+    if regime not in REGIMES:
+        sys.exit(
+            f"REGIME='{regime}' não existe. Use um de: {', '.join(REGIMES)}.\n"
+            "Um valor desconhecido gravado em cada linha do registo é pior do "
+            "que nenhum: não se distingue de um regime novo que alguém "
+            "introduziu de propósito."
+        )
+
     dry = ligado("DRY_RUN", "true")
     return Config(
         api_key=obrigatorio("ANTHROPIC_API_KEY"),
@@ -283,6 +304,7 @@ def carregar_config(
         shopify_client_secret=obrigatorio("SHOPIFY_CLIENT_SECRET"),
         mailbox=obrigatorio("MAILBOX").lower(),
         fornecedor=fornecedor,
+        regime=regime,
         # Sonnet 5 por omissão. A base de conhecimento cacheia nos dois modelos:
         # medido com count_tokens a 26/08/2026, são 28929 tokens no Sonnet 5
         # (mínimo 1024) e 22092 no Haiku 4.5 (mínimo 4096). A nota antiga aqui

@@ -70,6 +70,12 @@ COLUNAS_NOVAS = (
     # semana), a etiqueta deixou de querer dizer alguma coisa e o prompt tem de
     # ser apertado -- ver a secção "A urgência".
     ("urgencia", "TEXT"),
+    # Em que regime a instalação estava quando este email foi tratado --
+    # "ensaio" ou "producao", da Config. Vem de uma variável de ambiente que
+    # pode mudar a meio da vida da loja, e por isso tem de ficar na linha: a
+    # base não guarda o histórico de quando é que o regime mudou. É o segundo
+    # dado desta ronda que não se recupera depois.
+    ("regime", "TEXT"),
     # Quando uma divergência entre o rascunho e o email enviado já foi olhada e
     # tratada. Sem isto, o aprender.py mostra as mesmas em todas as corridas,
     # muito depois de já terem virado regra, e a lista útil fica enterrada.
@@ -268,7 +274,7 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
              por_responder: str = "", rascunho_id: str = "",
              urgencia: str = "",
              modelo: str = "", fornecedor_modelo: str = "",
-             uso: dict | None = None) -> None:
+             regime: str = "", uso: dict | None = None) -> None:
     """Guarda a decisão. O corpo fica gravado para a medição de deriva.
 
     `rascunho_id` é o id do Graph devolvido por criar_rascunho() -- pelo seu
@@ -289,9 +295,9 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
         " modelo, fornecedor_modelo, tokens_entrada, tokens_saida, "
         " tokens_cache_escrita, tokens_cache_leitura, chamadas_modelo, "
         " custo_estimado, urgencia, "
-        " latencia_ms) "
+        " latencia_ms, regime) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-        "        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             msg["message_id"], msg["conversation_id"], msg["assunto"],
             acao, motivo, corpo, agora(),
@@ -301,7 +307,7 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
             u.get("entrada", 0), u.get("saida", 0),
             u.get("cache_escrita", 0), u.get("cache_leitura", 0),
             u.get("chamadas", 0), custo_estimado(modelo, u) if modelo else 0.0,
-            urgencia, u.get("latencia_ms", 0),
+            urgencia, u.get("latencia_ms", 0), regime,
         ),
     )
     if msg["recebido"] > cursor_atual(con):
