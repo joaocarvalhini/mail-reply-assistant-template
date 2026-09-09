@@ -3655,77 +3655,224 @@ class EstadoForaDoGit(unittest.TestCase):
 
 
 class EnvioPorLoja(unittest.TestCase):
-    """O deploy leva o código comum e uma loja -- nunca as outras.
+    """O deploy leva o que corre em produção e uma loja. Mais nada.
 
-    O deploy/enviar.sh corria `git archive HEAD` sem pathspec, e a pasta
-    lojas/ é versionada de propósito (ver o comentário no .gitignore). Com
-    dois clientes no mesmo repositório, o servidor de cada um recebia a voz,
-    as políticas e a base de conhecimento do outro -- que é precisamente o
-    conteúdo que distingue um cliente do seguinte.
+    Duas correções, com o mesmo defeito por trás. A primeira: o
+    `git archive HEAD` não tinha pathspec, e `lojas/` é versionada de
+    propósito -- cada servidor recebia a voz, as políticas e a knowledge de
+    todos os clientes. A segunda: filtrar só `lojas/` não chegava, porque a
+    raiz do repositório **não é conteúdo de produção**. Continuava a ir
+    `docs/`, e lá dentro o case-study da primeira instalação: 41 ficheiros
+    com as políticas, os custos medidos e as decisões de um cliente, para o
+    servidor de outro.
 
-    Com uma loja só, o envio filtrado e o envio inteiro dão o mesmo tar. O
-    defeito não se vê hoje: vê-se no dia do segundo cliente, e é por isso que
-    estes testes descrevem a regra e não o resultado de hoje.
+    A regra que estes testes fixam é a inversa da que lá estava: nada vai
+    para produção a não ser o que está nomeado no `enviar.sh`.
     """
 
     RAIZ = Path(__file__).parent
     GUIAO = RAIZ / "deploy" / "enviar.sh"
 
-    def _git(self, *args: str) -> str:
+    # O que é da agência e nunca pode chegar a um servidor de cliente.
+    DA_AGENCIA = ("docs", "documentos", "website", ".agents", ".github",
+                  "README.md", "admissao", "criar_loja.py", "test_assistente.py")
+
+    # Os pontos de entrada que correm no servidor: o que os units do systemd
+    # chamam, mais o que o guião de instalação manda correr lá.
+    ENTRADAS = ("assistente.py", "aquecer.py", "aprender.py", "eval.py",
+                "verificar.py", "verificar_kb.py", "metricas.py", "lacunas.py",
+                "manutencao.py", "medir_deriva.py", "reprocessar.py",
+                "exportar.py", "casos_antigos.py", "passagem.py",
+                "deploy/alertar.py")
+
+    def _git(self, *args: str, cwd: Path | None = None) -> str:
         try:
             r = subprocess.run(["git", *args], capture_output=True, text=True,
-                               cwd=self.RAIZ, timeout=60)
+                               cwd=cwd or self.RAIZ, timeout=60)
         except (OSError, subprocess.SubprocessError) as exc:
             raise unittest.SkipTest(f"git indisponível: {exc}") from exc
         if r.returncode != 0:
             raise unittest.SkipTest(f"git {args[0]} devolveu {r.returncode}")
         return r.stdout
 
-    def comuns(self) -> list[str]:
-        """A mesma lista que o enviar.sh monta: a raiz de HEAD menos lojas/."""
-        return [n for n in self._git("ls-tree", "--name-only", "HEAD").split()
-                if n != "lojas"]
+    def allowlist(self) -> list[str]:
+        """A lista COMUNS, lida do próprio enviar.sh.
 
-    def arquivo(self, *pathspec: str) -> list[str]:
+        Lida e não repetida aqui: uma segunda cópia da lista dentro dos testes
+        passava a estar certa sozinha, e era exatamente isso que estes testes
+        existem para impedir.
+        """
+        guiao = self.GUIAO.read_text(encoding="utf-8")
+        bloco = guiao.partition("COMUNS=(")[2].partition(")")[0]
+        nomes = [l.strip() for l in bloco.splitlines() if l.strip()]
+        self.assertTrue(nomes, "não consegui ler a lista COMUNS do enviar.sh")
+        return nomes
+
+    def arquivo(self, *pathspec: str, cwd: Path | None = None) -> list[str]:
         """Os nomes dentro do tar que o `git archive` produz."""
         try:
             r = subprocess.run(["git", "archive", "HEAD", "--", *pathspec],
-                               capture_output=True, cwd=self.RAIZ, timeout=60)
+                               capture_output=True, cwd=cwd or self.RAIZ, timeout=60)
         except (OSError, subprocess.SubprocessError) as exc:
             raise unittest.SkipTest(f"git indisponível: {exc}") from exc
         if r.returncode != 0:
             raise unittest.SkipTest(f"git archive devolveu {r.returncode}")
         with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
-            return tar.getnames()
+            return [n for n in tar.getnames() if not n.endswith("/")]
 
-    def test_o_guiao_nao_arquiva_o_repositorio_inteiro(self) -> None:
+    # ── a forma do guião ────────────────────────────────────────────────
+
+    def test_o_guiao_arquiva_por_allowlist(self) -> None:
         """A guarda de texto: o dia em que o pathspec desaparecer, isto cai."""
         guiao = self.GUIAO.read_text(encoding="utf-8")
         self.assertNotIn("git archive HEAD |", guiao,
-                         "o envio voltou a levar lojas/ inteiro")
+                         "o envio voltou a levar o repositório inteiro")
+        self.assertNotIn("git ls-tree --name-only HEAD | grep -v", guiao,
+                         "o envio voltou a derivar os comuns por exclusão")
         self.assertIn('git archive HEAD -- "${COMUNS[@]}" "$LOJA_DIR"', guiao)
 
-    def test_os_comuns_nao_incluem_a_pasta_das_lojas(self) -> None:
-        comuns = self.comuns()
-        self.assertNotIn("lojas", comuns)
-        self.assertIn("assistente.py", comuns,
-                      "a lista dos comuns ficou vazia ou mal derivada")
+    def test_tudo_o_que_a_allowlist_nomeia_existe(self) -> None:
+        """Um nome mal escrito sairia do arquivo em silêncio: o git archive
+        não se queixa de um pathspec que não casa quando outros casam."""
+        for caminho in self.allowlist():
+            with self.subTest(caminho=caminho):
+                self.assertTrue(self._git("ls-tree", "--name-only", "HEAD", "--", caminho).strip(),
+                                f"{caminho} está na allowlist e não está em HEAD")
 
-    def test_sem_loja_nenhuma_o_arquivo_nao_traz_conteudo_de_cliente(self) -> None:
-        nomes = self.arquivo(*self.comuns())
-        das_lojas = [n for n in nomes if n.startswith("lojas/")]
-        self.assertEqual(das_lojas, [],
-                         f"conteúdo de loja no arquivo dos comuns: {das_lojas[:5]}")
-        self.assertIn("assistente.py", nomes)
+    def test_a_allowlist_fecha_nos_imports(self) -> None:
+        """O custo de uma allowlist é o esquecimento. Isto calcula o fecho de
+        imports a partir dos pontos de entrada do servidor e exige que tudo o
+        que ele alcança esteja na lista."""
+        permitidos = set(self.allowlist())
+        pacotes = {p.name for p in self.RAIZ.iterdir()
+                   if p.is_dir() and (p / "__init__.py").is_file()}
+        modulos = {p.stem for p in self.RAIZ.glob("*.py")}
+        vistos: set[str] = set()
+        por_ver = list(self.ENTRADAS)
+        while por_ver:
+            alvo = por_ver.pop()
+            if alvo in vistos:
+                continue
+            vistos.add(alvo)
+            caminho = self.RAIZ / alvo
+            if not caminho.is_file():
+                continue
+            for no in ast.walk(ast.parse(caminho.read_text(encoding="utf-8"), alvo)):
+                nomes: list[str] = []
+                if isinstance(no, ast.Import):
+                    nomes = [a.name.split(".")[0] for a in no.names]
+                elif isinstance(no, ast.ImportFrom) and no.level == 0 and no.module:
+                    nomes = [no.module.split(".")[0]]
+                for nome in nomes:
+                    if nome in pacotes:
+                        with self.subTest(precisa=nome, por_causa_de=alvo):
+                            self.assertIn(nome, permitidos,
+                                          f"{alvo} importa {nome}, que não vai no deploy")
+                    elif nome in modulos:
+                        por_ver.append(nome + ".py")
+        for alvo in vistos:
+            if alvo.endswith(".py") and (self.RAIZ / alvo).is_file():
+                raiz_do_alvo = alvo.split("/")[0]
+                with self.subTest(precisa=alvo):
+                    self.assertTrue(
+                        alvo in permitidos or raiz_do_alvo in permitidos,
+                        f"{alvo} corre no servidor e não vai no deploy")
+
+    def test_o_que_e_da_agencia_nao_esta_na_allowlist(self) -> None:
+        permitidos = set(self.allowlist())
+        for nome in self.DA_AGENCIA:
+            with self.subTest(caminho=nome):
+                self.assertNotIn(nome, permitidos)
+
+    # ── o arquivo a sério, contra o repositório real ────────────────────
+
+    def test_o_arquivo_real_nao_leva_documentacao_nem_case_study(self) -> None:
+        nomes = self.arquivo(*self.allowlist(), "lojas/exemplo")
+        intrusos = [n for n in nomes
+                    if n.split("/")[0] in self.DA_AGENCIA or "case-study" in n]
+        self.assertEqual(intrusos, [], f"conteúdo da agência no deploy: {intrusos[:5]}")
+
+    def test_o_arquivo_real_leva_o_que_o_servidor_corre(self) -> None:
+        nomes = set(self.arquivo(*self.allowlist(), "lojas/exemplo"))
+        for entrada in self.ENTRADAS:
+            with self.subTest(entrada=entrada):
+                self.assertIn(entrada, nomes)
+        self.assertIn("requirements.txt", nomes)
+        self.assertIn("deploy/assistente.service", nomes)
 
     def test_a_loja_pedida_vai_inteira(self) -> None:
         """Filtrar não pode tirar nada à loja que o servidor é suposto servir."""
-        nomes = set(self.arquivo(*self.comuns(), "lojas/exemplo"))
+        nomes = set(self.arquivo(*self.allowlist(), "lojas/exemplo"))
         ficheiros = [f for f in self._git("ls-files", "lojas/exemplo").splitlines()
                      if f.strip()]
         self.assertTrue(ficheiros, "lojas/exemplo não tem ficheiros no git")
         em_falta = [f for f in ficheiros if f not in nomes]
         self.assertEqual(em_falta, [], f"o envio perdeu {em_falta[:5]}")
+
+    # ── o cenário que o repositório de hoje ainda não tem ───────────────
+
+    def test_com_duas_lojas_e_documentacao_de_cliente_so_vai_uma(self) -> None:
+        """O cenário do segundo cliente, montado num repositório descartável.
+
+        O repositório de hoje tem uma loja só, e por isso o defeito não se vê
+        nele. Este teste constrói o que ele vai ser: duas lojas, e material de
+        um cliente fora de lojas/ -- que é a metade do defeito que filtrar
+        `lojas/` não apanhava.
+        """
+        with TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            permitidos = self.allowlist()
+            for caminho in permitidos:
+                alvo = repo / caminho
+                if (self.RAIZ / caminho).is_dir():
+                    alvo.mkdir(parents=True, exist_ok=True)
+                    (alvo / "__init__.py").write_text("", encoding="utf-8")
+                else:
+                    alvo.parent.mkdir(parents=True, exist_ok=True)
+                    alvo.write_text("# codigo\n", encoding="utf-8")
+
+            # Material de cliente fora de lojas/ -- a metade do defeito que o
+            # filtro de lojas/ não apanhava.
+            for caminho, conteudo in (
+                ("docs/case-study/cliente-a/politicas.md", "SEGREDO OPERACIONAL DO CLIENTE A"),
+                ("documentos/proposta-cliente-a.md", "PRECO ACORDADO COM O CLIENTE A"),
+                ("website/index.html", "<p>site da agencia</p>"),
+                ("README.md", "notas da agencia"),
+            ):
+                alvo = repo / caminho
+                alvo.parent.mkdir(parents=True, exist_ok=True)
+                alvo.write_text(conteudo, encoding="utf-8")
+
+            # Duas lojas, cada uma com knowledge própria.
+            for loja in ("cliente-a", "cliente-b"):
+                pasta = repo / "lojas" / loja / "knowledge"
+                pasta.mkdir(parents=True, exist_ok=True)
+                (pasta / "politicas.md").write_text(
+                    f"REGRAS PRIVADAS DA LOJA {loja.upper()}", encoding="utf-8")
+                (repo / "lojas" / loja / "loja.toml").write_text(
+                    f'[loja]\nnome = "{loja}"\n', encoding="utf-8")
+
+            self._git("init", "-q", cwd=repo)
+            self._git("add", "-A", cwd=repo)
+            self._git("-c", "user.email=t@t", "-c", "user.name=t",
+                      "commit", "-q", "-m", "duas lojas", cwd=repo)
+
+            nomes = self.arquivo(*permitidos, "lojas/cliente-a", cwd=repo)
+
+            # A loja do servidor vai inteira.
+            self.assertIn("lojas/cliente-a/knowledge/politicas.md", nomes)
+            self.assertIn("assistente.py", nomes)
+            # A do outro cliente não vai de forma nenhuma.
+            outros = [n for n in nomes if n.startswith("lojas/cliente-b")]
+            self.assertEqual(outros, [], f"a loja do outro cliente foi no tar: {outros}")
+            # E nada do que é da agência vai, esteja onde estiver.
+            for proibido in ("docs/case-study/cliente-a/politicas.md",
+                             "documentos/proposta-cliente-a.md",
+                             "website/index.html", "README.md"):
+                with self.subTest(caminho=proibido):
+                    self.assertNotIn(proibido, nomes)
+            self.assertEqual([n for n in nomes if n.startswith(("docs/", "documentos/", "website/"))],
+                             [], "material da agência no deploy")
 
 
 class SqlNumSitioSo(unittest.TestCase):

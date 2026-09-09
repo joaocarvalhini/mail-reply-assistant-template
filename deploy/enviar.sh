@@ -148,16 +148,65 @@ fi
 
 echo
 echo "== 4/4 · a enviar para $SERVIDOR:$DESTINO =="
-# Só o que é comum a todas as instalações, mais a loja deste servidor. O
-# `git archive HEAD` sem pathspec mandava `lojas/` inteiro: com dois clientes
-# no mesmo repositório, cada servidor recebia a voz, as políticas e a base de
-# conhecimento do outro.
+# O que o servidor precisa para correr, escrito por extenso, mais a loja deste
+# servidor. Uma allowlist e não uma exclusão: "tudo menos `lojas/`" parecia
+# resolver o problema e não resolvia -- continuava a mandar `docs/`, e lá
+# dentro vai o case-study da primeira instalação, com as políticas, os custos
+# medidos e as decisões dessa loja. O servidor do cliente B recebia 41
+# ficheiros sobre o cliente A.
 #
-# A lista dos comuns é derivada da árvore, e não escrita à mão: um ficheiro ou
-# uma pasta nova na raiz passa a ser enviada sem ninguém se lembrar de a
-# acrescentar aqui, que é o erro que uma lista fixa produz seis meses depois.
-# `lojas` é a única entrada retirada.
-mapfile -t COMUNS < <(git ls-tree --name-only HEAD | grep -v '^lojas$')
+# A regra que fica: **a raiz do repositório não é conteúdo de produção.** É
+# uma bancada de trabalho da agência -- documentação, website, ficha de
+# admissão, testes, notas. O que corre em produção é isto e mais nada:
+#
+#   os pontos de entrada     o que os units do systemd chamam, mais as
+#                            ferramentas que o guião manda correr no servidor
+#   os quatro pacotes        o fecho de imports desses pontos de entrada
+#   deploy/                  as units, o alertar.py do OnFailure=
+#   requirements.txt         o pip install do venv do servidor
+#
+# Fora ficam, de propósito: docs/ (case-study de um cliente), documentos/ e
+# entregas/ (material comercial), website/, .agents/, .github/, README.md,
+# admissao/ e criar_loja.py (a ficha do cliente, que se preenche cá), e o
+# test_assistente.py (o gate corre aqui antes de enviar, e no CI).
+#
+# Acrescentar um módulo novo à raiz obriga a acrescentá-lo aqui. É o custo
+# desta forma, e é deliberado: o esquecimento dá um ImportError no primeiro
+# arranque, alto e imediato, em vez de uma fuga silenciosa de dados de outro
+# cliente. O teste EnvioPorLoja verifica que a lista está fechada nos imports.
+COMUNS=(
+  assistente.py
+  passagem.py
+  aprender.py
+  aquecer.py
+  casos_antigos.py
+  eval.py
+  exportar.py
+  lacunas.py
+  manutencao.py
+  medir_deriva.py
+  metricas.py
+  reprocessar.py
+  verificar.py
+  verificar_kb.py
+  comercio
+  correio
+  ia
+  nucleo
+  deploy
+  requirements.txt
+)
+
+# Um nome mal escrito, ou um ficheiro que mudou de nome, sairia do arquivo em
+# silêncio -- e o servidor arrancava sem ele. O `git archive` não se queixa de
+# um pathspec que não casa com nada quando outros casam.
+for caminho in "${COMUNS[@]}"; do
+  if [ -z "$(git ls-tree --name-only HEAD -- "$caminho")" ]; then
+    echo "A allowlist do deploy nomeia '$caminho', que não está em HEAD." >&2
+    echo "Corrigir a lista COMUNS em deploy/enviar.sh. Nada foi enviado." >&2
+    exit 1
+  fi
+done
 
 git archive HEAD -- "${COMUNS[@]}" "$LOJA_DIR" | ssh "$SERVIDOR" "
   set -e
@@ -183,3 +232,18 @@ echo
 echo "Enviado e confirmado no servidor. O .env e o assistente.db não fazem parte do"
 echo "git archive e ficaram intocados. Se requirements.txt mudou, falta correr o"
 echo "pip install no venv do servidor."
+
+# `tar -x` escreve por cima e nunca apaga. Um servidor que tenha recebido
+# deploys anteriores a esta allowlist continua a ter em disco o que já lá foi
+# posto -- incluindo docs/ com o case-study de outro cliente. Este script não
+# apaga nada em máquinas de clientes: quem apaga é uma pessoa que olhou
+# primeiro. O comando de baixo só lista.
+if ssh "$SERVIDOR" "cd '$DESTINO' 2>/dev/null && ls -d docs documentos website .agents admissao criar_loja.py test_assistente.py README.md 2>/dev/null" | grep -q .; then
+  echo
+  echo "AVISO: este servidor tem ficheiros de deploys anteriores que a allowlist"
+  echo "já não envia. Se algum for de outro cliente (docs/case-study/), tem de sair."
+  echo "Para ver o que lá está:"
+  echo "  ssh $SERVIDOR 'ls -la $DESTINO'"
+  echo "A remoção é manual e é uma decisão sua -- este script nunca apaga nada"
+  echo "na máquina do cliente."
+fi
