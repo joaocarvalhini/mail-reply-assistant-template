@@ -8,7 +8,7 @@ O âmbito desta entrega é o website comercial da worktree2. A leitura da automa
 
 O repositório contém uma automação Python e um website estático independente. O website anterior já tinha uma identidade relacionada com email, exemplos fictícios, informação expansível e alternativa leve a imagens. A apresentação clara e os vários demonstradores separados não respondiam à nova direção dark nem criavam um percurso contínuo. A hierarquia distribuía a atenção por várias secções e não existia a arquitetura central de modelos comerciais e kits pedida agora.
 
-O PDF de três páginas e a sua fonte `../entregas/mail-reply-assistant/conteudo.json` foram lidos antes da implementação. O website anterior e a referência Dopamine foram abertos no browser e capturados. A screenshot fornecida foi usada como referência de contraste, disciplina de UI e densidade; não como layout para copiar.
+O PDF de três páginas e a sua fonte `../documentos/mail-reply-assistant/conteudo.json` foram lidos antes da implementação. O website anterior e a referência Dopamine foram abertos no browser e capturados. A screenshot fornecida foi usada como referência de contraste, disciplina de UI e densidade; não como layout para copiar.
 
 ## Confirmação factual
 

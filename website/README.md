@@ -87,7 +87,7 @@ Para uma integração futura, `leadConfig.mode` pode passar a `endpoint`, com `e
 
 ## Factos preservados
 
-Fonte principal: `../entregas/mail-reply-assistant/conteudo.json` e o PDF «Funcionamento e custos», que mantém uma cópia em `assets/documents/mail-reply-assistant.pdf`. O PDF não foi alterado neste redesenho.
+Fonte principal: `../documentos/mail-reply-assistant/conteudo.json` e o PDF «Funcionamento e custos», que mantém uma cópia em `assets/documents/mail-reply-assistant.pdf`. O PDF não foi alterado neste redesenho.
 
 Microsoft 365 / Outlook e consulta de encomendas Shopify são as ligações implementadas. Outras plataformas exigem avaliação e podem implicar desenvolvimento e orçamento adicionais. O site mantém as limitações sobre envio, reembolsos, encomendas, erros e processamento por um fornecedor externo de IA.
 

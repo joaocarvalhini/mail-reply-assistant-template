@@ -1,0 +1,99 @@
+{
+  "produto": "Mail Reply Assistant",
+  "documento": "Funcionamento e custos",
+  "pagina1": {
+    "label": "O PRODUTO E O FUNCIONAMENTO",
+    "titulo": "MAIL REPLY ASSISTANT",
+    "subtitulo": "Automação inteligente de apoio ao atendimento por email",
+    "introducao": "Para lojas online. Lê novas mensagens, reúne o contexto necessário e prepara rascunhos com base nas políticas da loja. A equipa continua responsável pela revisão e envio.",
+    "entrega_titulo": "O que o cliente recebe",
+    "entrega": [
+      {"titulo": "Email", "texto": "Ligação à caixa de email acordada.", "icone": "email"},
+      {"titulo": "Políticas", "texto": "Regras, assinatura e instruções de escrita da loja.", "icone": "documentos"},
+      {"titulo": "Integrações", "texto": "Ligação às plataformas previstas na proposta.", "icone": "ligacao"},
+      {"titulo": "Testes", "texto": "Validação antes da utilização.", "icone": "check"},
+      {"titulo": "Entrega", "texto": "Automação configurada para a loja.", "icone": "config"}
+    ],
+    "integracoes_titulo": "Integrações e âmbito",
+    "integracoes": "Microsoft 365 / Outlook e consulta de encomendas Shopify atualmente implementados. Outras plataformas dependem de avaliação de compatibilidade e podem exigir desenvolvimento específico e orçamento adicional.",
+    "proposta": "A proposta discrimina caixas, integrações, instruções de utilização, acompanhamento e manutenção. Novas integrações e alterações de âmbito são acordadas à parte.",
+    "fluxo_titulo": "Como funciona a automação",
+    "fluxo": [
+      {"titulo": "Novo email", "texto": "Verificação periódica da caixa.", "icone": "email"},
+      {"titulo": "Filtro", "texto": "Filtra newsletters, automáticos e irrelevantes.", "icone": "filtro"},
+      {"titulo": "Contexto", "texto": "Email, histórico, políticas e encomenda, quando acessível.", "icone": "documentos"},
+      {"titulo": "IA", "texto": "Analisa e sugere resposta ou intervenção humana.", "icone": "ia"},
+      {"titulo": "Rascunho", "texto": "Se houver resposta sugerida, fica na caixa de email.", "icone": "rascunho"},
+      {"titulo": "Revisão humana", "texto": "A equipa confirma, edita e envia.", "icone": "pessoa"}
+    ],
+    "limites_titulo": "Limites importantes",
+    "limites": [
+      "Não envia emails autonomamente.",
+      "Não executa reembolsos.",
+      "Não cancela nem altera encomendas.",
+      "As sugestões podem conter erros e precisam de revisão."
+    ],
+    "dados_titulo": "Processamento dos dados",
+    "dados": "O contexto necessário é processado por um fornecedor externo de IA. Os acessos e o tratamento dos dados são definidos na implementação.",
+    "principio": "Revisão humana antes do envio"
+  },
+  "pagina2": {
+    "label": "CUSTOS E CONSUMO DA API",
+    "titulo": "De que é feito o custo",
+    "introducao": "O custo total depende da instalação e da utilização. O trabalho inicial e os custos de operação são componentes distintas.",
+    "custos": [
+      {"label": "TRABALHO INICIAL", "titulo": "Implementação", "texto": "Configuração, adaptações, integrações e testes."},
+      {"label": "NA OPERAÇÃO", "titulo": "API de IA", "texto": "Processamento das mensagens. Consumo variável."},
+      {"label": "NA OPERAÇÃO", "titulo": "Infraestrutura", "texto": "Servidor ou execução. Licenças de email e serviços, se aplicáveis."},
+      {"label": "QUANDO CONTRATADO", "titulo": "Manutenção\ne apoio", "texto": "Correções, atualizações e acompanhamento contratado."}
+    ],
+    "formula_label": "COMPONENTES DO CUSTO TOTAL",
+    "formula": ["Implementação", "Utilização da API", "Infraestrutura", "Manutenção"],
+    "cobranca": "A periodicidade e a forma de cobrança de cada componente são definidas na proposta.",
+    "tokens_titulo": "Como são cobrados os tokens",
+    "tokens_definicao": "A API liga a automação ao serviço de IA. O processamento é cobrado em tokens: pequenas unidades de conteúdo, como partes de palavras. Há tokens de entrada e de saída.",
+    "entrada_titulo": "TOKENS DE ENTRADA",
+    "entrada": "Email + histórico + políticas + dados de encomenda",
+    "ia": "IA",
+    "saida_titulo": "TOKENS DE SAÍDA",
+    "saida": "Conteúdo gerado, incluindo o rascunho quando existe",
+    "custo_depende": "O custo depende do conteúdo processado, do modelo e das operações realizadas, não apenas do número de emails ou do tamanho da resposta.",
+    "fatores_titulo": "Fatores que podem aumentar o consumo",
+    "fatores": ["Emails longos", "Históricos longos", "Políticas e contexto", "Dados de encomenda", "Imagens", "Reavaliações e testes"],
+    "notas": [
+      {"titulo": "Filtragem", "texto": "Filtrar antes de consultar a IA evita esse consumo. Um caso analisado pode ter custo mesmo sem gerar rascunho."},
+      {"titulo": "Cache", "texto": "Reutilizar conteúdo temporariamente pode reduzir parte do custo. Existem regras e tarifas próprias."},
+      {"titulo": "Operações adicionais", "texto": "Testes com o modelo, reavaliações e outras operações de IA também podem ser cobrados."}
+    ],
+    "medicao": "Quem paga a API e como é faturada: definido na proposta. Estimar com emails representativos e confirmar com o consumo real. Os registos permitem acompanhar a utilização; as tarifas são as do fornecedor."
+  },
+  "pagina3": {
+    "label": "IMPLEMENTAÇÃO, MANUTENÇÃO E RETORNO",
+    "titulo": "Da implementação à operação",
+    "introducao": "O trabalho inicial prepara a automação. A manutenção acompanha a operação, quando contratada.",
+    "fases": [
+      {"label": "FASE 1", "titulo": "Implementação", "texto": "Configuração + integração + testes"},
+      {"label": "ENTREGA", "titulo": "Automação configurada", "texto": "Âmbito e instruções definidos na proposta"},
+      {"label": "FASE 2", "titulo": "Operação", "texto": "API + infraestrutura\nApoio se contratado"}
+    ],
+    "trabalho_titulo": "O trabalho envolvido",
+    "trabalho": ["Autenticação e permissões", "Leitura de mensagens e conversas", "Consulta de encomendas", "Políticas e criação de rascunhos", "Configuração e\nestado por loja", "Tratamento de falhas e duplicados", "Casos de intervenção humana", "Testes com casos representativos"],
+    "manutencao": "Mudanças nas plataformas, integrações e regras da loja podem exigir ajustes. O pagamento inicial cobre a implementação acordada; alterações e acompanhamento dependem do serviço contratado.",
+    "retorno_titulo": "Quando pode compensar",
+    "retorno": "O benefício principal é reduzir o tempo gasto a procurar informação e a escrever respostas repetidas.",
+    "exemplo_label": "EXEMPLO ILUSTRATIVO",
+    "calculo": ["20", "22", "3"],
+    "unidades": ["emails por dia", "dias úteis", "minutos poupados"],
+    "resultado": "22",
+    "resultado_unidade": "horas / mês",
+    "minutos": "1.320 minutos",
+    "desconta_revisao": "Poupança média por email, já descontando o tempo de revisão.",
+    "aviso": "Exemplo ilustrativo. Não é um resultado medido nem uma garantia.",
+    "comparacao_titulo": "Comparar o valor do tempo poupado com",
+    "comparacao": "API + infraestrutura + manutenção + uma parcela do investimento inicial",
+    "favoravel": "A poupança está no tempo de procura e escrita. O retorno tende a ser maior com volume regular de emails, políticas claras e poucas correções. Poucas mensagens ou muita correção manual podem reduzir o retorno.",
+    "despesas": "O tempo libertado pode ser usado noutras tarefas. Só representa uma redução direta de despesas se evitar custos efetivos.",
+    "referencia": "API Claude | Preços consultados em 07/09/2026. Condições do fornecedor e modelo escolhidos.",
+    "url": "https://platform.claude.com/docs/en/about-claude/pricing"
+  }
+}

@@ -1,0 +1,8 @@
+# A dependência da ferramenta de documentos, e só dela.
+#
+# Fica aqui e não no requirements.txt da raiz de propósito: o assistente não
+# usa o ReportLab em execução, e instalá-lo em cada máquina que corre o
+# assistente era pagar por uma ferramenta que essas máquinas nunca chamam.
+#
+#     python -m pip install -r documentos/mail-reply-assistant/requirements.txt
+reportlab>=4.0.0,<6.0.0
