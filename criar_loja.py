@@ -50,6 +50,13 @@ from nucleo.texto import saida_utf8
 # o .gitignore já exclui por inteiro.
 ENTREGAS = Path("entregas/admissao")
 
+# O contrato da qualificação é a excepção: não é um entregável para o cliente,
+# é um ficheiro versionado que o website lê. Vive dentro de website/ para o dia
+# em que o site tiver repositório próprio -- um `git subtree split` leva com ele
+# tudo o que está debaixo desse prefixo, e o site continua a construir-se sem
+# Python nenhum.
+CONTRATO_SITE = Path("website/content/qualificacao.json")
+
 # A largura das marcas do relatório é a mesma do verificar.py, de propósito:
 # quem corre as duas ferramentas no mesmo dia lê a mesma coluna.
 MARCAS = {
@@ -280,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="as perguntas de viabilidade, antes do preço")
     p.add_argument("--mapa", action="store_true",
                    help="uma linha por campo, para montar o formulário noutra ferramenta")
+    p.add_argument("--contrato", action="store_true",
+                   help="a qualificação em JSON, para o website a consumir")
     p.add_argument("--formulario", action="store_true",
                    help="a primeira volta do formulário do cliente")
     p.add_argument("--validar", action="store_true",
@@ -312,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
 
     saida_utf8()
 
-    acoes = [args.contagem, args.qualificacao, args.mapa, args.formulario,
+    acoes = [args.contagem, args.qualificacao, args.mapa, args.contrato, args.formulario,
              args.validar, args.seguimento, args.ficha_publica, bool(args.nova),
              args.gerar, args.preview, bool(args.adotar), args.tecnica,
              args.env, args.custo]
@@ -333,6 +342,14 @@ def main(argv: list[str] | None = None) -> int:
         destino = Path(args.para) if args.para else ENTREGAS / "mapa-de-campos.md"
         _gravar(destino, formulario.mapa())
         print(f"Mapa de campos em {destino}")
+        return 0
+
+    if args.contrato:
+        destino = Path(args.para) if args.para else CONTRATO_SITE
+        _gravar(destino, formulario.contrato_qualificacao_json())
+        n = len(formulario.contrato_qualificacao()["campos"])
+        print(f"Contrato {formulario.CONTRATO} em {destino}")
+        print(f"{n} perguntas de qualificação. A ficha não sai daqui.")
         return 0
 
     if args.qualificacao:

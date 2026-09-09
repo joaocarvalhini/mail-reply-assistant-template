@@ -4068,6 +4068,60 @@ class FormularioEMapa(unittest.TestCase):
         self.assertLess(minimo, len(campos), "sem condicionais nao ha faixa")
         self.assertIn(f"{minimo} a {len(campos)} perguntas", texto.splitlines()[0])
 
+    def test_o_contrato_nao_traz_nenhum_campo_da_ficha(self) -> None:
+        """A ficha e pos-venda e o contrato e publico.
+
+        A ficha tem contactos, nomes de pessoas e material operacional. O
+        contrato vai para dentro do website, num ficheiro estatico que
+        qualquer pessoa que abra a pagina pode descarregar. A fronteira e a
+        mesma que o test_a_qualificacao_nao_traz_perguntas_da_ficha defende do
+        lado do Markdown; aqui defende-se do lado dos dados.
+        """
+        contrato = formulario_admissao.contrato_qualificacao()
+        chaves = {c["chave"] for c in contrato["campos"]}
+        for campo in campos_admissao.CAMPOS:
+            if campo.fase != "qualificacao":
+                with self.subTest(campo=campo.chave):
+                    self.assertNotIn(campo.chave, chaves)
+
+    def test_toda_a_condicao_do_contrato_aponta_para_dentro_dele(self) -> None:
+        """Um ramo que o consumidor nao consegue avaliar e pior que nenhum.
+
+        As perguntas condicionais da qualificacao dependem umas das outras --
+        o ramo do Gmail sao tres. Se uma condicao apontasse para um campo da
+        ficha, que nao e exportado, o website recebia uma pergunta que nunca
+        conseguia decidir se devia mostrar, e ou mostrava sempre ou nunca.
+        """
+        contrato = formulario_admissao.contrato_qualificacao()
+        chaves = {c["chave"] for c in contrato["campos"]}
+        for campo in contrato["campos"]:
+            condicao = campo["condicao"]
+            if condicao:
+                with self.subTest(campo=campo["chave"]):
+                    self.assertIn(condicao["campo"], chaves)
+
+    def test_o_contrato_commitado_e_o_que_o_gerador_produz_hoje(self) -> None:
+        """A rede que impede o website de ficar calado com a versao antiga.
+
+        O contrato atravessa uma fronteira de linguagem: o campos.py muda de
+        um lado e o ficheiro do outro lado nao muda sozinho. Sem este teste, a
+        divergencia so aparecia quando um cliente respondesse a uma pergunta
+        que ja nao existe -- ou nao respondesse a uma que passou a existir.
+
+        Salta quando o website nao esta presente, e e deliberado: o site pode
+        vir a viver em repositorio proprio, e nesse dia este teste deixa de ter
+        o que verificar deste lado. E por isso que o contrato leva um numero de
+        versao -- e ele que fica a proteger a fronteira quando esta rede sair.
+        """
+        alvo = Path(__file__).parent / "website" / "content" / "qualificacao.json"
+        if not alvo.exists():
+            self.skipTest("website/ nao esta neste repositorio")
+        self.assertEqual(
+            alvo.read_bytes().decode("utf-8"),
+            formulario_admissao.contrato_qualificacao_json(),
+            "contrato desatualizado: corra python criar_loja.py --contrato",
+        )
+
     def test_a_segunda_volta_so_traz_o_que_foi_pedido(self) -> None:
         pedidos = ["envio.prazo_continente", "dev.prazo_dias"]
         texto = formulario_admissao.seguimento(pedidos, "Loja Nova")

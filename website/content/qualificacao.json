@@ -1,0 +1,202 @@
+{
+  "contrato": 1,
+  "gerado_de": "admissao/campos.py",
+  "campos": [
+    {
+      "chave": "qual.nome_loja",
+      "seccao": "Qualificação",
+      "tipo": "texto",
+      "pergunta": "Como se chama a loja?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "Loja Nova",
+      "ajuda": "",
+      "condicao": null
+    },
+    {
+      "chave": "qual.website",
+      "seccao": "Qualificação",
+      "tipo": "url",
+      "pergunta": "Qual é o endereço do site?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "https://www.loja-nova.pt",
+      "ajuda": "",
+      "condicao": null
+    },
+    {
+      "chave": "qual.plataforma",
+      "seccao": "Qualificação",
+      "tipo": "escolha",
+      "pergunta": "Em que plataforma está a loja online?",
+      "obrigatorio": true,
+      "escolhas": [
+        "Shopify",
+        "WooCommerce",
+        "PrestaShop",
+        "Magento",
+        "Outra",
+        "Não tem loja online"
+      ],
+      "exemplo": "",
+      "ajuda": "Só a Shopify tem integração; nas outras o assistente responde sem consultar encomendas.",
+      "condicao": null
+    },
+    {
+      "chave": "qual.fornecedor_email",
+      "seccao": "Qualificação",
+      "tipo": "escolha",
+      "pergunta": "Onde está a caixa de email do apoio ao cliente?",
+      "obrigatorio": true,
+      "escolhas": [
+        "Microsoft 365 / Outlook",
+        "Gmail ou Google Workspace",
+        "Outro"
+      ],
+      "exemplo": "",
+      "ajuda": "É a pergunta que mais muda o prazo e o preço.",
+      "condicao": null
+    },
+    {
+      "chave": "qual.gmail_tipo",
+      "seccao": "Qualificação",
+      "tipo": "escolha",
+      "pergunta": "É uma conta Google Workspace com domínio próprio, ou uma conta @gmail.com gratuita?",
+      "obrigatorio": true,
+      "escolhas": [
+        "Google Workspace com domínio próprio",
+        "Conta @gmail.com gratuita"
+      ],
+      "exemplo": "",
+      "ajuda": "Com Workspace, o administrador do cliente configura o acesso e não é preciso mais nada. Numa conta gratuita o caminho é outro e muito mais longo.",
+      "condicao": {
+        "campo": "qual.fornecedor_email",
+        "igual": "Gmail ou Google Workspace",
+        "diferente": null
+      }
+    },
+    {
+      "chave": "qual.gmail_admin",
+      "seccao": "Qualificação",
+      "tipo": "texto",
+      "pergunta": "Quem é o administrador do Google Workspace, e está disponível para configurar o acesso?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "",
+      "ajuda": "",
+      "condicao": {
+        "campo": "qual.gmail_tipo",
+        "igual": "Google Workspace com domínio próprio",
+        "diferente": null
+      }
+    },
+    {
+      "chave": "qual.gmail_caixa_tipo",
+      "seccao": "Qualificação",
+      "tipo": "escolha",
+      "pergunta": "A caixa de apoio é a de um utilizador, ou é um Grupo do Google?",
+      "obrigatorio": true,
+      "escolhas": [
+        "Caixa de um utilizador",
+        "Grupo do Google",
+        "Não sei"
+      ],
+      "exemplo": "",
+      "ajuda": "Um Grupo do Google não tem pasta de rascunhos, e é aí que este assistente deixa o trabalho.",
+      "condicao": {
+        "campo": "qual.fornecedor_email",
+        "igual": "Gmail ou Google Workspace",
+        "diferente": null
+      }
+    },
+    {
+      "chave": "qual.outro_fornecedor",
+      "seccao": "Qualificação",
+      "tipo": "texto",
+      "pergunta": "Qual é o fornecedor de email?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "",
+      "ajuda": "Fora de Outlook e Gmail, o caso passa a avaliação técnica antes de haver preço ou prazo.",
+      "condicao": {
+        "campo": "qual.fornecedor_email",
+        "igual": "Outro",
+        "diferente": null
+      }
+    },
+    {
+      "chave": "qual.caixa_apoio",
+      "seccao": "Qualificação",
+      "tipo": "email",
+      "pergunta": "Qual é o endereço de email do apoio ao cliente?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "apoio@loja-nova.pt",
+      "ajuda": "",
+      "condicao": null
+    },
+    {
+      "chave": "qual.volume_emails_dia",
+      "seccao": "Qualificação",
+      "tipo": "inteiro",
+      "pergunta": "Quantos emails de clientes recebem por dia, mais ou menos?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "30",
+      "ajuda": "É o que dá a estimativa de custo mensal.",
+      "condicao": null
+    },
+    {
+      "chave": "qual.pessoas_a_responder",
+      "seccao": "Qualificação",
+      "tipo": "inteiro",
+      "pergunta": "Quantas pessoas respondem a esses emails?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "2",
+      "ajuda": "",
+      "condicao": null
+    },
+    {
+      "chave": "qual.idiomas",
+      "seccao": "Qualificação",
+      "tipo": "lista",
+      "pergunta": "Em que idiomas respondem aos clientes?",
+      "obrigatorio": true,
+      "escolhas": [],
+      "exemplo": "Português, Inglês",
+      "ajuda": "",
+      "condicao": null
+    },
+    {
+      "chave": "qual.ferramenta_equipa",
+      "seccao": "Qualificação",
+      "tipo": "escolha",
+      "pergunta": "A equipa trabalha dentro do Outlook/Gmail, ou por cima de uma ferramenta de apoio?",
+      "obrigatorio": true,
+      "escolhas": [
+        "Diretamente no Outlook ou Gmail",
+        "Front",
+        "Hiver",
+        "Missive",
+        "Gmelius",
+        "Zendesk",
+        "Outra"
+      ],
+      "exemplo": "",
+      "ajuda": "O assistente entrega um rascunho na caixa. Se quem revê vive noutra ferramenta, o rascunho aparece onde ninguém olha.",
+      "condicao": null
+    },
+    {
+      "chave": "qual.integracoes",
+      "seccao": "Qualificação",
+      "tipo": "texto_longo",
+      "pergunta": "Há alguma integração necessária além da loja online?",
+      "obrigatorio": false,
+      "escolhas": [],
+      "exemplo": "API da transportadora, CRM",
+      "ajuda": "",
+      "condicao": null
+    }
+  ]
+}

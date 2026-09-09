@@ -11,7 +11,9 @@ Não escreve ficheiros nem lê o disco: devolve texto. Quem grava é o
 
 from __future__ import annotations
 
-from admissao.campos import CAMPOS, Campo, POR_CHAVE, contagem, da_fase
+import json
+
+from admissao.campos import CAMPOS, Campo, Condicao, POR_CHAVE, contagem, da_fase
 
 # O que a ficha guarda e o que o cliente lê são coisas diferentes. A ficha
 # guarda "sim"/"nao" -- sem acentos, comparáveis, estáveis; o formulário
@@ -277,6 +279,75 @@ def mapa() -> str:
         )
     linhas.append("")
     return "\n".join(linhas)
+
+
+# O contrato que atravessa a fronteira de linguagem. Sobe quando a forma mudar
+# de maneira que o outro lado deixe de conseguir ler o que já lia.
+CONTRATO = 1
+
+
+def _condicao_em_dados(condicao: Condicao | None) -> dict | None:
+    """A condição como dados, com os três casos que a classe tem."""
+    if condicao is None:
+        return None
+    igual = condicao.igual
+    return {
+        "campo": condicao.campo,
+        "igual": list(igual) if isinstance(igual, tuple) else igual,
+        "diferente": condicao.diferente,
+    }
+
+
+def contrato_qualificacao() -> dict:
+    """A qualificação como dados, para quem não corre Python.
+
+    A quarta impressão da mesma tabela -- depois do formulário, do seguimento
+    e do mapa -- e a única que atravessa uma fronteira de linguagem. É por isso
+    que leva um número de versão: o consumidor do outro lado tem de poder
+    falhar alto quando a forma mudar, em vez de interpretar mal em silêncio.
+
+    **Só a fase de qualificação, e nunca a ficha.** A ficha é pós-venda, tem
+    contactos e material operacional, e não tem nada que fazer numa página
+    pública. É a mesma fronteira que o `test_a_qualificacao_nao_traz_perguntas
+    _da_ficha` já defende do lado do Markdown.
+
+    Não leva data de geração, de propósito: um carimbo temporal fazia o
+    ficheiro mudar a cada regeneração, e o teste de deriva deixava de saber
+    distinguir "o campos.py mudou" de "alguém correu o comando outra vez".
+
+    Também não leva `critico`, `sensivel`, `publico`, `destino` nem `bloco`:
+    são decisões internas da admissão, e cada campo exportado passa a ser
+    contrato que alguém do outro lado pode começar a usar.
+    """
+    campos = [
+        {
+            "chave": campo.chave,
+            "seccao": campo.seccao,
+            "tipo": campo.tipo,
+            "pergunta": campo.pergunta,
+            "obrigatorio": campo.obrigatorio,
+            "escolhas": list(campo.escolhas),
+            "exemplo": campo.exemplo,
+            "ajuda": campo.ajuda,
+            "condicao": _condicao_em_dados(campo.condicao),
+        }
+        for campo in da_fase("qualificacao") if campo.apresentado
+    ]
+    return {
+        "contrato": CONTRATO,
+        "gerado_de": "admissao/campos.py",
+        "campos": campos,
+    }
+
+
+def contrato_qualificacao_json() -> str:
+    """O contrato na forma exata em que é gravado.
+
+    A serialização vive aqui, e não no `criar_loja.py`, para o teste de deriva
+    poder comparar exatamente os bytes que a ferramenta escreve.
+    """
+    texto = json.dumps(contrato_qualificacao(), ensure_ascii=False, indent=2)
+    return texto + "\n"
 
 
 def resumo_da_contagem(valores: dict[str, object] | None = None) -> str:
