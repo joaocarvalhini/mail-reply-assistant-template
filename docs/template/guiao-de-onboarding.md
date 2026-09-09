@@ -69,19 +69,26 @@ dizer de propósito, porque só existem na cabeça de quem já respondeu a
 clientes com elas.
 
 > [!IMPORTANT] Precisa das credenciais primeiro
-> O `casos_antigos.py` lê a caixa a sério — só corre depois do passo 3 do
-> guia de instalação (Graph a funcionar). Não dá para adiantar este trabalho
-> antes de a app estar registada.
+> O `casos_antigos.py` lê a caixa a sério — só corre com o Graph a funcionar.
+> É por isso que a configuração técnica vem **antes** desta chamada na cadeia
+> de admissão, e não depois: ver
+> [[admissao-de-uma-loja#3--configuração-técnica-e-os-acessos|o passo 3]].
+>
+> Se os acessos não chegarem a tempo, a chamada dá-se na mesma — mas então
+> mande o formulário grande primeiro, porque vai ter de perguntar em vez de
+> confirmar.
 
 ## Antes da chamada
 
 - [ ] Ficha aberta: `criar_loja.py --nova <loja>`
-- [ ] Formulário enviado e respondido: `criar_loja.py --formulario --loja <loja>`
-- [ ] Credenciais no `.env`, `verificar.py` a passar (passo 3 da instalação)
+- [ ] Acessos pedidos e prontos: `criar_loja.py --tecnica`, e `verificar.py`
+      a passar (passo 3 da admissão)
 - [ ] `casos_antigos.py -n 50` corrido, e o que apareceu transcrito para a
       ficha em `indicado`
 - [ ] `criar_loja.py --validar --loja <loja>` — a lista do que está em falta
       **é** o guião da chamada
+- [ ] Formulário grande **só** se os acessos falharam ou o cliente o pediu:
+      `criar_loja.py --formulario --loja <loja>`
 
 ## A chamada, secção a secção
 

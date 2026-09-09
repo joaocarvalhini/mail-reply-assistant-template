@@ -4050,6 +4050,20 @@ class FormularioEMapa(unittest.TestCase):
                 with self.subTest(campo=campo.chave):
                     self.assertNotIn(campo.pergunta, texto)
 
+    def test_a_qualificacao_anuncia_o_numero_de_perguntas_que_traz(self) -> None:
+        """O cliente conta as perguntas da pagina; o numero tem de bater certo.
+
+        Dizia "dez perguntas" no titulo e na introducao, com catorze na pagina.
+        Um numero escrito a mao numa cadeia cujo principio e "uma so definicao,
+        tudo o resto e projecao dela" so podia derivar -- e derivou logo no
+        primeiro documento que o cliente le antes de haver preco.
+        """
+        texto = formulario_admissao.qualificacao()
+        quantas = len(self._perguntas_soltas("qualificacao"))
+        marcador = chr(10) + "Resposta:"
+        self.assertEqual(texto.count(marcador), quantas)
+        self.assertIn(f"{quantas} perguntas", texto.splitlines()[0])
+
     def test_a_segunda_volta_so_traz_o_que_foi_pedido(self) -> None:
         pedidos = ["envio.prazo_continente", "dev.prazo_dias"]
         texto = formulario_admissao.seguimento(pedidos, "Loja Nova")

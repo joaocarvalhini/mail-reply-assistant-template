@@ -50,7 +50,7 @@ Em qualquer pergunta pode responder:
 Não é preciso responder a tudo de uma vez, e não é preciso responder a tudo.
 O que ficar por fechar vem numa segunda volta curta, só com o que falta."""
 
-_INTRO_QUALIFICACAO = """Dez perguntas rápidas, antes de falarmos de prazo e de preço. Servem para
+_INTRO_QUALIFICACAO = """{n} perguntas rápidas, antes de falarmos de prazo e de preço. Servem para
 sabermos se o assistente encaixa no vosso caso e o que é preciso do vosso lado —
 há situações em que o trabalho é de dias e outras em que depende de aprovações
 de terceiros, e é melhor saber isso agora do que a meio.
@@ -177,10 +177,12 @@ def render_formulario(
 
 def qualificacao() -> str:
     campos = [c for c in da_fase("qualificacao") if c.apresentado]
+    # O número sai da tabela, e não de uma palavra escrita à mão: dizia "dez"
+    # com catorze perguntas na página, e é o cliente que conta.
     return render_formulario(
         campos,
-        "Antes de avançarmos — dez perguntas",
-        _INTRO_QUALIFICACAO,
+        f"Antes de avançarmos — {len(campos)} perguntas",
+        _INTRO_QUALIFICACAO.format(n=len(campos)),
     )
 
 
