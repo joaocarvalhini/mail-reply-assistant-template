@@ -76,7 +76,7 @@ def contar_tokens(cfg: a.Config, prompt: str) -> tuple[int, bool]:
 
 def verificar_base(r: Relatorio, cfg: a.Config) -> None:
     try:
-        base = a.carregar_base(cfg.knowledge_dir)
+        base = a.carregar_base(a.documentos_de(cfg.knowledge_dir))
     except SystemExit as exc:
         r.falha("Base de conhecimento", str(exc))
         return

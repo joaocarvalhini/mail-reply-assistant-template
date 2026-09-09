@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
               "passou nenhum email desde que a deteção foi ligada.")
         return 0
 
-    base = a.carregar_base(cfg.knowledge_dir).lower()
+    base = a.carregar_base(a.documentos_de(cfg.knowledge_dir)).lower()
     grupos: dict[str, list[tuple[str, str, str]]] = {}
     for tema, falta, assunto, em in linhas:
         grupos.setdefault(_normalizar(tema), []).append((tema, falta, em))

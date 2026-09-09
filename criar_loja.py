@@ -228,7 +228,9 @@ def _custo(f: ficheiro.Ficha, nome: str) -> str:
     """
     from nucleo.config import FORNECEDOR_IA_OMISSAO
     from nucleo.custo import _MULT_CACHE_LEITURA, precos_de
-    from nucleo.prompt import carregar_base, montar_prompt
+    from nucleo.prompt import (
+        carregar_base, documentos_de, fragmentos_de, montar_prompt,
+    )
 
     pasta = Path("lojas") / nome
     if not (pasta / "prompt" / "voz.md").is_file():
@@ -249,10 +251,10 @@ def _custo(f: ficheiro.Ficha, nome: str) -> str:
     prompt = montar_prompt(
         str(f.valor("neg.nome_comercial") or nome),
         str(f.valor("voz.assinatura") or ""),
-        carregar_base(pasta / "knowledge"),
-        pasta / "prompt",
-        int(f.valor("esc.limiar_urgencia_eur") or 150),
-        str(f.valor("esc.frequencia_urgente") or ""),
+        carregar_base(documentos_de(pasta / "knowledge")),
+        **fragmentos_de(pasta / "prompt"),
+        limiar_urgencia=int(f.valor("esc.limiar_urgencia_eur") or 150),
+        frequencia_urgente=str(f.valor("esc.frequencia_urgente") or ""),
     )
     # A mesma aproximação que o verificar.py usa quando não pode contar tokens
     # a sério: três caracteres por token.

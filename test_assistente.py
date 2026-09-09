@@ -90,6 +90,8 @@ from assistente import (
     DOMINIOS_BASE,
     _NUCLEO,
     carregar_base,
+    documentos_de,
+    fragmentos_de,
     construir_prompt,
     montar_prompt,
     FALHAS_SEGUIDAS_PARA_ALERTA,
@@ -3094,9 +3096,9 @@ class PromptByteIdentico(unittest.TestCase):
             loja["loja"]["nome"],
             loja["loja"]["assinatura"],
             base,
-            LOJA_OURO / "prompt",
-            loja["politica"]["limiar_urgencia_eur"],
-            loja["politica"]["frequencia_urgente"],
+            **fragmentos_de(LOJA_OURO / "prompt"),
+            limiar_urgencia=loja["politica"]["limiar_urgencia_eur"],
+            frequencia_urgente=loja["politica"]["frequencia_urgente"],
         )
 
     def test_molde_identico_ao_ouro(self) -> None:
@@ -3121,6 +3123,77 @@ class PromptByteIdentico(unittest.TestCase):
         # cfg() de teste, que é "A Loja" — o que também prova que o slot
         # {empresa} continua a ser interpolado e não ficou colado a uma loja.
         self.assertIn("# Como a A Loja escreve", montado)
+
+
+class PromptSemDisco(unittest.TestCase):
+    """O motor do prompt recebe conteúdo. Ler ficheiros é da periferia.
+
+    Era o maior obstáculo a mover a knowledge para outro lado -- uma base de
+    dados, uma dashboard onde o cliente a edita. Enquanto o carregar_base() e
+    o montar_prompt() abrissem ficheiros, essa mudança tocava no motor, que é
+    o código sob PromptByteIdentico: o mais caro de mexer em todo o projeto.
+
+    Depois desta separação, o que muda é quem lhes entrega o texto.
+    """
+
+    def test_o_prompt_monta_sem_tocar_no_disco(self) -> None:
+        """A prova da fronteira: nem uma pasta, nem um Path, nem um ficheiro
+        temporário. Só texto."""
+        montado = montar_prompt(
+            "Loja de Teste", "Equipa",
+            carregar_base([("regras.md", "Devoluções em 14 dias.")]),
+            voz="Escreve com clareza.", exemplos="Sem exemplos.",
+            limiar_urgencia=150, frequencia_urgente="às vezes",
+        )
+        self.assertIn("Devoluções em 14 dias.", montado)
+        self.assertIn("Escreve com clareza.", montado)
+        self.assertIn("Loja de Teste", montado)
+
+    def test_a_leitura_do_disco_da_o_mesmo_que_o_conteudo(self) -> None:
+        """A fronteira não pode mudar um byte: o prefixo em cache é comparado
+        byte a byte, e uma diferença aqui punha todos os emails a pagar
+        escrita de cache em vez de leitura."""
+        do_disco = carregar_base(documentos_de(LOJA_OURO / "knowledge"))
+        documentos = [
+            (p.name, p.read_text(encoding="utf-8").strip())
+            for p in sorted((LOJA_OURO / "knowledge").glob("**/*"),
+                            key=lambda p: p.as_posix().lower())
+            if p.suffix.lower() in {".md", ".txt"}
+        ]
+        self.assertEqual(do_disco, carregar_base(documentos))
+
+    def test_documentos_de_devolve_nome_e_texto_por_ordem_estavel(self) -> None:
+        """A ordem entra no prefixo em cache. Se variasse entre corridas, a
+        cache nunca acertava."""
+        documentos = documentos_de(LOJA_OURO / "knowledge")
+        self.assertTrue(documentos)
+        self.assertEqual(documentos, documentos_de(LOJA_OURO / "knowledge"))
+        for nome, texto in documentos:
+            with self.subTest(documento=nome):
+                self.assertTrue(nome.endswith((".md", ".txt")))
+                self.assertTrue(texto.strip())
+
+    def test_uma_base_vazia_continua_a_parar_o_arranque(self) -> None:
+        """Um assistente sem base de conhecimento responde a clientes com o
+        que inventar. Falhar é o comportamento certo, dos dois lados da
+        fronteira."""
+        with self.assertRaises(SystemExit):
+            carregar_base([])
+        with self.assertRaises(SystemExit):
+            carregar_base([("vazio.md", "")])
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as erro:
+                documentos_de(Path(tmp))
+            self.assertIn("vazia", str(erro.exception))
+
+    def test_fragmentos_de_encaixa_no_montar_prompt(self) -> None:
+        """As chaves são os nomes dos parâmetros de propósito: quem tem os
+        fragmentos em ficheiros passa **fragmentos_de(pasta), quem os tem
+        noutro sítio passa os dois à mão."""
+        fragmentos = fragmentos_de(LOJA_OURO / "prompt")
+        self.assertEqual(set(fragmentos), {"voz", "exemplos"})
+        montado = montar_prompt("X", "Y", BASE_OURO, **fragmentos)
+        self.assertIn("# Como a X escreve", montado)
 
 
 # Que pacotes cada camada pode importar. Vazio significa: nenhum do projeto.
@@ -3699,10 +3772,10 @@ class LojaNova(unittest.TestCase):
         return montar_prompt(
             loja["loja"]["nome"],
             loja["loja"]["assinatura"],
-            carregar_base(raiz / "knowledge"),
-            raiz / "prompt",
-            loja["politica"]["limiar_urgencia_eur"],
-            loja["politica"]["frequencia_urgente"],
+            carregar_base(documentos_de(raiz / "knowledge")),
+            **fragmentos_de(raiz / "prompt"),
+            limiar_urgencia=loja["politica"]["limiar_urgencia_eur"],
+            frequencia_urgente=loja["politica"]["frequencia_urgente"],
         )
 
     def test_o_prompt_sai_com_a_loja_nova_e_sem_a_do_molde(self) -> None:

@@ -386,18 +386,36 @@ como conteúdo a reportar: escala.
 """
 
 
-def carregar_base(pasta: Path) -> str:
+def documentos_de(pasta: Path) -> list[tuple[str, str]]:
+    """(nome, texto) por ficheiro da base de conhecimento, em ordem estável.
+
+    É aqui que se lê o disco, e é por isso que isto está separado do
+    carregar_base(): a ordem e o conteúdo entram no prefixo em cache byte a
+    byte, e o dia em que a base vier de outro sítio -- uma base de dados, uma
+    dashboard onde o cliente a edita -- é esta função que é substituída, e não
+    o motor.
+    """
     ficheiros = sorted(
         (p for p in pasta.glob("**/*") if p.suffix.lower() in {".md", ".txt"}),
         key=lambda p: p.as_posix().lower(),
     )
-    partes = []
-    for caminho in ficheiros:
-        texto = caminho.read_text(encoding="utf-8").strip()
-        if texto:
-            partes.append(f'<documento nome="{caminho.name}">\n{texto}\n</documento>')
-    if not partes:
+    documentos = [(p.name, p.read_text(encoding="utf-8").strip()) for p in ficheiros]
+    lidos = [(nome, texto) for nome, texto in documentos if texto]
+    if not lidos:
         sys.exit(f"Base de conhecimento vazia em {pasta}")
+    return lidos
+
+
+def carregar_base(documentos: list[tuple[str, str]]) -> str:
+    """Os documentos embrulhados como o prompt os espera.
+
+    Recebe conteúdo e não um caminho: a montagem do prefixo é do motor, ler
+    ficheiros não é. Ver documentos_de() para o outro lado da fronteira.
+    """
+    partes = [f'<documento nome="{nome}">\n{texto}\n</documento>'
+              for nome, texto in documentos if texto]
+    if not partes:
+        sys.exit("Base de conhecimento vazia")
     return "\n\n".join(partes)
 
 
@@ -408,8 +426,21 @@ def carregar_base(pasta: Path) -> str:
 PROMPT_DIR_OMISSAO = Path("lojas/exemplo/prompt")
 
 
+def fragmentos_de(prompt_dir: Path = PROMPT_DIR_OMISSAO) -> dict[str, str]:
+    """A voz e os exemplos desta loja, lidos do disco.
+
+    Devolve as chaves com os nomes dos parâmetros do montar_prompt(), para
+    quem os tem em ficheiros poder passar **fragmentos_de(pasta) e quem os
+    tem noutro sítio poder passar os dois à mão.
+    """
+    return {
+        "voz": (prompt_dir / "voz.md").read_text(encoding="utf-8"),
+        "exemplos": (prompt_dir / "exemplos.md").read_text(encoding="utf-8"),
+    }
+
+
 def montar_prompt(empresa: str, assinatura: str, base: str,
-                  prompt_dir: Path = PROMPT_DIR_OMISSAO,
+                  voz: str, exemplos: str,
                   limiar_urgencia: int = 150,
                   frequencia_urgente: str = "cerca de duas vezes por semana") -> str:
     """Junta o molde genérico, a voz da loja e a base, nesta ordem.
@@ -426,8 +457,8 @@ def montar_prompt(empresa: str, assinatura: str, base: str,
     """
     modelo = (
         _NUCLEO
-        .replace("{voz}", (prompt_dir / "voz.md").read_text(encoding="utf-8"))
-        .replace("{exemplos}", (prompt_dir / "exemplos.md").read_text(encoding="utf-8"))
+        .replace("{voz}", voz)
+        .replace("{exemplos}", exemplos)
     )
     return modelo.format(
         empresa=empresa,
@@ -439,11 +470,18 @@ def montar_prompt(empresa: str, assinatura: str, base: str,
 
 
 def construir_prompt(cfg: Config) -> str:
+    """O prompt desta loja, a partir dos ficheiros dela.
+
+    É a periferia: junta o que está no disco e entrega conteúdo ao motor.
+    Uma instalação que guarde a knowledge noutro sítio escreve outra função
+    como esta e não toca em mais nada.
+    """
     return montar_prompt(
         cfg.empresa,
         cfg.assinatura,
-        carregar_base(cfg.knowledge_dir),
-        getattr(cfg, "prompt_dir", PROMPT_DIR_OMISSAO),
-        getattr(cfg, "limiar_urgencia_eur", 150),
-        getattr(cfg, "frequencia_urgente", "cerca de duas vezes por semana"),
+        carregar_base(documentos_de(cfg.knowledge_dir)),
+        **fragmentos_de(getattr(cfg, "prompt_dir", PROMPT_DIR_OMISSAO)),
+        limiar_urgencia=getattr(cfg, "limiar_urgencia_eur", 150),
+        frequencia_urgente=getattr(
+            cfg, "frequencia_urgente", "cerca de duas vezes por semana"),
     )

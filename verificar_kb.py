@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
 
     a.saida_utf8()
     cfg = a.carregar_config(True)
-    base = a.carregar_base(cfg.knowledge_dir)
+    base = a.carregar_base(a.documentos_de(cfg.knowledge_dir))
     if not base.strip():
         sys.exit("Base de conhecimento vazia -- nada a verificar.")
 

@@ -119,6 +119,8 @@ from nucleo.esquemas import ESQUEMA_NUCLEO  # noqa: E402
 from nucleo.prompt import (  # noqa: E402
     _NUCLEO,
     carregar_base,
+    documentos_de,
+    fragmentos_de,
     construir_prompt,
     montar_prompt,
 )

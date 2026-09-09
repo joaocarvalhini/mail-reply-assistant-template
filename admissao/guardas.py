@@ -11,7 +11,6 @@ estão como código e não como recomendação num documento.
 from __future__ import annotations
 
 import re
-import tempfile
 from pathlib import Path
 
 # As únicas chavetas simples que podem existir num fragmento do prompt. Todas
@@ -158,13 +157,12 @@ def provar_prompt(voz: str, exemplos: str, base: str) -> None:
     """
     from nucleo.prompt import montar_prompt
 
-    with tempfile.TemporaryDirectory() as tmp:
-        pasta = Path(tmp)
-        (pasta / "voz.md").write_bytes(voz.encode("utf-8"))
-        (pasta / "exemplos.md").write_bytes(exemplos.encode("utf-8"))
-        try:
-            montar_prompt("Loja de Prova", "Equipa", base, pasta, 150, "às vezes")
-        except (KeyError, IndexError, ValueError) as erro:
-            raise GuardaFalhou(
-                f"o prompt não monta com estes ficheiros: {type(erro).__name__}: {erro}"
-            ) from erro
+    # Já não é preciso escrever nada em disco para o prompt poder ser montado:
+    # o montar_prompt recebe a voz e os exemplos como texto. A pasta temporária
+    # que existia aqui era o sintoma de o motor ler ficheiros.
+    try:
+        montar_prompt("Loja de Prova", "Equipa", base, voz, exemplos, 150, "às vezes")
+    except (KeyError, IndexError, ValueError) as erro:
+        raise GuardaFalhou(
+            f"o prompt não monta com estes ficheiros: {type(erro).__name__}: {erro}"
+        ) from erro

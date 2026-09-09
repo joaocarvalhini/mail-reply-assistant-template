@@ -515,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
     vereditos: dict[int, dict] = {}
     if args.classificar:
         cliente = a.criar_modelo(cfg)
-        base = a.carregar_base(cfg.knowledge_dir)
+        base = a.carregar_base(a.documentos_de(cfg.knowledge_dir))
         vereditos = {v["indice"]: v for v in classificar(cliente, cfg, base, grupos)}
 
     print(f"\n{len(casos)} divergência(s) por rever, em {len(grupos)} padrão(ões)\n")
