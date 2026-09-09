@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeLead, submitLead } from '../services/leads.js';
-const lead={name:' Teste ',email:'exemplo@example.com',store:'Loja fictícia',volume:'0'};
+const lead={name:' Teste ',email:'exemplo@example.com',website:'Loja fictícia',volume:'0'};
 const origin='https://example.com',endpoint={mode:'endpoint',endpoint:'/pedidos'};
 test('download funciona sem rede e diz explicitamente que não enviou',async()=>{
  const result=await submitLead(lead,{mode:'download'},{fetchImpl:()=>assert.fail('Não deve enviar dados')});
@@ -25,4 +25,38 @@ test('envio futuro requer confirmação explícita do endpoint',async()=>{
  const result=await submitLead(lead,endpoint,{origin,fetchImpl:async(url,options)=>{
   assert.equal(url,'https://example.com/pedidos');assert.equal(options.method,'POST');assert.equal(JSON.parse(options.body).name,'Teste');assert.equal(options.credentials,'same-origin');return {ok:true,json:async()=>({accepted:true})};
  }});assert.equal(result.kind,'accepted');
+});
+
+// ── Fase 2 ────────────────────────────────────────────────────────────────
+// A qualificação é anexada ao resumo. A lista legada acima fica intacta: a sua
+// remoção é a Fase 3, e misturar as duas agora escondia essa remoção.
+test('só o passo 1 já produz um resumo válido, sem qualificação nenhuma',async()=>{
+ const result=await submitLead(lead,{mode:'download'},{fetchImpl:()=>assert.fail('Não deve enviar dados')});
+ assert.match(result.text,/Nome: Teste/);
+ assert.doesNotMatch(result.text,/QUALIFICAÇÃO/);
+ assert.match(result.text,/não foi enviado/);
+});
+test('as respostas de qualificação entram com a redação do contrato',async()=>{
+ const pares=[['Onde está a caixa de email do apoio ao cliente?','Microsoft 365 / Outlook']];
+ const result=await submitLead(lead,{mode:'download'},{qualification:pares});
+ assert.match(result.text,/QUALIFICAÇÃO/);
+ assert.match(result.text,/Onde está a caixa de email do apoio ao cliente\?\n {2}Microsoft 365 \/ Outlook/);
+});
+test('pares vazios ou incompletos não sujam o resumo',async()=>{
+ const result=await submitLead(lead,{mode:'download'},{qualification:[['Pergunta',''],['','Resposta'],[null,null]]});
+ assert.doesNotMatch(result.text,/QUALIFICAÇÃO/);
+});
+test('os limites de comprimento aplicam-se também à qualificação',async()=>{
+ for(const par of [[['Pergunta','x'.repeat(2001)]],[['p'.repeat(301),'Resposta']]]){
+  await assert.rejects(()=>submitLead(lead,{mode:'download'},{qualification:par}));
+ }
+});
+test('a qualificação viaja no corpo do envio, quando houver destino',async()=>{
+ const pares=[['Pergunta','Resposta']];
+ await submitLead(lead,endpoint,{origin,qualification:pares,fetchImpl:async(url,options)=>{
+  const body=JSON.parse(options.body);
+  assert.equal(body.name,'Teste');
+  assert.deepEqual(body.qualificacao,{Pergunta:'Resposta'});
+  return {ok:true,json:async()=>({accepted:true})};
+ }});
 });
