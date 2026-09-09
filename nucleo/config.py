@@ -305,6 +305,13 @@ def carregar_config(
         # e uma instalação de outra plataforma morria a pedir um
         # SHOPIFY_CLIENT_SECRET de uma loja que não tem.
         sem_segredos = tuple(dict.fromkeys(sem_segredos + SEGREDOS_DA_SHOPIFY))
+    if fornecedor_ia != FORNECEDOR_IA_OMISSAO:
+        # E a terceira, pela mesma regra: quem serve o modelo decide que
+        # credencial é obrigatória. Enquanto a ANTHROPIC_API_KEY foi exigida
+        # sempre, a arquitetura dizia-se agnóstica ao fornecedor e a
+        # configuração contradizia-a -- um fornecedor novo nem chegava a
+        # arrancar para dizer que lhe faltava o adaptador.
+        sem_segredos = tuple(dict.fromkeys(sem_segredos + SEGREDOS_DA_ANTHROPIC))
 
     # O regime não se adivinha a partir do DRY_RUN: um ensaio a sério escreve
     # rascunhos na caixa, e uma loja em produção pode passar uma semana em

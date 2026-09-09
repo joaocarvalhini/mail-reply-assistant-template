@@ -4619,6 +4619,52 @@ class EscolhaDoModelo(unittest.TestCase):
             criar_modelo(self._config(FORNECEDOR_IA="openai"))
         self.assertIn("anthropic", str(erro.exception))
 
+    def test_fora_da_anthropic_a_chave_dela_nao_e_obrigatoria(self) -> None:
+        """O terceiro lado da mesma regra, e o que faltava.
+
+        A ANTHROPIC_API_KEY era exigida sempre, mesmo com FORNECEDOR_IA a
+        apontar para outro sítio: a arquitetura dizia-se agnóstica ao
+        fornecedor e a configuração contradizia-a. Uma instalação de outro
+        fornecedor nem chegava a arrancar para dizer que lhe faltava o
+        adaptador -- morria a pedir uma chave que não usa.
+        """
+        ambiente = {c: v for c, v in CREDENCIAIS_FALSAS.items()
+                    if not c.startswith("ANTHROPIC_")}
+        ambiente.update(LOJA_DIR="lojas/exemplo", FORNECEDOR_IA="outro-qualquer")
+        with patch.dict(os.environ, ambiente, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            sem_anthropic = carregar_config(None)
+        self.assertEqual(sem_anthropic.api_key, nucleo.config.NAO_PEDIDO)
+        self.assertEqual(sem_anthropic.fornecedor_ia, "outro-qualquer")
+
+    def test_com_a_anthropic_a_chave_dela_continua_obrigatoria(self) -> None:
+        """A dispensa é condicional e não é uma porta aberta: quem corre com
+        a omissão -- que é toda a gente hoje -- continua a parar no arranque
+        se lhe faltar a chave."""
+        ambiente = {c: v for c, v in CREDENCIAIS_FALSAS.items()
+                    if not c.startswith("ANTHROPIC_")}
+        ambiente.update(LOJA_DIR="lojas/exemplo")
+        with patch.dict(os.environ, ambiente, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            with self.assertRaises(SystemExit) as erro:
+                carregar_config(None)
+        self.assertIn("ANTHROPIC_API_KEY", str(erro.exception))
+
+    def test_as_tres_dispensas_sao_independentes(self) -> None:
+        """Dispensar uma não dispensa as outras -- senão um nome errado numa
+        variável abria a porta às credenciais todas."""
+        ambiente = dict(CREDENCIAIS_FALSAS, LOJA_DIR="lojas/exemplo",
+                        FORNECEDOR_IA="outro-qualquer")
+        del ambiente["GRAPH_TENANT_ID"]
+        with patch.dict(os.environ, ambiente, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            with self.assertRaises(SystemExit) as erro:
+                carregar_config(None)
+        self.assertIn("GRAPH_TENANT_ID", str(erro.exception))
+
     def test_nenhum_modulo_fora_do_ia_conhece_o_sdk(self) -> None:
         """A guarda da costura. Tudo o que é forma da API do fornecedor vive
         em ia/anthropic.py -- os blocos de sistema, o cache_control, os nomes
