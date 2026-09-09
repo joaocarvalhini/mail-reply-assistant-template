@@ -37,7 +37,7 @@ from nucleo.anexos import (
     selecionar_anexos_de_imagem,
 )
 from nucleo.config import Config, carregar_config
-from nucleo.modelo import decidir
+from nucleo.modelo import FORNECEDOR, decidir
 from nucleo.prompt import construir_prompt
 from nucleo.registo import (
     abrir_db,
@@ -288,6 +288,7 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Shopify,
         # triagem registam-se antes daqui e ficam com tudo a zero, que é o
         # valor certo: não custaram nada.
         "modelo": cfg.modelo,
+        "fornecedor_modelo": FORNECEDOR,
         "uso": decisao.get("_uso") or {},
     }
 

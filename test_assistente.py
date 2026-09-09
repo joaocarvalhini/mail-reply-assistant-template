@@ -2346,6 +2346,45 @@ class RegistoDeCusto(unittest.TestCase):
         self.assertEqual(modelo, "claude-sonnet-5")
         self.assertEqual(chamadas, 1)  # o ClienteFalso não traz usage, mas contou a chamada
 
+    def _fornecedor(self, message_id: str) -> str | None:
+        return self.con.execute(
+            "SELECT fornecedor_modelo FROM processados WHERE message_id = ?",
+            (message_id,)
+        ).fetchone()[0]
+
+    def test_o_fornecedor_fica_gravado_ao_lado_do_modelo(self) -> None:
+        """O nome do modelo sozinho não diz o preço: quem o serviu decide-o.
+
+        Enquanto houver um fornecedor só, isto parece redundante. No dia em
+        que houver dois, é a diferença entre saber o custo histórico por
+        fornecedor e ter uma coluna de "anthropic" presumido para trás.
+        """
+        m = msg()
+        registar(self.con, m, "rascunhar", "x", "Olá,", modelo="claude-sonnet-5",
+                 fornecedor_modelo="anthropic",
+                 uso={"entrada": 1, "saida": 1, "chamadas": 1})
+        self.assertEqual(self._fornecedor(m["message_id"]), "anthropic")
+
+    def test_sem_chamada_ao_modelo_nao_ha_fornecedor(self) -> None:
+        """Um email saltado pela triagem não foi servido por ninguém. Gravar
+        "anthropic" nessa linha inventava uma chamada que não houve, e a
+        contagem por fornecedor passava a incluir emails que nunca custaram
+        nada."""
+        m = msg(de="newsletter@x.com")
+        registar(self.con, m, "saltar", "remetente-automatico:newsletter", "",
+                 fornecedor_modelo="anthropic")
+        self.assertEqual(self._fornecedor(m["message_id"]), "")
+
+    def test_processar_grava_o_fornecedor_sem_ninguem_o_passar(self) -> None:
+        """Ponta a ponta, como o do uso: a raiz de composição sabe quem serviu
+        a chamada, e o registo tem de o receber sem ninguém copiar nada."""
+        cliente = ClienteFalso({"acao": "saltar", "motivo": "x", "corpo": "",
+                                "categoria": "OUTRO"})
+        m = msg()
+        processar(m, cfg(), GraphFalso(), ShopifyFalsa(), self.con, cliente,
+                  "prompt", BLOQUEADOS)
+        self.assertEqual(self._fornecedor(m["message_id"]), "anthropic")
+
 
 class CompararGravado(unittest.TestCase):
     """medir_deriva.py --comparar-gravado -- o corpo tal como foi escrito na

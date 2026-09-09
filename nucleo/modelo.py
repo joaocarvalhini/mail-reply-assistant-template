@@ -16,6 +16,13 @@ from nucleo.esquemas import ESQUEMA_NUCLEO
 from nucleo.taxonomia import CATEGORIAS, ESTADOS_COMPROMISSO, TIPOS_COMPROMISSO
 from nucleo.texto import agora, log, saudacao, sem_lixo_apos_assinatura
 
+# Quem serviu a chamada. Hoje há um fornecedor só, e é por isso que isto é uma
+# constante e não um parâmetro -- mas o nome dele tem de ficar gravado em cada
+# linha do registo desde já: o custo por email é (fornecedor, modelo), e no dia
+# em que houver um segundo, as linhas antigas não dizem qual foi. É o único
+# dado desta ronda que não se recupera depois -- o histórico não se refaz.
+FORNECEDOR = "anthropic"
+
 
 def cfg_saudacao(cfg: Config) -> str:
     """A saudação da loja, com a do código como rede.

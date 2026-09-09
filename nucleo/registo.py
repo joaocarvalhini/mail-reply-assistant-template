@@ -48,6 +48,11 @@ COLUNAS_NOVAS = (
     # Custo real por email (o que a API reportou em usage), para se poder
     # medir o efeito de uma alteração sem esperar pela fatura mensal.
     ("modelo", "TEXT"),
+    # Quem serviu a chamada. O `modelo` sozinho não chega: o preço por milhão
+    # de tokens é do par (fornecedor, modelo), e dois fornecedores podem servir
+    # o mesmo nome de modelo a preços diferentes. Fica vazio nas linhas
+    # anteriores a esta coluna e nas que nunca chegaram ao modelo.
+    ("fornecedor_modelo", "TEXT"),
     ("tokens_entrada", "INTEGER"),
     ("tokens_saida", "INTEGER"),
     ("tokens_cache_escrita", "INTEGER"),
@@ -262,7 +267,8 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
              confianca_encomenda: str = "", dossie_link: str = "",
              por_responder: str = "", rascunho_id: str = "",
              urgencia: str = "",
-             modelo: str = "", uso: dict | None = None) -> None:
+             modelo: str = "", fornecedor_modelo: str = "",
+             uso: dict | None = None) -> None:
     """Guarda a decisão. O corpo fica gravado para a medição de deriva.
 
     `rascunho_id` é o id do Graph devolvido por criar_rascunho() -- pelo seu
@@ -280,17 +286,19 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
         "(message_id, conversation_id, assunto, acao, motivo, corpo, em, "
         " categoria, lacuna_tema, lacuna_em_falta, confianca_encomenda, "
         " dossie_link, por_responder, rascunho_id, "
-        " modelo, tokens_entrada, tokens_saida, tokens_cache_escrita, "
-        " tokens_cache_leitura, chamadas_modelo, custo_estimado, urgencia, "
+        " modelo, fornecedor_modelo, tokens_entrada, tokens_saida, "
+        " tokens_cache_escrita, tokens_cache_leitura, chamadas_modelo, "
+        " custo_estimado, urgencia, "
         " latencia_ms) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-        "        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             msg["message_id"], msg["conversation_id"], msg["assunto"],
             acao, motivo, corpo, agora(),
             categoria, lacuna_tema, lacuna_em_falta, confianca_encomenda,
             dossie_link, por_responder, rascunho_id,
-            modelo, u.get("entrada", 0), u.get("saida", 0),
+            modelo, fornecedor_modelo if modelo else "",
+            u.get("entrada", 0), u.get("saida", 0),
             u.get("cache_escrita", 0), u.get("cache_leitura", 0),
             u.get("chamadas", 0), custo_estimado(modelo, u) if modelo else 0.0,
             urgencia, u.get("latencia_ms", 0),
