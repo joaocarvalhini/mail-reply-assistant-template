@@ -70,6 +70,8 @@ from admissao import moldes as moldes_admissao
 from admissao import validacao as validacao_admissao
 import criar_loja
 from comercio import PLATAFORMAS, criar as criar_comercio
+from ia import FORNECEDORES_DE_IA, criar as criar_modelo
+from ia.anthropic import Anthropic
 from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
 import nucleo.texto
@@ -1009,14 +1011,15 @@ class ClienteFalso:
     a seguir se escalar).
     """
 
+    modelo = "claude-sonnet-5"
+
     def __init__(self, resposta: dict | list[dict], rebenta: bool = False) -> None:
         self.pedidos: list[dict] = []
         self._respostas = resposta if isinstance(resposta, list) else None
         self._resposta_unica = None if isinstance(resposta, list) else resposta
         self._rebenta = rebenta
-        self.messages = self
 
-    def create(self, **kwargs: object) -> object:
+    def responder(self, **kwargs: object) -> tuple[str, dict]:
         self.pedidos.append(kwargs)
         if self._rebenta:
             raise RuntimeError("Anthropic 529: sobrecarregado")
@@ -1024,35 +1027,34 @@ class ClienteFalso:
             resposta = self._respostas[len(self.pedidos) - 1]
         else:
             resposta = self._resposta_unica
-        bloco = type("Bloco", (), {"type": "text", "text": json.dumps(resposta)})()
-        return type("Resposta", (), {"content": [bloco]})()
+        # Sem números de uso: o dublê não simula tokens, e o decidir() tem de
+        # aguentar um adaptador que não os reporte -- o que também acontece
+        # com a API a sério quando a resposta vem de uma cache local.
+        return json.dumps(resposta), {}
 
 
 class DecidirComImagens(unittest.TestCase):
     _DECISAO_SIMPLES = {"acao": "saltar", "motivo": "x", "corpo": "", "categoria": "OUTRO"}
 
-    def test_sem_imagens_envia_string_simples(self) -> None:
+    def test_sem_imagens_o_adaptador_nao_recebe_nenhuma(self) -> None:
         cliente = ClienteFalso(self._DECISAO_SIMPLES)
         decidir(cliente, cfg(), "prompt", msg())
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
-        self.assertIsInstance(conteudo, str)
+        self.assertIsInstance(cliente.pedidos[0]["texto"], str)
+        self.assertEqual(cliente.pedidos[0]["imagens"], ())
 
-    def test_com_imagens_envia_bloco_de_texto_mais_imagem(self) -> None:
+    def test_com_imagens_as_imagens_chegam_ao_adaptador(self) -> None:
+        """O motor entrega as imagens no formato neutro que o anexos.py
+        produz. Transformá-las em blocos da API é do adaptador, e é lá que
+        essa forma é testada (ver AdaptadorAnthropic)."""
         cliente = ClienteFalso(self._DECISAO_SIMPLES)
         imagens = ({"media_type": "image/png", "data": "dadosbase64"},)
         decidir(cliente, cfg(), "prompt", msg(), imagens=imagens)
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
-        self.assertIsInstance(conteudo, list)
-        self.assertEqual(conteudo[0]["type"], "text")
-        self.assertEqual(conteudo[1], {
-            "type": "image",
-            "source": {"type": "base64", "media_type": "image/png", "data": "dadosbase64"},
-        })
+        self.assertEqual(cliente.pedidos[0]["imagens"], imagens)
 
     def test_nota_de_anexos_ignorados_entra_no_pedido(self) -> None:
         cliente = ClienteFalso(self._DECISAO_SIMPLES)
         decidir(cliente, cfg(), "prompt", msg(), nota_anexos="\n\nFicheiro não processado.")
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         self.assertIn("Ficheiro não processado", conteudo)
 
 
@@ -1777,9 +1779,9 @@ class Processar(unittest.TestCase):
         )
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(), cliente, graph=graph)
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
-        self.assertIsInstance(conteudo, list)
-        self.assertEqual(conteudo[1]["type"], "image")
+        imagens = cliente.pedidos[0]["imagens"]
+        self.assertEqual(len(imagens), 1)
+        self.assertEqual(imagens[0]["media_type"], "image/png")
 
     def test_erro_a_ir_buscar_historico_nao_impede_a_decisao(self) -> None:
         m = msg(conversation_id="conv-1")
@@ -1794,14 +1796,14 @@ class Processar(unittest.TestCase):
         ])
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(), cliente, graph=graph)
-        self.assertIn("sabe quando envia?", cliente.pedidos[0]["messages"][0]["content"])
+        self.assertIn("sabe quando envia?", cliente.pedidos[0]["texto"])
 
     def test_compromisso_registado_chega_ao_pedido_do_modelo(self) -> None:
         gravar_compromisso(self.con, "conv-1", "reembolso", "39,90€ prometidos", "pendente", "")
         m = msg(conversation_id="conv-1")
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(registo_compromissos=True), cliente)
-        self.assertIn("39,90€ prometidos", cliente.pedidos[0]["messages"][0]["content"])
+        self.assertIn("39,90€ prometidos", cliente.pedidos[0]["texto"])
 
     # --- Identidade e dados da encomenda ---------------------------------
 
@@ -1810,14 +1812,14 @@ class Processar(unittest.TestCase):
         shopify = ShopifyFalsa(por_numero=[encomenda_falsa(name="#21910", email="cliente@cliente.example")])
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(resolver_identidade=False), cliente, shopify=shopify)
-        self.assertIn("#21910", cliente.pedidos[0]["messages"][0]["content"])
+        self.assertIn("#21910", cliente.pedidos[0]["texto"])
 
     def test_resolucao_por_niveis_dados_chegam_ao_pedido(self) -> None:
         m = msg(corpo="Boa tarde, a encomenda 21910 ainda não chegou.")
         shopify = ShopifyFalsa(por_numero=[encomenda_falsa(name="#21910", email="cliente@cliente.example")])
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(resolver_identidade=True), cliente, shopify=shopify)
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         self.assertIn("#21910", conteudo)
         self.assertIn("Dados da encomenda", conteudo)
 
@@ -1834,7 +1836,7 @@ class Processar(unittest.TestCase):
         shopify = ShopifyFalsa(por_numero=[encomenda_falsa(name="#21910", email="dona@cliente.example")])
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(), cliente, shopify=shopify)
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         self.assertIn("não foi possível confirmar", conteudo)
         self.assertIn("IDENTIDADE_NAO_VERIFICADA", conteudo)
         self.assertNotIn("2026-08-10", conteudo)  # created_at da encomenda_falsa -- não vaza
@@ -1843,7 +1845,7 @@ class Processar(unittest.TestCase):
         m = msg(corpo="Encomenda 30402, ainda não chegou.")
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(), cliente, shopify=ShopifyFalsa(por_numero=[]))
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         self.assertIn("DADOS_ENCOMENDA_EM_FALTA", conteudo)
 
     def test_varias_encomendas_do_mesmo_email_pede_para_especificar_sem_escalar(self) -> None:
@@ -1860,7 +1862,7 @@ class Processar(unittest.TestCase):
         ])
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(), cliente, shopify=shopify)
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         self.assertNotIn("IDENTIDADE_NAO_VERIFICADA", conteudo)
         self.assertIn("#21910 (2026-08-10)", conteudo)
         self.assertIn("#21910 (2026-08-20)", conteudo)
@@ -1882,7 +1884,7 @@ class Processar(unittest.TestCase):
         ])
         cliente = ClienteFalso(self._SALTAR)
         self._correr(m, cfg(), cliente, shopify=shopify)
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         self.assertIn("IDENTIDADE_NAO_VERIFICADA", conteudo)
         self.assertIn("2 encomendas possíveis", conteudo)
         self.assertNotIn("2026-08-10", conteudo)
@@ -2505,7 +2507,7 @@ class AnalisarBase(unittest.TestCase):
         cliente = ClienteFalso({"contradicoes": []})
         analisar_base(cliente, cfg(), "REGRA-MUITO-ESPECIFICA-DE-TESTE")
         self.assertIn("REGRA-MUITO-ESPECIFICA-DE-TESTE",
-                       cliente.pedidos[0]["messages"][0]["content"])
+                       cliente.pedidos[0]["texto"])
 
 
 class Etiquetas(unittest.TestCase):
@@ -2724,7 +2726,7 @@ class Aprender(unittest.TestCase):
             "escrito": "TEXTO-DA-IA",
             "enviado": "TEXTO-ENVIADO",
         }])
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         for esperado in ("PERGUNTA-DO-CLIENTE", "TEXTO-DA-IA", "TEXTO-ENVIADO"):
             self.assertIn(esperado, conteudo)
 
@@ -2734,7 +2736,7 @@ class Aprender(unittest.TestCase):
             "assunto": "x", "vezes": 3, "pergunta": "p",
             "escrito": "e", "enviado": "n",
         }])
-        self.assertIn("3x", cliente.pedidos[0]["messages"][0]["content"])
+        self.assertIn("3x", cliente.pedidos[0]["texto"])
 
     def test_pergunta_aguenta_falta_do_email_original(self) -> None:
         """O Graph pode não devolver o email — a mensagem sai na mesma."""
@@ -2742,7 +2744,7 @@ class Aprender(unittest.TestCase):
         compor_pergunta(cliente, cfg(), [{
             "assunto": "x", "vezes": 1, "escrito": "e", "enviado": "n",
         }])
-        self.assertIn("não disponível", cliente.pedidos[0]["messages"][0]["content"])
+        self.assertIn("não disponível", cliente.pedidos[0]["texto"])
 
     def test_classificar_sem_grupos_nao_chama_o_modelo(self) -> None:
         cliente = ClienteFalso({"grupos": []})
@@ -2760,7 +2762,7 @@ class Aprender(unittest.TestCase):
         cliente = ClienteFalso({"grupos": []})
         classificar(cliente, cfg(), "REGRA-DE-TESTE",
                     [[{"acrescentado": "ACRESCENTO-DE-TESTE"}]])
-        conteudo = cliente.pedidos[0]["messages"][0]["content"]
+        conteudo = cliente.pedidos[0]["texto"]
         self.assertIn("REGRA-DE-TESTE", conteudo)
         self.assertIn("ACRESCENTO-DE-TESTE", conteudo)
 
@@ -4288,6 +4290,163 @@ class EscolhaDaPlataforma(unittest.TestCase):
                         nome, adaptadores,
                         f"{ficheiro.name}:{no.lineno} constrói {nome} pelo nome "
                         "em vez de pedir à fábrica")
+
+
+JSON_TRIVIAL = json.dumps({"ok": True})
+
+
+class EscolhaDoModelo(unittest.TestCase):
+    """A terceira costura, e a que estava desenhada há mais tempo sem
+    contrato: o decidir() já recebia `cliente: object` por parâmetro, mas
+    quem o construía escrevia o SDK à mão, e a forma da API vivia dentro do
+    motor.
+
+    É a condição de tudo o que a plataforma vai querer em IA -- vários
+    fornecedores, chave por cliente, modelo por tarefa. Sem isto, cada uma
+    dessas coisas mexia no caminho quente.
+    """
+
+    def _config(self, **ambiente: str):
+        base = dict(CREDENCIAIS_FALSAS, LOJA_DIR="lojas/exemplo")
+        base.update(ambiente)
+        with patch.dict(os.environ, base), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            return carregar_config(None)
+
+    def test_a_omissao_e_a_anthropic(self) -> None:
+        self.assertEqual(self._config().fornecedor_ia, "anthropic")
+
+    def test_o_nome_e_normalizado(self) -> None:
+        self.assertEqual(self._config(FORNECEDOR_IA=" Anthropic ").fornecedor_ia,
+                         "anthropic")
+
+    def test_o_registo_aponta_para_o_adaptador_real(self) -> None:
+        self.assertIs(FORNECEDORES_DE_IA["anthropic"](), Anthropic)
+
+    def test_um_fornecedor_desconhecido_para_a_instalacao(self) -> None:
+        with self.assertRaises(SystemExit) as erro:
+            criar_modelo(self._config(FORNECEDOR_IA="openai"))
+        self.assertIn("anthropic", str(erro.exception))
+
+    def test_nenhum_modulo_fora_do_ia_conhece_o_sdk(self) -> None:
+        """A guarda da costura. Tudo o que é forma da API do fornecedor vive
+        em ia/anthropic.py -- os blocos de sistema, o cache_control, os nomes
+        dos campos de usage. Um import do SDK noutro sítio é a costura a
+        abrir outra vez.
+        """
+        raiz = Path(__file__).parent
+        for ficheiro in sorted(raiz.glob("*.py")) + sorted(raiz.glob("*/*.py")):
+            if ficheiro.parent.name == "ia" or ficheiro.name == "test_assistente.py":
+                continue
+            if ".venv" in ficheiro.parts:
+                continue
+            arvore = ast.parse(ficheiro.read_text(encoding="utf-8"), str(ficheiro))
+            for no in ast.walk(arvore):
+                nomes: list[str] = []
+                if isinstance(no, ast.Import):
+                    nomes = [alias.name.split(".")[0] for alias in no.names]
+                elif isinstance(no, ast.ImportFrom) and no.level == 0 and no.module:
+                    nomes = [no.module.split(".")[0]]
+                with self.subTest(ficheiro=ficheiro.name, linha=getattr(no, "lineno", 0)):
+                    self.assertNotIn("anthropic", nomes,
+                                     f"{ficheiro.name} importa o SDK diretamente")
+
+
+class AdaptadorAnthropic(unittest.TestCase):
+    """A forma do pedido, agora que ela vive num sítio só.
+
+    Estes testes estavam no DecidirComImagens e no Processar, a olhar para o
+    que o motor mandava para a API. Mudaram-se para cá com o código: o que o
+    motor entrega é conteúdo, e traduzi-lo para blocos do fornecedor é o
+    trabalho do adaptador.
+    """
+
+    class SdkFalso:
+        def __init__(self, uso: object = None) -> None:
+            self.pedidos: list[dict] = []
+            self._uso = uso
+            self.messages = self
+
+        def create(self, **kwargs: object) -> object:
+            self.pedidos.append(kwargs)
+            bloco = type("Bloco", (), {"type": "text", "text": JSON_TRIVIAL})()
+            return type("Resposta", (), {"content": [bloco], "usage": self._uso})()
+
+    def _adaptador(self, uso: object = None):
+        adaptador = Anthropic.__new__(Anthropic)
+        adaptador.modelo = "claude-sonnet-5"
+        adaptador.cliente = self.SdkFalso(uso)
+        return adaptador
+
+    def test_o_prefixo_de_sistema_vai_marcado_para_cache_de_uma_hora(self) -> None:
+        """O TTL de 1h é a decisão de custo mais rentável do projeto: com 5
+        minutos, 75% das chamadas reescreviam as ~29K tokens do prefixo."""
+        adaptador = self._adaptador()
+        adaptador.responder(sistema="base", texto="oi", esquema={"type": "object"},
+                            max_tokens=10)
+        sistema = adaptador.cliente.pedidos[0]["system"][0]
+        self.assertEqual(sistema["cache_control"], {"type": "ephemeral", "ttl": "1h"})
+
+    def test_sem_cache_o_bloco_vai_sem_marca(self) -> None:
+        """Uma instrução curta que corre uma vez por corrida não tem segunda
+        leitura para a cache pagar."""
+        adaptador = self._adaptador()
+        adaptador.responder(sistema="instrucao", texto="oi", max_tokens=10,
+                            cachear=False)
+        self.assertNotIn("cache_control", adaptador.cliente.pedidos[0]["system"][0])
+
+    def test_sem_sistema_nao_vai_bloco_nenhum(self) -> None:
+        adaptador = self._adaptador()
+        adaptador.responder(texto="ok", max_tokens=1)
+        self.assertNotIn("system", adaptador.cliente.pedidos[0])
+        self.assertNotIn("output_config", adaptador.cliente.pedidos[0])
+
+    def test_sem_imagens_o_conteudo_e_uma_string(self) -> None:
+        adaptador = self._adaptador()
+        adaptador.responder(texto="oi", max_tokens=10)
+        conteudo = adaptador.cliente.pedidos[0]["messages"][0]["content"]
+        self.assertIsInstance(conteudo, str)
+
+    def test_com_imagens_o_conteudo_ganha_um_bloco_por_imagem(self) -> None:
+        adaptador = self._adaptador()
+        adaptador.responder(texto="oi", max_tokens=10, imagens=(
+            {"media_type": "image/png", "data": "dadosbase64"},
+        ))
+        conteudo = adaptador.cliente.pedidos[0]["messages"][0]["content"]
+        self.assertEqual(conteudo[0]["type"], "text")
+        self.assertEqual(conteudo[1], {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "dadosbase64"},
+        })
+
+    def test_o_uso_sai_com_as_palavras_do_projeto(self) -> None:
+        """Traduzir aqui é o que impede o resto do sistema de ganhar
+        cache_creation_input_tokens no vocabulário."""
+        uso_sdk = type("Uso", (), {
+            "input_tokens": 500, "output_tokens": 300,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 29_000,
+        })()
+        _texto, uso = self._adaptador(uso_sdk).responder(texto="oi", max_tokens=10)
+        self.assertEqual(uso["entrada"], 500)
+        self.assertEqual(uso["saida"], 300)
+        self.assertEqual(uso["cache_leitura"], 29_000)
+        self.assertIn("latencia_ms", uso)
+
+    def test_uma_resposta_sem_usage_conta_zeros_e_nao_rebenta(self) -> None:
+        """Os dublês dos testes não constroem um objeto usage, e a API
+        também não o traz sempre."""
+        _texto, uso = self._adaptador().responder(texto="oi", max_tokens=10)
+        self.assertEqual(uso["entrada"], 0)
+
+    def test_o_timeout_so_vai_quando_e_pedido(self) -> None:
+        """A análise da base inteira demora mais do que responder a um email,
+        e é a única chamada que o pede."""
+        adaptador = self._adaptador()
+        adaptador.responder(texto="oi", max_tokens=10)
+        self.assertNotIn("timeout", adaptador.cliente.pedidos[0])
+        adaptador.responder(texto="oi", max_tokens=10, timeout=120.0)
+        self.assertEqual(adaptador.cliente.pedidos[1]["timeout"], 120.0)
 
 
 class TabelaDeCampos(unittest.TestCase):

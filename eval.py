@@ -286,9 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     bloqueados = a.carregar_blocklist(cfg.blocklist)
     cliente = prompt = None
     if not args.triagem:
-        import anthropic
-
-        cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
+        cliente = a.criar_modelo(cfg)
         prompt = a.construir_prompt(cfg)
 
     etapa = "só triagem" if args.triagem else cfg.modelo

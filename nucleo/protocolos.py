@@ -108,6 +108,47 @@ class Correio(Protocol):
     def _pedir(self, metodo: str, url: str, **kw: Any) -> Any: ...
 
 
+class Modelo(Protocol):
+    """O que o núcleo precisa de um fornecedor de IA.
+
+    Um método. É deliberadamente pequeno, e o que fica de fora é o que
+    interessa: o prompt, o esquema e o texto do email não estão aqui porque
+    são iguais em qualquer fornecedor -- são o que se pede, e quem pede é o
+    motor.
+
+    O que está aqui é o que muda de fornecedor para fornecedor: como se
+    marca um prefixo para cache, como se pede JSON com um esquema, como se
+    mandam imagens, e como se chamam os campos que contam os tokens. Um
+    adaptador novo traduz isso e mais nada.
+
+    `responder()` devolve **(texto, uso)**: o texto cru da resposta, para o
+    motor o interpretar, e o que a chamada gastou, com as chaves que o
+    registo grava -- entrada, saida, cache_escrita, cache_leitura,
+    latencia_ms. Traduzir os nomes dentro do adaptador é o que impede o
+    resto do sistema de ganhar `cache_creation_input_tokens` no vocabulário.
+
+    Não há aqui nenhuma noção de conversa nem de histórico: cada email é uma
+    chamada independente, e o contexto do fio vai no texto.
+    """
+
+    modelo: str
+
+    def responder(self, *, sistema: str = "", texto: str,
+                  esquema: dict | None = None, max_tokens: int,
+                  imagens: tuple[dict, ...] = (), cachear: bool = True,
+                  timeout: float | None = None) -> tuple[str, dict]: ...
+
+    def contar_tokens(self, *, sistema: str, texto: str) -> int:
+        """Quantos tokens é este pedido, antes de o fazer.
+
+        Está no contrato porque a instalação precisa dele: um prompt abaixo
+        do mínimo cacheável faz cada email pagar o prefixo inteiro, e o
+        verificar.py avisa disso no dia da instalação. Um adaptador que não
+        saiba contar levanta NotImplementedError -- quem chama já trata a
+        falha, porque a chamada também pode não ter rede.
+        """
+
+
 class Comercio(Protocol):
     """As operações que o núcleo precisa da plataforma de comércio.
 

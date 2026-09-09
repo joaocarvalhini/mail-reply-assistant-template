@@ -69,15 +69,7 @@ def contar_tokens(cfg: a.Config, prompt: str) -> tuple[int, bool]:
     que serve para o aviso mas não é para citar.
     """
     try:
-        import anthropic
-
-        cliente = anthropic.Anthropic(api_key=cfg.api_key)
-        r = cliente.messages.count_tokens(
-            model=cfg.modelo,
-            system=[{"type": "text", "text": prompt}],
-            messages=[{"role": "user", "content": "."}],
-        )
-        return int(r.input_tokens), True
+        return a.criar_modelo(cfg).contar_tokens(sistema=prompt, texto="."), True
     except Exception:
         return len(prompt) // 3, False
 
@@ -106,14 +98,10 @@ def verificar_base(r: Relatorio, cfg: a.Config) -> None:
 
 def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
     try:
-        import anthropic
-
-        cliente = anthropic.Anthropic(api_key=cfg.api_key)
-        cliente.messages.create(
-            model=cfg.modelo,
-            max_tokens=1,
-            messages=[{"role": "user", "content": "ok"}],
-        )
+        cliente = a.criar_modelo(cfg)
+        # Sem sistema e sem esquema: a pergunta aqui é só se a chave abre a
+        # porta, e um pedido mínimo é o que custa menos a fazer essa pergunta.
+        cliente.responder(texto="ok", max_tokens=1)
     except Exception as exc:
         r.falha("Chave da Anthropic", f"{type(exc).__name__}: {str(exc)[:160]}")
         return

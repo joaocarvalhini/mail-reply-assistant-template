@@ -17,8 +17,6 @@ import html
 import sqlite3
 import sys
 
-import anthropic
-
 from comercio import criar as criar_comercio
 from comercio.shopify import (
     Correspondencia,
@@ -30,6 +28,7 @@ from comercio.shopify import (
 )
 from correio import criar as criar_correio
 from correio.outlook import resumir_historico
+from ia import criar as criar_modelo
 from nucleo.protocolos import Comercio, Correio, MensagemNaoEncontrada
 from nucleo.anexos import (
     _TAMANHO_MAX_ANEXO,
@@ -37,7 +36,7 @@ from nucleo.anexos import (
     selecionar_anexos_de_imagem,
 )
 from nucleo.config import Config, carregar_config
-from nucleo.modelo import FORNECEDOR, decidir
+from nucleo.modelo import decidir
 from nucleo.prompt import construir_prompt
 from nucleo.registo import (
     abrir_db,
@@ -289,7 +288,7 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
         # triagem registam-se antes daqui e ficam com tudo a zero, que é o
         # valor certo: não custaram nada.
         "modelo": cfg.modelo,
-        "fornecedor_modelo": FORNECEDOR,
+        "fornecedor_modelo": cfg.fornecedor_ia,
         # Ao contrário do custo, isto vale para todas as linhas: um email
         # saltado pela triagem durante um ensaio foi tratado em ensaio.
         "regime": cfg.regime,
@@ -517,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     if not mensagens:
         return 0
 
-    cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
+    cliente = criar_modelo(cfg)
     shopify = criar_comercio(cfg)
     prompt = construir_prompt(cfg)
     bloqueados = carregar_blocklist(cfg.blocklist)

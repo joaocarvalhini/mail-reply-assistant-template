@@ -73,6 +73,8 @@ class Config:
     fornecedor: str = "outlook"
     # O mesmo, do outro lado: ver comercio/__init__.py.
     plataforma: str = "shopify"
+    # E o terceiro: quem serve o modelo. Ver ia/__init__.py.
+    fornecedor_ia: str = "anthropic"
     # "ensaio" enquanto a loja está a ser experimentada, "producao" depois.
     # Fica gravado em cada linha do registo: sem isso, o consumo dos primeiros
     # dias -- que é anormal por construção -- entra na média que descreve a
@@ -280,6 +282,7 @@ def carregar_config(
         return os.environ.get(nome, omissao).strip().lower() in {"1", "true", "yes", "sim"}
 
     plataforma = (os.environ.get("PLATAFORMA") or "shopify").strip().lower()
+    fornecedor_ia = (os.environ.get("FORNECEDOR_IA") or "anthropic").strip().lower()
     fornecedor = (os.environ.get("FORNECEDOR") or "outlook").strip().lower()
     if fornecedor != "outlook":
         # Uma instalação de outro fornecedor não usa o Graph, e exigir-lhe as
@@ -320,6 +323,7 @@ def carregar_config(
         mailbox=obrigatorio("MAILBOX").lower(),
         fornecedor=fornecedor,
         plataforma=plataforma,
+        fornecedor_ia=fornecedor_ia,
         regime=regime,
         # Sonnet 5 por omissão. A base de conhecimento cacheia nos dois modelos:
         # medido com count_tokens a 26/08/2026, são 28929 tokens no Sonnet 5

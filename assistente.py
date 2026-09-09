@@ -47,12 +47,12 @@ from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 
-import anthropic
 import httpx
 import msal
 from dotenv import load_dotenv
 
 from comercio import criar as criar_comercio  # noqa: E402
+from ia import criar as criar_modelo  # noqa: E402
 from correio import criar as criar_correio  # noqa: E402
 from nucleo.protocolos import Correio  # noqa: E402
 from correio.outlook import (  # noqa: E402

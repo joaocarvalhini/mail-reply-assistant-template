@@ -24,8 +24,6 @@ import argparse
 import json
 import sys
 
-import anthropic
-
 import assistente as a
 
 ESQUEMA_CONTRADICOES = {
@@ -77,22 +75,19 @@ contradição fraca só para ter algo a mostrar é pior do que não encontrar \
 nada."""
 
 
-def analisar_base(cliente: object, cfg: "a.Config", base: str) -> list[dict]:
-    """A parte testável sem tocar na rede: recebe um cliente Anthropic (ou um
-    dublê) e a base já carregada, devolve a lista de contradições."""
-    resposta = cliente.messages.create(  # type: ignore[attr-defined]
-        model=cfg.modelo,
-        max_tokens=4096,
-        thinking={"type": "disabled"},
-        system=INSTRUCAO,
-        output_config={"format": {"type": "json_schema", "schema": ESQUEMA_CONTRADICOES}},
-        messages=[{"role": "user", "content": f"# BASE DE CONHECIMENTO\n\n{base}"}],
+def analisar_base(cliente: "Modelo", cfg: "a.Config", base: str) -> list[dict]:
+    """A parte testável sem tocar na rede: recebe um adaptador de IA (ou um
+    dublê) e a base já carregada, devolve a lista de contradições.
+
+    O timeout é maior do que o das outras chamadas: a base inteira num só
+    pedido, com o modelo a comparar tudo com tudo, demora mais do que
+    responder a um email."""
+    texto, _uso = cliente.responder(
+        sistema=INSTRUCAO, texto=f"# BASE DE CONHECIMENTO\n\n{base}",
+        esquema=ESQUEMA_CONTRADICOES, max_tokens=4096, cachear=False,
+        timeout=120.0,
     )
-    texto = next(
-        (b.text for b in resposta.content if getattr(b, "type", "") == "text"), "{}"
-    )
-    dados = json.loads(texto)
-    return dados.get("contradicoes", [])
+    return json.loads(texto or "{}").get("contradicoes", [])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -105,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     if not base.strip():
         sys.exit("Base de conhecimento vazia -- nada a verificar.")
 
-    cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=120.0)
+    cliente = a.criar_modelo(cfg)
     contradicoes = analisar_base(cliente, cfg, base)
 
     if not contradicoes:

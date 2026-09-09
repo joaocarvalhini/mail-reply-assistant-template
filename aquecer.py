@@ -38,9 +38,8 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-import anthropic
-
 import assistente as a
+from nucleo.protocolos import Modelo
 
 # O TTL é de 1 hora. Aquece-se aos 40 minutos de silêncio para haver folga:
 # entre a decisão e a chamada há latência, e o timer não é exato ao segundo.
@@ -91,30 +90,19 @@ def deve_aquecer(minutos: float | None) -> bool:
     return minutos >= MINUTOS_ATE_AQUECER
 
 
-def aquecer_uma(cliente: object, modelo: str, prompt: str, schema: dict) -> dict:
-    """Uma leitura do prefixo. Devolve o usage para se poder registar o custo."""
-    resposta = cliente.messages.create(  # type: ignore[attr-defined]
-        model=modelo,
-        max_tokens=TETO_SAIDA,
-        system=[{
-            "type": "text",
-            "text": prompt,
-            # Tem de ser igual ao de decidir(), senão isto aquece uma entrada
-            # diferente da que a passagem real vai usar -- pagava-se duas vezes
-            # e não se poupava nada.
-            "cache_control": {"type": "ephemeral", "ttl": "1h"},
-        }],
-        thinking={"type": "disabled"},
-        output_config={"format": {"type": "json_schema", "schema": schema}},
-        messages=[{"role": "user", "content": "ping"}],
+def aquecer_uma(cliente: Modelo, prompt: str, schema: dict) -> dict:
+    """Uma leitura do prefixo. Devolve o usage para se poder registar o custo.
+
+    Passa pelo mesmo responder() que a passagem a sério usa, e é isso que
+    garante o que antes era só um comentário: se o pedido daqui não fosse
+    igual ao do decidir() -- o mesmo cache_control, o mesmo esquema no
+    prefixo -- isto aquecia uma entrada diferente da que a passagem depois
+    lê. Pagava-se duas vezes e não se poupava nada.
+    """
+    _texto, uso = cliente.responder(
+        sistema=prompt, texto="ping", esquema=schema, max_tokens=TETO_SAIDA,
     )
-    u = getattr(resposta, "usage", None)
-    return {
-        "entrada": int(getattr(u, "input_tokens", 0) or 0),
-        "saida": int(getattr(u, "output_tokens", 0) or 0),
-        "cache_escrita": int(getattr(u, "cache_creation_input_tokens", 0) or 0),
-        "cache_leitura": int(getattr(u, "cache_read_input_tokens", 0) or 0),
-    }
+    return uso
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -142,14 +130,14 @@ def main(argv: list[str] | None = None) -> int:
         a.log("cache-aquecer-simulado", silencio=quando)
         return 0
 
-    cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
+    cliente = a.criar_modelo(cfg)
     prompt = a.construir_prompt(cfg)
     total = {"entrada": 0, "saida": 0, "cache_escrita": 0, "cache_leitura": 0}
     # Uma entrada só, desde que o dossiê foi removido a 01/09/2026. Antes eram
     # duas -- o esquema entra no prefixo em cache, e havia dois esquemas.
     for nome, schema in (("nucleo", a.ESQUEMA_NUCLEO),):
         try:
-            u = aquecer_uma(cliente, cfg.modelo, prompt, schema)
+            u = aquecer_uma(cliente, prompt, schema)
         except Exception as exc:  # noqa: BLE001
             # Falhar a aquecer não é uma falha do sistema: na pior das
             # hipóteses a passagem seguinte reescreve a cache, como fazia

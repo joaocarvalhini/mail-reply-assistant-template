@@ -8,20 +8,18 @@ base de conhecimento a cada chamada.
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from nucleo.esquemas import ESQUEMA_NUCLEO
+from nucleo.protocolos import Modelo
 from nucleo.taxonomia import CATEGORIAS, ESTADOS_COMPROMISSO, TIPOS_COMPROMISSO
 from nucleo.texto import agora, log, saudacao, sem_lixo_apos_assinatura
 
-# Quem serviu a chamada. Hoje há um fornecedor só, e é por isso que isto é uma
-# constante e não um parâmetro -- mas o nome dele tem de ficar gravado em cada
-# linha do registo desde já: o custo por email é (fornecedor, modelo), e no dia
-# em que houver um segundo, as linhas antigas não dizem qual foi. É o único
-# dado desta ronda que não se recupera depois -- o histórico não se refaz.
-FORNECEDOR = "anthropic"
+# Teto de tokens da resposta. Vive aqui e não no adaptador: é uma decisão
+# sobre o que se pede -- cabe um dossiê completo na resposta? -- e não sobre
+# a forma da API de ninguém.
+MAX_TOKENS = 2048
 
 
 def cfg_saudacao(cfg: Config) -> str:
@@ -36,7 +34,7 @@ if TYPE_CHECKING:
 
 
 def decidir(
-    cliente: object, cfg: Config, prompt: str, msg: dict,
+    cliente: Modelo, cfg: Config, prompt: str, msg: dict,
     dados_encomenda: str = "", historico: str = "", aviso_identidade: str = "",
     compromissos: str = "", imagens: tuple[dict, ...] = (), nota_anexos: str = "",
 ) -> dict:
@@ -85,75 +83,19 @@ def decidir(
     uso = {"entrada": 0, "saida": 0, "cache_escrita": 0, "cache_leitura": 0,
            "chamadas": 0, "latencia_ms": 0}
 
-    def _chamar(schema: dict, conteudo: str) -> dict:
-        # Imagens vão sempre nas duas chamadas (núcleo e dossiê): são prova do
-        # mesmo email, não fazem sentido só numa delas. Ficam na mensagem do
-        # utilizador, nunca no prefixo de sistema — mudam a cada email, ao
-        # contrário da base de conhecimento.
-        if imagens:
-            conteudo_msg: object = [
-                {"type": "text", "text": conteudo},
-                *(
-                    {"type": "image", "source": {
-                        "type": "base64", "media_type": img["media_type"], "data": img["data"],
-                    }}
-                    for img in imagens
-                ),
-            ]
-        else:
-            conteudo_msg = conteudo
-        # Cronometra-se só a chamada, não a recolha de contexto que a
-        # antecede: o que interessa saber é quanto do tempo de uma passagem é
-        # o modelo, para se poder decidir se o esquema ou o max_tokens estão a
-        # custar tempo. A curva de complexidade do esquema (ver a nota acima
-        # de ESQUEMA_NUCLEO) foi medida à mão numa experiência isolada --
-        # isto é o mesmo número, mas contínuo e em produção.
-        t0 = time.monotonic()
-        resposta = cliente.messages.create(  # type: ignore[attr-defined]
-            model=cfg.modelo,
-            # 1024 chegava para a maioria dos casos, mas um dossiê completo
-            # (resumo + resposta sugerida, ambos textos livres) mais os
-            # restantes campos do esquema pode ultrapassar isso em casos com
-            # vários pontos -- visto em produção, 20/08/2026: a resposta
-            # cortava a meio da string, sempre, nesse caso específico.
-            max_tokens=2048,
-            # A base de conhecimento é o prefixo de todas as chamadas e não
-            # muda durante a passagem, nem entre o núcleo e o dossiê do mesmo
-            # email: marcá-la para cache paga-se ao segundo uso.
-            #
-            # ttl="1h" e não o de 5 minutos por omissão: medido sobre os
-            # timestamps reais de produção (26-30/08/2026, 171 emails), o
-            # intervalo mediano entre emails que chegam ao modelo é de ~15
-            # minutos. Com 5 minutos, só 25% das chamadas apanhavam a cache
-            # quente e 75% reescreviam as ~29K tokens do prefixo a 1,25x; com
-            # 1 hora, 89% apanham-na e só 11% escrevem, a 2x. A escrita custa
-            # o dobro mas acontece 6x menos vezes. Ver docs/case-study/tripat3s/06-engineering/
-            # cost-optimization.md para a medição e a aritmética.
-            system=[{
-                "type": "text",
-                "text": prompt,
-                "cache_control": {"type": "ephemeral", "ttl": "1h"},
-            }],
-            thinking={"type": "disabled"},
-            output_config={"format": {"type": "json_schema", "schema": schema}},
-            messages=[{"role": "user", "content": conteudo_msg}],
-        )
-        # getattr com omissão: os dublês dos testes não constroem um objeto
-        # usage, e não vale a pena obrigá-los a isso só para contar tokens.
-        uso["latencia_ms"] += round((time.monotonic() - t0) * 1000)
-        u = getattr(resposta, "usage", None)
-        uso["chamadas"] += 1
-        uso["entrada"] += int(getattr(u, "input_tokens", 0) or 0)
-        uso["saida"] += int(getattr(u, "output_tokens", 0) or 0)
-        uso["cache_escrita"] += int(getattr(u, "cache_creation_input_tokens", 0) or 0)
-        uso["cache_leitura"] += int(getattr(u, "cache_read_input_tokens", 0) or 0)
-
-        texto = next(
-            (b.text for b in resposta.content if getattr(b, "type", "") == "text"), ""
-        )
-        return json.loads(texto)
-
-    dados = _chamar(ESQUEMA_NUCLEO, pedido)
+    # 1024 chegava para a maioria dos casos, mas um dossiê completo (resumo +
+    # resposta sugerida, ambos textos livres) mais os restantes campos do
+    # esquema pode ultrapassar isso em casos com vários pontos -- visto em
+    # produção, 20/08/2026: a resposta cortava a meio da string, sempre, nesse
+    # caso específico.
+    texto, gasto = cliente.responder(
+        sistema=prompt, texto=pedido, esquema=ESQUEMA_NUCLEO,
+        max_tokens=MAX_TOKENS, imagens=imagens,
+    )
+    uso["chamadas"] += 1
+    for chave, valor in gasto.items():
+        uso[chave] = uso.get(chave, 0) + valor
+    dados = json.loads(texto)
 
     def _validar(valor: str, validos: tuple[str, ...], omissao: str) -> str:
         """Os enums saíram dos esquemas (ver nota acima de ESQUEMA_NUCLEO); a

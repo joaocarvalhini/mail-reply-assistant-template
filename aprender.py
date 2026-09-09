@@ -70,8 +70,6 @@ import sys
 from collections import Counter
 from difflib import SequenceMatcher
 
-import anthropic
-
 import assistente as a
 from medir_deriva import buscar_email, resposta_real, semelhanca
 
@@ -239,7 +237,7 @@ def agrupar(casos: list[dict]) -> list[list[dict]]:
     return sorted(grupos, key=len, reverse=True)
 
 
-def classificar(cliente: object, cfg: "a.Config", base: str,
+def classificar(cliente: "Modelo", cfg: "a.Config", base: str,
                 grupos: list[list[dict]]) -> list[dict]:
     """Uma chamada para todos os grupos. Parte testável, sem tocar na rede."""
     if not grupos:
@@ -248,23 +246,18 @@ def classificar(cliente: object, cfg: "a.Config", base: str,
         f"[{i}] (visto {len(g)}x)\n{g[0]['acrescentado'][:600]}"
         for i, g in enumerate(grupos)
     )
-    resposta = cliente.messages.create(  # type: ignore[attr-defined]
-        model=cfg.modelo,
-        max_tokens=4096,
-        thinking={"type": "disabled"},
-        system=INSTRUCAO,
-        output_config={"format": {"type": "json_schema", "schema": ESQUEMA_CLASSIFICACAO}},
-        messages=[{"role": "user", "content":
-                   f"# BASE DE CONHECIMENTO\n\n{base}\n\n"
-                   f"# TEXTOS ACRESCENTADOS À MÃO\n\n{listagem}"}],
+    # cachear=False: a INSTRUCAO tem umas dezenas de linhas e esta chamada
+    # corre uma vez por corrida. Não há segunda leitura para a cache pagar.
+    texto, _uso = cliente.responder(
+        sistema=INSTRUCAO,
+        texto=f"# BASE DE CONHECIMENTO\n\n{base}\n\n"
+              f"# TEXTOS ACRESCENTADOS À MÃO\n\n{listagem}",
+        esquema=ESQUEMA_CLASSIFICACAO, max_tokens=4096, cachear=False,
     )
-    texto = next(
-        (b.text for b in resposta.content if getattr(b, "type", "") == "text"), "{}"
-    )
-    return json.loads(texto).get("grupos", [])
+    return json.loads(texto or "{}").get("grupos", [])
 
 
-def compor_pergunta(cliente: object, cfg: "a.Config", casos: list[dict]) -> str:
+def compor_pergunta(cliente: "Modelo", cfg: "a.Config", casos: list[dict]) -> str:
     """A mensagem a enviar ao lojista. Parte testável, sem tocar na rede.
 
     O modelo compõe a pergunta, nunca a resposta: o pior resultado possível é
@@ -281,18 +274,11 @@ def compor_pergunta(cliente: object, cfg: "a.Config", casos: list[dict]) -> str:
             f"O ASSISTENTE ESCREVEU:\n{caso['escrito'][:700]}\n\n"
             f"ELE ENVIOU:\n{caso['enviado'][:700]}"
         )
-    resposta = cliente.messages.create(  # type: ignore[attr-defined]
-        model=cfg.modelo,
-        max_tokens=2048,
-        thinking={"type": "disabled"},
-        system=INSTRUCAO_PERGUNTAR,
-        output_config={"format": {"type": "json_schema", "schema": ESQUEMA_MENSAGEM}},
-        messages=[{"role": "user", "content": "\n\n---\n\n".join(blocos)}],
+    texto, _uso = cliente.responder(
+        sistema=INSTRUCAO_PERGUNTAR, texto="\n\n---\n\n".join(blocos),
+        esquema=ESQUEMA_MENSAGEM, max_tokens=2048, cachear=False,
     )
-    texto = next(
-        (b.text for b in resposta.content if getattr(b, "type", "") == "text"), "{}"
-    )
-    return formatar_mensagem(json.loads(texto), casos)
+    return formatar_mensagem(json.loads(texto or "{}"), casos)
 
 
 def formatar_mensagem(dados: dict, casos: list[dict]) -> str:
@@ -460,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Nada por perguntar.")
             return 0
         graph = a.criar_correio(cfg)
-        cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
+        cliente = a.criar_modelo(cfg)
         escolhidos = []
         for grupo in grupos[:args.perguntar]:
             caso = dict(grupo[0])
@@ -528,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
 
     vereditos: dict[int, dict] = {}
     if args.classificar:
-        cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
+        cliente = a.criar_modelo(cfg)
         base = a.carregar_base(cfg.knowledge_dir)
         vereditos = {v["indice"]: v for v in classificar(cliente, cfg, base, grupos)}
 

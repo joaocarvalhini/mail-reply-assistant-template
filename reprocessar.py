@@ -21,8 +21,6 @@ import sqlite3
 import sys
 from collections import Counter
 
-import anthropic
-
 import assistente as a
 
 
@@ -52,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
 
     graph = a.criar_correio(cfg)
     shopify = a.criar_comercio(cfg)
-    cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
+    cliente = a.criar_modelo(cfg)
     prompt = a.construir_prompt(cfg)
     bloqueados = a.carregar_blocklist(cfg.blocklist)
 
