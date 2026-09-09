@@ -5,3 +5,9 @@
 # conversao de fim de linha num checkout mudava o prefixo e punha todos os
 # emails a pagar escrita de cache em vez de leitura, sem aviso nenhum.
 *.md text eol=lf
+
+# O contrato da qualificacao e comparado byte a byte por um teste, e lido por
+# um website que nao sabe o que e uma convencao de fim de linha do Windows. Sem
+# esta linha, um clone em Windows recebia-o com CRLF e o teste de deriva
+# reprovava sozinho, sem nada ter mudado no campos.py.
+website/content/qualificacao.json text eol=lf
