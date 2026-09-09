@@ -21,6 +21,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tarfile
 import unittest
 from datetime import date, datetime
 from unittest.mock import patch
@@ -3517,6 +3518,80 @@ class EstadoForaDoGit(unittest.TestCase):
             or f == ".env" or f.startswith(("estado/", "logs/", "backups/", "eval/"))
         ]
         self.assertEqual(suspeitos, [], f"estado versionado: {suspeitos}")
+
+
+class EnvioPorLoja(unittest.TestCase):
+    """O deploy leva o código comum e uma loja -- nunca as outras.
+
+    O deploy/enviar.sh corria `git archive HEAD` sem pathspec, e a pasta
+    lojas/ é versionada de propósito (ver o comentário no .gitignore). Com
+    dois clientes no mesmo repositório, o servidor de cada um recebia a voz,
+    as políticas e a base de conhecimento do outro -- que é precisamente o
+    conteúdo que distingue um cliente do seguinte.
+
+    Com uma loja só, o envio filtrado e o envio inteiro dão o mesmo tar. O
+    defeito não se vê hoje: vê-se no dia do segundo cliente, e é por isso que
+    estes testes descrevem a regra e não o resultado de hoje.
+    """
+
+    RAIZ = Path(__file__).parent
+    GUIAO = RAIZ / "deploy" / "enviar.sh"
+
+    def _git(self, *args: str) -> str:
+        try:
+            r = subprocess.run(["git", *args], capture_output=True, text=True,
+                               cwd=self.RAIZ, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise unittest.SkipTest(f"git indisponível: {exc}") from exc
+        if r.returncode != 0:
+            raise unittest.SkipTest(f"git {args[0]} devolveu {r.returncode}")
+        return r.stdout
+
+    def comuns(self) -> list[str]:
+        """A mesma lista que o enviar.sh monta: a raiz de HEAD menos lojas/."""
+        return [n for n in self._git("ls-tree", "--name-only", "HEAD").split()
+                if n != "lojas"]
+
+    def arquivo(self, *pathspec: str) -> list[str]:
+        """Os nomes dentro do tar que o `git archive` produz."""
+        try:
+            r = subprocess.run(["git", "archive", "HEAD", "--", *pathspec],
+                               capture_output=True, cwd=self.RAIZ, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise unittest.SkipTest(f"git indisponível: {exc}") from exc
+        if r.returncode != 0:
+            raise unittest.SkipTest(f"git archive devolveu {r.returncode}")
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
+            return tar.getnames()
+
+    def test_o_guiao_nao_arquiva_o_repositorio_inteiro(self) -> None:
+        """A guarda de texto: o dia em que o pathspec desaparecer, isto cai."""
+        guiao = self.GUIAO.read_text(encoding="utf-8")
+        self.assertNotIn("git archive HEAD |", guiao,
+                         "o envio voltou a levar lojas/ inteiro")
+        self.assertIn('git archive HEAD -- "${COMUNS[@]}" "$LOJA_DIR"', guiao)
+
+    def test_os_comuns_nao_incluem_a_pasta_das_lojas(self) -> None:
+        comuns = self.comuns()
+        self.assertNotIn("lojas", comuns)
+        self.assertIn("assistente.py", comuns,
+                      "a lista dos comuns ficou vazia ou mal derivada")
+
+    def test_sem_loja_nenhuma_o_arquivo_nao_traz_conteudo_de_cliente(self) -> None:
+        nomes = self.arquivo(*self.comuns())
+        das_lojas = [n for n in nomes if n.startswith("lojas/")]
+        self.assertEqual(das_lojas, [],
+                         f"conteúdo de loja no arquivo dos comuns: {das_lojas[:5]}")
+        self.assertIn("assistente.py", nomes)
+
+    def test_a_loja_pedida_vai_inteira(self) -> None:
+        """Filtrar não pode tirar nada à loja que o servidor é suposto servir."""
+        nomes = set(self.arquivo(*self.comuns(), "lojas/exemplo"))
+        ficheiros = [f for f in self._git("ls-files", "lojas/exemplo").splitlines()
+                     if f.strip()]
+        self.assertTrue(ficheiros, "lojas/exemplo não tem ficheiros no git")
+        em_falta = [f for f in ficheiros if f not in nomes]
+        self.assertEqual(em_falta, [], f"o envio perdeu {em_falta[:5]}")
 
 
 class LojaNova(unittest.TestCase):

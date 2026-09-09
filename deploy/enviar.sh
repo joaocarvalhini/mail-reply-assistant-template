@@ -37,6 +37,15 @@ if [ ! -d "$LOJA_DIR" ]; then
   exit 1
 fi
 
+# O envio leva o que está no git, e não o que está no disco: uma loja ainda
+# por comitar sairia do `git archive` em silêncio e o servidor arrancava sem
+# prompt nenhum.
+if [ -z "$(git ls-tree --name-only HEAD -- "$LOJA_DIR")" ]; then
+  echo "'$LOJA_DIR' não está comitado em HEAD. Faz commit da loja primeiro." >&2
+  echo "Nada foi enviado." >&2
+  exit 1
+fi
+
 if [ -z "$SERVIDOR" ]; then
   cat >&2 <<'FIM'
 Falta SERVIDOR. Nada foi enviado.
@@ -139,7 +148,18 @@ fi
 
 echo
 echo "== 4/4 · a enviar para $SERVIDOR:$DESTINO =="
-git archive HEAD | ssh "$SERVIDOR" "
+# Só o que é comum a todas as instalações, mais a loja deste servidor. O
+# `git archive HEAD` sem pathspec mandava `lojas/` inteiro: com dois clientes
+# no mesmo repositório, cada servidor recebia a voz, as políticas e a base de
+# conhecimento do outro.
+#
+# A lista dos comuns é derivada da árvore, e não escrita à mão: um ficheiro ou
+# uma pasta nova na raiz passa a ser enviada sem ninguém se lembrar de a
+# acrescentar aqui, que é o erro que uma lista fixa produz seis meses depois.
+# `lojas` é a única entrada retirada.
+mapfile -t COMUNS < <(git ls-tree --name-only HEAD | grep -v '^lojas$')
+
+git archive HEAD -- "${COMUNS[@]}" "$LOJA_DIR" | ssh "$SERVIDOR" "
   set -e
   tar -x -C '$DESTINO'
   chown -R '$UTILIZADOR_REMOTO:$UTILIZADOR_REMOTO' '$DESTINO'
