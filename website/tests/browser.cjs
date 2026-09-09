@@ -1,0 +1,92 @@
+/* Optional browser QA. Uses a caller-installed Playwright and browser; no machine paths. */
+const {chromium}=require(process.env.MRA_PLAYWRIGHT_PATH||'playwright');
+const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');
+const base=process.env.MRA_SITE_URL||'http://127.0.0.1:4173/dist/';
+const output=process.env.MRA_QA_OUTPUT?path.resolve(process.env.MRA_QA_OUTPUT):path.resolve(__dirname,'../qa/art-final');fs.mkdirSync(output,{recursive:true});
+const report={viewports:[],checks:[],errors:[],externalRequests:[]};
+(async()=>{
+ const browser=process.env.MRA_CDP_URL?await chromium.connectOverCDP(process.env.MRA_CDP_URL):await chromium.launch({headless:true,...(process.env.MRA_BROWSER_PATH?{executablePath:process.env.MRA_BROWSER_PATH}:{})});
+ const context=await browser.newContext({deviceScaleFactor:1});
+ const page=await context.newPage();
+ const requests=[];page.on('request',r=>{requests.push(r.url());if(new URL(r.url()).origin!==new URL(base).origin&&!r.url().startsWith('blob:'))report.externalRequests.push(r.url())});
+ page.on('pageerror',e=>report.errors.push(e.message));
+ page.on('console',m=>{if(m.type()==='error')report.errors.push(m.text())});
+ async function capture(name){
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.playState==='running'&&a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))));
+  await page.screenshot({path:path.join(output,name+'.png')});
+ }
+ async function noOverflow(){const dimensions=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth}));assert.ok(dimensions.scroll<=dimensions.width,JSON.stringify(dimensions))}
+ async function stage(n){await page.locator(`button[data-step="${n}"]`).click();await page.waitForFunction(step=>document.querySelector('#workflow-scene').dataset.step===String(step),n);await page.waitForTimeout(1100)}
+ try{
+  for(const [width,height] of [[320,780],[375,812],[390,844],[768,1024],[1024,900],[1440,1000],[1920,1080]]){
+   const start=requests.length;await page.setViewportSize({width,height});await page.goto(base);await page.evaluate(()=>document.fonts.ready);
+   if(width>=900)await page.waitForFunction(()=>document.querySelector('#hero-visual').classList.contains('webgl-ready'));
+   // Wait for the finite entrance masks, without stopping ambient motion for screenshots.
+   await page.waitForTimeout(1700);
+   await noOverflow();await capture('hero-'+width);
+   const initialHero=await page.locator('#hero-visual').evaluate(el=>({...el.dataset}));
+   if(width<900)assert.ok(!requests.slice(start).some(url=>url.includes('/vendor/three')),'Mobile should not request Three');
+   await page.locator('[data-hero-state="draft"]').click();assert.equal(await page.locator('[data-hero-state="draft"]').getAttribute('aria-pressed'),'true');
+   await stage(2);await noOverflow();if(width<900)await page.locator('.workflow-scene').scrollIntoViewIfNeeded();await capture('context-'+width);
+   await stage(5);await noOverflow();if(width<900)await page.locator('.workflow-scene').scrollIntoViewIfNeeded();assert.ok(!(await page.locator('#workflow-scene').getAttribute('class')).includes('is-approved'));await capture('review-'+width);
+   const reviewSpace=await page.evaluate(()=>({paper:document.querySelector('#message-object').getBoundingClientRect().toJSON(),gate:document.querySelector('#review-gate').getBoundingClientRect().toJSON()}));
+   const {paper,gate}=reviewSpace;
+   assert.ok(paper.bottom+12<=gate.top||paper.right+12<=gate.left,'Draft and human controls must remain distinct, with a visible gap: '+JSON.stringify(reviewSpace));
+   await page.locator('#open-review').click();assert.equal(await page.locator('#confirm-review').isDisabled(),true);
+   await page.locator('#review-confirmed').check();await page.locator('#review-text').fill('Olá! Esta resposta foi revista pela equipa.');
+   assert.equal(await page.locator('#confirm-review').isDisabled(),true,'Editing invalidates confirmation');
+   await page.locator('#review-confirmed').check();await page.locator('#confirm-review').click();
+   assert.match(await page.locator('#gate-title').innerText(),/Revisto pela equipa/);
+   await page.locator('#open-review').click();assert.equal(await page.locator('#review-text').inputValue(),'Olá! Esta resposta foi revista pela equipa.');await page.keyboard.press('Escape');
+   await page.locator('#missing-data').check();assert.ok(!(await page.locator('#workflow-scene').getAttribute('class')).includes('is-approved'));
+   await page.locator('#open-review').click();assert.match(await page.locator('#review-text').inputValue(),/Não há dados suficientes/);assert.doesNotMatch(await page.locator('#review-text').inputValue(),/já foi expedida/);await page.keyboard.press('Escape');
+   await page.locator('#roi-calculator>summary').click();
+   await page.locator('#input-emails').fill('100');await page.locator('#input-days').fill('31');await page.locator('#input-minutes').fill('10');
+   assert.equal(await page.locator('#roi-hours').textContent(),'516,7');await noOverflow();await page.locator('.roi').scrollIntoViewIfNeeded();await capture('roi-max-'+width);
+   await page.locator('#reset-roi').click();assert.equal(await page.locator('#roi-hours').textContent(),'22');assert.match(await page.locator('#roi-total').textContent(),/descontando a revisão/);
+   await page.locator('.header-cta').click();await page.locator('#lead-name').fill('Teste');await page.locator('#lead-email').fill('teste@example.com');await page.locator('#lead-store').fill('Loja fictícia');
+   await noOverflow();await capture('lead-'+width);
+   for(let n=0;n<10;n++){await page.keyboard.press('Tab');assert.ok(await page.evaluate(()=>document.querySelector('#lead-dialog').contains(document.activeElement)),'Dialog traps keyboard focus')}
+   const downloadEvent=page.waitForEvent('download');await page.locator('#lead-submit').click();const download=await downloadEvent;
+   const downloaded=fs.readFileSync(await download.path(),'utf8');assert.match(downloaded,/Este pedido não foi enviado/);
+   assert.match(await page.locator('#lead-status').innerText(),/não foi enviado/);await page.keyboard.press('Escape');
+   await page.locator('.header-cta').click();assert.equal(await page.locator('#lead-name').inputValue(),'');await page.keyboard.press('Escape');
+   report.viewports.push({width,height,hero:initialHero,overflow:false,review:true,missingData:true,roi:true,leadDownload:true});
+   console.log('Verified '+width+'px');
+  }
+  // Scroll itself must reach every stage in both directions without granting approval.
+  await page.setViewportSize({width:1440,height:1000});await page.goto(base);await page.waitForTimeout(1800);
+  await page.mouse.move(0,0);await page.waitForTimeout(1600);
+  const before=await page.locator('#hero-visual').getAttribute('data-webgl-frames');await page.waitForTimeout(600);
+  assert.ok(Number(await page.locator('#hero-visual').getAttribute('data-webgl-frames'))>Number(before),'Visible hero has subtle ambient movement');report.checks.push('Visible WebGL hero has ambient movement');
+  for(const p of [.25,.6,.92,.98,1]){
+   await page.evaluate(progress=>{const hero=document.querySelector('.hero-stage'),workflow=document.querySelector('.workflow'),h=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-h'));const start=hero.offsetTop,end=workflow.getBoundingClientRect().top+scrollY-h;scrollTo({top:start+(end-start)*progress,behavior:'instant'})},p);
+   await page.waitForTimeout(200);await noOverflow();await capture('handoff-'+p);
+  }
+  assert.equal(await page.locator('#hero-webgl').evaluate(el=>getComputedStyle(el).visibility),'hidden');
+  assert.equal(await page.locator('#message-object').evaluate(el=>getComputedStyle(el).opacity),'1');report.checks.push('Hero paper hands over to workflow without horizontal overflow');
+  for(const n of [0,1,2,3,4,5,4,3,2,1,0]){
+   await page.evaluate(step=>{const r=document.querySelector('.workflow'),s=r.querySelector('.workflow-sticky'),h=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-h'));window.scrollTo({top:r.getBoundingClientRect().top+scrollY+(r.offsetHeight-s.offsetHeight)*step/5-h,behavior:'instant'})},n);
+   await page.waitForTimeout(100);assert.equal(await page.locator('#workflow-scene').getAttribute('data-step'),String(n));
+   assert.ok(!(await page.locator('#workflow-scene').getAttribute('class')).includes('is-approved'));
+  }
+  report.checks.push('Six scroll stages, forwards/backwards; never auto-approves');
+  const offscreen=await page.locator('#hero-visual').getAttribute('data-webgl-frames');await page.waitForTimeout(500);assert.equal(await page.locator('#hero-visual').getAttribute('data-webgl-frames'),offscreen);report.checks.push('WebGL offscreen stops rendering');
+  const dust=await page.locator('[data-field="hero"]').getAttribute('data-frames');await page.waitForTimeout(400);assert.equal(await page.locator('[data-field="hero"]').getAttribute('data-frames'),dust);report.checks.push('Offscreen hero particles pause');
+  await stage(5);const reviewDust=await page.locator('[data-field="workflow"]').getAttribute('data-frames');await page.waitForTimeout(400);assert.equal(await page.locator('[data-field="workflow"]').getAttribute('data-frames'),reviewDust);report.checks.push('Particle movement pauses at human review');
+  await stage(1);await capture('filter-desktop');await stage(3);await capture('processing-desktop');
+  for(const id of ['integracoes','implementacao','custos','faq']){await page.locator('#'+id).scrollIntoViewIfNeeded();await capture(id+'-desktop')}
+  await page.emulateMedia({reducedMotion:'reduce'});await page.goto(base);await page.waitForTimeout(500);
+  assert.ok((await page.locator('.workflow').getAttribute('class')).includes('is-manual'));assert.equal(await page.locator('#hero-webgl canvas').count(),0);await stage(5);await capture('reduced-motion-review');report.checks.push('Reduced motion: vector hero and manual workflow');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const lost=await context.newPage();await lost.setViewportSize({width:1440,height:1000});await lost.goto(base);await lost.waitForFunction(()=>document.querySelector('#hero-visual').classList.contains('webgl-ready'));
+  await lost.evaluate(()=>document.querySelector('#hero-webgl canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+  await lost.waitForFunction(()=>document.querySelector('#hero-visual').dataset.renderer==='fallback');assert.equal(await lost.locator('#hero-webgl canvas').count(),0);await lost.locator('[data-hero-state="draft"]').click();assert.equal(await lost.locator('#hero-visual').getAttribute('data-mode'),'draft');await lost.close();report.checks.push('Actual WebGL context loss disposes renderer and retains SVG');
+  const fallback=await context.newPage();await fallback.setViewportSize({width:1440,height:1000});await fallback.route('**/vendor/three*',route=>route.abort());await fallback.goto(base);await fallback.waitForTimeout(600);assert.equal(await fallback.locator('#hero-visual').getAttribute('data-renderer'),'fallback');await fallback.locator('[data-hero-state="draft"]').click();assert.equal(await fallback.locator('#hero-visual').getAttribute('data-mode'),'draft');await fallback.screenshot({path:path.join(output,'fallback-desktop.png')});await fallback.close();report.checks.push('Unavailable WebGL dependency retains interactive SVG');
+  const nojs=await browser.newContext({javaScriptEnabled:false});const staticPage=await nojs.newPage();await staticPage.goto(base);assert.match(await staticPage.locator('#hero-title').textContent(),/Do email/);assert.equal(await staticPage.locator('#faq details').count(),7);await nojs.close();report.checks.push('Build has readable prerendered HTML without JS');
+  const response=await page.request.get(new URL('assets/documents/mail-reply-assistant.pdf',base).href);assert.equal(response.status(),200);assert.equal((await response.body()).subarray(0,5).toString(),'%PDF-');report.checks.push('PDF served as PDF');
+  assert.equal(report.errors.length,0,JSON.stringify(report.errors));assert.equal(report.externalRequests.length,0,JSON.stringify(report.externalRequests));
+  report.passed=true;console.log(JSON.stringify(report));
+ }finally{fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(report,null,2));await context.close();await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

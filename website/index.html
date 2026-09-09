@@ -1,0 +1,38 @@
+﻿<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+// Choose the desktop presentation before the first paint, even on a cold load.
+window.mraHeroBoot=(()=>{
+ const root=document.documentElement;let timer;
+ function show(state){clearTimeout(timer);root.dataset.heroPresentation=state}
+ function armTimeout(){
+  clearTimeout(timer);
+  if(!document.hidden)timer=setTimeout(()=>{show('fallback');window.dispatchEvent(new Event('mra:hero-timeout'))},5000);
+ }
+ function prepare(){
+  if(root.dataset.heroPresentation==='pending')return;
+  root.dataset.heroPresentation='pending';
+  armTimeout();
+ }
+ document.addEventListener('visibilitychange',()=>{if(root.dataset.heroPresentation==='pending')armTimeout()});
+ if(matchMedia('(min-width: 900px) and (prefers-reduced-motion: no-preference)').matches)prepare();
+ return {prepare,show};
+})();
+</script>
+<meta name="theme-color" content="#0d1014">
+<meta name="description" content="Automação de apoio ao atendimento por email para lojas online. Contexto e políticas da loja, rascunhos e revisão humana. Implementação, funcionamento e custos.">
+<title>Mail Reply Assistant — Atendimento por email, com contexto</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230d1014'/%3E%3Cpath d='M6 10h20v14H6zM6 10l10 8 10-8' fill='none' stroke='%23adc8f5' stroke-width='1.5'/%3E%3C/svg%3E">
+<link rel="preload" href="assets/fonts/manrope-variable.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#principal">Saltar para o conteúdo</a>
+<div id="app"></div>
+<noscript><main style="max-width:650px;margin:80px auto;padding:24px;font-family:Arial;line-height:1.8"><h1>Mail Reply Assistant</h1><p>Prepara rascunhos de resposta com contexto e políticas da loja. A equipa revê e envia.</p><p>Ative o JavaScript para explorar a demonstração ou consulte a apresentação.</p><a href="assets/documents/mail-reply-assistant.pdf">Funcionamento e custos (PDF)</a></main></noscript>
+<script type="module" src="main.js"></script>
+</body>
+</html>
