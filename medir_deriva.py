@@ -314,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = a.carregar_config(True)
     # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
     # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
-    graph = a.Graph(cfg)
+    graph = a.criar_correio(cfg)
 
     if args.fechar_ciclo:
         fechar_ciclo(graph, sqlite3.connect(cfg.db), args.n)
@@ -325,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
                           args.incluir_escalados, args.n, args.so_numero)
         return 0
 
-    shopify = a.Shopify(cfg)
+    shopify = a.criar_comercio(cfg)
     cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
     prompt = a.construir_prompt(cfg)
     bloqueados = a.carregar_blocklist(cfg.blocklist)

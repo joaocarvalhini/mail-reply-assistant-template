@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(f"Nenhuma decisão {args.acao!r} no registo.")
 
     graph = a.criar_correio(cfg)
-    shopify = a.Shopify(cfg)
+    shopify = a.criar_comercio(cfg)
     cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
     prompt = a.construir_prompt(cfg)
     bloqueados = a.carregar_blocklist(cfg.blocklist)

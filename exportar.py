@@ -319,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
         # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
-        graph = a.Graph(cfg)
+        graph = a.criar_correio(cfg)
         brutos = recolher(graph, args.quantos, args.desde)
     except Exception as exc:
         print(f"Graph: {type(exc).__name__}: {exc}", file=sys.stderr)

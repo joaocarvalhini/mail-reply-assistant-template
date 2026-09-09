@@ -132,7 +132,7 @@ def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
 
 
 def verificar_shopify(r: Relatorio, cfg: a.Config) -> None:
-    shopify = a.Shopify(cfg)
+    shopify = a.criar_comercio(cfg)
     try:
         shopify._obter_token()
     except Exception as exc:
@@ -156,7 +156,7 @@ def verificar_graph(r: Relatorio, cfg: a.Config, outra: str | None) -> None:
     try:
         # O construtor do MSAL faz descoberta do tenant e falha aqui, não na
         # primeira chamada — um tenant errado rebenta antes de haver pedido.
-        graph = a.Graph(cfg)
+        graph = a.criar_correio(cfg)
     except Exception as exc:
         r.falha("Ligação ao Graph", f"{type(exc).__name__}: {str(exc)[:160]}")
         return

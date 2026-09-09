@@ -445,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
     # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
-    casos = recolher(a.Graph(cfg), cfg, con, args.tudo)
+    casos = recolher(a.criar_correio(cfg), cfg, con, args.tudo)
     if not casos:
         print("\nNada por rever: ou não há divergências, ou já foram todas "
               "tratadas. Correr com --tudo para ver as antigas.\n")
@@ -459,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
         if not grupos:
             print("Nada por perguntar.")
             return 0
-        graph = a.Graph(cfg)
+        graph = a.criar_correio(cfg)
         cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
         escolhidos = []
         for grupo in grupos[:args.perguntar]:

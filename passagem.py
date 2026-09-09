@@ -19,9 +19,9 @@ import sys
 
 import anthropic
 
+from comercio import criar as criar_comercio
 from comercio.shopify import (
     Correspondencia,
-    Shopify,
     extrair_numero_encomenda,
     extrair_numeros_encomenda,
     link_admin,
@@ -30,7 +30,7 @@ from comercio.shopify import (
 )
 from correio import criar as criar_correio
 from correio.outlook import resumir_historico
-from nucleo.protocolos import Correio, MensagemNaoEncontrada
+from nucleo.protocolos import Comercio, Correio, MensagemNaoEncontrada
 from nucleo.anexos import (
     _TAMANHO_MAX_ANEXO,
     nota_anexos_ignorados,
@@ -67,7 +67,7 @@ from nucleo.triagem import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def processar(msg: dict, cfg: Config, graph: Correio, shopify: Shopify,
+def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
               con: sqlite3.Connection, cliente: object, prompt: str,
               bloqueados: frozenset[str]) -> str:
     if ja_processado(con, msg["message_id"]):
@@ -518,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cliente = anthropic.Anthropic(api_key=cfg.api_key, timeout=60.0)
-    shopify = Shopify(cfg)
+    shopify = criar_comercio(cfg)
     prompt = construir_prompt(cfg)
     bloqueados = carregar_blocklist(cfg.blocklist)
 

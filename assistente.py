@@ -52,6 +52,7 @@ import httpx
 import msal
 from dotenv import load_dotenv
 
+from comercio import criar as criar_comercio  # noqa: E402
 from correio import criar as criar_correio  # noqa: E402
 from nucleo.protocolos import Correio  # noqa: E402
 from correio.outlook import (  # noqa: E402

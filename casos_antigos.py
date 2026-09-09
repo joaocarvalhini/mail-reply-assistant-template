@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = a.carregar_config(True)
     # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
     # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
-    graph = a.Graph(cfg)
+    graph = a.criar_correio(cfg)
     bloqueados = a.carregar_blocklist(cfg.blocklist)
 
     print(f"\nA listar {args.pasta}...")

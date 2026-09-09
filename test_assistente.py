@@ -69,6 +69,7 @@ from admissao import guardas as guardas_admissao
 from admissao import moldes as moldes_admissao
 from admissao import validacao as validacao_admissao
 import criar_loja
+from comercio import PLATAFORMAS, criar as criar_comercio
 from correio import FORNECEDORES, criar as criar_correio
 import nucleo.config
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
@@ -4131,6 +4132,81 @@ class EscolhaDoFornecedor(unittest.TestCase):
         with patch.object(nucleo.config, "ESTADO", Path(tmp.name) / "estado"):
             lida = self._config(LOJA_DIR=str(loja))
         self.assertEqual(lida.cat_rascunho, "IA-Rascunhado")
+
+
+class EscolhaDaPlataforma(unittest.TestCase):
+    """O mesmo que o EscolhaDoFornecedor, do lado do comércio.
+
+    O comercio/__init__.py estava vazio e havia quatro sítios a fazer
+    Shopify(cfg) à mão -- a raiz de composição, o verificar, o reprocessar e
+    o medir_deriva. O protocolo Comercio descrevia o que uma plataforma nova
+    teria de fornecer, e a seguir obrigava a editar quatro ficheiros para a
+    ligar. Era a assimetria entre as duas metades do sistema: o correio tinha
+    fábrica, o comércio tinha intenção.
+    """
+
+    def _config(self, **ambiente: str):
+        base = dict(CREDENCIAIS_FALSAS, LOJA_DIR="lojas/exemplo")
+        base.update(ambiente)
+        with patch.dict(os.environ, base), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            return carregar_config(None)
+
+    def test_a_omissao_e_a_shopify(self) -> None:
+        """Uma instalação que não conheça a variável continua a funcionar."""
+        self.assertEqual(self._config().plataforma, "shopify")
+
+    def test_o_nome_da_plataforma_e_normalizado(self) -> None:
+        self.assertEqual(self._config(PLATAFORMA=" Shopify ").plataforma, "shopify")
+
+    def test_o_registo_aponta_para_o_adaptador_real(self) -> None:
+        self.assertIs(PLATAFORMAS["shopify"](), Shopify)
+
+    def test_uma_plataforma_desconhecida_para_a_instalacao(self) -> None:
+        with self.assertRaises(SystemExit) as erro:
+            criar_comercio(self._config(PLATAFORMA="woocommerce"))
+        self.assertIn("shopify", str(erro.exception))
+
+    def test_a_fabrica_devolve_um_adaptador_que_cumpre_o_contrato(self) -> None:
+        """O construtor da Shopify não fala com a rede -- guarda o domínio e
+        as credenciais e mais nada -- por isso dá para o instanciar aqui."""
+        adaptador = criar_comercio(self._config())
+        for metodo in ("por_numero", "por_email", "encomenda", "data_entrega"):
+            with self.subTest(metodo=metodo):
+                self.assertTrue(callable(getattr(adaptador, metodo, None)))
+
+    def test_ninguem_instancia_um_adaptador_pelo_nome(self) -> None:
+        """A guarda que mantém as duas costuras ligadas.
+
+        Uma fábrica não serve de nada enquanto houver um sítio a fazer
+        Graph(cfg) ou Shopify(cfg) -- foi assim que a do correio ficou
+        desenhada e desligada durante meses. Isto lê a árvore de sintaxe de
+        todos os módulos e conta as construções diretas, em vez de confiar em
+        que ninguém se esqueça.
+
+        Os módulos que definem os adaptadores e as fábricas que os escolhem
+        estão fora, por definição: alguém tem de os construir.
+        """
+        raiz = Path(__file__).parent
+        fora = {raiz / "correio" / "outlook.py", raiz / "correio" / "__init__.py",
+                raiz / "comercio" / "shopify.py", raiz / "comercio" / "__init__.py"}
+        adaptadores = {"Graph", "Shopify"}
+        for ficheiro in sorted(raiz.glob("*.py")) + sorted(raiz.glob("*/*.py")):
+            if ficheiro in fora or ".venv" in ficheiro.parts:
+                continue
+            arvore = ast.parse(ficheiro.read_text(encoding="utf-8"), str(ficheiro))
+            for no in ast.walk(arvore):
+                if not isinstance(no, ast.Call):
+                    continue
+                alvo = no.func
+                nome = (alvo.id if isinstance(alvo, ast.Name)
+                        else alvo.attr if isinstance(alvo, ast.Attribute) else "")
+                with self.subTest(ficheiro=ficheiro.name, linha=no.lineno):
+                    self.assertNotIn(
+                        nome, adaptadores,
+                        f"{ficheiro.name}:{no.lineno} constrói {nome} pelo nome "
+                        "em vez de pedir à fábrica")
 
 
 class TabelaDeCampos(unittest.TestCase):

@@ -12,7 +12,8 @@ tags:
 > **Pergunta que este documento responde:** o que é preciso escrever para isto
 > funcionar com WooCommerce, ou PrestaShop, em vez da Shopify?
 
-Hoje só existe o adaptador da Shopify. **Isso é uma decisão, não uma omissão**,
+Hoje só existe o adaptador da Shopify, e `PLATAFORMA=shopify` é a omissão.
+**Isso é uma decisão, não uma omissão**,
 pela mesma razão que só existe um adaptador de correio: escrever um adaptador
 sem uma loja de cada plataforma para o validar produz código que ninguém
 correu, e numa integração que decide o que se diz a um cliente sobre a
@@ -85,7 +86,9 @@ rebenta nada — o prompt está escrito para não adivinhar o que não vem, e o
 
 1. `comercio/woocommerce.py`, com uma classe que implemente o protocolo.
 2. Um `_converter` que produza o dict acima. É o coração do adaptador.
-3. Uma linha em `passagem.main()` a escolher a classe.
+3. Uma entrada em `PLATAFORMAS`, em `comercio/__init__.py`, e
+   `PLATAFORMA=<nome>` no `.env`. Nenhum outro ficheiro nomeia o adaptador:
+   quem precisa de um chama `comercio.criar(cfg)`.
 4. Correr `ConformidadeDoComercio` — falha se faltar um método.
 
 ## As duas coisas que provavelmente não têm equivalente
