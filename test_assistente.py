@@ -4176,6 +4176,35 @@ class EscolhaDaPlataforma(unittest.TestCase):
             with self.subTest(metodo=metodo):
                 self.assertTrue(callable(getattr(adaptador, metodo, None)))
 
+    def test_fora_da_shopify_as_credenciais_dela_nao_sao_obrigatorias(self) -> None:
+        """O espelho do que já valia para o Graph. O SEGREDOS_DA_SHOPIFY
+        estava definido e não era usado por ninguém: a constante existia, a
+        condição não -- e uma instalação de outra plataforma morria a pedir um
+        SHOPIFY_CLIENT_SECRET de uma loja que não tem."""
+        ambiente = {c: v for c, v in CREDENCIAIS_FALSAS.items()
+                    if not c.startswith("SHOPIFY_")}
+        ambiente.update(LOJA_DIR="lojas/exemplo", PLATAFORMA="woocommerce")
+        with patch.dict(os.environ, ambiente, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            sem_shopify = carregar_config(None)
+        self.assertEqual(sem_shopify.shopify_client_secret, nucleo.config.NAO_PEDIDO)
+        self.assertEqual(sem_shopify.plataforma, "woocommerce")
+
+    def test_com_a_shopify_as_credenciais_dela_continuam_obrigatorias(self) -> None:
+        """A dispensa é condicional, não é uma porta aberta: quem corre a
+        Shopify tem de a configurar, e falhar no arranque é a única altura em
+        que essa falha não custa nada."""
+        ambiente = {c: v for c, v in CREDENCIAIS_FALSAS.items()
+                    if not c.startswith("SHOPIFY_")}
+        ambiente.update(LOJA_DIR="lojas/exemplo")
+        with patch.dict(os.environ, ambiente, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            with self.assertRaises(SystemExit) as erro:
+                carregar_config(None)
+        self.assertIn("SHOPIFY", str(erro.exception))
+
     def test_ninguem_instancia_um_adaptador_pelo_nome(self) -> None:
         """A guarda que mantém as duas costuras ligadas.
 

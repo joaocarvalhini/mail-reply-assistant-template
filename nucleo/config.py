@@ -282,6 +282,12 @@ def carregar_config(
         # declara que só vai ler a base -- e uma pergunta só precisa de um
         # mecanismo, não de dois a fazerem o mesmo em sítios diferentes.
         sem_segredos = tuple(dict.fromkeys(sem_segredos + SEGREDOS_DO_GRAPH))
+    if plataforma != "shopify":
+        # O mesmo do lado do comércio. O SEGREDOS_DA_SHOPIFY estava definido
+        # e não era usado por ninguém: a constante existia, a condição não --
+        # e uma instalação de outra plataforma morria a pedir um
+        # SHOPIFY_CLIENT_SECRET de uma loja que não tem.
+        sem_segredos = tuple(dict.fromkeys(sem_segredos + SEGREDOS_DA_SHOPIFY))
 
     # O regime não se adivinha a partir do DRY_RUN: um ensaio a sério escreve
     # rascunhos na caixa, e uma loja em produção pode passar uma semana em
