@@ -238,8 +238,13 @@ def agrupar(casos: list[dict]) -> list[list[dict]]:
 
 
 def classificar(cliente: "Modelo", cfg: "a.Config", base: str,
-                grupos: list[list[dict]]) -> list[dict]:
-    """Uma chamada para todos os grupos. Parte testável, sem tocar na rede."""
+                grupos: list[list[dict]],
+                con: sqlite3.Connection | None = None) -> list[dict]:
+    """Uma chamada para todos os grupos. Parte testável, sem tocar na rede.
+
+    O `con` é opcional para esta função continuar a poder ser exercitada sem
+    base nenhuma; dado, a chamada fica gravada no consumo da loja.
+    """
     if not grupos:
         return []
     listagem = "\n\n".join(
@@ -248,16 +253,19 @@ def classificar(cliente: "Modelo", cfg: "a.Config", base: str,
     )
     # cachear=False: a INSTRUCAO tem umas dezenas de linhas e esta chamada
     # corre uma vez por corrida. Não há segunda leitura para a cache pagar.
-    texto, _uso = cliente.responder(
+    texto, uso = cliente.responder(
         sistema=INSTRUCAO,
         texto=f"# BASE DE CONHECIMENTO\n\n{base}\n\n"
               f"# TEXTOS ACRESCENTADOS À MÃO\n\n{listagem}",
         esquema=ESQUEMA_CLASSIFICACAO, max_tokens=4096, cachear=False,
     )
+    if con is not None:
+        a.registar_consumo(con, "aprender.classificar", cfg, uso)
     return json.loads(texto or "{}").get("grupos", [])
 
 
-def compor_pergunta(cliente: "Modelo", cfg: "a.Config", casos: list[dict]) -> str:
+def compor_pergunta(cliente: "Modelo", cfg: "a.Config", casos: list[dict],
+                    con: sqlite3.Connection | None = None) -> str:
     """A mensagem a enviar ao lojista. Parte testável, sem tocar na rede.
 
     O modelo compõe a pergunta, nunca a resposta: o pior resultado possível é
@@ -274,10 +282,15 @@ def compor_pergunta(cliente: "Modelo", cfg: "a.Config", casos: list[dict]) -> st
             f"O ASSISTENTE ESCREVEU:\n{caso['escrito'][:700]}\n\n"
             f"ELE ENVIOU:\n{caso['enviado'][:700]}"
         )
-    texto, _uso = cliente.responder(
+    texto, uso = cliente.responder(
         sistema=INSTRUCAO_PERGUNTAR, texto="\n\n---\n\n".join(blocos),
         esquema=ESQUEMA_MENSAGEM, max_tokens=2048, cachear=False,
     )
+    # Corre todas as noites, num temporizador. E pouco por noite e e todas as
+    # noites: sem isto, o custo de manter o ciclo de melhoria a andar nao
+    # aparecia em conta nenhuma.
+    if con is not None:
+        a.registar_consumo(con, "aprender.perguntar", cfg, uso)
     return formatar_mensagem(json.loads(texto or "{}"), casos)
 
 
@@ -457,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
                     pass
             escolhidos.append(caso)
 
-        mensagem = compor_pergunta(cliente, cfg, escolhidos)
+        mensagem = compor_pergunta(cliente, cfg, escolhidos, con)
         if not mensagem.strip():
             print("O modelo não devolveu mensagem nenhuma. Nada enviado.")
             return 1
@@ -507,7 +520,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.classificar:
         cliente = a.criar_modelo(cfg)
         base = a.carregar_base(a.documentos_de(cfg.knowledge_dir))
-        vereditos = {v["indice"]: v for v in classificar(cliente, cfg, base, grupos)}
+        vereditos = {v["indice"]: v
+                     for v in classificar(cliente, cfg, base, grupos, con)}
 
     print(f"\n{len(casos)} divergência(s) por rever, em {len(grupos)} padrão(ões)\n")
     for i, grupo in enumerate(grupos):

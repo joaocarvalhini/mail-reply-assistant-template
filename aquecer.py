@@ -132,7 +132,12 @@ def main(argv: list[str] | None = None) -> int:
 
     cliente = a.criar_modelo(cfg)
     prompt = a.construir_prompt(cfg)
-    total = {"entrada": 0, "saida": 0, "cache_escrita": 0, "cache_leitura": 0}
+    # O latencia_ms entra no total desde que o consumo passou a ser gravado:
+    # sem ele, a unica chamada ao modelo que corre o dia inteiro era tambem a
+    # unica sem tempo medido.
+    total = {"entrada": 0, "saida": 0, "cache_escrita": 0, "cache_leitura": 0,
+             "latencia_ms": 0}
+    chamadas = 0
     # Uma entrada só, desde que o dossiê foi removido a 01/09/2026. Antes eram
     # duas -- o esquema entra no prefixo em cache, e havia dois esquemas.
     for nome, schema in (("nucleo", a.ESQUEMA_NUCLEO),):
@@ -146,13 +151,25 @@ def main(argv: list[str] | None = None) -> int:
             a.log("erro-aquecer", entrada=nome, erro=f"{type(exc).__name__}: {exc}")
             continue
         for k in total:
-            total[k] += u[k]
+            total[k] += u.get(k, 0)
+        chamadas += 1
 
     # Só conta como aquecida se a chamada passou: se falhou, o TTL não foi
     # renovado e a passagem seguinte deve tentar outra vez em vez de esperar
     # mais 40 minutos.
     if total["cache_leitura"] or total["cache_escrita"]:
         a.gravar_meta(con, CHAVE_ULTIMO_AQUECIMENTO, a.agora())
+
+    # O aquecimento e a chamada ao modelo mais frequente desta instalacao --
+    # de 40 em 40 minutos de silencio, todas as noites e todos os fins de
+    # semana -- e era a unica que nao deixava rasto em lado nenhum: o custo
+    # era calculado aqui, impresso no log, e nunca somado por ninguem.
+    #
+    # So se grava o que aconteceu de facto: uma chamada falhada nao renovou o
+    # TTL nem gastou nada que se saiba, e uma linha de zeros no consumo era
+    # ruido a fingir de medicao.
+    if chamadas:
+        a.registar_consumo(con, "aquecer", cfg, total, chamadas=chamadas)
 
     custo = a.custo_estimado(cfg.fornecedor_ia, cfg.modelo, total)
     a.log("cache-aquecida", silencio=quando,

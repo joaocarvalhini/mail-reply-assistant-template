@@ -48,6 +48,7 @@ RESPOSTA_PERGUNTA = {
                "enviaste": "e", "pergunta": "p"}],
     "fecho": "f",
 }
+import aquecer
 from aquecer import (
     CHAVE_ULTIMO_AQUECIMENTO,
     MINUTOS_ATE_AQUECER,
@@ -2605,6 +2606,132 @@ class TabelaDeConsumo(unittest.TestCase):
         registar_consumo(self.con, "aquecer", cfg(), {"entrada": 1})
         self.assertNotEqual(ultimo_consumo(self.con, "aquecer"), "")
         self.assertEqual(ultimo_consumo(self.con, "eval"), "")
+
+
+class ConsumoDoAquecimento(unittest.TestCase):
+    """O aquecimento é a chamada ao modelo mais frequente da instalação, e era
+    a única que não deixava rasto.
+
+    Corre de 40 em 40 minutos de silêncio -- todas as noites, todos os fins de
+    semana -- e o custo era calculado, impresso no log e nunca somado por
+    ninguém. Numa fatura mensal agregada, isso é dinheiro que não se atribui a
+    loja nenhuma depois.
+    """
+
+    def setUp(self) -> None:
+        # ignore_cleanup_errors porque isto corre o main() a sério, e o main()
+        # não fecha a ligação -- como nenhuma ferramenta deste repositório, que
+        # são todas processos de uma passagem só: quem fecha é a saída do
+        # processo. No Windows, o ficheiro fica trancado até lá, e a limpeza do
+        # temporário rebentava depois de o teste já ter passado.
+        self.tmp = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "t.db"
+        self.cfg = cfg(db=self.db, fornecedor_ia="falso", regime="ensaio")
+
+    def _correr(self, argv, cliente=None) -> int:
+        cliente = cliente or ModeloDeEnsaio(self.cfg)
+        with patch.object(aquecer.a, "carregar_config", lambda *a, **k: self.cfg), \
+             patch.object(aquecer.a, "criar_modelo", lambda cfg: cliente), \
+             patch.object(aquecer.a, "construir_prompt", lambda cfg: "P" * 3_000):
+            return aquecer.main(argv)
+
+    def _consumo(self) -> list[tuple]:
+        con = abrir_db(self.db)
+        self.addCleanup(con.close)
+        return con.execute(
+            "SELECT ferramenta, entrada, saida, cache_leitura, chamadas, regime "
+            "FROM consumo ORDER BY id").fetchall()
+
+    def test_um_aquecimento_deixa_uma_linha(self) -> None:
+        self.assertEqual(self._correr(["--forcar"]), 0)
+        [(ferramenta, _entrada, _saida, leitura, chamadas, regime)] = self._consumo()
+        self.assertEqual(ferramenta, "aquecer")
+        self.assertEqual(chamadas, 1)
+        self.assertEqual(regime, "ensaio")
+        # O prefixo foi lido da cache, que é o que o aquecimento existe para
+        # renovar. Sem tokens de leitura, não houve aquecimento nenhum.
+        self.assertGreater(leitura, 0)
+
+    def test_uma_cache_quente_nao_gasta_nem_grava(self) -> None:
+        """De dia, com emails de dez em dez minutos, o aquecedor não faz nada
+        -- e uma linha de consumo a dizer que fez seria falsa."""
+        self.assertEqual(self._correr(["--forcar"]), 0)
+        self.assertEqual(len(self._consumo()), 1)
+        self.assertEqual(self._correr([]), 0)
+        self.assertEqual(len(self._consumo()), 1)
+
+    def test_uma_simulacao_nao_grava_consumo(self) -> None:
+        self.assertEqual(self._correr(["--simular"]), 0)
+        self.assertEqual(self._consumo(), [])
+
+    def test_uma_chamada_falhada_nao_grava_uma_linha_de_zeros(self) -> None:
+        """Uma chamada que rebentou não renovou o TTL nem gastou nada que se
+        saiba. Uma linha de zeros seria ruído a fingir de medição."""
+        class Rebenta:
+            modelo = "x"
+
+            def responder(self, **kw):
+                raise RuntimeError("API em baixo")
+
+        self.assertEqual(self._correr(["--forcar"], Rebenta()), 0)
+        self.assertEqual(self._consumo(), [])
+
+    def test_a_marca_de_ultimo_aquecimento_continua_a_valer(self) -> None:
+        """A decisão de aquecer não mudou: continua a sair da tabela meta e do
+        registo, e não da tabela nova. Gravar o consumo é medir, não decidir."""
+        self._correr(["--forcar"])
+        con = abrir_db(self.db)
+        self.addCleanup(con.close)
+        self.assertNotEqual(ler_meta(con, CHAVE_ULTIMO_AQUECIMENTO), "")
+
+
+class ConsumoDoAprender(unittest.TestCase):
+    """As duas chamadas do ciclo de melhoria. Pouco por noite, e todas as
+    noites: sem isto, o custo de manter o ciclo a andar não aparecia em conta
+    nenhuma."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.con = abrir_db(Path(self.tmp.name) / "t.db")
+        self.addCleanup(self.con.close)
+        self.cfg = cfg(fornecedor_ia="falso")
+
+    def _ferramentas(self) -> list[str]:
+        return [f for (f,) in self.con.execute(
+            "SELECT ferramenta FROM consumo ORDER BY id")]
+
+    def test_compor_a_pergunta_fica_gravado(self) -> None:
+        compor_pergunta(ClienteFalso(RESPOSTA_PERGUNTA), self.cfg, [{
+            "assunto": "a", "escrito": "x", "enviado": "y", "vezes": 1,
+        }], self.con)
+        self.assertEqual(self._ferramentas(), ["aprender.perguntar"])
+
+    def test_classificar_fica_gravado(self) -> None:
+        cliente = ClienteFalso({"grupos": [{"indice": 0, "veredito": "lacuna",
+                                            "porque": "p", "onde": ""}]})
+        classificar(cliente, self.cfg, "# base", [[{"acrescentado": "x"}]], self.con)
+        self.assertEqual(self._ferramentas(), ["aprender.classificar"])
+
+    def test_sem_base_a_funcao_continua_a_correr(self) -> None:
+        """As duas são exercitadas sem base nenhuma nos testes que já existiam,
+        e têm de continuar a poder ser."""
+        self.assertEqual(compor_pergunta(ClienteFalso(RESPOSTA_PERGUNTA),
+                                         self.cfg, []), "")
+        self.assertEqual(classificar(ClienteFalso({}), self.cfg, "# base", []), [])
+        self.assertEqual(self._ferramentas(), [])
+
+    def test_as_duas_chamadas_sao_ferramentas_diferentes(self) -> None:
+        """Uma corre em cada corrida com --classificar, a outra todas as
+        noites no temporizador. Somá-las escondia qual é que custa."""
+        compor_pergunta(ClienteFalso(RESPOSTA_PERGUNTA), self.cfg, [{
+            "assunto": "a", "escrito": "x", "enviado": "y", "vezes": 1,
+        }], self.con)
+        classificar(ClienteFalso({"grupos": []}), self.cfg, "# base",
+                    [[{"acrescentado": "x"}]], self.con)
+        self.assertEqual(sorted(self._ferramentas()),
+                         ["aprender.classificar", "aprender.perguntar"])
 
 
 class CompararGravado(unittest.TestCase):
