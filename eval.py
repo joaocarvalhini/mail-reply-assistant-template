@@ -259,25 +259,37 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     a.saida_utf8()
 
-    # O ambiente primeiro, e só depois as omissões. A ordem inversa fazia o
-    # setdefault ganhar sempre: o carregamento de dentro do carregar_config()
-    # não sobrepõe o que já está no ambiente, por isso a caixa configurada da
-    # loja nunca chegava a ser usada e a avaliação corria contra
-    # "apoio@loja.pt". Os casos interpolam {mailbox} e {domain}, por isso os
-    # resultados eram os mesmos -- mas o cabeçalho dizia uma caixa e a loja
-    # tinha outra, e o caso do anti-ciclo testava um domínio que não era o
-    # dela.
+    # O --caixa **antes** do ambiente, e a omissão depois. As duas ordens são
+    # deliberadas e opostas, e cada uma tem uma razão própria.
     #
+    # O --caixa é um valor explícito de quem corre o comando, e a regra do
+    # ambiente é `o que o processo definiu > o ficheiro`. Posto aqui, o
+    # carregar_ambiente() vê a variável já no ambiente: não a regista como
+    # sua, não a sobrepõe, e -- o que interessa -- não a apaga na segunda
+    # leitura, a que acontece lá dentro do carregar_config().
+    #
+    # Posto depois, era apagado: a primeira leitura injetava a MAILBOX do
+    # ficheiro e ficava dona dela, o --caixa escrevia por cima, e a segunda
+    # leitura esquecia a chave (que era sua) e repunha a da loja. O --caixa
+    # deixava de ter efeito nenhum -- e em silêncio, com o cabeçalho a dizer
+    # uma caixa que ninguém tinha pedido.
+    if args.caixa:
+        os.environ["MAILBOX"] = args.caixa
+
     # carregar_ambiente() e não load_dotenv(): com ENV_FILE definido, o .env da
     # pasta não pode ser lido. Um load_dotenv() aqui era uma porta lateral por
     # onde a caixa de outra loja entrava no ensaio desta.
     a.carregar_ambiente()
 
-    # Só quando não há .env nenhum: uma caixa de recurso, para o ensaio poder
-    # correr numa árvore acabada de clonar.
+    # A omissão fica depois, ao contrário do --caixa: só quando não há caixa
+    # nenhuma em lado nenhum. A ordem inversa fazia o setdefault ganhar sempre
+    # -- o carregamento não sobrepõe o que já está no ambiente, por isso a
+    # caixa configurada da loja nunca chegava a ser usada e a avaliação corria
+    # contra "apoio@loja.pt". Os casos interpolam {mailbox} e {domain}, por
+    # isso os resultados eram os mesmos, mas o cabeçalho dizia uma caixa e a
+    # loja tinha outra, e o caso do anti-ciclo testava um domínio que não era
+    # o dela.
     os.environ.setdefault("MAILBOX", "apoio@loja.pt")
-    if args.caixa:
-        os.environ["MAILBOX"] = args.caixa
 
     # Nenhuma etapa do ensaio toca no Graph nem na Shopify, por isso exigir
     # essas credenciais bloquearia uma execução que tem tudo o que precisa.

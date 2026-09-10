@@ -76,6 +76,7 @@ from admissao import guardas as guardas_admissao
 from admissao import moldes as moldes_admissao
 from admissao import validacao as validacao_admissao
 import criar_loja
+import eval as eval_modulo
 from eval import avaliar
 from comercio import PLATAFORMAS, criar as criar_comercio
 from ia import FORNECEDORES_DE_IA, criar as criar_modelo
@@ -5360,6 +5361,72 @@ class AmbientePorLoja(unittest.TestCase):
                                      "LOJA_DIR": "lojas/do-processo"}):
             nucleo.config.carregar_ambiente()
             self.assertEqual(os.environ["LOJA_DIR"], "lojas/do-processo")
+
+    # ── o --caixa do eval.py é um valor explícito do processo ────────────
+    #
+    # A regressão que a pré-revisão encontrou, e que só aparece com ENV_FILE
+    # definido: a primeira leitura injetava a MAILBOX do ficheiro e ficava dona
+    # dela; o `--caixa` escrevia por cima; e a segunda leitura -- a que
+    # acontece dentro do carregar_config() -- esquecia a chave, porque era
+    # sua, e repunha a da loja. O `--caixa` deixava de ter efeito nenhum, em
+    # silêncio, com o cabeçalho a anunciar uma caixa que ninguém pediu.
+
+    def _correr_eval(self, *argv, **ambiente) -> str:
+        base = {"LOJA_DIR": "lojas/prova", "FORNECEDOR": "falso",
+                "PLATAFORMA": "falsa", "FORNECEDOR_IA": "falso"}
+        base.update(ambiente)
+        saida = io.StringIO()
+        with patch.dict(os.environ, base), \
+             patch.object(nucleo.config, "ESTADO", Path(self.tmp.name) / "estado"), \
+             contextlib.redirect_stdout(saida):
+            os.environ.pop("MAILBOX", None)
+            os.environ.pop("DB_FILE", None)
+            nucleo.config._INJETADAS.clear()
+            eval_modulo.main(["--triagem", *argv])
+        return saida.getvalue()
+
+    def test_a_caixa_pedida_ganha_a_do_ficheiro(self) -> None:
+        alvo = self._ficheiro("loja-b.env", "MAILBOX=apoio@b.invalid\n")
+        texto = self._correr_eval("--caixa", "outra@caixa-pedida.invalid",
+                                  ENV_FILE=str(alvo))
+        self.assertIn("caixa outra@caixa-pedida.invalid", texto)
+        self.assertNotIn("apoio@b.invalid", texto)
+
+    def test_sem_caixa_pedida_vale_a_do_ficheiro(self) -> None:
+        """A outra metade: o `--caixa` não pode ser a única forma de a caixa
+        certa chegar ao ensaio."""
+        alvo = self._ficheiro("loja-b2.env", "MAILBOX=apoio@b.invalid\n")
+        self.assertIn("caixa apoio@b.invalid",
+                      self._correr_eval(ENV_FILE=str(alvo)))
+
+    def test_sem_ficheiro_nenhum_ha_uma_caixa_de_recurso(self) -> None:
+        """O comportamento legacy: numa árvore acabada de clonar, sem ENV_FILE
+        e sem .env, o ensaio corre à mesma."""
+        with patch.object(nucleo.config, "find_dotenv", lambda **k: ""):
+            self.assertIn("caixa apoio@loja.pt", self._correr_eval())
+
+    def test_a_caixa_pedida_nunca_entra_na_lista_de_injetadas(self) -> None:
+        """A causa, fixada onde ela vive: um valor do processo não pode ser
+        registado como tendo vindo do ficheiro, ou a leitura seguinte apaga-o."""
+        alvo = self._ficheiro("loja-b3.env", "MAILBOX=apoio@b.invalid\n")
+        os.environ.pop("MAILBOX", None)
+        os.environ["ENV_FILE"] = str(alvo)
+        os.environ["MAILBOX"] = "explicita@x.invalid"   # como o --caixa faz
+        nucleo.config.carregar_ambiente()
+        self.assertNotIn("MAILBOX", nucleo.config._INJETADAS)
+        nucleo.config.carregar_ambiente()   # a segunda leitura, a que apagava
+        self.assertEqual(os.environ["MAILBOX"], "explicita@x.invalid")
+
+    def test_o_caixa_e_lido_antes_do_ambiente(self) -> None:
+        """A ordem é a correção. Escrita como teste porque uma reescrita que a
+        troque não dá erro nenhum -- dá um `--caixa` sem efeito."""
+        origem = Path("eval.py").read_text(encoding="utf-8")
+        self.assertLess(origem.index('os.environ["MAILBOX"] = args.caixa'),
+                        origem.index("a.carregar_ambiente()"))
+        # E a omissão continua depois, que é a ordem oposta e igualmente
+        # deliberada: senão o setdefault ganhava à caixa da loja.
+        self.assertGreater(origem.index('os.environ.setdefault("MAILBOX"'),
+                           origem.index("a.carregar_ambiente()"))
 
     def test_o_carregar_config_passa_por_aqui(self) -> None:
         """A guarda não vale nada se houver um caminho que a contorne."""
