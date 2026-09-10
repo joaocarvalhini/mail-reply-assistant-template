@@ -49,6 +49,11 @@ from pathlib import Path
 
 FROTA = Path("frota.toml")
 
+# O contrato que o situacao.py produz. A frota le por este nome e recusa
+# tudo o resto: um documento de outra versao pode ter os mesmos campos com
+# outro significado, e isso le-se pior do que nao ter documento nenhum.
+CONTRATO = "situacao/1"
+
 # Segundos até desistir de uma máquina. Uma loja que não responde em 30
 # segundos é uma loja com um problema, e é isso que se quer ver -- não uma
 # frota inteira presa à espera dela.
@@ -189,7 +194,12 @@ def perguntar(loja: dict) -> dict:
     except OSError as exc:
         return _inacessivel(loja, f"{type(exc).__name__}: {exc}")
 
-    if r.returncode != 0 and not r.stdout.strip():
+    # O código de saída manda, e manda sozinho. Um processo que saiu com 255 e
+    # imprimiu um documento a dizer-se saudável está a dizer duas coisas
+    # contraditórias, e a que se acredita é a do sistema operativo -- o
+    # documento pode ser de outra corrida, de outra loja, ou de um `cat` que
+    # alguém deixou num alias.
+    if r.returncode != 0:
         return _inacessivel(loja, (r.stderr or "").strip()[-200:] or
                             f"saiu com código {r.returncode}")
     try:
@@ -197,8 +207,48 @@ def perguntar(loja: dict) -> dict:
     except json.JSONDecodeError:
         return _inacessivel(loja, "a resposta não era o documento esperado: "
                                   + r.stdout.strip()[:120])
+
+    problema = validar(documento, loja)
+    if problema:
+        return _inacessivel(loja, problema)
+
     documento["onde"] = "local" if loja.get("local") else loja.get("host", "?")
     return documento
+
+
+def validar(documento: object, loja: dict) -> str:
+    """O que está errado com esta resposta, ou "" se não estiver nada.
+
+    Uma frota que acredita no que lhe respondem não é uma frota, é uma lista de
+    esperanças. O que se recebe atravessou um `ssh`, uma shell e um processo em
+    máquina alheia, e cada um desses degraus tem maneiras de devolver qualquer
+    coisa que se parece com uma resposta.
+
+    O caso que mais interessa não é o JSON partido -- esse vê-se. É o
+    **documento da loja errada**: pedir a B e receber o de A dá uma frota onde
+    a loja A aparece duas vezes, saudável, e a B nunca aparece parada.
+    """
+    if not isinstance(documento, dict):
+        return f"a resposta não é um documento: {type(documento).__name__}"
+    if documento.get("contrato") != CONTRATO:
+        return f"contrato inesperado: {documento.get('contrato')!r}"
+
+    esperada = loja.get("nome") or Path(loja["loja_dir"]).name
+    if documento.get("loja") != esperada:
+        return (f"pedi a loja {esperada!r} e respondeu {documento.get('loja')!r}")
+    if loja.get("identificador") and documento.get("identificador") != loja["identificador"]:
+        return (f"identificador inesperado: {documento.get('identificador')!r} "
+                f"em vez de {loja['identificador']!r}")
+
+    # Os tipos dos campos que a tabela lê. Um `"viva": "false"` é uma string
+    # verdadeira, e uma loja parada passava a aparecer viva por causa de umas
+    # aspas.
+    if not isinstance(documento.get("viva"), bool):
+        return f"campo 'viva' não é booleano: {documento.get('viva')!r}"
+    for campo in ("estado", "saude"):
+        if not isinstance(documento.get(campo), str):
+            return f"campo {campo!r} não é texto: {documento.get(campo)!r}"
+    return ""
 
 
 def _inacessivel(loja: dict, porque: str) -> dict:
@@ -209,12 +259,19 @@ def _inacessivel(loja: dict, porque: str) -> dict:
         "onde": "local" if loja.get("local") else loja.get("host", "?"),
         "estado": "inacessivel",
         "viva": False,
+        # Inacessivel nao e parada nem saudavel: e "ninguem sabe". Fica na
+        # coluna da saude com nome proprio, para nao se confundir com uma loja
+        # de que se sabe que esta parada.
+        "saude": "inacessivel",
         "nota": porque,
     }
 
 
 def _linha(d: dict) -> str:
-    saude = "viva" if d.get("viva") else "PARADA"
+    # A saude, e nao o "viva": uma loja pode ter corrido ha um minuto e estar a
+    # falhar todas as passagens desde ontem. Enquanto a coluna foi o "viva",
+    # essa loja aparecia aqui igual a uma saudavel.
+    saude = d.get("saude") or ("viva" if d.get("viva") else "PARADA")
     custo = d.get("custo") or {}
     ciclo = d.get("ciclo") or {}
     batimento = d.get("batimento") or {}
@@ -229,7 +286,9 @@ def _linha(d: dict) -> str:
 
 
 def relatar(documentos: list[dict]) -> None:
-    paradas = [d for d in documentos if not d.get("viva")]
+    # Precisa de atencao tudo o que nao esta "ok": parada, degradada ou
+    # inacessivel. Uma loja degradada corre, e nao esta a servir ninguem.
+    paradas = [d for d in documentos if (d.get("saude") or "?") != "ok"]
     print()
     print(f"  {'loja':<16} {'saúde':<7} {'estado':<14} {'passou':>7} "
           f"{'custo':>8} {'ciclo':>4} onde")
@@ -271,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Sai com 1 se alguma loja precisa de atenção: assim isto serve como
     # verificação num cron sem ninguém ter de ler a tabela.
-    return 1 if any(not d.get("viva") for d in documentos) else 0
+    return 0 if all((d.get("saude") or "?") == "ok" for d in documentos) else 1
 
 
 if __name__ == "__main__":

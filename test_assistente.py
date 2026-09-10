@@ -24,7 +24,7 @@ import sqlite3
 import subprocess
 import tarfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -4755,8 +4755,8 @@ class LojaParadaEDetetada(unittest.TestCase):
         self.assertEqual(d["estado"], "inacessivel")
 
     def test_uma_loja_viva_passa_com_o_documento_dela(self) -> None:
-        documento = {"contrato": "situacao/1", "loja": "prova", "viva": True,
-                     "estado": "ok", "custo": {"total": 1.5}}
+        documento = {"contrato": "situacao/1", "loja": "x", "viva": True,
+                     "estado": "ok", "saude": "ok", "custo": {"total": 1.5}}
         with patch.object(frota.subprocess, "run", lambda *a, **k: type(
                 "R", (), {"returncode": 0, "stdout": json.dumps(documento),
                           "stderr": ""})()):
@@ -4764,10 +4764,130 @@ class LojaParadaEDetetada(unittest.TestCase):
         self.assertTrue(d["viva"])
         self.assertEqual(d["onde"], "local")
 
+    # ── viva não é saudável ──────────────────────────────────────────────
+    def test_uma_loja_a_falhar_nao_e_saudavel(self) -> None:
+        """"Correu há pouco" e "está a servir os clientes dela" são perguntas
+        diferentes. Uma loja pode correr de dois em dois minutos, certinha, e
+        falhar todas as passagens contra o Graph desde ontem -- e enquanto isto
+        foi um só campo, aparecia na frota igual a uma saudável."""
+        self.assertEqual(situacao.saude(True, "erro-graph"), "degradada")
+        self.assertEqual(situacao.saude(True, "erro-saida"), "degradada")
+        self.assertEqual(situacao.saude(True, "erro-inesperado"), "degradada")
+        self.assertEqual(situacao.saude(True, "falhas"), "degradada")
+
+    def test_falhas_seguidas_tambem_degradam(self) -> None:
+        self.assertEqual(situacao.saude(True, "ok", falhas_seguidas=2), "degradada")
+        self.assertEqual(situacao.saude(True, "ok", falhas_seguidas=0), "ok")
+
+    def test_uma_loja_parada_e_parada_venha_o_estado_que_vier(self) -> None:
+        self.assertEqual(situacao.saude(False, "ok"), "parada")
+
+    def test_um_relogio_no_futuro_nao_conta_como_vivo(self) -> None:
+        """Não é sinal de saúde: ou o relógio da máquina está errado, ou alguém
+        escreveu na base à mão. Sem este limite, um relógio adiantado um dia
+        dava uma loja eternamente viva -- e a frota deixava de ver que parou."""
+        futuro = (datetime.now(timezone.utc) + timedelta(hours=6)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        self.assertFalse(situacao.esta_viva(futuro))
+        # Uma folga pequena continua a passar: relógios não estão todos ao
+        # segundo, e uma loja não pode piscar por causa disso.
+        quase_agora = (datetime.now(timezone.utc) + timedelta(minutes=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        self.assertTrue(situacao.esta_viva(quase_agora))
+
+    def test_a_frota_conta_as_degradadas_como_precisando_de_atencao(self) -> None:
+        degradada = {"contrato": "situacao/1", "loja": "a", "viva": True,
+                     "estado": "erro-graph", "saude": "degradada"}
+        with patch.object(frota, "carregar_frota",
+                          lambda c: [{"nome": "a", "local": True,
+                                      "loja_dir": "lojas/prova"}]), \
+             patch.object(frota, "perguntar", lambda l: dict(degradada)), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(frota.main([]), 1)
+
+    # ── o contrato é validado, não acreditado ────────────────────────────
+    def _resposta(self, saida: str, codigo: int = 0) -> dict:
+        with patch.object(frota.subprocess, "run", lambda *a, **k: type(
+                "R", (), {"returncode": codigo, "stdout": saida, "stderr": ""})()):
+            return frota.perguntar({"nome": "b", "local": True,
+                                    "loja_dir": "lojas/b"})
+
+    def test_um_codigo_de_saida_mau_manda_mesmo_com_json_bonito(self) -> None:
+        """Um processo que saiu com 255 e imprimiu um documento a dizer-se
+        saudável está a dizer duas coisas contraditórias, e a que se acredita é
+        a do sistema operativo."""
+        bom = json.dumps({"contrato": "situacao/1", "loja": "b", "viva": True,
+                          "estado": "ok", "saude": "ok"})
+        d = self._resposta(bom, codigo=255)
+        self.assertEqual(d["estado"], "inacessivel")
+
+    def test_o_documento_da_loja_errada_e_recusado(self) -> None:
+        """O caso que mais interessa, e o mais silencioso: pedir a B e receber
+        o de A dá uma frota onde A aparece duas vezes, saudável, e B nunca
+        aparece parada."""
+        de_outra = json.dumps({"contrato": "situacao/1", "loja": "a",
+                               "viva": True, "estado": "ok", "saude": "ok"})
+        d = self._resposta(de_outra)
+        self.assertEqual(d["estado"], "inacessivel")
+        self.assertIn("pedi a loja", d["nota"])
+
+    def test_um_identificador_diferente_do_esperado_e_recusado(self) -> None:
+        documento = json.dumps({"contrato": "situacao/1", "loja": "b",
+                                "identificador": "outra-coisa", "viva": True,
+                                "estado": "ok", "saude": "ok"})
+        with patch.object(frota.subprocess, "run", lambda *a, **k: type(
+                "R", (), {"returncode": 0, "stdout": documento, "stderr": ""})()):
+            d = frota.perguntar({"nome": "b", "local": True, "loja_dir": "lojas/b",
+                                 "identificador": "o-esperado"})
+        self.assertEqual(d["estado"], "inacessivel")
+        self.assertIn("identificador", d["nota"])
+
+    def test_um_booleano_em_texto_e_recusado(self) -> None:
+        """`"viva": "false"` é uma string verdadeira. Uma loja parada passava a
+        aparecer viva por causa de umas aspas."""
+        d = self._resposta(json.dumps({"contrato": "situacao/1", "loja": "b",
+                                       "viva": "false", "estado": "ok",
+                                       "saude": "ok"}))
+        self.assertEqual(d["estado"], "inacessivel")
+        self.assertIn("booleano", d["nota"])
+
+    def test_uma_lista_nao_e_um_documento(self) -> None:
+        d = self._resposta("[]")
+        self.assertEqual(d["estado"], "inacessivel")
+
+    def test_um_contrato_de_outra_versao_e_recusado(self) -> None:
+        """Um documento de outra versão pode ter os mesmos campos com outro
+        significado, e isso lê-se pior do que não ter documento nenhum."""
+        d = self._resposta(json.dumps({"contrato": "situacao/2", "loja": "b",
+                                       "viva": True, "estado": "ok",
+                                       "saude": "ok"}))
+        self.assertEqual(d["estado"], "inacessivel")
+        self.assertIn("contrato", d["nota"])
+
+    def test_uma_loja_invalida_nao_derruba_a_recolha_das_outras(self) -> None:
+        lojas = [{"nome": "boa", "local": True, "loja_dir": "lojas/boa"},
+                 {"nome": "ma", "local": True, "loja_dir": "lojas/ma"}]
+        boa = {"contrato": "situacao/1", "loja": "boa", "viva": True,
+               "estado": "ok", "saude": "ok"}
+
+        def responder(l):
+            if l["nome"] == "boa":
+                return dict(boa)
+            return frota._inacessivel(l, "resposta inválida")
+
+        saida = io.StringIO()
+        with patch.object(frota, "carregar_frota", lambda c: lojas), \
+             patch.object(frota, "perguntar", responder), \
+             contextlib.redirect_stdout(saida):
+            codigo = frota.main([])
+        self.assertEqual(codigo, 1)
+        self.assertIn("boa", saida.getvalue())
+        self.assertIn("ma", saida.getvalue())
+
     def test_o_codigo_de_saida_diz_se_ha_alguma_a_precisar_de_atencao(self) -> None:
         """Assim isto serve num cron sem ninguém ter de ler a tabela."""
         vivas = {"contrato": "situacao/1", "loja": "a", "viva": True,
-                 "estado": "ok"}
+                 "estado": "ok", "saude": "ok"}
         with patch.object(frota, "carregar_frota",
                           lambda c: [{"nome": "a", "local": True,
                                       "loja_dir": "lojas/prova"}]), \
@@ -4778,7 +4898,7 @@ class LojaParadaEDetetada(unittest.TestCase):
                           lambda c: [{"nome": "a", "local": True,
                                       "loja_dir": "lojas/prova"}]), \
              patch.object(frota, "perguntar",
-                          lambda l: dict(vivas, viva=False, estado="parada")), \
+                          lambda l: dict(vivas, viva=False, saude="parada")), \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(frota.main([]), 1)
 

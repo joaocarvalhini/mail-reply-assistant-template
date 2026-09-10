@@ -49,6 +49,18 @@ CONTRATO = "situacao/1"
 # um serviço parado no espaço de um café.
 MINUTOS_ATE_PARADA = 15
 
+# Quanto se tolera de relógio adiantado. Uma marca no futuro não é um sinal de
+# saúde: ou o relógio da máquina está errado, ou alguém escreveu na base à mão.
+# Sem este limite, um relógio adiantado um dia dava uma loja eternamente
+# "viva" -- e a frota deixava de ver que ela parou.
+MINUTOS_DE_FOLGA_NO_FUTURO = 5
+
+# Os estados de passagem que não são saúde. A loja pode ter corrido há um
+# minuto e estar a falhar em todas as passagens: "correu" e "correu bem" são
+# perguntas diferentes, e juntá-las num só campo era dar por saudável uma loja
+# que não responde a ninguém desde ontem.
+ESTADOS_MAUS = ("erro-graph", "erro-saida", "erro-inesperado", "falhas")
+
 
 def _quando(valor: str) -> datetime | None:
     try:
@@ -73,9 +85,30 @@ def esta_viva(marca: str, agora: datetime | None = None) -> bool:
     Função à parte e sem base de dados para poder ser exercitada sozinha: é o
     juízo que decide se alguém é acordado, e um juízo desses não pode depender
     de haver um ficheiro no disco para ser testado.
+
+    Uma marca no futuro também não conta. Não é um sinal de saúde: ou o relógio
+    da máquina está errado, ou alguém escreveu na base à mão -- e nos dois
+    casos uma loja parada ficava "viva" para sempre.
     """
     minutos = minutos_desde(marca, agora)
-    return minutos is not None and minutos < MINUTOS_ATE_PARADA
+    if minutos is None:
+        return False
+    return -MINUTOS_DE_FOLGA_NO_FUTURO <= minutos < MINUTOS_ATE_PARADA
+
+
+def saude(viva: bool, estado: str, falhas_seguidas: int = 0) -> str:
+    """Três palavras, e não duas: **parada**, **degradada**, **ok**.
+
+    "Viva" responde a "correu há pouco?". Não responde a "está a servir os
+    clientes dela?" -- uma loja pode correr de dois em dois minutos, certinha,
+    e falhar todas as passagens contra o Graph desde ontem. Enquanto isto foi
+    um só campo, essa loja aparecia na frota exatamente como uma saudável.
+    """
+    if not viva:
+        return "parada"
+    if estado in ESTADOS_MAUS or falhas_seguidas:
+        return "degradada"
+    return "ok"
 
 
 def situacao(cfg: a.Config, dias: int = 30) -> dict:
@@ -104,6 +137,7 @@ def situacao(cfg: a.Config, dias: int = 30) -> dict:
         # por ter sido observada.
         documento["estado"] = "sem-dados"
         documento["viva"] = False
+        documento["saude"] = "parada"
         documento["nota"] = f"não há base de dados em {cfg.db}"
         return documento
 
@@ -151,6 +185,8 @@ def _com_a_base(documento: dict, con: sqlite3.Connection, dias: int) -> dict:
 
     documento["viva"] = esta_viva(b["ultima_passagem"])
     documento["estado"] = b["estado"] or "nunca-correu"
+    documento["saude"] = saude(documento["viva"], documento["estado"],
+                               b["falhas_seguidas"])
     documento["batimento"] = {
         "ultima_passagem": b["ultima_passagem"],
         "minutos_desde_a_ultima_passagem": (
@@ -199,10 +235,11 @@ def _com_a_base(documento: dict, con: sqlite3.Connection, dias: int) -> dict:
 def _linhas(d: dict) -> list[str]:
     """O mesmo documento, para uma pessoa ler sem contar chavetas."""
     cfg = d["configuracao"]
-    saude = "VIVA" if d.get("viva") else "PARADA"
+    estado_de_saude = (d.get("saude") or "?").upper()
     linhas = [
         "",
-        f"{d['loja']}  ({d['identificador']})  ·  {saude}  ·  {d['estado']}",
+        f"{d['loja']}  ({d['identificador']})  ·  {estado_de_saude}"
+        f"  ·  {d['estado']}",
         f"  regime {cfg['regime']} · dry_run {cfg['dry_run']} · caixa {cfg['caixa']}",
         f"  correio {cfg['correio']} · comércio {cfg['comercio']} · "
         f"ia {cfg['ia']}/{cfg['modelo']}",
