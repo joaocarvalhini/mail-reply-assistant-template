@@ -1,0 +1,9 @@
+# Domínios que nunca merecem resposta, específicos desta loja de prova.
+# Um por linha, "#" inicia comentário. Subdomínios são cobertos
+# automaticamente.
+#
+# As plataformas comuns já estão na lista base do código, em nucleo/triagem.py.
+# O que está aqui é só para o teste de isolamento ter uma blocklist que existe
+# nesta loja e não existe na outra.
+feira-de-ceramica.example
+grossista-de-barro.example

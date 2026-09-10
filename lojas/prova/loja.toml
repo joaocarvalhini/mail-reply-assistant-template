@@ -1,0 +1,46 @@
+# ═══════════════════════════════════════════════════════════════════════
+# Cerâmica do Norte — loja de PROVA
+#
+# Esta loja é ficção, e existe para uma coisa só: provar que duas lojas
+# correm lado a lado sem se misturarem. Não é um segundo molde.
+#
+#   lojas/exemplo/   é o MOLDE: o que se copia para criar uma loja nova.
+#                    Está congelado (dois sha256 e ~200 chamadas de teste
+#                    dependem dele byte a byte).
+#   lojas/prova/     é a FIXTURE: existe para ser DIFERENTE do molde. A
+#                    divergência entre as duas é o objetivo, não um
+#                    descuido -- é ela que faz o teste de isolamento
+#                    conseguir distinguir uma loja da outra.
+#
+# Nada aqui deve ser copiado para uma loja de cliente. Para isso é o molde,
+# e o caminho é docs/template/admissao-de-uma-loja.md.
+#
+# É de propósito que quase tudo diverge do molde: sector, prazo, limiar de
+# urgência, nomes das categorias, saudação e voz. Se um valor desta loja
+# aparecer no prompt da outra, o teste vê.
+# ═══════════════════════════════════════════════════════════════════════
+
+[loja]
+# Declarado, ao contrário do molde -- que não o declara, de propósito, para a
+# suite exercitar os dois caminhos: aqui o id escrito, lá a omissão pelo nome
+# da pasta. Ver nucleo/config.py, Config.identificador.
+id         = "prova-ceramica"
+nome       = "Cerâmica do Norte"
+assinatura = "Cerâmica do Norte"
+saudacao   = "Viva"
+
+[correio]
+# Nomes diferentes dos do molde: é assim que se vê que a categoria que uma
+# loja escreve na caixa não vem do código.
+categoria_rascunho = "Preparado pela assistente"
+categoria_humano   = "Ver com uma pessoa"
+prefixo_rascunho   = "--- rascunho automático · rever e apagar esta linha ---"
+
+[politica]
+# 14 e não 30: o prazo tem de bater certo com a prosa da base de conhecimento,
+# e o teste ConfiguracaoDaLoja confronta os dois em todas as lojas de lojas/.
+prazo_devolucao_dias = 14
+# 300 e não 80: louça artesanal tem peças de valor alto, e um caso urgente aqui
+# é outra coisa.
+limiar_urgencia_eur  = 300
+frequencia_urgente   = "raramente, talvez uma vez por mês"

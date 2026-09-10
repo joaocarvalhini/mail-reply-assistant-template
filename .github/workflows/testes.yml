@@ -40,7 +40,17 @@ jobs:
       # Zero clientes perdidos é o requisito de primeira ordem do sistema, e
       # esta etapa reprova sozinha se algum caso que devia gerar rascunho ou
       # escalação for descartado na triagem.
-      - name: Banco de ensaio (só triagem, sem custo)
+      - name: Banco de ensaio do molde (só triagem, sem custo)
         env:
           LOJA_DIR: lojas/exemplo
+        run: python eval.py --triagem
+
+      # A mesma etapa para a segunda loja. Duas e não uma de propósito: o banco
+      # de ensaio, a blocklist e as políticas são de cada loja, e uma etapa que
+      # só corre uma delas não vê uma regressão que só apareça na outra. A loja
+      # de prova tem casos que dependem da blocklist dela -- se a triagem
+      # deixasse de a ler, esta etapa reprovava e a de cima não.
+      - name: Banco de ensaio da loja de prova (só triagem, sem custo)
+        env:
+          LOJA_DIR: lojas/prova
         run: python eval.py --triagem

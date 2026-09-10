@@ -1,0 +1,33 @@
+[
+  {
+    "id": "ensaio-prova-1",
+    "message_id": "<peca-partida@ficcao.invalid>",
+    "conversation_id": "conversa-prova-1",
+    "assunto": "Jarra partida",
+    "de": "rita@ficcao.invalid",
+    "nome": "Rita Ficcao",
+    "recebido": "2026-09-01T09:15:00Z",
+    "corpo": "Bom dia, a jarra chegou hoje partida ao meio. O que devo fazer?"
+  },
+  {
+    "id": "ensaio-prova-2",
+    "message_id": "<envio-brasil@ficcao.invalid>",
+    "conversation_id": "conversa-prova-2",
+    "assunto": "Envio para o Brasil",
+    "de": "sofia@ficcao.invalid",
+    "nome": "Sofia Ficcao",
+    "recebido": "2026-09-01T10:40:00Z",
+    "corpo": "Boa tarde, enviam para o Brasil? Qual e o custo do envio de duas tacas?"
+  },
+  {
+    "id": "ensaio-prova-3",
+    "message_id": "<newsletter@feira-de-ceramica.invalid>",
+    "conversation_id": "conversa-prova-3",
+    "assunto": "As novidades do mes",
+    "de": "novidades@feira-de-ceramica.example",
+    "nome": "Feira de Ceramica",
+    "recebido": "2026-09-01T11:00:00Z",
+    "cabecalhos": [["List-Unsubscribe", "<https://feira-de-ceramica.example/sair>"]],
+    "corpo": "Este mes destacamos tres ateliers e um curso de torno."
+  }
+]

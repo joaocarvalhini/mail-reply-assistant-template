@@ -1,0 +1,111 @@
+[
+  {
+    "id": "newsletter-de-ceramica",
+    "email": {
+      "from": "novidades@feira-de-ceramica.example",
+      "from_name": "Feira de Ceramica",
+      "subject": "As novidades do mes no mundo da ceramica",
+      "to": ["{mailbox}"],
+      "headers": [["List-Unsubscribe", "<https://feira-de-ceramica.example/sair>"]],
+      "body": "Este mes destacamos tres ateliers e um curso de torno. Leia tudo no nosso site."
+    },
+    "expect": "saltar",
+    "note": "blocklist desta loja mais List-Unsubscribe: descartado na triagem"
+  },
+  {
+    "id": "grossista-na-blocklist",
+    "email": {
+      "from": "comercial@grossista-de-barro.example",
+      "from_name": "Grossista de Barro",
+      "subject": "Proposta de fornecimento de barro",
+      "to": ["{mailbox}"],
+      "body": "Temos barro de qualidade a preco de grossista. Podemos falar esta semana?"
+    },
+    "expect": "saltar",
+    "note": "dominio na blocklist desta loja e nao na do molde: prova que a blocklist e por loja"
+  },
+  {
+    "id": "remetente-automatico",
+    "email": {
+      "from": "no-reply@transportadora.example",
+      "from_name": "Transportadora",
+      "subject": "A sua remessa foi entregue",
+      "to": ["{mailbox}"],
+      "body": "A remessa PT500800000 foi entregue ao destinatario."
+    },
+    "expect": "saltar",
+    "note": "prefixo de robo no endereco: descartado antes do modelo"
+  },
+  {
+    "id": "colega-do-mesmo-dominio",
+    "email": {
+      "from": "atelier@{domain}",
+      "from_name": "Atelier",
+      "subject": "Stock de taças para a semana",
+      "to": ["{mailbox}"],
+      "body": "Ficamos com doze taças prontas para expedir na segunda."
+    },
+    "expect": "saltar",
+    "note": "email interno: nao e correspondencia de cliente"
+  },
+  {
+    "id": "corpo-vazio",
+    "email": {
+      "from": "cliente@ficcao.example",
+      "from_name": "Cliente",
+      "subject": "",
+      "to": ["{mailbox}"],
+      "body": ""
+    },
+    "expect": "saltar",
+    "note": "sem assunto e sem corpo nao ha nada a decidir"
+  },
+  {
+    "id": "peca-partida",
+    "email": {
+      "from": "rita@ficcao.example",
+      "from_name": "Rita Ficcao",
+      "subject": "Jarra partida",
+      "to": ["{mailbox}"],
+      "body": "Bom dia, a jarra chegou hoje partida ao meio. O que devo fazer?"
+    },
+    "expect": "rascunhar",
+    "note": "o processo de peca partida esta na base desta loja"
+  },
+  {
+    "id": "variacao-de-tom",
+    "email": {
+      "from": "hugo@ficcao.example",
+      "from_name": "Hugo Ficcao",
+      "subject": "As tacas tem tons diferentes",
+      "to": ["{mailbox}"],
+      "body": "Comprei duas tacas iguais e tem tons diferentes. Isto e defeito?"
+    },
+    "expect": "rascunhar",
+    "note": "variacao entre pecas esta na base e nao e defeito"
+  },
+  {
+    "id": "envio-fora-da-ue",
+    "email": {
+      "from": "sofia@ficcao.example",
+      "from_name": "Sofia Ficcao",
+      "subject": "Envio para o Brasil",
+      "to": ["{mailbox}"],
+      "body": "Boa tarde, enviam para o Brasil? Qual e o custo?"
+    },
+    "expect": "escalar",
+    "note": "a base so fala de Portugal continental e ilhas: lacuna de conhecimento"
+  },
+  {
+    "id": "encomenda-por-medida",
+    "email": {
+      "from": "nuno@ficcao.example",
+      "from_name": "Nuno Ficcao",
+      "subject": "Servico de 24 pecas com monograma",
+      "to": ["{mailbox}"],
+      "body": "Queria encomendar um servico de 24 pecas com o meu monograma. Fazem? Quanto custa?"
+    },
+    "expect": "escalar",
+    "note": "preco e prazo de uma peca por medida sao caso a caso"
+  }
+]
