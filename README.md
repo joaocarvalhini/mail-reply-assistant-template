@@ -6,9 +6,9 @@ rascunho encadeado na pasta Rascunhos, para uma pessoa rever e enviar.
 
 **Nunca envia nada.** A aplicação não tem sequer permissão para isso.
 
-Uma instalação serve uma loja. O mesmo repositório serve várias: a
-configuração de cada loja vive em `lojas/<nome>/`, o estado dela em
-`estado/<nome>/`, e nenhuma das duas coisas é partilhada.
+Um processo serve uma loja. O mesmo repositório e o mesmo servidor podem
+correr várias: a configuração de cada loja vive em `lojas/<nome>/`, o estado
+dela em `estado/<nome>/`, e nenhuma das duas coisas é partilhada.
 
 > [!IMPORTANT] Isto é o template, não uma instalação
 > Este repositório é a base reutilizável, e é a partir dele que se monta cada
@@ -39,9 +39,9 @@ configuração de cada loja vive em `lojas/<nome>/`, o estado dela em
 > arranca.
 
 ```
-2026-08-06T14:02:12Z | rascunho | email=<CAF8x@mail.gmail.com> draft=AAMkAGI3...
-2026-08-06T14:02:14Z | escalado | email=<CAF9y@mail.gmail.com> motivo=pede ação sobre encomenda concreta
-2026-08-06T14:02:15Z | passagem | vistos=14 dry_run=False saltado=11 rascunhado=2 escalado=1
+2026-08-06T14:02:12Z | rascunho | loja=a-sua-loja email=<CAF8x@mail.gmail.com> draft=AAMkAGI3...
+2026-08-06T14:02:14Z | escalado | loja=a-sua-loja email=<CAF9y@mail.gmail.com> motivo=pede ação sobre encomenda concreta
+2026-08-06T14:02:15Z | passagem | loja=a-sua-loja vistos=14 dry_run=False saltado=11 rascunhado=2 escalado=1
 ```
 
 Sem base de dados servida, sem filas, sem interface, sem permissão de envio.
@@ -153,7 +153,7 @@ O rascunho é criado com `POST /messages/{id}/createReply`, o que significa que 
 e carrega em Enviar.
 
 ```
-assistente.py        tudo: config, triagem, texto, prompt, SQLite, Graph, Shopify, Claude
+assistente.py        fachada: reexporta nucleo/, correio/, comercio/, ia/ e passagem.py num só import
 criar_loja.py        admissão: formulários, ficha, lacunas e geração da loja
 aquecer.py           mantém a cache do prompt quente; corre de 20 em 20 minutos
 aprender.py          o que aprender com as edições do lojista, e as perguntas a fazer-lhe
@@ -289,6 +289,7 @@ clientes de uma loja online usa Gmail.
 
 | Variável | Omissão | Função |
 |---|---|---|
+| `ENV_FILE` | `.env` da pasta | Ficheiro de segredos desta loja. Definido, o `.env` da pasta deixa de ser lido; um caminho que não exista pára o arranque |
 | `LOJA_DIR` | — | **Obrigatória.** A pasta da loja, ex.: `lojas/a-sua-loja`. Sem omissão |
 | `ANTHROPIC_API_KEY` | — | Chave da API |
 | `FORNECEDOR` | `outlook` | Adaptador de correio. Um nome desconhecido pára o arranque |
@@ -313,8 +314,8 @@ clientes de uma loja online usa Gmail.
 | `ENABLE_COMMITMENT_REGISTRY` | `true` | Registar e lembrar promessas feitas ao cliente |
 | `ENABLE_PARTIAL_ANSWERS` | `true` | Responder à parte coberta de um email com vários assuntos |
 | `DRY_RUN` | `true` | `true` não escreve nada na caixa |
-| `ALERTA_WEBHOOK_URL` | vazio | Para onde vão os alertas de falha (Discord, ntfy, …) |
-| `PERGUNTAS_WEBHOOK_URL` | vazio | Para onde vão as perguntas diárias ao lojista |
+| `ALERTA_WEBHOOK_URL` | vazio | Para onde vão os alertas de falha (Discord, ntfy, …). Canal opcional |
+| `PERGUNTAS_WEBHOOK_URL` | vazio | Para onde vão as perguntas diárias ao lojista. Canal opcional |
 | `COMPANY_NAME` | `[loja] nome` do `loja.toml` | Aparece no prompt |
 | `SIGNATURE` | `[loja] assinatura` do `loja.toml` | Assinatura do rascunho |
 | `DRAFTED_CATEGORY` | `IA-Rascunhado` | Categoria aplicada ao original |
@@ -391,10 +392,10 @@ sudo deploy/instalar-loja.sh a-sua-loja --simular   # diz o que faria
 sudo deploy/instalar-loja.sh a-sua-loja
 ```
 
-O script confirma que a loja e o ficheiro de ambiente dela chegaram, instala as
-unidades, ativa os cinco temporizadores e corre a verificação com o utilizador
-e o ambiente do serviço. Não escreve segredos: o `env/<loja>.env` é escrito por
-uma pessoa.
+O script confirma que a loja, o ficheiro de ambiente e as unidades modelo
+chegaram, corre a verificação com o utilizador e o ambiente do serviço — e só
+instala e ativa os cinco temporizadores se ela passar. Não escreve segredos: o
+`env/<loja>.env` é escrito por uma pessoa.
 
 | Unidade | Cadência | O que faz | Se ficar por instalar |
 |---|---|---|---|
@@ -424,13 +425,15 @@ sudo systemctl disable --now assistente@a-sua-loja.timer     # parar só esta lo
 > novas: as duas ao mesmo tempo dão duas passagens em paralelo sobre a mesma
 > base de dados.
 
-> [!WARNING] O timer das perguntas precisa do webhook antes de ser ativado
-> A unidade corre `aprender.py --perguntar 3 --enviar`, e o `--enviar` sem
-> `PERGUNTAS_WEBHOOK_URL` no ficheiro de ambiente dessa loja sai com erro todas
-> as noites. Uma unidade cronicamente falhada é o que treina uma equipa a
-> ignorar `systemctl --failed` — e é daí que vem o aviso de que o assistente
-> parou. Desative-a até haver canal decidido, e corra `aprender.py --perguntar 3`
-> à mão.
+> [!WARNING] O timer das perguntas é ativado mesmo sem o webhook
+> O `instalar-loja.sh` ativa os cinco temporizadores sempre, incluindo este —
+> não verifica se há `PERGUNTAS_WEBHOOK_URL`. A unidade corre
+> `aprender.py --perguntar 3 --enviar`, e o `--enviar` sem essa variável no
+> ficheiro de ambiente dessa loja sai com erro todas as noites. Uma unidade
+> cronicamente falhada é o que treina uma equipa a ignorar
+> `systemctl --failed` — e é daí que vem o aviso de que o assistente parou.
+> Desative-a à mão até haver canal decidido, e corra
+> `aprender.py --perguntar 3` sozinho.
 
 > [!IMPORTANT] O `deploy/enviar.sh` não toca nas unidades
 > O envio é um `git archive` para `/opt/assistente`: o código chega, os
@@ -439,8 +442,10 @@ sudo systemctl disable --now assistente@a-sua-loja.timer     # parar só esta lo
 > `cp` e o `daemon-reload`) — senão continua a correr a versão antiga, sem nada
 > o assinalar.
 
-Assume o projeto em `/opt/assistente` e um utilizador `assistente`. Ajustar com
-`DESTINO=` e `UTILIZADOR=` no `instalar-loja.sh`.
+Assume o projeto em `/opt/assistente` e um utilizador `assistente`, lidos
+diretamente de `deploy/assistente@.service` (`WorkingDirectory=`, `User=`,
+`ExecStart=`) — não são variáveis a passar ao script. Para mudar o caminho ou
+o utilizador, editam-se as unidades modelo.
 
 O timer usa `OnUnitActiveSec`, e não `OnCalendar`, para que duas passagens nunca
 se sobreponham se uma demorar mais do que o intervalo. No Windows, o equivalente
@@ -511,10 +516,10 @@ assistente de responder duas vezes ao mesmo email.
 ## Testes e avaliação
 
 ```bash
-python -m unittest test_assistente          # 372 testes, sem rede nem credenciais
+python -m unittest test_assistente          # 781 testes, sem rede nem credenciais
 python eval.py --triagem                    # regras determinísticas, grátis
 python eval.py --casos <LOJA_DIR>/subset.json   # um subconjunto, mais barato
-python eval.py                              # os 81, contra o modelo real
+python eval.py                              # todos os casos da loja, contra o modelo real
 ```
 
 Os testes provam que o código faz o que foi escrito. O `eval.py` prova que o
@@ -783,8 +788,9 @@ nas noites sem divergências não sai mensagem nenhuma.
 
 **O `--enviar` precisa do `PERGUNTAS_WEBHOOK_URL`.** Sem ele sai com erro logo
 no arranque, antes de gastar a chamada ao modelo. Em produção é o
-`assistente-perguntas.timer` que corre isto, e por isso esse timer só deve ser
-ativado depois de haver canal.
+`assistente-perguntas@<loja>.timer` que corre isto — o `instalar-loja.sh`
+ativa-o sempre, e por isso deve ser desativado à mão enquanto não houver
+canal.
 
 ### Procurar contradições na base de conhecimento
 
@@ -860,7 +866,7 @@ entrada) em vez da leitura (0,1×).
 
 O `aquecer.py` olha para o registo, vê há quanto tempo foi a última chamada e
 só gasta uma chamada mínima se a cache estiver prestes a expirar. Em produção
-é o `assistente-aquecer.timer` que o corre, de 20 em 20 minutos — não de 40
+é o `assistente-aquecer@<loja>.timer` que o corre, de 20 em 20 minutos — não de 40
 em 40, para haver folga entre a decisão de aquecer e o fim do TTL.
 
 ---
@@ -894,9 +900,9 @@ de mais.
 **Uma falha técnica não marca o email.** Fica por processar para a passagem
 seguinte tentar outra vez. Nunca se perde um email por causa de um timeout.
 
-**O corpo do rascunho fica gravado no SQLite.** Uma vez por semana compara-se com
-o que foi realmente enviado na mesma conversa. Acima de 60% editado, o rascunho é
-ruído e vale a pena desligar.
+**O corpo do rascunho fica gravado no SQLite.** O `assistente-ciclo@<loja>.timer`
+compara-o, duas vezes por dia, com o que foi realmente enviado na mesma
+conversa. Acima de 60% editado, o rascunho é ruído e vale a pena desligar.
 
 ---
 
@@ -924,6 +930,6 @@ ruído e vale a pena desligar.
 - **RGPD.** O assistente processa correspondência de clientes. É preciso um acordo
   de subcontratação escrito *antes* do arranque, não depois.
 - **Deriva silenciosa.** Em três meses ninguém sabe se ainda serve. A medição
-  semanal do rascunho contra o enviado existe para isso.
+  do rascunho contra o enviado, duas vezes por dia, existe para isso.
 - **Dependência de uma pessoa.** Um ficheiro Python que só uma pessoa percebe é
   uma dependência dessa pessoa. Para desligar: parar o timer. Mais nada quebra.
