@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n{len(linhas)} decisão(ões) {args.acao!r} · {cfg.modelo}\n")
     contagem: Counter[str] = Counter()
     mudaram = []
+    total: dict = {}
 
     for message_id, assunto, motivo_antigo in linhas:
         msg = buscar_email(graph, message_id)
@@ -104,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ERRO  {assunto[:44]:44}  {type(exc).__name__}")
             continue
 
+        a.somar_uso(total, decisao["_uso"])
         acao, motivo, corpo = decisao["acao"], decisao["motivo"], decisao["corpo"]
         contagem[acao] += 1
         # marcadores: fio recuperado, nº encontrado, dados vieram da Shopify
@@ -118,6 +120,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {'MUDOU' if mudou else '  =  '} {assunto[:44]:44} {marca} {acao}")
 
     print(f"\n{'─' * 70}")
+    # Reprocessar sao dezenas de chamadas com o prompt inteiro, a mando de
+    # quem esta a afinar a loja. E custo desta loja como qualquer outro, e a
+    # coluna `ferramenta` e o que o separa do custo de producao.
+    if total:
+        a.registar_consumo(con, "reprocessar", cfg, total,
+                           chamadas=total.get("chamadas", 0))
+
     for k, v in contagem.most_common():
         print(f"{v:5}  {k}")
     processados = sum(v for k, v in contagem.items() if k in ("rascunhar", "escalar", "saltar"))

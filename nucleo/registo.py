@@ -401,6 +401,35 @@ def registar_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
 
 
 
+def registar_consumo_se_houver_base(caminho: Path, ferramenta: str, cfg: Config,
+                                    uso: dict, chamadas: int = 1) -> bool:
+    """O mesmo, para quem não tem ligação aberta -- e **nunca cria a base**.
+
+    As ferramentas de bancada (eval, verificar, verificar_kb) não abrem base
+    nenhuma: leem a configuração, chamam o modelo e imprimem. Abri-la com o
+    abrir_db() para gravar o consumo recriava o defeito que o
+    abrir_db_existente() foi escrito para evitar -- um ficheiro de 0 bytes só
+    por se ter perguntado uma coisa, e o CI a criar `estado/exemplo/` a cada
+    corrida do eval.
+
+    Sem base, não se grava e diz-se porquê. É a escolha certa: quem corre o
+    eval numa máquina que não é o servidor da loja não está a medir o consumo
+    dessa loja, está a experimentar o prompt.
+    """
+    if not caminho.is_file():
+        log("consumo-nao-gravado", ferramenta=ferramenta,
+            motivo=f"nao ha base em {caminho}")
+        return False
+    con = abrir_db(caminho)
+    try:
+        registar_consumo(con, ferramenta, cfg, uso, chamadas)
+    finally:
+        # Fecha-se, ao contrário do que as ferramentas fazem com a ligação
+        # principal: esta é aberta para uma escrita e mais nada.
+        con.close()
+    return True
+
+
 def consumo_por_ferramenta(con: sqlite3.Connection, desde: str = "") -> list[tuple]:
     """(ferramenta, chamadas, custo, entrada, saida, cache_escrita,
     cache_leitura) por ferramenta, da mais cara para a menos."""

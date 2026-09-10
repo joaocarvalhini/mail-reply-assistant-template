@@ -82,6 +82,23 @@ def precos_de(fornecedor: str, modelo: str) -> Precos | None:
             or PRECOS.get((fornecedor, _DATA_NO_FIM.sub("", modelo))))
 
 
+def somar_uso(total: dict, uso: dict) -> dict:
+    """Soma o gasto de uma chamada ao acumulado. Devolve o mesmo dicionário.
+
+    Vive aqui, ao lado do custo_estimado(), porque é a mesma aritmética e as
+    mesmas quatro chaves disjuntas: quem somar dois `uso` de maneira diferente
+    quebra a conta do outro lado.
+
+    Uma corrida do eval.py ou do reprocessar.py são dezenas de chamadas, e o
+    que interessa gravar é o total da corrida -- não dezenas de linhas iguais.
+    O `latencia_ms` soma-se como os outros, e passa a querer dizer o tempo
+    total gasto dentro do modelo nessa corrida.
+    """
+    for chave, valor in uso.items():
+        total[chave] = total.get(chave, 0) + valor
+    return total
+
+
 def custo_estimado(fornecedor: str, modelo: str, uso: dict) -> float:
     """Custo em dólares de um email, a partir dos tokens que a API reportou.
 

@@ -101,11 +101,15 @@ def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
         cliente = a.criar_modelo(cfg)
         # Sem sistema e sem esquema: a pergunta aqui é só se a chave abre a
         # porta, e um pedido mínimo é o que custa menos a fazer essa pergunta.
-        cliente.responder(texto="ok", max_tokens=1)
+        _texto, uso = cliente.responder(texto="ok", max_tokens=1)
     except Exception as exc:
         r.falha("Chave da Anthropic", f"{type(exc).__name__}: {str(exc)[:160]}")
         return
     r.ok("Chave da Anthropic", f"{cfg.modelo} respondeu")
+    # Custa cêntimos e corre uma vez por instalação. Fica gravado pela mesma
+    # razão que o resto: o que não for gravado no dia não se recupera, e uma
+    # ferramenta de fora da lista é como a lista deixa de estar fechada.
+    a.registar_consumo_se_houver_base(cfg.db, "verificar", cfg, uso)
 
     # Que o modelo responda não quer dizer que se saiba quanto custa. Sem
     # preço na tabela, o registo grava 0.0 em cada linha e o metricas.py

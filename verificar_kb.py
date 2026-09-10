@@ -82,11 +82,15 @@ def analisar_base(cliente: "Modelo", cfg: "a.Config", base: str) -> list[dict]:
     O timeout é maior do que o das outras chamadas: a base inteira num só
     pedido, com o modelo a comparar tudo com tudo, demora mais do que
     responder a um email."""
-    texto, _uso = cliente.responder(
+    texto, uso = cliente.responder(
         sistema=INSTRUCAO, texto=f"# BASE DE CONHECIMENTO\n\n{base}",
         esquema=ESQUEMA_CONTRADICOES, max_tokens=4096, cachear=False,
         timeout=120.0,
     )
+    # Uma chamada com a base inteira la dentro, e a base cresce. E das mais
+    # caras do projeto por chamada, e corre a mao -- sem isto, o custo de
+    # rever uma base nao aparecia em conta nenhuma.
+    a.registar_consumo_se_houver_base(cfg.db, "verificar_kb", cfg, uso)
     return json.loads(texto or "{}").get("contradicoes", [])
 
 

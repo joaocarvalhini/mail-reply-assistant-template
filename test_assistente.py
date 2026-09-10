@@ -144,8 +144,10 @@ from assistente import (
     processar,
     registar,
     registar_consumo,
+    registar_consumo_se_houver_base,
     consumo_por_ferramenta,
     ultimo_consumo,
+    somar_uso,
     resumir_encomenda,
     resumir_historico,
     saudacao,
@@ -2732,6 +2734,144 @@ class ConsumoDoAprender(unittest.TestCase):
                     [[{"acrescentado": "x"}]], self.con)
         self.assertEqual(sorted(self._ferramentas()),
                          ["aprender.classificar", "aprender.perguntar"])
+
+
+class ConsumoDasFerramentas(unittest.TestCase):
+    """As ferramentas de bancada gastam dólares por corrida, e não gravavam.
+
+    Uma corrida do eval.py ou do reprocessar.py são dezenas de chamadas com o
+    prompt inteiro. É das coisas mais caras que se faz a uma loja, é feita a
+    mando de quem a está a afinar, e não aparecia em conta nenhuma.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.caminho = Path(self.tmp.name) / "t.db"
+
+    def test_sem_base_nao_grava_e_nao_cria_ficheiro(self) -> None:
+        """O defeito que o abrir_db_existente() foi escrito para evitar: um
+        ficheiro de 0 bytes só por se ter perguntado uma coisa. O CI corre o
+        eval.py sem estado/ nenhum, e não pode passar a criá-lo."""
+        gravou = registar_consumo_se_houver_base(
+            self.caminho, "eval", cfg(), {"entrada": 10})
+        self.assertFalse(gravou)
+        self.assertFalse(self.caminho.exists())
+
+    def test_com_base_grava_e_fecha_a_ligacao(self) -> None:
+        con = abrir_db(self.caminho)
+        con.close()
+        self.assertTrue(registar_consumo_se_houver_base(
+            self.caminho, "eval", cfg(), {"entrada": 10}, chamadas=7))
+        con = abrir_db(self.caminho)
+        self.addCleanup(con.close)
+        [(ferramenta, chamadas)] = con.execute(
+            "SELECT ferramenta, chamadas FROM consumo").fetchall()
+        self.assertEqual((ferramenta, chamadas), ("eval", 7))
+
+    def test_uma_corrida_soma_se_numa_linha_so(self) -> None:
+        """Uma linha por corrida a dizer quantas chamadas foram, e não dezenas
+        de linhas iguais: o que interessa saber é o que a corrida custou."""
+        total: dict = {}
+        for _ in range(3):
+            somar_uso(total, {"entrada": 100, "saida": 20, "chamadas": 1,
+                              "latencia_ms": 500})
+        self.assertEqual(total["entrada"], 300)
+        self.assertEqual(total["chamadas"], 3)
+        self.assertEqual(total["latencia_ms"], 1_500)
+
+    def test_somar_uso_aceita_chaves_que_ainda_nao_existem(self) -> None:
+        """Um adaptador pode reportar uma chave que o acumulador não tinha; o
+        que não pode é perdê-la em silêncio."""
+        self.assertEqual(somar_uso({}, {"nova": 5})["nova"], 5)
+
+
+class NenhumaChamadaPerdida(unittest.TestCase):
+    """A guarda que fecha a porta a esta classe de defeito voltar.
+
+    Oito dos nove sítios que chamavam o modelo deitavam fora o `uso`, e a razão
+    por que isso passou meses despercebido é que não falha nada: a chamada
+    funciona, a ferramenta imprime o que tinha a imprimir, e o custo
+    desaparece. Só se descobre a olhar para uma fatura agregada e a tentar
+    dividi-la por lojas -- que é precisamente o que não se consegue fazer
+    depois.
+
+    Uma chamada nova ao modelo que se esqueça de gravar é a mesma falha outra
+    vez. Isto lê o repositório e conta-as, como o EnvioPorLoja faz à allowlist
+    do deploy e o SqlNumSitioSo ao SQL.
+    """
+
+    # Quem regista o consumo, de uma forma ou de outra.
+    GRAVAM = ("registar_consumo", "registar_consumo_se_houver_base")
+
+    # A única excepção, e tem de continuar a ser: o motor devolve o `_uso` a
+    # quem o chamou, e é a passagem que o grava na linha do email -- em
+    # `processados`, com o message_id, que é onde o custo de uma decisão sobre
+    # uma mensagem pertence. Ver test_o_motor_devolve_o_uso_a_quem_chamou.
+    DEVOLVEM = ("nucleo/modelo.py",)
+
+    def _modulos(self) -> list[Path]:
+        raiz = Path(".")
+        ficheiros = [p for p in raiz.glob("*.py")]
+        for pacote in ("nucleo", "correio", "comercio", "ia", "admissao", "deploy"):
+            ficheiros += list((raiz / pacote).glob("*.py"))
+        return [p for p in ficheiros if p.name != "test_assistente.py"]
+
+    def _chama(self, arvore: ast.AST, nome: str) -> bool:
+        """As duas formas. `a.decidir(...)` é um Attribute, mas a passagem faz
+        `from nucleo.modelo import decidir` e chama-o pelo nome -- e uma
+        ferramenta nova pode fazer o mesmo."""
+        for n in ast.walk(arvore):
+            if not isinstance(n, ast.Call):
+                continue
+            if isinstance(n.func, ast.Attribute) and n.func.attr == nome:
+                return True
+            if isinstance(n.func, ast.Name) and n.func.id == nome:
+                return True
+        return False
+
+    def test_quem_chama_o_modelo_grava_o_que_gastou(self) -> None:
+        vistos = []
+        for caminho in self._modulos():
+            origem = caminho.read_text(encoding="utf-8")
+            arvore = ast.parse(origem, str(caminho))
+            if not self._chama(arvore, "responder"):
+                continue
+            relativo = caminho.as_posix()
+            vistos.append(relativo)
+            if relativo in self.DEVOLVEM:
+                continue
+            with self.subTest(modulo=relativo):
+                self.assertTrue(
+                    any(g in origem for g in self.GRAVAM),
+                    f"{relativo} chama o modelo e não grava o consumo. "
+                    "Ou grava, ou entra no DEVOLVEM com a razão escrita.")
+        # Se um dia ninguém chamar o modelo, é porque a procura deixou de
+        # funcionar -- e um teste que não vê nada passa sempre.
+        self.assertGreater(len(vistos), 3, f"só encontrei {vistos}")
+
+    def test_quem_decide_grava_o_que_a_decisao_gastou(self) -> None:
+        """O mesmo do outro lado: o decidir() embrulha a chamada, e quem o usa
+        recebe o `_uso` no resultado. Esquecê-lo perde a corrida inteira."""
+        for caminho in self._modulos():
+            origem = caminho.read_text(encoding="utf-8")
+            arvore = ast.parse(origem, str(caminho))
+            if not self._chama(arvore, "decidir"):
+                continue
+            relativo = caminho.as_posix()
+            with self.subTest(modulo=relativo):
+                self.assertTrue(
+                    any(g in origem for g in self.GRAVAM) or "registar(" in origem,
+                    f"{relativo} chama o decidir() e não grava o consumo")
+
+    def test_o_motor_devolve_o_uso_a_quem_chamou(self) -> None:
+        """A excepção só é válida enquanto isto for verdade."""
+        origem = Path("nucleo/modelo.py").read_text(encoding="utf-8")
+        self.assertIn('resultado["_uso"] = uso', origem)
+
+    def test_a_passagem_grava_esse_uso_na_linha_do_email(self) -> None:
+        origem = Path("passagem.py").read_text(encoding="utf-8")
+        self.assertIn('"uso": decisao.get("_uso")', origem)
 
 
 class CompararGravado(unittest.TestCase):

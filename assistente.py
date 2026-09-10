@@ -156,6 +156,7 @@ from nucleo.registo import (  # noqa: E402
     rascunhos_por_fechar,
     registar,
     registar_consumo,
+    registar_consumo_se_houver_base,
     resultados_medidos,
     resumir_compromissos,
     ultima_chamada_ao_modelo,
@@ -205,6 +206,7 @@ from nucleo.custo import (  # noqa: E402
     Precos,
     custo_estimado,
     precos_de,
+    somar_uso,
 )
 
 

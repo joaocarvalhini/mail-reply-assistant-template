@@ -95,8 +95,14 @@ def construir_msg(caso: dict, caixa: str) -> dict:
 
 def avaliar(caso: dict, cfg: a.Config, bloqueados: frozenset[str],
             cliente: object | None, prompt: str,
-            pasta_fixtures: Path = Path("lojas/exemplo/fixtures")) -> tuple[str, str, str]:
-    """Devolve (obtido, etapa, detalhe)."""
+            pasta_fixtures: Path = Path("lojas/exemplo/fixtures"),
+            total: dict | None = None) -> tuple[str, str, str]:
+    """Devolve (obtido, etapa, detalhe).
+
+    `total`, quando dado, acumula o que cada chamada gastou. Uma corrida sao
+    dezenas de chamadas com o prompt inteiro: e das coisas mais caras que se
+    faz a esta loja, e nao ficava em lado nenhum.
+    """
     msg = construir_msg(caso, cfg.mailbox)
 
     motivo = a.triar(msg, cfg, bloqueados)
@@ -128,6 +134,9 @@ def avaliar(caso: dict, cfg: a.Config, bloqueados: frozenset[str],
         )
     except Exception as exc:
         return ERRO, "modelo", f"{type(exc).__name__}: {exc}"[:110]
+
+    if total is not None:
+        a.somar_uso(total, d["_uso"])
 
     if d["acao"] == "rascunhar" and not d["corpo"].strip():
         return "escalar", "modelo", "escolheu rascunhar sem corpo"
@@ -293,10 +302,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(casos)} caso(s) · {etapa} · {caminho_casos} · caixa {cfg.mailbox}")
 
     pasta_fixtures = caminho_casos.parent / "fixtures"
+    total: dict = {}
     resultados = [
-        (c, avaliar(c, cfg, bloqueados, cliente, prompt or "", pasta_fixtures))
+        (c, avaliar(c, cfg, bloqueados, cliente, prompt or "", pasta_fixtures, total))
         for c in casos
     ]
+    # So se houver base: uma corrida com --triagem nao chama o modelo, e uma
+    # corrida numa maquina que nao e o servidor da loja nao esta a medir o
+    # consumo dessa loja -- esta a experimentar o prompt.
+    if total:
+        a.registar_consumo_se_houver_base(
+            cfg.db, "eval", cfg, total, chamadas=total.get("chamadas", 0))
     return relatar(resultados, args.triagem)
 
 

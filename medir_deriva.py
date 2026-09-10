@@ -323,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
 
     resultados = []
     ja_nao_rascunha = 0
+    total: dict = {}
 
     for msg, real in casos:
         if a.triar(msg, cfg, bloqueados):
@@ -361,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
             decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
         except Exception:
             continue
+        a.somar_uso(total, decisao["_uso"])
         acao, rascunho = decisao["acao"], decisao["corpo"]
         if acao != "rascunhar" or not rascunho.strip():
             ja_nao_rascunha += 1
@@ -369,6 +371,14 @@ def main(argv: list[str] | None = None) -> int:
         resultados.append((assunto, rascunho, real, semelhanca(rascunho, real)))
 
     resultados.sort(key=lambda r: r[3])
+
+    # O modo que regenera chama o modelo uma vez por caso, com o prompt
+    # inteiro. Os outros tres modos -- fechar-ciclo, comparar-gravado e o
+    # que le uma pasta -- so leem o Graph, e por isso nao passam por aqui.
+    if total:
+        a.registar_consumo_se_houver_base(
+            cfg.db, "medir_deriva", cfg, total,
+            chamadas=total.get("chamadas", 0))
 
     print(f"\n{len(resultados)} rascunho(s) com resposta real para comparar "
           f"({sem_resposta} sem resposta ainda visível na caixa, "
