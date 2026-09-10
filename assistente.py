@@ -134,7 +134,12 @@ from nucleo.registo import (  # noqa: E402
     casos_processados,
     compromissos_do_fio,
     consumo_por_ferramenta,
+    contagem_de_resultados,
+    contagem_por_acao,
+    contar_divergencias,
     contar_por_purgar,
+    contar_rascunhos_por_fechar,
+    custo_dos_emails,
     copiar_base,
     corpos_gravados,
     cursor_atual,
@@ -163,6 +168,7 @@ from nucleo.registo import (  # noqa: E402
     resumir_compromissos,
     ultima_chamada_ao_modelo,
     ultimo_consumo,
+    ultimo_fecho_de_ciclo,
 )
 
 

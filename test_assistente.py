@@ -50,6 +50,7 @@ RESPOSTA_PERGUNTA = {
 }
 import aquecer
 import metricas
+import situacao
 from aquecer import (
     CHAVE_ULTIMO_AQUECIMENTO,
     MINUTOS_ATE_AQUECER,
@@ -138,6 +139,7 @@ from assistente import (
     extrair_numeros_encomenda,
     gravar_meta,
     gravar_batimento,
+    gravar_resultado,
     batimento,
     ja_processado,
     ler_meta,
@@ -4329,6 +4331,148 @@ class DuasLojasNaoSeMisturam(unittest.TestCase):
         self.addCleanup(con_a.close)
         self.assertEqual(len(consumo_por_ferramenta(con_b)), 1)
         self.assertEqual(consumo_por_ferramenta(con_a), [])
+
+
+class SituacaoDaLoja(unittest.TestCase):
+    """O instantâneo de uma loja: vivo ou parado, quanto custou, onde vai o
+    ciclo.
+
+    Para saber isto era preciso entrar no servidor e correr três ferramentas --
+    o metricas.py, o journalctl e o medir_deriva.py. Com uma loja dá; com
+    cinco, ninguém o faz, e o primeiro a dar pela loja parada é o cliente.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "t.db"
+        self.cfg = cfg(db=self.db, raiz=Path("lojas/prova"),
+                       id_configurado="prova-ceramica", regime="ensaio")
+
+    def _con(self):
+        con = abrir_db(self.db)
+        self.addCleanup(con.close)
+        return con
+
+    # ── o juízo, sozinho ─────────────────────────────────────────────────
+    def test_uma_loja_que_correu_agora_esta_viva(self) -> None:
+        self.assertTrue(situacao.esta_viva(agora()))
+
+    def test_uma_loja_calada_ha_muito_esta_parada(self) -> None:
+        """É o juízo que decide se alguém é acordado. Fica em função à parte,
+        sem base de dados, para poder ser exercitado sozinho."""
+        velha = datetime(2026, 1, 1).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertFalse(situacao.esta_viva(velha))
+
+    def test_sem_batimento_nenhum_nao_esta_viva(self) -> None:
+        """"Nunca correu" não é "está bem". Uma loja instalada e nunca
+        arrancada é precisamente o que se quer ver."""
+        self.assertFalse(situacao.esta_viva(""))
+
+    def test_uma_marca_ilegivel_nao_conta_como_viva(self) -> None:
+        self.assertFalse(situacao.esta_viva("ontem"))
+
+    # ── o documento ──────────────────────────────────────────────────────
+    def test_uma_loja_sem_base_diz_isso_e_nao_rebenta(self) -> None:
+        """Quem lê isto está a olhar para cinco lojas de uma vez. Uma loja
+        acabada de instalar merece resposta, não um traceback."""
+        d = situacao.situacao(self.cfg)
+        self.assertEqual(d["estado"], "sem-dados")
+        self.assertFalse(d["viva"])
+        self.assertFalse(self.db.exists(), "o instantâneo criou a base")
+
+    def test_o_documento_traz_contrato_e_identidade(self) -> None:
+        self._con()
+        d = situacao.situacao(self.cfg)
+        self.assertEqual(d["contrato"], "situacao/1")
+        self.assertEqual(d["loja"], "prova")
+        self.assertEqual(d["identificador"], "prova-ceramica")
+
+    def test_as_tres_costuras_estao_no_documento(self) -> None:
+        """A frota tem de conseguir responder "que lojas usam o quê" sem abrir
+        o .env de ninguém."""
+        self._con()
+        c = situacao.situacao(self.cfg)["configuracao"]
+        self.assertEqual((c["correio"], c["comercio"], c["ia"]),
+                         ("outlook", "shopify", "anthropic"))
+        self.assertEqual(c["regime"], "ensaio")
+
+    def test_o_batimento_chega_ao_documento(self) -> None:
+        con = self._con()
+        gravar_batimento(con, "sem-mensagens")
+        d = situacao.situacao(self.cfg)
+        self.assertTrue(d["viva"])
+        self.assertEqual(d["estado"], "sem-mensagens")
+        self.assertEqual(d["batimento"]["falhas_seguidas"], 0)
+
+    def test_uma_loja_parada_aparece_parada(self) -> None:
+        con = self._con()
+        gravar_meta(con, "ultima-passagem", "2026-01-01T00:00:00Z")
+        gravar_meta(con, "ultima-passagem-estado", "ok")
+        d = situacao.situacao(self.cfg)
+        self.assertFalse(d["viva"])
+        self.assertEqual(d["estado"], "ok",
+                         "o estado é o que ela disse; vivo é outra pergunta")
+
+    def test_os_numeros_vem_da_base(self) -> None:
+        con = self._con()
+        registar(con, msg(message_id="<a@x>"), "rascunhar", "x", "corpo",
+                 modelo="claude-sonnet-5", fornecedor_modelo="anthropic",
+                 uso={"entrada": 1_000_000, "chamadas": 1})
+        registar(con, msg(message_id="<b@x>"), "saltar", "newsletter", "")
+        registar_consumo(con, "aquecer",
+                         cfg(modelo="claude-sonnet-5", fornecedor_ia="anthropic"),
+                         {"entrada": 1_000_000})
+        d = situacao.situacao(self.cfg)
+        self.assertEqual(d["processados"], {"rascunhar": 1, "saltar": 1})
+        self.assertAlmostEqual(d["custo"]["emails"], 3.0)
+        self.assertAlmostEqual(d["custo"]["ferramentas"], 3.0)
+        self.assertAlmostEqual(d["custo"]["total"], 6.0)
+        self.assertEqual(d["custo"]["por_ferramenta"]["aquecer"], 3.0)
+
+    def test_o_estado_do_ciclo_esta_la(self) -> None:
+        con = self._con()
+        registar(con, msg(message_id="<c@x>"), "rascunhar", "x", "corpo",
+                 rascunho_id="AAMk-1")
+        d = situacao.situacao(self.cfg)
+        self.assertEqual(d["ciclo"]["por_fechar"], 1)
+        self.assertEqual(d["ciclo"]["ultimo_fecho_em"], "")
+        gravar_resultado(con, "<c@x>", "enviado-tal-e-qual", 98.0)
+        con.commit()
+        d = situacao.situacao(self.cfg)
+        self.assertEqual(d["ciclo"]["por_fechar"], 0)
+        self.assertEqual(d["ciclo"]["aceites_sem_alteracao"], 1)
+        self.assertNotEqual(d["ciclo"]["ultimo_fecho_em"], "")
+
+    def test_o_atraso_do_cursor_e_visivel(self) -> None:
+        """Um cursor a envelhecer com a passagem a correr é outra avaria que o
+        batimento sozinho não vê: o serviço está vivo e não está a avançar."""
+        con = self._con()
+        gravar_cursor(con, "2026-01-01T00:00:00Z")
+        d = situacao.situacao(self.cfg)
+        self.assertGreater(d["cursor"]["minutos_de_atraso"], 60)
+
+    # ── as condições de correr em qualquer lado ──────────────────────────
+    def test_corre_sem_credenciais_nenhumas(self) -> None:
+        """A frota lê cinco lojas. Se isto exigisse os segredos de cada uma,
+        não se podia correr contra uma cópia da base."""
+        origem = Path("situacao.py").read_text(encoding="utf-8")
+        self.assertIn("a.SO_A_BASE", origem)
+
+    def test_nao_escreve_nada(self) -> None:
+        """Uma ferramenta de observação que age é outra coisa, e essa outra
+        coisa não é desta fase."""
+        origem = Path("situacao.py").read_text(encoding="utf-8")
+        for proibido in ("registar(", "gravar_", "criar_correio", "criar_modelo",
+                         "criar_comercio"):
+            with self.subTest(proibido=proibido):
+                self.assertNotIn(proibido, origem)
+
+    def test_vai_no_deploy(self) -> None:
+        """Corre no servidor da loja. Fora da allowlist, o guião manda correr
+        uma coisa que não está lá."""
+        self.assertIn("situacao.py",
+                      Path("deploy/enviar.sh").read_text(encoding="utf-8"))
 
 
 class EstadoForaDoGit(unittest.TestCase):

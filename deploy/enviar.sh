@@ -187,6 +187,7 @@ COMUNS=(
   medir_deriva.py
   metricas.py
   reprocessar.py
+  situacao.py
   verificar.py
   verificar_kb.py
   comercio

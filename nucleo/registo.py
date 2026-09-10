@@ -572,6 +572,87 @@ def custos_por_email(con: sqlite3.Connection, desde: str = "") -> list[tuple]:
     ).fetchall()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# As contagens do instantâneo
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# O situacao.py precisa de números e não de linhas. As consultas que já existem
+# devolvem o corpo dos emails, porque foram escritas para ferramentas que o
+# mostram -- e puxar meses de correspondência do disco para contar quantas são
+# é caro e desnecessário. Estas contam na base.
+
+
+def contagem_por_acao(con: sqlite3.Connection, desde: str = "") -> dict[str, int]:
+    condicao, valores = _janela(desde)
+    return {
+        (acao or "(vazio)"): n
+        for acao, n in con.execute(
+            f"SELECT acao, COUNT(*) FROM processados WHERE {condicao} GROUP BY acao",
+            valores,
+        )
+    }
+
+
+def contagem_de_resultados(con: sqlite3.Connection, desde: str = "") -> dict[str, int]:
+    """Quantos rascunhos acabaram em cada estado. O fecho do ciclo, em números."""
+    condicao, valores = _janela(desde)
+    return {
+        estado: n
+        for estado, n in con.execute(
+            f"SELECT resultado_estado, COUNT(*) FROM processados "
+            f"WHERE {condicao} AND COALESCE(resultado_estado, '') != '' "
+            f"GROUP BY resultado_estado",
+            valores,
+        )
+    }
+
+
+def contar_rascunhos_por_fechar(con: sqlite3.Connection) -> int:
+    (quantos,) = con.execute(
+        "SELECT COUNT(*) FROM processados WHERE rascunho_id != '' "
+        "  AND COALESCE(resultado_estado, '') NOT IN "
+        "      ('enviado-tal-e-qual', 'enviado-editado', 'apagado')"
+    ).fetchone()
+    return int(quantos)
+
+
+def ultimo_fecho_de_ciclo(con: sqlite3.Connection) -> str:
+    """Quando é que alguém (ou o temporizador) verificou o destino de um
+    rascunho pela última vez. "" se nunca."""
+    linha = con.execute(
+        "SELECT MAX(resultado_medido_em) FROM processados "
+        "WHERE COALESCE(resultado_medido_em, '') != ''"
+    ).fetchone()
+    return linha[0] or "" if linha else ""
+
+
+def contar_divergencias(con: sqlite3.Connection, coluna_revisto: str) -> int:
+    """Quantas edições do lojista ainda não foram olhadas."""
+    (quantas,) = con.execute(
+        f"SELECT COUNT(*) FROM processados WHERE corpo != '' "
+        f"AND conversation_id != '' AND COALESCE({coluna_revisto}, '') = ''"
+    ).fetchone()
+    return int(quantas)
+
+
+def custo_dos_emails(con: sqlite3.Connection, desde: str = "") -> dict:
+    """O que os emails custaram na janela, já somado."""
+    condicao, valores = _janela(desde)
+    linha = con.execute(
+        f"SELECT COUNT(*), COALESCE(SUM(custo_estimado), 0), "
+        f"       COALESCE(SUM(chamadas_modelo), 0), "
+        f"       COALESCE(SUM(tokens_cache_leitura), 0), "
+        f"       COALESCE(SUM(tokens_cache_escrita), 0) "
+        f"FROM processados WHERE {condicao} AND COALESCE(chamadas_modelo, 0) > 0",
+        valores,
+    ).fetchone()
+    emails, custo, chamadas, leitura, escrita = linha
+    return {
+        "emails": int(emails), "custo": float(custo), "chamadas": int(chamadas),
+        "cache_leitura": int(leitura), "cache_escrita": int(escrita),
+    }
+
+
 def escalacoes_por_categoria(con: sqlite3.Connection) -> list[tuple]:
     """(categoria, quantas), da mais frequente para a menos. As anteriores à
     taxonomia aparecem como "(sem categoria)"."""
