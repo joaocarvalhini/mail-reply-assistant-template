@@ -489,6 +489,11 @@ _LOJA_TOML = '''# A loja: o que ela é e o que diz. Igual em todas as máquinas 
 # .env, e nunca aqui.
 
 [loja]
+# O nome por que esta loja é conhecida fora da máquina onde corre: nas saídas
+# em JSON e na frota. Escrito uma vez, aqui, a partir do nome da pasta -- e
+# depois nunca mais mexido, porque renomear a pasta não lhe deve mudar a
+# identidade. Ver nucleo/config.py, Config.identificador.
+id         = "@@LOJA@@"
 nome       = "@@neg.nome_comercial@@"
 assinatura = "@@voz.assinatura@@"
 # Saudação fixa, e não escolhida pela hora do dia: o rascunho é escrito a uma
@@ -519,4 +524,8 @@ def loja_toml(f: Ficha) -> str:
     texto = _resolver(_LOJA_TOML, f)
     if texto is None:
         raise ValueError("o loja.toml precisa de todos os campos bloqueantes")
-    return texto
+    # O id não é uma resposta da ficha -- não se pergunta a um lojista como se
+    # chama a pasta dele. É derivado aqui, uma vez. O marcador é maiúsculo de
+    # propósito: o _MARCADOR só casa `@@seccao.campo@@` em minúsculas, e assim
+    # o _resolver() não o procura na ficha nem dá o molde por incompleto.
+    return texto.replace("@@LOJA@@", f.loja)

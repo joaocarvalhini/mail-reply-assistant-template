@@ -4317,6 +4317,108 @@ class LogPorLoja(unittest.TestCase):
         self.assertEqual(nucleo.texto._LOJA, "exemplo")
 
 
+class IdentificadorDaLoja(unittest.TestCase):
+    """Uma loja tem de ter um nome que sobreviva à pasta onde vive.
+
+    Até aqui a identidade de uma loja era o nome da pasta, e mais nada. Serve
+    enquanto tudo o que a observa está na mesma máquina que ela: o LOJA_DIR
+    aponta, e a pasta de estado deriva daí. Deixa de servir no instante em que
+    alguém de fora tem de nomeá-la -- uma saída em JSON, a frota, e um dia uma
+    base de dados que não sabe o que é uma pasta.
+
+    O procedimento de renomear uma loja (docs/template) tem cinco passos e
+    perde histórico se algum falhar. Um nome declarado no loja.toml separa as
+    duas coisas: a pasta pode mudar, a identidade não.
+
+    O que **não** muda é a marca de dono da pasta de estado. É a guarda que
+    impede duas lojas de partilharem cursor, compara o caminho e mais nada, e
+    escrever-lhe o id lá dentro faria falhar o arranque de todas as
+    instalações que já existem -- ver test_a_marca_de_dono_continua_a_ser_o_caminho.
+    """
+
+    def setUp(self) -> None:
+        # O mesmo cuidado do EstadoPorLoja: estas configurações criam pastas
+        # de estado, e não devem sujar a árvore do repositório.
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.estado = Path(self.tmp.name) / "estado"
+        remendo = patch.object(nucleo.config, "ESTADO", self.estado)
+        remendo.start()
+        self.addCleanup(remendo.stop)
+        sem_dotenv = patch.object(nucleo.config, "load_dotenv", lambda *a, **k: False)
+        sem_dotenv.start()
+        self.addCleanup(sem_dotenv.stop)
+
+    def _config(self, loja_dir: str):
+        with patch.dict(os.environ, dict(CREDENCIAIS_FALSAS, LOJA_DIR=loja_dir)):
+            os.environ.pop("DB_FILE", None)
+            return carregar_config(None)
+
+    def _loja_com_id(self, nome: str, id_declarado: str | None) -> Path:
+        raiz = Path(self.tmp.name) / "lojas" / nome
+        shutil.copytree(Path("lojas/exemplo"), raiz)
+        if id_declarado is not None:
+            toml = raiz / "loja.toml"
+            toml.write_text(
+                toml.read_text(encoding="utf-8").replace(
+                    "[loja]", f'[loja]\nid         = "{id_declarado}"', 1),
+                encoding="utf-8")
+        return raiz
+
+    def test_sem_id_declarado_a_loja_chama_se_como_a_pasta(self) -> None:
+        """A omissão não é vazio nem "desconhecido": é o que a loja já é hoje.
+        É isto que faz com que não haja migração nenhuma a correr."""
+        self.assertEqual(cfg().identificador, "exemplo")
+        self.assertEqual(cfg(raiz=Path("lojas/outra-qualquer")).identificador,
+                         "outra-qualquer")
+
+    def test_o_id_declarado_ganha_ao_nome_da_pasta(self) -> None:
+        self.assertEqual(
+            cfg(id_configurado="loja-a", raiz=Path("lojas/pasta-b")).identificador,
+            "loja-a")
+
+    def test_a_loja_de_exemplo_nao_precisa_de_declarar_nada(self) -> None:
+        """A loja que está no repositório não tem `[loja] id`, de propósito: é
+        ela que exercita o caminho da omissão em cada corrida da suite."""
+        self.assertNotIn("id ", (Path("lojas/exemplo/loja.toml")
+                                 .read_text(encoding="utf-8")))
+        self.assertEqual(self._config("lojas/exemplo").identificador, "exemplo")
+
+    def test_o_id_do_loja_toml_chega_a_config(self) -> None:
+        raiz = self._loja_com_id("pasta-nova", "loja-de-sempre")
+        c = self._config(str(raiz))
+        self.assertEqual(c.identificador, "loja-de-sempre")
+        # E a pasta de estado continua a derivar da pasta, não do id: é a
+        # convenção que impede duas lojas de partilharem cursor, e o id não
+        # tem nada que ver com ela.
+        self.assertEqual(c.estado, self.estado / "pasta-nova")
+
+    def test_um_id_vazio_cai_na_omissao(self) -> None:
+        """Um `id = ""` deixado por engano não pode dar uma loja sem nome nas
+        saídas em JSON -- um identificador vazio agrega tudo o que estiver
+        vazio, e ninguém repara."""
+        raiz = self._loja_com_id("pasta-vazia", "   ")
+        self.assertEqual(self._config(str(raiz)).identificador, "pasta-vazia")
+
+    def test_a_marca_de_dono_continua_a_ser_o_caminho(self) -> None:
+        """A guarda de _confirmar_dono() compara o conteúdo do loja.txt com o
+        caminho da loja. Se o id passasse a ser escrito lá, o primeiro arranque
+        de qualquer instalação existente falhava a dizer que a pasta de estado
+        é de outra loja."""
+        raiz = self._loja_com_id("com-id", "outro-nome")
+        self._config(str(raiz))
+        marca = self.estado / "com-id" / "loja.txt"
+        self.assertEqual(marca.read_text(encoding="utf-8").strip(),
+                         str(raiz).replace("\\", "/"))
+        self.assertNotIn("outro-nome", marca.read_text(encoding="utf-8"))
+
+    def test_o_gerador_escreve_o_id_da_loja_nova(self) -> None:
+        """Uma loja gerada nasce com o nome declarado. Não é uma pergunta da
+        ficha: ninguém pergunta a um lojista como se chama a pasta dele."""
+        f = ficha_ouro()
+        self.assertIn(f'id         = "{f.loja}"', moldes_admissao.loja_toml(f))
+
+
 class RegimeDaInstalacao(unittest.TestCase):
     """Ensaio e produção são números diferentes, e a diferença tem de ficar
     gravada na altura.

@@ -87,10 +87,32 @@ class Config:
     # loja. A omissão é "producao" porque uma instalação antiga que nunca
     # ouviu falar desta variável está, de facto, em produção.
     regime: str = "producao"
+    # O que o `[loja] id` do loja.toml declarou, se declarou alguma coisa.
+    # Ninguém lê este campo: lê-se a propriedade identificador(), que sabe a
+    # omissão. Fica aqui em cru para a omissão poder ser calculada a partir da
+    # raiz, e não fixada no instante em que a Config foi construída.
+    id_configurado: str = ""
 
     @property
     def dominio(self) -> str:
         return self.mailbox.partition("@")[2].lower()
+
+    @property
+    def identificador(self) -> str:
+        """O nome estável desta loja -- a chave por que ela é conhecida fora da
+        máquina onde corre: nas saídas em JSON, na frota, e um dia numa base de
+        dados que não sabe nada de pastas.
+
+        Vem do `[loja] id`. Sem ele, é o nome da pasta -- que é o que a loja já
+        é hoje, e o que todas as instalações anteriores a este campo usam. Por
+        isso não há migração a fazer: uma loja sem id declarado continua a
+        chamar-se o que sempre se chamou.
+
+        Não é a mesma coisa que a pasta de estado, e é de propósito: renomear a
+        pasta obriga a mover o estado (ver pasta_de_estado()), mas não tem de
+        mudar o nome por que a loja é conhecida de fora.
+        """
+        return self.id_configurado or self.raiz.name
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -340,6 +362,7 @@ def carregar_config(
         plataforma=plataforma,
         fornecedor_ia=fornecedor_ia,
         regime=regime,
+        id_configurado=str(da_loja("loja", "id", "")).strip(),
         # Sonnet 5 por omissão. A base de conhecimento cacheia nos dois modelos:
         # medido com count_tokens a 26/08/2026, são 28929 tokens no Sonnet 5
         # (mínimo 1024) e 22092 no Haiku 4.5 (mínimo 4096). A nota antiga aqui
