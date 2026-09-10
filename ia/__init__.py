@@ -32,11 +32,26 @@ def _anthropic() -> type:
     return Anthropic
 
 
+def _falso() -> type:
+    """O dublê, pela mesma porta. Ver a nota em correio/__init__.py.
+
+    Não é um segundo fornecedor: não prova que a abstração serve outra API.
+    Prova que uma loja corre inteira sem nenhuma.
+    """
+    from ia.falso import ModeloDeEnsaio
+
+    return ModeloDeEnsaio
+
+
 # O nome que vai no .env → a função que devolve a classe do adaptador.
 # Um fornecedor novo é uma linha aqui.
 FORNECEDORES_DE_IA: dict[str, object] = {
     "anthropic": _anthropic,
+    "falso": _falso,
 }
+
+# Ver correio/__init__.py: a regra é aplicada no arranque, em passagem.py.
+DUBLES = frozenset({"falso"})
 
 
 def criar(cfg: Config) -> Modelo:

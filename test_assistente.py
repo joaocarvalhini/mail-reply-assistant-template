@@ -60,8 +60,9 @@ from verificar_kb import analisar_base
 import httpx
 import verificar
 from comercio.shopify import Shopify
-from comercio.falsa import ShopifyFalsa
-from correio.falso import CorreioFalso
+from comercio.falsa import ComercioDeEnsaio, ShopifyFalsa
+from correio.falso import CorreioDeEnsaio, CorreioFalso
+from ia.falso import ModeloDeEnsaio
 from admissao import campos as campos_admissao
 from admissao import formulario as formulario_admissao
 from admissao import ficha as ficha_admissao
@@ -80,12 +81,14 @@ import nucleo.custo
 import nucleo.texto
 from nucleo.config import carregar_config, carregar_loja, pasta_da_loja, pasta_de_estado
 from nucleo.custo import precos_de
+from nucleo.esquemas import ESQUEMA_NUCLEO
 from nucleo.protocolos import (
     AcessoNegado,
     Comercio,
     Correio,
     ErroCorreio,
     MensagemNaoEncontrada,
+    Modelo,
 )
 
 from assistente import (
@@ -4877,6 +4880,164 @@ class LinkAdministrativo(unittest.TestCase):
             with self.subTest(ficheiro=str(ficheiro)):
                 self.assertNotIn("admin.shopify.com", texto)
                 self.assertNotIn("wp-admin", texto)
+
+
+class DublesComNome(unittest.TestCase):
+    """Os três dublês entram pelas fábricas, como os adaptadores a sério.
+
+    Estavam nos pacotes e fora dos dicionários: utilizáveis por um teste que
+    os importasse pelo nome, e inúteis para pôr uma loja a correr. Uma loja de
+    ensaio -- a que serve para provar que duas lojas não se misturam --
+    precisa das três costuras servidas sem rede, sem credenciais e sem custo,
+    e é isso que um nome no dicionário compra.
+
+    O que isto **não** é: um segundo fornecedor. Nenhum destes prova que a
+    abstração serve outra API a sério; isso só se prova com outra API. O que
+    provam é que uma loja corre inteira sem nenhuma.
+    """
+
+    def _cfg(self, **over):
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        return cfg(db=Path(pasta.name) / "t.db", **over)
+
+    def _de_ensaio(self, **over):
+        return self._cfg(fornecedor="falso", plataforma="falsa",
+                         fornecedor_ia="falso", **over)
+
+    # ── as fábricas ──────────────────────────────────────────────────────
+    def test_as_tres_fabricas_servem_o_duble_pelo_nome(self) -> None:
+        c = self._de_ensaio()
+        self.assertIsInstance(criar_correio(c), CorreioDeEnsaio)
+        self.assertIsInstance(criar_comercio(c), ComercioDeEnsaio)
+        self.assertIsInstance(criar_modelo(c), ModeloDeEnsaio)
+
+    def test_os_adaptadores_a_serio_continuam_a_ser_a_omissao(self) -> None:
+        """A entrada nova não pode mudar o que uma instalação sem nada
+        declarado apanha."""
+        self.assertEqual(Config.__dataclass_fields__["fornecedor"].default, "outlook")
+        self.assertEqual(Config.__dataclass_fields__["plataforma"].default, "shopify")
+        self.assertEqual(Config.__dataclass_fields__["fornecedor_ia"].default,
+                         "anthropic")
+
+    # ── o travão ─────────────────────────────────────────────────────────
+    def test_os_nomes_de_ensaio_passam_em_simulacao(self) -> None:
+        confirmar_costuras(self._de_ensaio(dry_run=True))  # não levanta
+
+    def test_um_duble_fora_de_simulacao_para_o_arranque(self) -> None:
+        """Um dublê não lê caixa nenhuma. Escolhido a sério, dava um
+        assistente a correr de dois em dois minutos, a sair com código 0 e a
+        parecer saudável sem responder a um único cliente -- a mesma falha
+        silenciosa que esta função existe para apanhar."""
+        for variavel, escolha in (("FORNECEDOR", {"fornecedor": "falso"}),
+                                  ("PLATAFORMA", {"plataforma": "falsa"}),
+                                  ("FORNECEDOR_IA", {"fornecedor_ia": "falso"})):
+            with self.subTest(variavel=variavel):
+                with self.assertRaises(SystemExit) as erro:
+                    confirmar_costuras(self._cfg(dry_run=False, **escolha))
+                self.assertIn(variavel, str(erro.exception))
+                self.assertIn("DRY_RUN", str(erro.exception))
+
+    def test_a_mensagem_nomeia_os_adaptadores_a_serio(self) -> None:
+        """Quem instalou não quer saber que escolheu mal: quer saber o que
+        podia ter escolhido."""
+        with self.assertRaises(SystemExit) as erro:
+            confirmar_costuras(self._cfg(dry_run=False, fornecedor="falso"))
+        self.assertIn("outlook", str(erro.exception))
+
+    def test_o_travao_e_no_arranque_e_nao_na_fabrica(self) -> None:
+        """O criar_comercio e o criar_modelo só são chamados quando há
+        trabalho. Se o travão vivesse lá, uma instalação mal configurada
+        passava dias a parecer saudável -- que é o defeito, não a correção."""
+        origem = Path("passagem.py").read_text(encoding="utf-8")
+        self.assertIn("if escolhido in dubles and not cfg.dry_run:", origem)
+
+    # ── o contrato do modelo ─────────────────────────────────────────────
+    def test_o_duble_de_ia_cobre_o_protocolo(self) -> None:
+        """Sobre uma instância, e não sobre a classe: o contrato Modelo pede
+        um `modelo`, que é um atributo e não um método -- e um atributo só
+        existe depois do __init__. É a mesma razão por que o adaptador da
+        Anthropic o define lá."""
+        em_falta = superficie_do_protocolo(Modelo) - set(dir(ModeloDeEnsaio()))
+        self.assertEqual(em_falta, set(),
+                         f"ModeloDeEnsaio não cumpre {sorted(em_falta)}")
+
+    def test_o_duble_de_ia_escala_e_nao_escreve_prosa(self) -> None:
+        """Um dublê nunca pode produzir texto que se pareça com uma resposta a
+        um cliente. Escalar com o corpo vazio é o que o próprio sistema faz na
+        dúvida, e é o único resultado que não se confunde com trabalho."""
+        texto, _uso = ModeloDeEnsaio().responder(
+            sistema="prompt", texto="olá", esquema=ESQUEMA_NUCLEO, max_tokens=64)
+        decisao = json.loads(texto)
+        self.assertEqual(decisao["acao"], "escalar")
+        self.assertEqual(decisao["corpo"], "")
+        self.assertIn("ensaio", decisao["motivo"])
+
+    def test_os_contadores_do_duble_sao_disjuntos(self) -> None:
+        """O contrato que impede a dupla contagem: a entrada não conta o que
+        veio da cache. Um dublê que o quebrasse ensinava a aritmética errada a
+        quem escrevesse o adaptador seguinte por imitação."""
+        _t, uso = ModeloDeEnsaio().responder(
+            sistema="s" * 300, texto="t" * 120, esquema=ESQUEMA_NUCLEO,
+            max_tokens=64)
+        self.assertEqual(uso["cache_leitura"], 100)
+        self.assertEqual(uso["entrada"], 40)
+        self.assertEqual(uso["cache_escrita"], 0)
+        # Sem cache, o prefixo entra todo pela entrada e nada pela leitura.
+        _t2, sem_cache = ModeloDeEnsaio().responder(
+            sistema="s" * 300, texto="t" * 120, esquema=ESQUEMA_NUCLEO,
+            max_tokens=64, cachear=False)
+        self.assertEqual(sem_cache["entrada"], 140)
+        self.assertEqual(sem_cache["cache_leitura"], 0)
+
+    def test_o_duble_nao_inventa_latencia(self) -> None:
+        """Zero, e não um número plausível: não houve chamada nenhuma, e uma
+        latência falsa entrava nas medianas do metricas.py como tempo real."""
+        _t, uso = ModeloDeEnsaio().responder(texto="x", max_tokens=8)
+        self.assertEqual(uso["latencia_ms"], 0)
+
+    def test_o_duble_de_ia_nao_tem_preco(self) -> None:
+        """O custo de uma loja de ensaio tem de sair a zero por si -- e sai,
+        porque o par (falso, modelo) não está na tabela de preços."""
+        self.assertIsNone(precos_de("falso", "claude-sonnet-5"))
+        self.assertEqual(
+            custo_estimado("falso", "claude-sonnet-5",
+                           {"entrada": 10_000, "saida": 5_000}), 0.0)
+
+    # ── a caixa de ensaio é da loja ──────────────────────────────────────
+    def test_sem_ficheiro_a_caixa_de_ensaio_esta_vazia(self) -> None:
+        self.assertEqual(criar_correio(self._de_ensaio()).novas(""), [])
+
+    def test_a_caixa_de_ensaio_vem_da_pasta_da_loja(self) -> None:
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raiz = Path(tmp.name) / "lojas" / "uma"
+        (raiz / "fixtures").mkdir(parents=True)
+        (raiz / "fixtures" / "caixa.json").write_text(
+            json.dumps([{"assunto": "Onde está a encomenda?",
+                         "corpo": "Bom dia, ainda não recebi nada."}]),
+            encoding="utf-8")
+        [mensagem] = criar_correio(self._de_ensaio(raiz=raiz)).novas("")
+        self.assertEqual(mensagem["assunto"], "Onde está a encomenda?")
+        # As chaves que a passagem lê, e que ninguém quer escrever à mão para
+        # exercitar uma só.
+        for chave in ("id", "message_id", "conversation_id", "de", "recebido"):
+            self.assertIn(chave, mensagem)
+
+    def test_duas_lojas_de_ensaio_nao_veem_a_mesma_caixa(self) -> None:
+        """O ensaio do que a loja de prova vai provar: a caixa vem da pasta da
+        loja, e não de uma constante partilhada."""
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        caixas = {}
+        for nome, assunto in (("a", "Assunto da A"), ("b", "Assunto da B")):
+            raiz = Path(tmp.name) / "lojas" / nome
+            (raiz / "fixtures").mkdir(parents=True)
+            (raiz / "fixtures" / "caixa.json").write_text(
+                json.dumps([{"assunto": assunto}]), encoding="utf-8")
+            caixas[nome] = criar_correio(self._de_ensaio(raiz=raiz)).novas("")
+        self.assertEqual(caixas["a"][0]["assunto"], "Assunto da A")
+        self.assertEqual(caixas["b"][0]["assunto"], "Assunto da B")
 
 
 class EscolhaDoFornecedor(unittest.TestCase):

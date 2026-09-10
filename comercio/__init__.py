@@ -33,11 +33,22 @@ def _shopify() -> type:
     return Shopify
 
 
+def _falsa() -> type:
+    """O dublê, pela mesma porta. Ver a nota em correio/__init__.py."""
+    from comercio.falsa import ComercioDeEnsaio
+
+    return ComercioDeEnsaio
+
+
 # O nome que vai no .env → a função que devolve a classe do adaptador.
 # Uma plataforma nova é uma linha aqui.
 PLATAFORMAS: dict[str, object] = {
     "shopify": _shopify,
+    "falsa": _falsa,
 }
+
+# Ver correio/__init__.py: a regra é aplicada no arranque, em passagem.py.
+DUBLES = frozenset({"falsa"})
 
 
 def criar(cfg: Config) -> Comercio:

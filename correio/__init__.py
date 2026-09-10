@@ -32,11 +32,29 @@ def _outlook() -> type:
     return Graph
 
 
+def _falso() -> type:
+    """O dublê, pela mesma porta que os adaptadores a sério.
+
+    Está no dicionário e não escondido nos testes porque é assim que uma loja
+    de ensaio se põe a correr: `FORNECEDOR=falso` no ambiente dela, e a
+    passagem inteira corre sem rede, sem caixa e sem custo.
+    """
+    from correio.falso import CorreioDeEnsaio
+
+    return CorreioDeEnsaio
+
+
 # O nome que vai no .env → a função que devolve a classe do adaptador.
 # Um fornecedor novo é uma linha aqui.
 FORNECEDORES: dict[str, object] = {
     "outlook": _outlook,
+    "falso": _falso,
 }
+
+# Quais destes nomes não falam com ninguém. Uma instalação que os escolha tem
+# de estar em simulação -- ver confirmar_costuras() em passagem.py, que é onde
+# a regra é aplicada, no arranque e antes de haver custo nenhum.
+DUBLES = frozenset({"falso"})
 
 
 def criar(cfg: Config) -> Correio:

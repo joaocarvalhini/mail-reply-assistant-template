@@ -17,7 +17,14 @@ O que o falso substitui é só o transporte, no _pedir.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 from correio.outlook import Graph
+
+if TYPE_CHECKING:  # pragma: no cover - só para os tipos
+    from nucleo.config import Config
 
 class CorreioFalso:
     """Dublê de Graph. Cada método aceita uma exceção para levantar em vez do
@@ -161,3 +168,67 @@ class CorreioFalso:
         if self._detalhe_rascunho == "omisso":
             return None
         return self._detalhe_rascunho
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# O mesmo dublê, na forma que uma fábrica sabe construir
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Onde uma loja de ensaio guarda a caixa de entrada dela. Fica em fixtures/,
+# ao lado das imagens que os casos de ensaio já usam, e não em knowledge/ nem
+# em prompt/: não é conteúdo que o modelo possa citar, é material de teste.
+CAIXA_DE_ENSAIO = "caixa.json"
+
+# O que uma mensagem precisa de ter para atravessar a passagem. Uma caixa de
+# ensaio escrita à mão não tem de as escrever todas -- escrever doze chaves
+# para exercitar uma é como se perde a vontade de escrever casos.
+_OMISSOES: dict[str, object] = {
+    "id": "ensaio-1",
+    "message_id": "<ensaio-1@ensaio.invalid>",
+    "conversation_id": "conversa-de-ensaio-1",
+    "assunto": "",
+    "de": "cliente@ensaio.invalid",
+    "nome": "Cliente de Ensaio",
+    "para": [],
+    "cc": [],
+    "recebido": "2026-01-01T09:00:00Z",
+    "categorias": [],
+    "cabecalhos": [],
+    "corpo": "",
+}
+
+
+def caixa_de_ensaio(cfg: Config) -> list[dict]:
+    """As mensagens que esta loja de ensaio tem na caixa. [] se não tiver.
+
+    Vem de um ficheiro da loja e não de um parâmetro: uma fábrica passa `cfg`
+    e mais nada, e a caixa tem de ser da loja -- duas lojas de ensaio na mesma
+    máquina não podem ver as mesmas mensagens, que é precisamente o que estas
+    lojas existem para provar.
+    """
+    ficheiro = Path(cfg.raiz) / "fixtures" / CAIXA_DE_ENSAIO
+    if not ficheiro.is_file():
+        return []
+    mensagens = json.loads(ficheiro.read_text(encoding="utf-8"))
+    return [{**_OMISSOES, **m} for m in mensagens]
+
+
+class CorreioDeEnsaio(CorreioFalso):
+    """O CorreioFalso ligado a uma loja, para as fábricas o poderem servir.
+
+    O CorreioFalso recebe por parâmetro o que há-de devolver, que é o que um
+    teste quer. Uma fábrica não tem parâmetros para dar: tem `cfg`. Esta
+    classe é a tradução entre as duas coisas, e mais nada -- todo o
+    comportamento continua a ser o do dublê, que é o que os testes de
+    conformidade já exercitam.
+
+    Não filtra pelo cursor, ao contrário de um adaptador a sério: a caixa de
+    ensaio é o que o ficheiro diz, sempre. Quem impede a passagem seguinte de
+    repetir trabalho é o ja_processado(), pelo message_id -- e ver isso
+    acontecer numa loja de ensaio é melhor do que não ver.
+    """
+
+    def __init__(self, cfg: Config) -> None:
+        super().__init__(novas=caixa_de_ensaio(cfg))
+        self.cfg = cfg
+

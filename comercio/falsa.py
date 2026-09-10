@@ -17,7 +17,14 @@ em self.chamadas, por ordem.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 from comercio.shopify import emails_iguais
+
+if TYPE_CHECKING:  # pragma: no cover - só para os tipos
+    from nucleo.config import Config
 
 
 class ShopifyFalsa:
@@ -80,3 +87,43 @@ class ShopifyFalsa:
         if self._rebenta:
             raise RuntimeError("Shopify 500")
         return self._data_entrega
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# O mesmo dublê, na forma que uma fábrica sabe construir
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Irmão do correio/falso.py, e no mesmo sítio: fixtures/ da loja.
+ENCOMENDAS_DE_ENSAIO = "encomendas.json"
+
+
+def encomendas_de_ensaio(cfg: Config) -> list[dict]:
+    """As encomendas que esta loja de ensaio conhece. [] se não houver.
+
+    O formato é o dict cru da plataforma, tal como o protocolo Comercio
+    descreve -- `name`, `email`, `financial_status`, `line_items` e o resto.
+    Um campo em falta não rebenta: o prompt está escrito para não adivinhar o
+    que não vem.
+    """
+    ficheiro = Path(cfg.raiz) / "fixtures" / ENCOMENDAS_DE_ENSAIO
+    if not ficheiro.is_file():
+        return []
+    return list(json.loads(ficheiro.read_text(encoding="utf-8")))
+
+
+class ComercioDeEnsaio(ShopifyFalsa):
+    """A ShopifyFalsa ligada a uma loja, para as fábricas a poderem servir.
+
+    Mesma tradução que o CorreioDeEnsaio faz do outro lado, e pela mesma
+    razão: o dublê recebe dados por parâmetro, uma fábrica só tem `cfg`.
+
+    As encomendas são as mesmas para a procura por número e por email: quem
+    decide se a encomenda é mesmo daquela pessoa é o resolver_encomenda(), que
+    é código genérico e não do adaptador -- e é isso que se quer exercitar.
+    """
+
+    def __init__(self, cfg: Config) -> None:
+        encomendas = encomendas_de_ensaio(cfg)
+        super().__init__(por_numero=encomendas, por_email=encomendas)
+        self.cfg = cfg
+

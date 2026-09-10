@@ -17,7 +17,7 @@ import html
 import sqlite3
 import sys
 
-from comercio import PLATAFORMAS, criar as criar_comercio
+from comercio import DUBLES as DUBLES_DE_COMERCIO, PLATAFORMAS, criar as criar_comercio
 from comercio.shopify import (
     Correspondencia,
     extrair_numero_encomenda,
@@ -25,9 +25,9 @@ from comercio.shopify import (
     resolver_encomenda,
     resumir_encomenda,
 )
-from correio import FORNECEDORES, criar as criar_correio
+from correio import DUBLES as DUBLES_DE_CORREIO, FORNECEDORES, criar as criar_correio
 from correio.outlook import resumir_historico
-from ia import FORNECEDORES_DE_IA, criar as criar_modelo
+from ia import DUBLES as DUBLES_DE_IA, FORNECEDORES_DE_IA, criar as criar_modelo
 from nucleo.protocolos import Comercio, Correio, MensagemNaoEncontrada
 from nucleo.anexos import (
     _TAMANHO_MAX_ANEXO,
@@ -76,19 +76,40 @@ def confirmar_costuras(cfg: Config) -> None:
     código 0 e a parecer saudável -- e falhava no primeiro email a sério,
     que é o pior momento possível para descobrir um erro de instalação.
 
+    Responde a duas perguntas, e a segunda é do mesmo feitio: **um dublê está
+    escolhido numa instalação que não está em simulação?** Um dublê não fala
+    com ninguém -- não lê caixa nenhuma, não consulta encomendas, não chama
+    modelo nenhum. Escolhido a sério, dava um assistente que corre de dois em
+    dois minutos, sai com código 0 e parece saudável enquanto não responde a
+    um único cliente. É a mesma falha silenciosa que a primeira pergunta
+    existe para apanhar, e apanha-se no mesmo sítio.
+
+    A pergunta é aqui e não nas fábricas de propósito: o criar_comercio e o
+    criar_modelo só são chamados quando há trabalho, e uma instalação assim
+    passaria dias sem nada o assinalar.
+
     Só consulta os três registos. Não constrói adaptadores, não abre
     ligação nenhuma, não lê o disco: é uma pergunta a três dicionários, e
     pode correr antes de tudo.
     """
-    for variavel, escolhido, conhecidos in (
-        ("FORNECEDOR", cfg.fornecedor, FORNECEDORES),
-        ("PLATAFORMA", cfg.plataforma, PLATAFORMAS),
-        ("FORNECEDOR_IA", cfg.fornecedor_ia, FORNECEDORES_DE_IA),
+    for variavel, escolhido, conhecidos, dubles in (
+        ("FORNECEDOR", cfg.fornecedor, FORNECEDORES, DUBLES_DE_CORREIO),
+        ("PLATAFORMA", cfg.plataforma, PLATAFORMAS, DUBLES_DE_COMERCIO),
+        ("FORNECEDOR_IA", cfg.fornecedor_ia, FORNECEDORES_DE_IA, DUBLES_DE_IA),
     ):
         if escolhido not in conhecidos:
             sys.exit(
                 f"{variavel}={escolhido!r} não existe. "
                 f"Conhecidos: {', '.join(sorted(conhecidos))}."
+            )
+        if escolhido in dubles and not cfg.dry_run:
+            sys.exit(
+                f"{variavel}={escolhido!r} é um dublê de ensaio: não lê caixa "
+                "nenhuma, não consulta encomendas e não chama modelo nenhum.\n"
+                "Uma instalação assim com DRY_RUN=false corria a parecer "
+                "saudável sem responder a um único cliente.\n"
+                "Ou ponha DRY_RUN=true, ou escolha um adaptador a sério: "
+                f"{', '.join(sorted(set(conhecidos) - dubles))}."
             )
 
 
