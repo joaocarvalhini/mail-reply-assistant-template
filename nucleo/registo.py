@@ -350,6 +350,64 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
     con.commit()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# O batimento
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Uma passagem sem mensagens saía em `if not mensagens: return 0` sem escrever
+# nada em lado nenhum. A consequência: uma loja parada há três dias e uma loja
+# sem emails há três dias produziam exatamente o mesmo registo -- e a única
+# pergunta que uma frota tem de saber responder é qual das duas é.
+#
+# Não se resolve a olhar para o systemd: o systemd sabe da unidade, não da
+# loja, vive noutra máquina, e no Windows nem existe. O sítio onde a loja diz
+# que está viva tem de ser o mesmo onde ela guarda tudo o resto.
+#
+# São chaves na tabela `meta` e não linhas numa tabela nova: é estado atual, um
+# valor por chave, sobrescrito de dois em dois minutos. Um histórico de
+# batimentos seria uma linha a cada dois minutos por loja, para responder a uma
+# pergunta que ninguém faz.
+CHAVE_ULTIMA_PASSAGEM = "ultima-passagem"
+CHAVE_ESTADO_DA_PASSAGEM = "ultima-passagem-estado"
+CHAVE_ULTIMA_DECISAO = "ultima-decisao"
+CHAVE_ULTIMO_ERRO = "ultimo-erro"
+CHAVE_ULTIMO_ERRO_EM = "ultimo-erro-em"
+
+
+def gravar_batimento(con: sqlite3.Connection, estado: str, erro: str = "",
+                     decidiu: bool = False) -> None:
+    """Diz que esta passagem correu, e como acabou.
+
+    `estado` é o que aconteceu -- "ok", "sem-mensagens", "erro-graph",
+    "falhas", "arranque". `decidiu` marca a hora da última decisão a sério: uma
+    loja pode estar viva e a saltar newsletters durante dias, e as duas coisas
+    não se leem da mesma maneira.
+
+    O último erro fica gravado com a hora, e **não é apagado por uma passagem
+    boa**: uma avaria que se resolveu sozinha às três da manhã tem de continuar
+    a ser visível de manhã. Quem a lê compara-a com a hora da última passagem.
+    """
+    gravar_meta(con, CHAVE_ULTIMA_PASSAGEM, agora())
+    gravar_meta(con, CHAVE_ESTADO_DA_PASSAGEM, estado)
+    if decidiu:
+        gravar_meta(con, CHAVE_ULTIMA_DECISAO, agora())
+    if erro:
+        gravar_meta(con, CHAVE_ULTIMO_ERRO, erro[:300])
+        gravar_meta(con, CHAVE_ULTIMO_ERRO_EM, agora())
+
+
+def batimento(con: sqlite3.Connection) -> dict:
+    """O que a última passagem deixou dito. Tudo "" numa loja que nunca correu."""
+    return {
+        "ultima_passagem": ler_meta(con, CHAVE_ULTIMA_PASSAGEM),
+        "estado": ler_meta(con, CHAVE_ESTADO_DA_PASSAGEM),
+        "ultima_decisao": ler_meta(con, CHAVE_ULTIMA_DECISAO),
+        "ultimo_erro": ler_meta(con, CHAVE_ULTIMO_ERRO),
+        "ultimo_erro_em": ler_meta(con, CHAVE_ULTIMO_ERRO_EM),
+        "falhas_seguidas": int(ler_meta(con, "falhas_seguidas", "0") or 0),
+    }
+
+
 def registar_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
                      uso: dict, chamadas: int = 1) -> None:
     """Uma linha por chamada ao modelo que não é sobre uma mensagem.

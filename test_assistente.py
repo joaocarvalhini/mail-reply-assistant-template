@@ -137,6 +137,8 @@ from assistente import (
     extrair_numero_encomenda,
     extrair_numeros_encomenda,
     gravar_meta,
+    gravar_batimento,
+    batimento,
     ja_processado,
     ler_meta,
     para_html,
@@ -4986,6 +4988,104 @@ class RegimeDaInstalacao(unittest.TestCase):
         # E o dicionário que as três chamadas com ** desdobram tem-no lá.
         self.assertIn('"regime": cfg.regime',
                       Path("passagem.py").read_text(encoding="utf-8"))
+
+
+class BatimentoDaPassagem(unittest.TestCase):
+    """Uma loja parada e uma loja sem emails têm de deixar registos diferentes.
+
+    A passagem saía em `if not mensagens: return 0` sem escrever nada. Ao fim
+    de três dias de silêncio, o registo de uma caixa calma e o de um serviço
+    morto eram indistinguíveis -- e distinguir os dois é a única pergunta que
+    uma frota tem mesmo de saber responder.
+
+    Não se resolve a olhar para o systemd: o systemd sabe da unidade e não da
+    loja, vive noutra máquina, e no Windows nem existe. O sítio onde a loja diz
+    que está viva tem de ser o mesmo onde ela guarda tudo o resto.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.con = abrir_db(Path(self.tmp.name) / "t.db")
+        self.addCleanup(self.con.close)
+        self.cfg = cfg(db=Path(self.tmp.name) / "t.db")
+
+    def _correr(self, graph, cliente=None, mensagens_ja_vistas: bool = True) -> int:
+        if mensagens_ja_vistas:
+            gravar_cursor(self.con, "2026-01-01T00:00:00Z")
+        with patch.object(passagem, "carregar_config", lambda *a, **k: self.cfg), \
+             patch.object(passagem, "abrir_db", lambda c: self.con), \
+             patch.object(passagem, "criar_correio", lambda c: graph), \
+             patch.object(passagem, "criar_comercio", lambda c: ShopifyFalsa()), \
+             patch.object(passagem, "criar_modelo",
+                          lambda c: cliente or ClienteFalso({})), \
+             patch.object(passagem, "construir_prompt", lambda c: "prompt"):
+            return passagem.main([])
+
+    def test_uma_caixa_sem_mensagens_novas_deixa_rasto(self) -> None:
+        """O ponto cego inteiro numa linha: antes disto, esta passagem não
+        escrevia um byte."""
+        self._correr(GraphFalso(novas=[]))
+        b = batimento(self.con)
+        self.assertNotEqual(b["ultima_passagem"], "")
+        self.assertEqual(b["estado"], "sem-mensagens")
+
+    def test_o_primeiro_arranque_tambem_conta_como_batimento(self) -> None:
+        self._correr(GraphFalso(novas=[]), mensagens_ja_vistas=False)
+        self.assertEqual(batimento(self.con)["estado"], "arranque")
+
+    def test_um_erro_do_graph_fica_dito_com_a_hora(self) -> None:
+        self._correr(GraphFalso(novas=RuntimeError("Graph 503")))
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "erro-graph")
+        self.assertIn("Graph 503", b["ultimo_erro"])
+        self.assertNotEqual(b["ultimo_erro_em"], "")
+
+    def test_uma_passagem_com_trabalho_marca_a_ultima_decisao(self) -> None:
+        self._correr(GraphFalso(novas=[msg()]),
+                     ClienteFalso({"acao": "escalar", "motivo": "x", "corpo": "",
+                                   "categoria": "OUTRO"}))
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "ok")
+        self.assertNotEqual(b["ultima_decisao"], "")
+
+    def test_uma_passagem_so_de_newsletters_nao_marca_decisao(self) -> None:
+        """A loja está viva, e não decidiu nada. São duas informações
+        diferentes e não se leem da mesma maneira."""
+        self._correr(GraphFalso(novas=[msg(de="newsletter@x.com")]))
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "ok")
+        self.assertEqual(b["ultima_decisao"], "")
+
+    def test_falhas_do_modelo_ficam_no_estado(self) -> None:
+        self._correr(GraphFalso(novas=[msg()]),
+                     ClienteFalso(RuntimeError("sem saldo")))
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "falhas")
+        self.assertIn("falharam no modelo", b["ultimo_erro"])
+
+    def test_um_erro_antigo_nao_e_apagado_por_uma_passagem_boa(self) -> None:
+        """Uma avaria que se resolveu sozinha às três da manhã tem de continuar
+        visível de manhã. Quem a lê compara-a com a hora da última passagem."""
+        self._correr(GraphFalso(novas=RuntimeError("Graph 503")))
+        self._correr(GraphFalso(novas=[]))
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "sem-mensagens")
+        self.assertIn("Graph 503", b["ultimo_erro"])
+
+    def test_o_batimento_nao_toca_no_cursor(self) -> None:
+        """A garantia que interessa: isto é medição, e o cursor é o sítio onde
+        o assistente ia. Um deslize aqui salta emails de clientes."""
+        gravar_cursor(self.con, "2026-05-05T10:00:00Z")
+        with patch.object(passagem, "carregar_config", lambda *a, **k: self.cfg), \
+             patch.object(passagem, "abrir_db", lambda c: self.con), \
+             patch.object(passagem, "criar_correio", lambda c: GraphFalso(novas=[])):
+            passagem.main([])
+        self.assertEqual(cursor_atual(self.con), "2026-05-05T10:00:00Z")
+
+    def test_uma_loja_que_nunca_correu_diz_isso_e_nao_rebenta(self) -> None:
+        self.assertEqual(batimento(self.con)["ultima_passagem"], "")
+        self.assertEqual(batimento(self.con)["falhas_seguidas"], 0)
 
 
 class VerificacaoPrevia(unittest.TestCase):

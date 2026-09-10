@@ -39,9 +39,11 @@ from nucleo.modelo import decidir
 from nucleo.prompt import construir_prompt
 from nucleo.registo import (
     abrir_db,
+    batimento,
     compromissos_do_fio,
     cursor_atual,
     cursor_seguro,
+    gravar_batimento,
     gravar_compromisso,
     gravar_cursor,
     gravar_meta,
@@ -550,6 +552,7 @@ def main(argv: list[str] | None = None) -> int:
         # caro e errado. Nem se chega a falar com o Graph.
         gravar_cursor(con, agora())
         log("cursor-inicial", em=agora())
+        gravar_batimento(con, "arranque")
         return 0
 
     try:
@@ -559,11 +562,16 @@ def main(argv: list[str] | None = None) -> int:
         mensagens = graph.novas(cursor)
     except Exception as exc:
         log("erro-graph", erro=f"{type(exc).__name__}: {exc}")
+        gravar_batimento(con, "erro-graph",
+                         erro=f"{type(exc).__name__}: {exc}")
         return 1
 
     verificar_restricao_diaria(con, cfg, graph)
 
     if not mensagens:
+        # O ponto cego que isto veio fechar: uma caixa parada e um
+        # servico parado davam o mesmo registo, que era nenhum.
+        gravar_batimento(con, "sem-mensagens")
         return 0
 
     cliente = criar_modelo(cfg)
@@ -592,6 +600,16 @@ def main(argv: list[str] | None = None) -> int:
     # Uma falha isolada continua a ser absorvida (o timer volta a tentar daqui
     # a 2 minutos, e o cursor não avançou). O que não pode passar em silêncio é
     # *nada* ser decidido, passagem após passagem.
+    falhadas = contagem.get("falhado", 0)
+    decidiu = any(contagem.get(k, 0) for k in
+                  ("rascunhado", "rascunhado-parcial", "escalado"))
+    gravar_batimento(
+        con,
+        "falhas" if falhadas else "ok",
+        erro=(f"{falhadas} mensagem(ns) falharam no modelo" if falhadas else ""),
+        decidiu=decidiu,
+    )
+
     antes = ler_meta(con, "falhas_seguidas", "0")
     seguidas = falhas_seguidas(contagem, int(antes) if antes.isdigit() else 0)
     gravar_meta(con, "falhas_seguidas", str(seguidas))
