@@ -185,6 +185,28 @@ def abrir_db_existente(caminho: Path) -> sqlite3.Connection:
     return abrir_db(caminho)
 
 
+def abrir_db_para_leitura(caminho: Path) -> sqlite3.Connection:
+    """A base como está, sem lhe tocar. Nunca cria, nunca migra, nunca escreve.
+
+    O `abrir_db()` faz três coisas que uma ferramenta de observação não pode
+    fazer: cria o ficheiro se não existir, corre o DDL (CREATE TABLE IF NOT
+    EXISTS, ALTER TABLE) e faz commit. São exatamente as certas para quem vai
+    escrever, e todas erradas para quem só quer olhar -- um instantâneo que
+    altera o que está a medir não é um instantâneo, e uma cópia de segurança
+    aberta para inspeção deixava de ser igual ao original.
+
+    `mode=ro` é do próprio SQLite: uma tentativa de escrita rebenta com
+    "attempt to write a readonly database" em vez de passar despercebida.
+
+    Quem lê por aqui tem de tolerar uma base mais antiga do que o código: sem
+    o ALTER TABLE, uma coluna acrescentada depois pode não existir. Ver
+    situacao.py, que trata cada secção do documento como podendo faltar.
+    """
+    if not caminho.is_file():
+        sys.exit(f"Não encontrei a base em {caminho}.")
+    return sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+
+
 def cursor_atual(con: sqlite3.Connection) -> str:
     linha = con.execute("SELECT valor FROM meta WHERE chave = 'cursor'").fetchone()
     return linha[0] if linha else ""

@@ -188,7 +188,7 @@ def _lojas_conhecidas() -> str:
     )
 
 
-def pasta_de_estado(raiz: Path) -> Path:
+def pasta_de_estado(raiz: Path, criar: bool = True) -> Path:
     """A pasta de estado desta loja: base de dados, cópias, logs.
 
     Duas pastas e não uma, de propósito:
@@ -206,14 +206,21 @@ def pasta_de_estado(raiz: Path) -> Path:
     O nome vem da pasta da loja: LOJA_DIR=lojas/x dá estado/x. Não há nome de
     base de dados para acertar à mão, e por isso não há forma de o acertar
     mal.
+
+    `criar=False` devolve o caminho e não toca no disco. É o que uma ferramenta
+    de observação precisa: o situacao.py corre para dizer como está uma loja, e
+    uma ferramenta que cria a pasta que está a observar responde a uma pergunta
+    que ela própria mudou. A marca de dono continua a ser confirmada quando já
+    existe -- lê-la não é escrever nada.
     """
     pasta = ESTADO / raiz.name
-    pasta.mkdir(parents=True, exist_ok=True)
-    _confirmar_dono(pasta, raiz)
+    if criar:
+        pasta.mkdir(parents=True, exist_ok=True)
+    _confirmar_dono(pasta, raiz, criar)
     return pasta
 
 
-def _confirmar_dono(pasta: Path, raiz: Path) -> None:
+def _confirmar_dono(pasta: Path, raiz: Path, criar: bool = True) -> None:
     """Uma pasta de estado pertence a uma loja e a mais nenhuma.
 
     O nome da pasta de estado vem do último segmento do LOJA_DIR, e dois
@@ -225,7 +232,10 @@ def _confirmar_dono(pasta: Path, raiz: Path) -> None:
     marca = pasta / "loja.txt"
     dono = str(raiz).replace("\\", "/")
     if not marca.is_file():
-        marca.write_text(dono + "\n", encoding="utf-8")
+        if criar:
+            marca.write_text(dono + "\n", encoding="utf-8")
+        # Sem marca e sem licença para escrever não há nada a confirmar: a
+        # pasta ainda não é de ninguém.
         return
     anterior = marca.read_text(encoding="utf-8").strip()
     if anterior and anterior != dono:
@@ -349,7 +359,8 @@ def carregar_loja(caminho: Path) -> dict:
 
 
 def carregar_config(
-    dry_run_flag: bool | None, sem_segredos: tuple[str, ...] = ()
+    dry_run_flag: bool | None, sem_segredos: tuple[str, ...] = (),
+    so_leitura: bool = False,
 ) -> Config:
     """A configuração desta instalação.
 
@@ -371,7 +382,9 @@ def carregar_config(
     # delas se pode esquecer de o fazer. A partir desta linha, cada linha de
     # log diz de que loja é.
     definir_loja(raiz.name)
-    estado = pasta_de_estado(raiz)
+    # `so_leitura` para quem so observa: devolve os caminhos sem criar a
+    # pasta de estado nem escrever a marca de dono. Ver pasta_de_estado().
+    estado = pasta_de_estado(raiz, criar=not so_leitura)
     loja = carregar_loja(Path(os.environ.get("LOJA_FILE", str(raiz / "loja.toml"))))
 
     def da_loja(seccao: str, chave: str, omissao):

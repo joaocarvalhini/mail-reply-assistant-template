@@ -131,6 +131,7 @@ from nucleo.registo import (  # noqa: E402
     COLUNAS_NOVAS,
     abrir_db,
     abrir_db_existente,
+    abrir_db_para_leitura,
     batimento,
     casos_processados,
     compromissos_do_fio,

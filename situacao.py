@@ -37,6 +37,7 @@ import argparse
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 import assistente as a
 
@@ -99,28 +100,53 @@ def situacao(cfg: a.Config, dias: int = 30) -> dict:
     if not cfg.db.is_file():
         # Uma loja acabada de instalar, ou um LOJA_DIR errado. As duas
         # merecem resposta e nenhuma merece um traceback: quem lê isto está a
-        # olhar para cinco lojas de uma vez.
+        # olhar para cinco lojas de uma vez. E nenhuma merece uma base criada
+        # por ter sido observada.
         documento["estado"] = "sem-dados"
         documento["viva"] = False
         documento["nota"] = f"não há base de dados em {cfg.db}"
         return documento
 
-    con = a.abrir_db(cfg.db)
+    # Em modo de leitura: este processo não pode alterar um byte da base que
+    # está a descrever. Ver nucleo/registo.abrir_db_para_leitura().
+    con = a.abrir_db_para_leitura(cfg.db)
     try:
         return _com_a_base(documento, con, dias)
     finally:
         con.close()
 
 
+def _tolerante(consulta: Callable, omissao):
+    """O valor da consulta, ou a omissão se a base for mais antiga do que o
+    código.
+
+    Sem a migração que o abrir_db() faria, uma coluna acrescentada depois
+    pode não existir -- e o preço de nunca migrar é ter de aguentar isso.
+    Uma secção do
+    documento que não se consegue ler vale menos do que as outras; um traceback
+    faz perder as outras todas.
+    """
+    try:
+        return consulta()
+    except sqlite3.OperationalError:
+        return omissao
+
+
 def _com_a_base(documento: dict, con: sqlite3.Connection, dias: int) -> dict:
     desde = (datetime.now(timezone.utc) - timedelta(days=dias)).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
 
+    # Cada secção é lida à parte e tolera faltar: uma base mais antiga do que
+    # o código não tem as colunas que a migração do abrir_db() lhe daria, e
+    # aqui não se migra nada. Ver _tolerante().
     b = a.batimento(con)
     cursor = a.cursor_atual(con)
-    resultados = a.contagem_de_resultados(con, desde)
-    custo_emails = a.custo_dos_emails(con, desde)
-    ferramentas = a.consumo_por_ferramenta(con, desde)
+    resultados = _tolerante(lambda: a.contagem_de_resultados(con, desde), {})
+    custo_emails = _tolerante(
+        lambda: a.custo_dos_emails(con, desde),
+        {"emails": 0, "custo": 0.0, "chamadas": 0,
+         "cache_leitura": 0, "cache_escrita": 0})
+    ferramentas = _tolerante(lambda: a.consumo_por_ferramenta(con, desde), [])
     custo_ferramentas = sum(f[2] or 0 for f in ferramentas)
 
     documento["viva"] = esta_viva(b["ultima_passagem"])
@@ -143,17 +169,19 @@ def _com_a_base(documento: dict, con: sqlite3.Connection, dias: int) -> dict:
         "minutos_de_atraso": (round(minutos_desde(cursor) or 0, 1)
                               if cursor else None),
     }
-    documento["processados"] = a.contagem_por_acao(con, desde)
+    documento["processados"] = _tolerante(
+        lambda: a.contagem_por_acao(con, desde), {})
     documento["ciclo"] = {
-        "ultimo_fecho_em": a.ultimo_fecho_de_ciclo(con),
-        "por_fechar": a.contar_rascunhos_por_fechar(con),
+        "ultimo_fecho_em": _tolerante(lambda: a.ultimo_fecho_de_ciclo(con), ""),
+        "por_fechar": _tolerante(lambda: a.contar_rascunhos_por_fechar(con), 0),
         "resultados": resultados,
         "aceites_sem_alteracao": resultados.get("enviado-tal-e-qual", 0),
         "editados": resultados.get("enviado-editado", 0),
         "apagados": resultados.get("apagado", 0),
     }
     documento["aprendizagem"] = {
-        "divergencias_por_rever": a.contar_divergencias(con, "revisto_em"),
+        "divergencias_por_rever": _tolerante(
+            lambda: a.contar_divergencias(con, "revisto_em"), 0),
     }
     documento["custo"] = {
         "emails": round(custo_emails["custo"], 4),
@@ -229,7 +257,11 @@ def main(argv: list[str] | None = None) -> int:
     # Como o metricas.py: lê a base e a configuração, e mais nada. Exigir os
     # segredos impedia correr isto contra uma cópia da base, que é
     # precisamente o que se quer poder fazer quando há cinco lojas.
-    cfg = a.carregar_config(True, a.SO_A_BASE)
+    # `None` e nao `True`: forcar o dry_run fazia o documento dizer que uma
+    # loja em producao estava em simulacao -- e o dry_run e um dos campos
+    # que a frota mostra. `so_leitura` porque observar nao pode criar a
+    # pasta de estado nem escrever a marca de dono da loja observada.
+    cfg = a.carregar_config(None, a.SO_A_BASE, so_leitura=True)
     documento = situacao(cfg, args.dias)
 
     if args.json:

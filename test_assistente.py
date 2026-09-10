@@ -124,6 +124,7 @@ from assistente import (
     resumir_compromissos,
     abrir_db,
     abrir_db_existente,
+    abrir_db_para_leitura,
     carregar_blocklist,
     cortar_citacao,
     carregar_config,
@@ -4470,6 +4471,82 @@ class SituacaoDaLoja(unittest.TestCase):
                          "criar_comercio"):
             with self.subTest(proibido=proibido):
                 self.assertNotIn(proibido, origem)
+
+    def test_o_instantaneo_nao_altera_um_byte_da_base(self) -> None:
+        """A prova do contrato, e não a promessa.
+
+        O abrir_db() cria o ficheiro, corre o DDL e faz commit -- as três
+        certas para quem vai escrever, e todas erradas para quem só quer olhar.
+        Uma base aberta assim muda de conteúdo só por ter sido observada, e uma
+        cópia de segurança inspecionada deixa de ser igual ao original.
+        """
+        con = self._con()
+        registar(con, msg(), "rascunhar", "x", "corpo")
+        con.commit()
+        antes = hashlib.sha256(self.db.read_bytes()).hexdigest()
+        situacao.situacao(self.cfg)
+        self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), antes)
+
+    def test_a_base_e_aberta_em_modo_de_leitura(self) -> None:
+        """`mode=ro` é do próprio SQLite: uma escrita rebenta com "readonly
+        database" em vez de passar despercebida."""
+        self._con()
+        con = abrir_db_para_leitura(self.db)
+        self.addCleanup(con.close)
+        with self.assertRaises(sqlite3.OperationalError):
+            con.execute("INSERT INTO meta VALUES ('x', 'y')")
+
+    def test_uma_base_mais_antiga_do_que_o_codigo_e_lida_na_mesma(self) -> None:
+        """Sem o ALTER TABLE, uma coluna acrescentada depois pode não existir.
+        Uma secção que não se consegue ler vale menos do que as outras; um
+        traceback faz perder as outras todas -- incluindo o batimento, que é a
+        que diz se a loja está viva."""
+        antiga = Path(self.tmp.name) / "antiga.db"
+        con = sqlite3.connect(antiga)
+        con.executescript(
+            "CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);"
+            "CREATE TABLE processados (message_id TEXT PRIMARY KEY, "
+            " conversation_id TEXT, assunto TEXT, acao TEXT, motivo TEXT, "
+            " corpo TEXT, em TEXT);"
+            "INSERT INTO meta VALUES ('ultima-passagem', '2026-09-01T10:00:00Z');"
+            "INSERT INTO processados (message_id, acao, em) "
+            " VALUES ('<a@x>', 'rascunhar', '2026-09-01T09:00:00Z');")
+        con.commit()
+        con.close()
+        antes = hashlib.sha256(antiga.read_bytes()).hexdigest()
+
+        d = situacao.situacao(cfg(db=antiga, raiz=Path("lojas/prova")))
+        self.assertEqual(d["batimento"]["ultima_passagem"], "2026-09-01T10:00:00Z")
+        self.assertEqual(d["processados"], {"rascunhar": 1})
+        # As secções que dependem de colunas mais recentes ficam vazias, e não
+        # rebentam.
+        self.assertEqual(d["ciclo"]["por_fechar"], 0)
+        self.assertEqual(d["custo"]["total"], 0)
+        self.assertEqual(d["aprendizagem"]["divergencias_por_rever"], 0)
+        # E a base antiga continua exatamente como estava: nem migrada, nem
+        # tocada.
+        self.assertEqual(hashlib.sha256(antiga.read_bytes()).hexdigest(), antes)
+
+    def test_observar_nao_cria_a_pasta_de_estado(self) -> None:
+        """Uma ferramenta que cria a pasta que está a observar responde a uma
+        pergunta que ela própria mudou."""
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        estado = Path(tmp.name) / "estado"
+        with patch.object(nucleo.config, "ESTADO", estado):
+            caminho = nucleo.config.pasta_de_estado(Path("lojas/prova"),
+                                                    criar=False)
+        self.assertFalse(caminho.exists())
+        self.assertFalse(estado.exists())
+
+    def test_o_dry_run_do_documento_e_o_da_instalacao(self) -> None:
+        """Forçar o dry_run fazia o documento dizer que uma loja em produção
+        estava em simulação -- e o dry_run é um dos campos que a frota mostra.
+        Um painel que mente sobre isso é pior do que não ter painel."""
+        origem = Path("situacao.py").read_text(encoding="utf-8")
+        self.assertIn("carregar_config(None, a.SO_A_BASE, so_leitura=True)", origem)
+        self.assertFalse(situacao.situacao(cfg(db=self.db, dry_run=False))
+                         ["configuracao"]["dry_run"])
 
     def test_vai_no_deploy(self) -> None:
         """Corre no servidor da loja. Fora da allowlist, o guião manda correr
