@@ -3,11 +3,12 @@
 
     python verificar.py
     python verificar.py --outra-caixa outra-caixa@a-sua-empresa.pt
+    python verificar.py --json
 
 Confirma, por esta ordem, o que tem de estar bem para o assistente poder correr:
-configuração, base de conhecimento, chave da Anthropic, autenticação no Graph,
-leitura da caixa alvo e — o mais importante — que a aplicação **não** consegue ler
-mais nenhuma caixa do inquilino.
+configuração, base de conhecimento, credencial do modelo, autenticação no
+fornecedor de correio, leitura da caixa alvo e — o mais importante — que a
+aplicação **não** consegue ler mais nenhuma caixa do inquilino.
 
 Esse último ponto é a razão de este ficheiro existir. `Mail.ReadWrite` como
 permissão de aplicação dá acesso a todas as caixas da empresa; é o
@@ -16,11 +17,26 @@ projeto e o mais fácil de esquecer, e um aviso no README não é um travão. Aq
 
 Sai com código 1 se alguma verificação obrigatória falhar, para poder ser usado
 como porta de entrada num script de instalação.
+
+O `--json`
+----------
+A mesma coisa, legível por uma máquina. Cada verificação tem um **id estável**
+-- `ia.credencial`, `correio.restricao_caixa`, `comercio.token` -- e é o id que
+é o contrato, não o título. O título é para uma pessoa ler no dia da
+instalação e pode mudar; o id é o que uma dashboard vai ligar ao botão
+"Testar ligação", e esse não muda sem se mudar a versão do contrato.
+
+O nome do fornecedor vai num campo, e nunca dentro do título. Enquanto os
+títulos diziam "Chave da Anthropic" e "Autenticação na Shopify", uma
+instalação com outro fornecedor via o nome do fornecedor da primeira loja no
+seu próprio relatório de instalação.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import sys
 
 import httpx
@@ -31,33 +47,81 @@ from nucleo.protocolos import ErroCorreio
 
 OK, FALHA, AVISO = "  OK  ", " FALHA", " AVISO"
 
+# A versão do contrato da saída em JSON. Sobe quando um id desaparecer ou mudar
+# de significado -- acrescentar uma verificação nova não é motivo, porque quem
+# lê por id não repara nas que não conhece.
+CONTRATO = "verificacao/1"
+
 
 class Relatorio:
-    def __init__(self) -> None:
+    """Recolhe o que foi verificado, e imprime-o à medida (ou não).
+
+    Era só um contador com três métodos que imprimiam. Passa a guardar as
+    verificações porque a mesma corrida tem de poder sair como texto para uma
+    pessoa ou como documento para uma máquina -- e duas funções a produzir as
+    duas saídas divergiriam à primeira verificação nova.
+    """
+
+    def __init__(self, silencioso: bool = False) -> None:
         self.falhas = 0
         self.avisos = 0
+        self.silencioso = silencioso
+        self.verificacoes: list[dict] = []
 
-    def ok(self, titulo: str, detalhe: str = "") -> None:
-        print(f"[{OK}] {titulo}" + (f" — {detalhe}" if detalhe else ""))
+    def _registar(self, ident: str, estado: str, titulo: str, detalhe: str,
+                  fornecedor: str = "") -> None:
+        self.verificacoes.append({
+            "id": ident,
+            "estado": estado,
+            "titulo": titulo,
+            "detalhe": detalhe,
+            "fornecedor": fornecedor,
+        })
+        if self.silencioso:
+            return
+        marca = {"ok": OK, "falha": FALHA, "aviso": AVISO}[estado]
+        print(f"[{marca}] {titulo}" + (f" — {detalhe}" if detalhe else ""))
 
-    def falha(self, titulo: str, detalhe: str) -> None:
+    def ok(self, ident: str, titulo: str, detalhe: str = "",
+           fornecedor: str = "") -> None:
+        self._registar(ident, "ok", titulo, detalhe, fornecedor)
+
+    def falha(self, ident: str, titulo: str, detalhe: str,
+              fornecedor: str = "") -> None:
         self.falhas += 1
-        print(f"[{FALHA}] {titulo} — {detalhe}")
+        self._registar(ident, "falha", titulo, detalhe, fornecedor)
 
-    def aviso(self, titulo: str, detalhe: str) -> None:
+    def aviso(self, ident: str, titulo: str, detalhe: str,
+              fornecedor: str = "") -> None:
         self.avisos += 1
-        print(f"[{AVISO}] {titulo} — {detalhe}")
+        self._registar(ident, "aviso", titulo, detalhe, fornecedor)
+
+    def documento(self, cfg: a.Config | None) -> dict:
+        return {
+            "contrato": CONTRATO,
+            "loja": cfg.raiz.name if cfg else "",
+            "identificador": cfg.identificador if cfg else "",
+            "em": a.agora(),
+            "resumo": {
+                "estado": ("falha" if self.falhas
+                           else "avisos" if self.avisos else "ok"),
+                "falhas": self.falhas,
+                "avisos": self.avisos,
+            },
+            "verificacoes": self.verificacoes,
+        }
 
 
 def verificar_config(r: Relatorio) -> a.Config | None:
     try:
         cfg = a.carregar_config(True)
     except SystemExit as exc:
-        r.falha("Configuração", str(exc))
+        r.falha("config", "Configuração", str(exc))
         return None
-    r.ok("Configuração", f"caixa {cfg.mailbox}, modelo {cfg.modelo}")
+    r.ok("config", "Configuração", f"caixa {cfg.mailbox}, modelo {cfg.modelo}")
     if not cfg.dry_run:
-        r.aviso("DRY_RUN", "está desligado: uma execução vai escrever na caixa")
+        r.aviso("dry_run", "DRY_RUN",
+                "está desligado: uma execução vai escrever na caixa")
     return cfg
 
 
@@ -78,34 +142,42 @@ def verificar_base(r: Relatorio, cfg: a.Config) -> None:
     try:
         base = a.carregar_base(a.documentos_de(cfg.knowledge_dir))
     except SystemExit as exc:
-        r.falha("Base de conhecimento", str(exc))
+        r.falha("conhecimento.base", "Base de conhecimento", str(exc))
         return
     # Conta-se o prompt inteiro, não só a base: é o prompt que vai para cache.
     prompt = a.construir_prompt(cfg)
     tokens, exato = contar_tokens(cfg, prompt)
     marca = "" if exato else " (estimado)"
-    r.ok("Base de conhecimento",
+    r.ok("conhecimento.base", "Base de conhecimento",
          f"{len(base)} caracteres; prompt de {tokens} tokens{marca}")
     # O cache só pega a partir de um prefixo mínimo, que varia por modelo.
     minimo = 4096 if "haiku" in cfg.modelo else 1024
     if tokens < minimo:
         r.aviso(
-            "Cache do prompt",
+            "conhecimento.cache", "Cache do prompt",
             f"{tokens} tokens abaixo do mínimo de {minimo} do {cfg.modelo}: "
             "cada email paga o prompt inteiro",
         )
 
 
-def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
+def verificar_modelo(r: Relatorio, cfg: a.Config) -> None:
+    """A credencial de quem serve o modelo, seja ele quem for.
+
+    Chamava-se verificar_anthropic() e dizia "Chave da Anthropic" venha lá o
+    que viesse no FORNECEDOR_IA. A arquitetura dizia-se agnóstica ao
+    fornecedor e o relatório de instalação contradizia-a.
+    """
     try:
         cliente = a.criar_modelo(cfg)
         # Sem sistema e sem esquema: a pergunta aqui é só se a chave abre a
         # porta, e um pedido mínimo é o que custa menos a fazer essa pergunta.
         _texto, uso = cliente.responder(texto="ok", max_tokens=1)
     except Exception as exc:
-        r.falha("Chave da Anthropic", f"{type(exc).__name__}: {str(exc)[:160]}")
+        r.falha("ia.credencial", f"Credencial de {cfg.fornecedor_ia}",
+                f"{type(exc).__name__}: {str(exc)[:160]}", cfg.fornecedor_ia)
         return
-    r.ok("Chave da Anthropic", f"{cfg.modelo} respondeu")
+    r.ok("ia.credencial", f"Credencial de {cfg.fornecedor_ia}",
+         f"{cfg.modelo} respondeu", cfg.fornecedor_ia)
     # Custa cêntimos e corre uma vez por instalação. Fica gravado pela mesma
     # razão que o resto: o que não for gravado no dia não se recupera, e uma
     # ferramenta de fora da lista é como a lista deixa de estar fechada.
@@ -117,31 +189,39 @@ def verificar_anthropic(r: Relatorio, cfg: a.Config) -> None:
     # não falha: o assistente funciona na mesma, só fica sem contabilidade.
     if precos_de(cfg.fornecedor_ia, cfg.modelo) is None:
         r.aviso(
-            "Preço do modelo",
-            f"{cfg.modelo} não está em nucleo/custo.py: o custo vai ficar "
-            "gravado a zero em todas as linhas. Acrescentar à tabela PRECOS",
+            "ia.preco", "Preço do modelo",
+            f"o par ({cfg.fornecedor_ia}, {cfg.modelo}) não está em "
+            "nucleo/custo.py: o custo vai ficar gravado a zero em todas as "
+            "linhas. Acrescentar à tabela PRECOS",
+            cfg.fornecedor_ia,
         )
 
 
-def verificar_shopify(r: Relatorio, cfg: a.Config) -> None:
-    shopify = a.criar_comercio(cfg)
+def verificar_comercio(r: Relatorio, cfg: a.Config) -> None:
+    loja = a.criar_comercio(cfg)
     try:
-        shopify._obter_token()
+        loja._obter_token()
     except Exception as exc:
-        r.falha("Autenticação na Shopify", f"{type(exc).__name__}: {str(exc)[:160]}")
+        r.falha("comercio.token", f"Autenticação em {cfg.plataforma}",
+                f"{type(exc).__name__}: {str(exc)[:160]}", cfg.plataforma)
         return
-    r.ok("Autenticação na Shopify", f"token obtido para {cfg.shopify_store}")
+    r.ok("comercio.token", f"Autenticação em {cfg.plataforma}",
+         f"token obtido para {cfg.shopify_store}", cfg.plataforma)
 
     try:
         # Uma consulta a um número que não existe: confirma que o scope
         # read_orders está mesmo ativo, sem depender de haver encomendas.
-        encontrada = shopify.encomenda("0", "ninguem@nao-existe.invalid")
+        encontrada = loja.encomenda("0", "ninguem@nao-existe.invalid")
     except Exception as exc:
-        r.falha("Leitura de encomendas (read_orders)", f"{type(exc).__name__}: {str(exc)[:160]}")
+        r.falha("comercio.leitura", "Leitura de encomendas (read_orders)",
+                f"{type(exc).__name__}: {str(exc)[:160]}", cfg.plataforma)
         return
-    r.ok("Leitura de encomendas (read_orders)", "consulta respondeu sem erro")
+    r.ok("comercio.leitura", "Leitura de encomendas (read_orders)",
+         "consulta respondeu sem erro", cfg.plataforma)
     if encontrada is not None:
-        r.aviso("Encomenda de teste", "o número 0 devolveu uma encomenda real; inesperado")
+        r.aviso("comercio.encomenda_de_teste", "Encomenda de teste",
+                "o número 0 devolveu uma encomenda real; inesperado",
+                cfg.plataforma)
 
 
 def verificar_graph(r: Relatorio, cfg: a.Config, outra: str | None) -> None:
@@ -150,7 +230,8 @@ def verificar_graph(r: Relatorio, cfg: a.Config, outra: str | None) -> None:
         # primeira chamada — um tenant errado rebenta antes de haver pedido.
         graph = a.criar_correio(cfg)
     except Exception as exc:
-        r.falha("Ligação ao Graph", f"{type(exc).__name__}: {str(exc)[:160]}")
+        r.falha("correio.ligacao", f"Ligação a {cfg.fornecedor}",
+                f"{type(exc).__name__}: {str(exc)[:160]}", cfg.fornecedor)
         return
 
     # verificar_ligacao() faz as duas coisas por esta ordem: pede o token e lê
@@ -162,21 +243,26 @@ def verificar_graph(r: Relatorio, cfg: a.Config, outra: str | None) -> None:
         graph.verificar_ligacao()
     except SystemExit as exc:
         # Só o _token() sai por aqui: o MSAL não devolveu token nenhum.
-        r.falha("Autenticação no Graph", str(exc))
+        r.falha("correio.autenticacao", f"Autenticação em {cfg.fornecedor}",
+                str(exc), cfg.fornecedor)
         return
     except ErroCorreio as exc:
         # Um ErroCorreio nasce sempre de uma resposta HTTP ao pedido da caixa,
         # e esse pedido só acontece com o token já obtido.
-        r.ok("Autenticação no Graph", "token obtido")
-        r.falha("Leitura da caixa alvo", f"{type(exc).__name__}: {str(exc)[:160]}")
+        r.ok("correio.autenticacao", f"Autenticação em {cfg.fornecedor}",
+             "token obtido", cfg.fornecedor)
+        r.falha("correio.caixa", "Leitura da caixa alvo",
+                f"{type(exc).__name__}: {str(exc)[:160]}", cfg.fornecedor)
         return
     except Exception as exc:
         # Rede, DNS, TLS. Não se sabe em qual dos dois passos foi, e inventar
         # um dos dois mandava quem instala corrigir a coisa errada.
-        r.falha("Ligação ao Graph", f"{type(exc).__name__}: {str(exc)[:160]}")
+        r.falha("correio.ligacao", f"Ligação a {cfg.fornecedor}",
+                f"{type(exc).__name__}: {str(exc)[:160]}", cfg.fornecedor)
         return
-    r.ok("Autenticação no Graph", "token obtido")
-    r.ok("Leitura da caixa alvo", cfg.mailbox)
+    r.ok("correio.autenticacao", f"Autenticação em {cfg.fornecedor}",
+         "token obtido", cfg.fornecedor)
+    r.ok("correio.caixa", "Leitura da caixa alvo", cfg.mailbox, cfg.fornecedor)
 
     verificar_restricao(r, cfg, graph, outra)
 
@@ -185,19 +271,23 @@ def verificar_restricao(
     r: Relatorio, cfg: a.Config, graph: a.Graph, outra: str | None
 ) -> None:
     """A aplicação tem de falhar a ler qualquer outra caixa. É o ponto crítico."""
+    ident = "correio.restricao_caixa"
+    titulo = "Restrição a uma caixa"
     if not outra:
         r.aviso(
-            "Restrição a uma caixa",
+            ident, titulo,
             "não verificada: correr outra vez com --outra-caixa <endereço real "
             "do inquilino> para confirmar o New-ApplicationAccessPolicy",
+            cfg.fornecedor,
         )
         return
 
     if outra.lower() == cfg.mailbox:
-        r.aviso("Restrição a uma caixa", "--outra-caixa é a própria caixa alvo")
+        r.aviso(ident, titulo, "--outra-caixa é a própria caixa alvo",
+                cfg.fornecedor)
         return
 
-    # A mesma sonda que a passagem repete uma vez por dia (Finding P0-2), e o
+    # A mesma sonda que a passagem repete uma vez por dia (Finding P0-2), e a
     # mesmo vocabulário de três valores. Estava aqui refeita à mão, com
     # `"403" in str(exc)` -- que é precisamente o que as exceções tipadas de
     # nucleo/protocolos.py existem para não haver: a comparação por texto
@@ -206,25 +296,29 @@ def verificar_restricao(
     try:
         resultado = graph.consegue_ler_caixa(outra)
     except ErroCorreio as exc:
-        r.aviso("Restrição a uma caixa", f"resposta inesperada: {str(exc)[:120]}")
+        r.aviso(ident, titulo, f"resposta inesperada: {str(exc)[:120]}",
+                cfg.fornecedor)
         return
     except httpx.HTTPError as exc:
-        r.aviso("Restrição a uma caixa", f"{type(exc).__name__}: {exc}")
+        r.aviso(ident, titulo, f"{type(exc).__name__}: {exc}", cfg.fornecedor)
         return
 
     if resultado == "negado":
-        r.ok("Restrição a uma caixa", f"acesso a {outra} negado, como deve ser")
+        r.ok(ident, titulo, f"acesso a {outra} negado, como deve ser",
+             cfg.fornecedor)
     elif resultado == "inexistente":
         r.aviso(
-            "Restrição a uma caixa",
+            ident, titulo,
             f"{outra} devolveu 404 — a caixa pode não existir, o que não prova "
             "nada. Usar um endereço real do inquilino",
+            cfg.fornecedor,
         )
     else:
         r.falha(
-            "Restrição a uma caixa",
+            ident, titulo,
             f"a aplicação LEU {outra}. A política de acesso não está a restringir — "
             "correr New-ApplicationAccessPolicy antes de continuar",
+            cfg.fornecedor,
         )
 
 
@@ -234,18 +328,43 @@ def main(argv: list[str] | None = None) -> int:
         "--outra-caixa",
         help="endereço real de outra caixa do inquilino, para provar a restrição",
     )
+    p.add_argument(
+        "--json", action="store_true",
+        help="a mesma verificação, com ids estáveis, para uma máquina ler",
+    )
     args = p.parse_args(argv)
 
     a.saida_utf8()
-    print("Verificação prévia\n")
+    if not args.json:
+        print("Verificação prévia\n")
 
-    r = Relatorio()
-    cfg = verificar_config(r)
-    if cfg is not None:
-        verificar_base(r, cfg)
-        verificar_anthropic(r, cfg)
-        verificar_graph(r, cfg, args.outra_caixa)
-        verificar_shopify(r, cfg)
+    r = Relatorio(silencioso=args.json)
+
+    def tudo() -> a.Config | None:
+        c = verificar_config(r)
+        if c is not None:
+            verificar_base(r, c)
+            verificar_modelo(r, c)
+            verificar_graph(r, c, args.outra_caixa)
+            verificar_comercio(r, c)
+        return c
+
+    if args.json:
+        # As verificações podem escrever no log, e o log() imprime para o
+        # stdout -- que é onde ele deve ir num serviço. Aqui o stdout é um
+        # documento, e uma linha de log no meio dele torna-o ilegível para
+        # quem o vai ler. Vai tudo para o stderr, onde uma pessoa continua a
+        # vê-lo.
+        with contextlib.redirect_stdout(sys.stderr):
+            cfg = tudo()
+    else:
+        cfg = tudo()
+
+    if args.json:
+        # Só o documento, e mais nada: quem o lê é um programa, e uma linha de
+        # prosa antes do JSON obriga-o a adivinhar onde começa.
+        print(json.dumps(r.documento(cfg), ensure_ascii=False, indent=2))
+        return 1 if r.falhas else 0
 
     print()
     if r.falhas:

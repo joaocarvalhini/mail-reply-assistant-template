@@ -5315,6 +5315,112 @@ class BatimentoDaPassagem(unittest.TestCase):
         self.assertEqual(batimento(self.con)["falhas_seguidas"], 0)
 
 
+class VerificacaoEmJson(unittest.TestCase):
+    """A verificação prévia legível por uma máquina.
+
+    Existe para o botão "Testar ligação" da dashboard, que ainda não existe --
+    e é por isso que o que se fixa aqui é o **contrato**, não a prosa. O id de
+    cada verificação é o que o botão vai ligar; o título é para uma pessoa ler
+    no dia da instalação e pode mudar amanhã.
+
+    Corrige de passagem um defeito que a saída de texto tinha: os títulos
+    diziam "Chave da Anthropic" e "Autenticação na Shopify" venha lá o que
+    viesse no .env. Uma instalação com outro fornecedor via o nome do
+    fornecedor da primeira loja no seu próprio relatório.
+    """
+
+    # Os ids que a dashboard vai poder contar como existentes. Acrescentar um
+    # não parte nada; tirar ou renomear um obriga a subir o CONTRATO.
+    IDS = {
+        "config", "conhecimento.base", "ia.credencial",
+        "correio.autenticacao", "correio.caixa", "correio.restricao_caixa",
+        "comercio.token", "comercio.leitura",
+    }
+
+    def _correr(self, *argv, **ambiente) -> tuple[str, int]:
+        base = {
+            "LOJA_DIR": "lojas/prova", "MAILBOX": "apoio@ceramica.invalid",
+            "FORNECEDOR": "falso", "PLATAFORMA": "falsa",
+            "FORNECEDOR_IA": "falso", "DRY_RUN": "true",
+        }
+        base.update(ambiente)
+        saida = io.StringIO()
+        with patch.dict(os.environ, base), \
+             patch.object(nucleo.config, "load_dotenv", lambda *a, **k: False), \
+             patch.object(nucleo.config, "ESTADO", Path(self.tmp.name) / "estado"), \
+             contextlib.redirect_stdout(saida):
+            os.environ.pop("DB_FILE", None)
+            codigo = verificar.main(list(argv))
+        return saida.getvalue(), codigo
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_a_saida_e_json_e_mais_nada(self) -> None:
+        """Quem lê é um programa. Uma linha de prosa antes do documento
+        obriga-o a adivinhar onde começa."""
+        texto, _codigo = self._correr("--json")
+        documento = json.loads(texto)
+        self.assertEqual(documento["contrato"], "verificacao/1")
+
+    def test_o_documento_traz_a_loja_e_o_identificador(self) -> None:
+        documento = json.loads(self._correr("--json")[0])
+        self.assertEqual(documento["loja"], "prova")
+        self.assertEqual(documento["identificador"], "prova-ceramica")
+
+    def test_os_ids_estao_todos_la(self) -> None:
+        documento = json.loads(self._correr("--json")[0])
+        presentes = {v["id"] for v in documento["verificacoes"]}
+        em_falta = self.IDS - presentes
+        self.assertEqual(em_falta, set(), f"faltam ids: {sorted(em_falta)}")
+
+    def test_o_fornecedor_e_um_campo_e_nao_parte_do_titulo(self) -> None:
+        """O que impede o relatório de uma loja dizer o nome do fornecedor de
+        outra. O título pode nomeá-lo para uma pessoa ler; o que uma máquina lê
+        é o campo."""
+        documento = json.loads(self._correr("--json")[0])
+        por_id = {v["id"]: v for v in documento["verificacoes"]}
+        self.assertEqual(por_id["ia.credencial"]["fornecedor"], "falso")
+        self.assertEqual(por_id["comercio.token"]["fornecedor"], "falsa")
+        self.assertEqual(por_id["correio.caixa"]["fornecedor"], "falso")
+        # E nenhum id nomeia um fornecedor concreto: o id é o contrato.
+        for ident in por_id:
+            with self.subTest(id=ident):
+                for nome in ("anthropic", "shopify", "outlook", "falso"):
+                    self.assertNotIn(nome, ident)
+
+    def test_o_resumo_conta_falhas_e_avisos(self) -> None:
+        documento = json.loads(self._correr("--json")[0])
+        estados = [v["estado"] for v in documento["verificacoes"]]
+        self.assertEqual(documento["resumo"]["falhas"],
+                         estados.count("falha"))
+        self.assertEqual(documento["resumo"]["avisos"],
+                         estados.count("aviso"))
+        self.assertIn(documento["resumo"]["estado"], ("ok", "avisos", "falha"))
+
+    def test_o_codigo_de_saida_e_o_mesmo_nos_dois_modos(self) -> None:
+        """O --json é uma segunda saída da mesma corrida, não uma segunda
+        corrida. Um script de instalação que troque de modo não pode passar a
+        ver outro veredito."""
+        _texto_json, codigo_json = self._correr("--json")
+        _texto, codigo = self._correr()
+        self.assertEqual(codigo_json, codigo)
+
+    def test_um_estado_por_verificacao_e_so_tres_valores(self) -> None:
+        documento = json.loads(self._correr("--json")[0])
+        for v in documento["verificacoes"]:
+            with self.subTest(id=v["id"]):
+                self.assertIn(v["estado"], ("ok", "falha", "aviso"))
+
+    def test_a_verificacao_nao_grava_consumo_sem_base(self) -> None:
+        """Corre-se antes de a loja existir. Criar a base aqui era criar o
+        ficheiro de 0 bytes que o abrir_db_existente evita."""
+        self._correr("--json")
+        self.assertFalse((Path(self.tmp.name) / "estado" / "prova"
+                          / "assistente.db").exists())
+
+
 class VerificacaoPrevia(unittest.TestCase):
     """O que corre no dia da instalação, em verificar.py.
 
