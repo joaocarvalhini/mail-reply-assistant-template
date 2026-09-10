@@ -114,6 +114,40 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
             atualizado_em   TEXT,
             PRIMARY KEY (conversation_id, tipo)
         );
+        -- O que o modelo custou fora do caminho do email. A tabela
+        -- `processados` guarda o custo de uma decisão sobre uma mensagem, e é
+        -- por isso que tem o message_id como chave -- mas a maior parte das
+        -- chamadas ao modelo desta instalação não são sobre mensagem nenhuma:
+        -- o aquecimento da cache corre num temporizador de 20 em 20 minutos, o
+        -- aprender.py compõe perguntas todas as noites, e as ferramentas de
+        -- bancada gastam dolares por corrida.
+        --
+        -- Nada disso ficava gravado. A chave da API é da agência e a fatura é
+        -- mensal e agregada: o custo real de uma loja não se reconstrói depois
+        -- a partir de coisa nenhuma. Ou fica na linha no dia, ou não fica.
+        --
+        -- Uma linha por chamada, e não um contador acumulado: um contador
+        -- responde "quanto" e nunca responde "quando", e é "quando" que diz se
+        -- foi o aquecimento da noite ou uma corrida do eval.py.
+        CREATE TABLE IF NOT EXISTS consumo (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            em                TEXT NOT NULL,
+            -- Quem gastou: "aquecer", "eval", "aprender.perguntar", ... É o
+            -- que separa o custo de produção do custo de desenvolvimento, e
+            -- as duas coisas não se somam para responder à mesma pergunta.
+            ferramenta        TEXT NOT NULL,
+            fornecedor_modelo TEXT,
+            modelo            TEXT,
+            entrada           INTEGER,
+            saida             INTEGER,
+            cache_escrita     INTEGER,
+            cache_leitura     INTEGER,
+            chamadas          INTEGER,
+            latencia_ms       INTEGER,
+            custo_estimado    REAL,
+            regime            TEXT
+        );
+        CREATE INDEX IF NOT EXISTS consumo_em ON consumo (em);
         """
     )
     existentes = {
@@ -316,6 +350,38 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
     con.commit()
 
 
+def registar_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
+                     uso: dict, chamadas: int = 1) -> None:
+    """Uma linha por chamada ao modelo que não é sobre uma mensagem.
+
+    Recebe a Config e lê-lhe três campos -- o modelo, quem o serve e o regime.
+    Não a importa em tempo de execução, para o módulo de armazenamento não
+    passar a arrastar a configuração para o seu grafo de imports; é a mesma
+    razão por que o custo_estimado() vive fora daqui.
+
+    O custo é calculado agora, com a tabela de preços de hoje, mas os quatro
+    contadores ficam gravados em cru ao lado dele: foi isso que permitiu, a
+    03/09/2026, recalcular três dias de linhas quando se descobriu que a
+    tabela tinha o preço antigo do Sonnet. Um custo sem os tokens que o
+    produziram é um número que não se pode corrigir.
+    """
+    con.execute(
+        "INSERT INTO consumo (em, ferramenta, fornecedor_modelo, modelo, "
+        " entrada, saida, cache_escrita, cache_leitura, chamadas, "
+        " latencia_ms, custo_estimado, regime) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            agora(), ferramenta, cfg.fornecedor_ia, cfg.modelo,
+            uso.get("entrada", 0), uso.get("saida", 0),
+            uso.get("cache_escrita", 0), uso.get("cache_leitura", 0),
+            chamadas, uso.get("latencia_ms", 0),
+            custo_estimado(cfg.fornecedor_ia, cfg.modelo, uso),
+            cfg.regime,
+        ),
+    )
+    con.commit()
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # As consultas das ferramentas
 # ─────────────────────────────────────────────────────────────────────────────
@@ -332,6 +398,30 @@ def registar(con: sqlite3.Connection, msg: dict, acao: str, motivo: str, corpo: 
 #
 # Cada função devolve dados simples, e nenhuma imprime nem decide nada: o que
 # se faz com as linhas continua a ser da ferramenta que as pediu.
+
+
+
+def consumo_por_ferramenta(con: sqlite3.Connection, desde: str = "") -> list[tuple]:
+    """(ferramenta, chamadas, custo, entrada, saida, cache_escrita,
+    cache_leitura) por ferramenta, da mais cara para a menos."""
+    condicao, valores = _janela(desde)
+    return con.execute(
+        f"SELECT ferramenta, COALESCE(SUM(chamadas), 0), "
+        f"       COALESCE(SUM(custo_estimado), 0), COALESCE(SUM(entrada), 0), "
+        f"       COALESCE(SUM(saida), 0), COALESCE(SUM(cache_escrita), 0), "
+        f"       COALESCE(SUM(cache_leitura), 0) "
+        f"FROM consumo WHERE {condicao} GROUP BY ferramenta ORDER BY 3 DESC",
+        valores,
+    ).fetchall()
+
+
+def ultimo_consumo(con: sqlite3.Connection, ferramenta: str = "") -> str:
+    """Quando é que esta ferramenta gastou pela última vez. "" se nunca."""
+    condicao, valores = ("ferramenta = ?", [ferramenta]) if ferramenta else ("1=1", [])
+    linha = con.execute(
+        f"SELECT em FROM consumo WHERE {condicao} ORDER BY em DESC LIMIT 1", valores
+    ).fetchone()
+    return linha[0] if linha else ""
 
 
 def ultima_chamada_ao_modelo(con: sqlite3.Connection) -> str:

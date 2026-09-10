@@ -142,6 +142,9 @@ from assistente import (
     para_texto,
     processar,
     registar,
+    registar_consumo,
+    consumo_por_ferramenta,
+    ultimo_consumo,
     resumir_encomenda,
     resumir_historico,
     saudacao,
@@ -2475,6 +2478,133 @@ class RegistoDeCusto(unittest.TestCase):
         processar(m, cfg(), GraphFalso(), ShopifyFalsa(), self.con, cliente,
                   "prompt", BLOQUEADOS)
         self.assertEqual(self._fornecedor(m["message_id"]), "anthropic")
+
+
+class TabelaDeConsumo(unittest.TestCase):
+    """O que o modelo custou fora do caminho do email.
+
+    A tabela `processados` guarda o custo de uma decisão sobre uma mensagem.
+    Mas a maior parte das chamadas ao modelo desta instalação não é sobre
+    mensagem nenhuma: o aquecimento corre de 20 em 20 minutos, o aprender.py
+    compõe perguntas todas as noites, e as ferramentas de bancada gastam
+    dólares por corrida. Nada disso ficava gravado em lado nenhum.
+
+    A chave da API é da agência e a fatura é mensal e agregada: o custo real de
+    uma loja não se reconstrói depois a partir de coisa nenhuma. Ou fica na
+    linha no dia, ou não fica -- é o mesmo argumento do regime, e é por isso
+    que esta é uma das duas peças da fase que têm prazo.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.caminho = Path(self.tmp.name) / "t.db"
+        self.con = abrir_db(self.caminho)
+        self.addCleanup(self.con.close)
+
+    def _tabelas(self, con) -> set:
+        return {n for (n,) in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def _linhas(self) -> list[tuple]:
+        return self.con.execute(
+            "SELECT ferramenta, entrada, saida, cache_escrita, cache_leitura, "
+            "chamadas, custo_estimado, regime, modelo, fornecedor_modelo "
+            "FROM consumo ORDER BY id").fetchall()
+
+    def test_uma_base_nova_traz_a_tabela(self) -> None:
+        self.assertIn("consumo", self._tabelas(self.con))
+
+    def test_uma_base_antiga_ganha_a_tabela_sem_perder_nada(self) -> None:
+        """A migração que interessa: as instalações que já correm têm meses de
+        linhas e o cursor da caixa lá dentro. Uma base recriada faria o
+        assistente reprocessar tudo desde o início."""
+        antiga = Path(self.tmp.name) / "antiga.db"
+        con = sqlite3.connect(antiga)
+        con.executescript(
+            "CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);"
+            "CREATE TABLE processados (message_id TEXT PRIMARY KEY, "
+            " conversation_id TEXT, assunto TEXT, acao TEXT, motivo TEXT, "
+            " corpo TEXT, em TEXT);"
+            "INSERT INTO meta VALUES ('cursor', '2026-08-01T10:00:00Z');"
+            "INSERT INTO processados (message_id, acao, em) "
+            " VALUES ('<antigo@x>', 'rascunhar', '2026-08-01T09:00:00Z');")
+        con.commit()
+        con.close()
+
+        migrada = abrir_db(antiga)
+        self.addCleanup(migrada.close)
+        self.assertIn("consumo", self._tabelas(migrada))
+        self.assertEqual(cursor_atual(migrada), "2026-08-01T10:00:00Z")
+        self.assertTrue(ja_processado(migrada, "<antigo@x>"))
+        # E as colunas que a tabela antiga não tinha continuam a ser
+        # acrescentadas, como já eram.
+        colunas = {l[1] for l in migrada.execute("PRAGMA table_info(processados)")}
+        self.assertIn("regime", colunas)
+        self.assertIn("custo_estimado", colunas)
+
+    def test_uma_chamada_deixa_uma_linha_com_os_quatro_contadores(self) -> None:
+        registar_consumo(
+            self.con, "aquecer", cfg(regime="ensaio"),
+            {"entrada": 12, "saida": 4, "cache_escrita": 0,
+             "cache_leitura": 28_000, "latencia_ms": 900})
+        [linha] = self._linhas()
+        ferramenta, entrada, saida, escrita, leitura, chamadas, _custo, regime, *_ = linha
+        self.assertEqual(ferramenta, "aquecer")
+        self.assertEqual((entrada, saida, escrita, leitura), (12, 4, 0, 28_000))
+        self.assertEqual(chamadas, 1)
+        self.assertEqual(regime, "ensaio")
+
+    def test_o_custo_e_o_do_par_fornecedor_modelo(self) -> None:
+        uso = {"entrada": 1_000_000, "saida": 0, "cache_escrita": 0,
+               "cache_leitura": 0}
+        registar_consumo(self.con, "eval",
+                         cfg(modelo="claude-sonnet-5", fornecedor_ia="anthropic"),
+                         uso)
+        self.assertAlmostEqual(self._linhas()[0][6], 3.00)
+
+    def test_um_fornecedor_sem_preco_grava_os_tokens_na_mesma(self) -> None:
+        """O custo sai a zero -- é melhor não mostrar custo nenhum do que um
+        número com o preço de outro fornecedor. Mas os tokens ficam, e é isso
+        que permite recalcular: foi o que salvou os três dias de linhas quando
+        se descobriu que a tabela tinha o preço antigo do Sonnet."""
+        registar_consumo(self.con, "aquecer", cfg(fornecedor_ia="falso"),
+                         {"entrada": 500, "saida": 10, "cache_leitura": 9_000})
+        linha = self._linhas()[0]
+        self.assertEqual(linha[6], 0.0)
+        self.assertEqual((linha[1], linha[4]), (500, 9_000))
+        self.assertEqual(linha[9], "falso")
+
+    def test_varias_chamadas_numa_so_linha_dizem_quantas_foram(self) -> None:
+        """Uma corrida do eval.py são dezenas de chamadas. Interessa somá-las
+        numa linha por corrida e saber quantas foram, não gravar dezenas."""
+        registar_consumo(self.con, "eval", cfg(), {"entrada": 90_000}, chamadas=23)
+        self.assertEqual(self._linhas()[0][5], 23)
+
+    def test_o_resumo_por_ferramenta_ordena_pelo_que_custa(self) -> None:
+        registar_consumo(self.con, "aquecer", cfg(), {"entrada": 1_000})
+        registar_consumo(self.con, "aquecer", cfg(), {"entrada": 1_000})
+        registar_consumo(self.con, "eval", cfg(), {"entrada": 500_000}, chamadas=9)
+        resumo = consumo_por_ferramenta(self.con)
+        self.assertEqual([r[0] for r in resumo], ["eval", "aquecer"])
+        self.assertEqual(resumo[0][1], 9)
+        self.assertEqual(resumo[1][1], 2)
+
+    def test_o_resumo_respeita_a_janela(self) -> None:
+        registar_consumo(self.con, "aquecer", cfg(), {"entrada": 1_000})
+        self.con.execute("UPDATE consumo SET em = '2020-01-01T00:00:00Z'")
+        self.con.commit()
+        self.assertEqual(consumo_por_ferramenta(self.con, "2026-01-01T00:00:00Z"), [])
+        self.assertEqual(len(consumo_por_ferramenta(self.con)), 1)
+
+    def test_sem_consumo_nenhum_o_resumo_e_vazio(self) -> None:
+        self.assertEqual(consumo_por_ferramenta(self.con), [])
+        self.assertEqual(ultimo_consumo(self.con), "")
+
+    def test_o_ultimo_consumo_pode_ser_de_uma_ferramenta_so(self) -> None:
+        registar_consumo(self.con, "aquecer", cfg(), {"entrada": 1})
+        self.assertNotEqual(ultimo_consumo(self.con, "aquecer"), "")
+        self.assertEqual(ultimo_consumo(self.con, "eval"), "")
 
 
 class CompararGravado(unittest.TestCase):

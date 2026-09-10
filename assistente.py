@@ -132,6 +132,7 @@ from nucleo.registo import (  # noqa: E402
     abrir_db_existente,
     casos_processados,
     compromissos_do_fio,
+    consumo_por_ferramenta,
     contar_por_purgar,
     copiar_base,
     corpos_gravados,
@@ -154,9 +155,11 @@ from nucleo.registo import (  # noqa: E402
     purgar_texto_livre,
     rascunhos_por_fechar,
     registar,
+    registar_consumo,
     resultados_medidos,
     resumir_compromissos,
     ultima_chamada_ao_modelo,
+    ultimo_consumo,
 )
 
 
