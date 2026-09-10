@@ -412,8 +412,11 @@ def main(argv: list[str] | None = None) -> int:
     # Continua a sair com erro, e não em silêncio: pediram para enviar e não
     # há por onde. O que muda é que custa zero e diz-se logo. Quem só quer ler
     # a mensagem tira o --enviar.
-    # O carregar_config() também o faz, mas isto corre antes dele.
-    a.load_dotenv()
+    # O carregar_config() também o faz, mas isto corre antes dele. Pela porta
+    # central, e não pelo load_dotenv: com ENV_FILE definido, o webhook tem de
+    # ser o desta loja -- mandar as perguntas de uma loja ao lojista de outra é
+    # exatamente o que o ficheiro por loja veio impedir.
+    a.carregar_ambiente()
     if args.enviar and not os.environ.get("PERGUNTAS_WEBHOOK_URL", "").strip():
         print("PERGUNTAS_WEBHOOK_URL não está no .env, e o --enviar precisa dele.")
         print("Sem --enviar, a mensagem é composta e impressa para copiar à mão.")

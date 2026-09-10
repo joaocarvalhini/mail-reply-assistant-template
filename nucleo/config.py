@@ -12,7 +12,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 from nucleo.taxonomia import REGIMES
 from nucleo.texto import definir_loja
@@ -238,6 +238,23 @@ def _confirmar_dono(pasta: Path, raiz: Path) -> None:
         )
 
 
+# As chaves que este módulo pôs no ambiente a partir de um ficheiro. Não é
+# cache: é o que permite desfazer a leitura anterior sem tocar no que o
+# processo trouxe de fora (uma unidade do systemd, uma variável na linha de
+# comandos, o ambiente de um teste).
+#
+# Global do processo, como o nome da loja no log e pela mesma razão: o
+# ambiente é global, e uma lista do que se lhe fez tem de viver ao lado dele.
+_INJETADAS: set[str] = set()
+
+
+def _esquecer_o_que_foi_injetado() -> None:
+    """Desfaz a leitura anterior deste processo. Nada mais."""
+    for chave in _INJETADAS:
+        os.environ.pop(chave, None)
+    _INJETADAS.clear()
+
+
 def carregar_ambiente() -> None:
     """De onde vêm os segredos desta instalação.
 
@@ -261,18 +278,52 @@ def carregar_ambiente() -> None:
     arranque**. A alternativa era cair no `.env` da pasta, que é exatamente a
     mistura que isto existe para impedir, e no pior momento possível: quando
     alguém se enganou no caminho.
+
+    **Uma segunda leitura esquece a primeira.** Carregar a loja A e depois a
+    loja B no mesmo processo deixava a B com o que a A tinha trazido: o
+    `load_dotenv` não sobrepõe o que já está no ambiente, e o que já lá estava
+    era da A. A `MAILBOX`, a `SHOPIFY_STORE`, o `DB_FILE` -- tudo o que o
+    ficheiro da B não declarasse ficava a ser da A, e o valor continua
+    plausível. É a mesma falha que o ENV_FILE veio fechar entre ficheiros, a
+    acontecer entre leituras.
+
+    O que **não** é esquecido é o que o processo definiu: uma unidade do
+    systemd que passe `LOJA_DIR=` continua a ganhar ao ficheiro. Só se apaga o
+    que foi este módulo a injetar, e é por isso que se guarda a lista.
     """
+    _esquecer_o_que_foi_injetado()
+
     caminho = (os.environ.get("ENV_FILE") or "").strip()
-    if not caminho:
-        load_dotenv()
-        return
-    if not Path(caminho).is_file():
-        sys.exit(
-            f"ENV_FILE aponta para {caminho}, que não existe.\n"
-            "Não se carrega o .env da pasta em substituição: num servidor com "
-            "mais do que uma loja, isso dava a esta loja os segredos de outra."
-        )
+    if caminho:
+        if not Path(caminho).is_file():
+            sys.exit(
+                f"ENV_FILE aponta para {caminho}, que não existe.\n"
+                "Não se carrega o .env da pasta em substituição: num servidor "
+                "com mais do que uma loja, isso dava a esta loja os segredos de "
+                "outra."
+            )
+    else:
+        # O mesmo ficheiro que o load_dotenv() sem argumentos encontraria: sobe
+        # a partir deste módulo até achar um .env. Pede-se o caminho em vez de
+        # o deixar implícito porque é preciso saber que chaves ele traz.
+        caminho = find_dotenv(usecwd=False)
+        if not caminho:
+            return
+
+    # Duas passagens pelo ficheiro, e é o preço de saber o que se injetou: a
+    # primeira lê (sem tocar no ambiente) para descobrir que chaves são novas,
+    # a segunda injeta. O load_dotenv continua a ser quem injeta, e continua a
+    # não sobrepor -- a precedência não muda.
+    valores = dotenv_values(caminho, encoding="utf-8")
+    candidatas = {
+        chave for chave, valor in valores.items()
+        if valor is not None and chave not in os.environ and chave != "ENV_FILE"
+    }
     load_dotenv(caminho)
+    # Só entra na lista o que **ficou mesmo** no ambiente. A diferença importa:
+    # esta lista dá licença para apagar, e uma chave apagada por engano é uma
+    # variável que o processo tinha e deixou de ter.
+    _INJETADAS.update(chave for chave in candidatas if chave in os.environ)
 
 
 def carregar_loja(caminho: Path) -> dict:

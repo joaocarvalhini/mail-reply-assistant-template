@@ -7,8 +7,10 @@ Funciona em duas camadas:
 
 1. Escreve sempre para o stderr (vai para o journal, com o carimbo de erro
    do próprio systemd) -- não depende de nada estar configurado.
-2. Se ALERTA_WEBHOOK_URL estiver definido no .env, envia também um POST com
-   o texto em bruto no corpo. É o formato que https://ntfy.sh espera (grátis,
+2. Se ALERTA_WEBHOOK_URL estiver definido no ambiente da loja -- o
+   `env/<loja>.env` apontado pelo ENV_FILE da unidade, ou o `.env` da pasta
+   quando não há ENV_FILE -- envia também um POST com o texto em bruto no
+   corpo. É o formato que https://ntfy.sh espera (grátis,
    sem conta, sem chave: basta escolher um nome de tópico e assinar no
    telemóvel ou no browser) -- mas serve qualquer endpoint que aceite um
    POST de texto simples.
@@ -26,7 +28,6 @@ import subprocess
 import sys
 
 import httpx
-from dotenv import load_dotenv
 
 
 def ultimas_linhas(unidade: str, n: int = 15) -> str:
@@ -66,8 +67,31 @@ def qual_unidade() -> str:
     )
 
 
+def carregar_ambiente_da_loja() -> None:
+    """O ambiente desta loja, pela porta central -- ou nenhum.
+
+    Com várias lojas no mesmo servidor, a unidade passa `ENV_FILE` e o alerta
+    tem de sair pelo canal **desta** loja. Um `load_dotenv()` aqui lia o `.env`
+    da pasta mesmo com ENV_FILE definido, e mandava o aviso de uma loja para o
+    canal de outra -- que é a mesma fuga do lado do correio, do lado do aviso.
+
+    Importado aqui dentro e à prova de falha, e não no topo: este ficheiro
+    corre **quando o assistente falha**, e a primeira camada dele -- escrever
+    para o journal -- não pode depender de mais nada importar. Se o núcleo não
+    importar, sai o aviso sem webhook, que é melhor do que não sair aviso
+    nenhum. O que não se faz, em caso nenhum, é ler o ficheiro partilhado.
+    """
+    try:
+        from nucleo.config import carregar_ambiente
+    except Exception as exc:  # noqa: BLE001
+        print(f"[assistente] sem ambiente ({type(exc).__name__}): o aviso vai "
+              "só para o journal", file=sys.stderr)
+        return
+    carregar_ambiente()
+
+
 def main() -> int:
-    load_dotenv()
+    carregar_ambiente_da_loja()
     unidade = qual_unidade()
     contexto = ultimas_linhas(unidade)
 

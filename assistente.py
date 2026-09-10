@@ -67,6 +67,7 @@ from correio.outlook import (  # noqa: E402
 from nucleo.http import _HTTP_TRANSITORIO, _com_retentativa  # noqa: E402
 from nucleo.config import (  # noqa: E402
     Config,
+    carregar_ambiente,
     SEGREDOS_DA_ANTHROPIC,
     SEGREDOS_DA_SHOPIFY,
     SEGREDOS_DO_GRAPH,

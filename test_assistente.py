@@ -4652,19 +4652,33 @@ class AmbientePorLoja(unittest.TestCase):
         guardado = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(guardado)))
         os.environ.pop("ENV_FILE", None)
+        # Um processo acabado de arrancar não tem memória de leituras
+        # anteriores. Sem isto, a lista de injetadas atravessava testes.
+        nucleo.config._INJETADAS.clear()
+        self.addCleanup(nucleo.config._INJETADAS.clear)
 
     def _ficheiro(self, nome: str, texto: str) -> Path:
         caminho = Path(self.tmp.name) / nome
         caminho.write_text(texto, encoding="utf-8")
         return caminho
 
-    def test_sem_env_file_nada_muda(self) -> None:
-        """Uma instalação existente não sabe que isto aconteceu."""
-        chamadas = []
-        with patch.object(nucleo.config, "load_dotenv",
-                          lambda *a, **k: chamadas.append(a)):
+    def test_sem_env_file_le_o_ficheiro_da_pasta(self) -> None:
+        """Uma instalação existente não sabe que isto aconteceu: sem ENV_FILE,
+        o ficheiro é o mesmo que sempre foi -- o que o dotenv encontra a subir
+        a partir do projeto.
+
+        A asserção é sobre o valor que chega ao ambiente, e não sobre a forma
+        da chamada: o que tem de continuar igual é o resultado."""
+        alvo = self._ficheiro("como-um-env-da-pasta", "MAILBOX=antigo@x.invalid\n")
+        os.environ.pop("MAILBOX", None)
+        with patch.object(nucleo.config, "find_dotenv", lambda **k: str(alvo)):
             nucleo.config.carregar_ambiente()
-        self.assertEqual(chamadas, [()])
+        self.assertEqual(os.environ.get("MAILBOX"), "antigo@x.invalid")
+
+    def test_sem_env_file_e_sem_ficheiro_nenhum_nao_rebenta(self) -> None:
+        """Uma árvore acabada de clonar não tem .env. O eval.py corre nela."""
+        with patch.object(nucleo.config, "find_dotenv", lambda **k: ""):
+            nucleo.config.carregar_ambiente()  # não levanta
 
     def test_com_env_file_le_esse_e_nao_o_da_pasta(self) -> None:
         alvo = self._ficheiro("loja-b.env", "MAILBOX=b@b.invalid\n")
@@ -4685,31 +4699,69 @@ class AmbientePorLoja(unittest.TestCase):
         self.assertIn("ENV_FILE", str(erro.exception))
         self.assertIn("segredos de outra", str(erro.exception))
 
-    def test_duas_lojas_no_mesmo_host_nao_herdam_uma_da_outra(self) -> None:
-        """O teste que fecha a fuga, com o dotenv a sério e não com um dublê.
+    # As variáveis que uma loja traz e a seguinte não pode herdar. A caixa e a
+    # loja da plataforma são as caras: um assistente a responder da caixa certa
+    # com as encomendas de outra empresa.
+    HERDAVEIS = ("MAILBOX", "SHOPIFY_STORE", "LOJA_DIR", "DB_FILE", "LOJA_FILE")
 
-        A loja B não declara SHOPIFY_STORE. Se o ficheiro da loja A fosse lido
-        a seguir -- ou antes -- a loja B ficava com a loja da A.
+    def test_a_segunda_leitura_esquece_a_primeira(self) -> None:
+        """O teste que fecha a fuga entre leituras, **sem limpar nada pelo
+        meio**.
+
+        Carregar a loja A e a seguir a loja B, no mesmo processo, deixava a B
+        com tudo o que a A tinha trazido e o ficheiro dela não declarava: o
+        load_dotenv não sobrepõe o que já está no ambiente, e o que já lá
+        estava era da A.
+
+        Limpar as variáveis à mão entre as duas leituras -- que era o que este
+        teste fazia -- escondia exatamente o defeito que ele diz testar.
         """
-        a_env = self._ficheiro("a.env", "MAILBOX=apoio@a.invalid\n"
-                                        "SHOPIFY_STORE=loja-a.myshopify.com\n")
+        a_env = self._ficheiro("a.env",
+                               "MAILBOX=apoio@a.invalid\n"
+                               "SHOPIFY_STORE=loja-a.myshopify.com\n"
+                               "LOJA_DIR=lojas/a\n"
+                               "DB_FILE=estado/a/assistente.db\n")
         b_env = self._ficheiro("b.env", "MAILBOX=apoio@b.invalid\n")
+        for chave in self.HERDAVEIS:
+            os.environ.pop(chave, None)
 
-        def ler(caminho: Path) -> dict:
-            for chave in ("MAILBOX", "SHOPIFY_STORE"):
-                os.environ.pop(chave, None)
-            with patch.dict(os.environ, {"ENV_FILE": str(caminho)}):
-                nucleo.config.carregar_ambiente()
-                return {"MAILBOX": os.environ.get("MAILBOX", ""),
-                        "SHOPIFY_STORE": os.environ.get("SHOPIFY_STORE", "")}
+        os.environ["ENV_FILE"] = str(a_env)
+        nucleo.config.carregar_ambiente()
+        self.assertEqual(os.environ.get("MAILBOX"), "apoio@a.invalid")
+        self.assertEqual(os.environ.get("SHOPIFY_STORE"), "loja-a.myshopify.com")
 
-        valores_a = ler(a_env)
-        valores_b = ler(b_env)
-        self.assertEqual(valores_a["MAILBOX"], "apoio@a.invalid")
-        self.assertEqual(valores_a["SHOPIFY_STORE"], "loja-a.myshopify.com")
-        self.assertEqual(valores_b["MAILBOX"], "apoio@b.invalid")
-        self.assertEqual(valores_b["SHOPIFY_STORE"], "",
-                         "a loja B herdou a loja da A")
+        # Nada é limpo aqui. É este o cenário.
+        os.environ["ENV_FILE"] = str(b_env)
+        nucleo.config.carregar_ambiente()
+        self.assertEqual(os.environ.get("MAILBOX"), "apoio@b.invalid")
+        for chave in ("SHOPIFY_STORE", "LOJA_DIR", "DB_FILE"):
+            with self.subTest(variavel=chave):
+                self.assertIsNone(os.environ.get(chave),
+                                  f"a loja B herdou {chave} da loja A")
+
+    def test_o_que_o_processo_definiu_sobrevive_a_troca_de_loja(self) -> None:
+        """A outra metade da regra, e a que não pode partir-se ao corrigir a
+        primeira: uma unidade do systemd que passe LOJA_DIR manda, e continua a
+        mandar depois de uma segunda leitura."""
+        a_env = self._ficheiro("a2.env", "LOJA_DIR=lojas/do-ficheiro-a\n")
+        b_env = self._ficheiro("b2.env", "LOJA_DIR=lojas/do-ficheiro-b\n")
+        os.environ["LOJA_DIR"] = "lojas/do-processo"
+
+        for caminho in (a_env, b_env):
+            os.environ["ENV_FILE"] = str(caminho)
+            nucleo.config.carregar_ambiente()
+            self.assertEqual(os.environ["LOJA_DIR"], "lojas/do-processo")
+
+    def test_esquecer_nao_apaga_o_que_nao_foi_injetado(self) -> None:
+        """A lista dá licença para apagar. Uma chave apagada por engano é uma
+        variável que o processo tinha e deixou de ter."""
+        os.environ["UMA_COISA_DO_PROCESSO"] = "fica"
+        alvo = self._ficheiro("c2.env", "OUTRA_COISA=vai\n")
+        os.environ["ENV_FILE"] = str(alvo)
+        nucleo.config.carregar_ambiente()
+        nucleo.config.carregar_ambiente()
+        self.assertEqual(os.environ.get("UMA_COISA_DO_PROCESSO"), "fica")
+        self.assertEqual(os.environ.get("OUTRA_COISA"), "vai")
 
     def test_a_variavel_do_processo_continua_a_ganhar(self) -> None:
         """Um systemd que passe LOJA_DIR na unidade tem de ganhar ao ficheiro,
@@ -4724,8 +4776,58 @@ class AmbientePorLoja(unittest.TestCase):
         """A guarda não vale nada se houver um caminho que a contorne."""
         origem = Path("nucleo/config.py").read_text(encoding="utf-8")
         self.assertIn("carregar_ambiente()", origem)
-        self.assertEqual(origem.count("load_dotenv("), 2,
-                         "há um load_dotenv fora do carregar_ambiente()")
+
+    def test_ninguem_carrega_o_ambiente_por_fora(self) -> None:
+        """A porta central só é central se for a única.
+
+        Havia três portas laterais -- o eval.py, o aprender.py e o
+        deploy/alertar.py chamavam `load_dotenv()` diretamente, e um
+        `load_dotenv()` lê o `.env` da pasta mesmo com ENV_FILE definido. Numa
+        máquina com duas lojas, isso é a caixa, o webhook ou a loja da
+        plataforma de um cliente a entrar no processo de outro.
+
+        Conta chamadas e não texto: a prosa dos comentários fala destas
+        funções para explicar porque não se usam.
+        """
+        permitidos = {"nucleo/config.py"}
+        raiz = Path(".")
+        ficheiros = [p for p in raiz.glob("*.py")]
+        for pacote in ("nucleo", "correio", "comercio", "ia", "admissao", "deploy"):
+            ficheiros += list((raiz / pacote).glob("*.py"))
+
+        for caminho in ficheiros:
+            if caminho.name == "test_assistente.py":
+                continue
+            if caminho.as_posix() in permitidos:
+                continue
+            arvore = ast.parse(caminho.read_text(encoding="utf-8"), str(caminho))
+            chamadas = {
+                no.func.id if isinstance(no.func, ast.Name) else no.func.attr
+                for no in ast.walk(arvore)
+                if isinstance(no, ast.Call)
+                and isinstance(no.func, (ast.Name, ast.Attribute))
+            }
+            with self.subTest(modulo=caminho.as_posix()):
+                for proibida in ("load_dotenv", "dotenv_values"):
+                    self.assertNotIn(
+                        proibida, chamadas,
+                        f"{caminho.as_posix()} carrega o ambiente por fora do "
+                        "carregar_ambiente()")
+
+    def test_com_env_file_o_ficheiro_da_pasta_nem_e_procurado(self) -> None:
+        """O cenário do finding, no ponto onde ele acontece: o `.env` da pasta
+        tem a loja A, o ENV_FILE aponta para a B. O ficheiro da A não pode ser
+        lido -- nem sequer procurado."""
+        b_env = self._ficheiro("so-b.env", "MAILBOX=apoio@b.invalid\n")
+        os.environ.pop("MAILBOX", None)
+
+        def nao_devia_ser_chamado(**kw):
+            raise AssertionError("procurou o .env da pasta com ENV_FILE definido")
+
+        os.environ["ENV_FILE"] = str(b_env)
+        with patch.object(nucleo.config, "find_dotenv", nao_devia_ser_chamado):
+            nucleo.config.carregar_ambiente()
+        self.assertEqual(os.environ.get("MAILBOX"), "apoio@b.invalid")
 
 
 class UnitsSemLojaLiteral(unittest.TestCase):

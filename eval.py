@@ -253,15 +253,19 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     a.saida_utf8()
 
-    # O .env primeiro, e só depois as omissões. A ordem inversa fazia o
-    # setdefault ganhar sempre: o load_dotenv() de dentro do carregar_config()
+    # O ambiente primeiro, e só depois as omissões. A ordem inversa fazia o
+    # setdefault ganhar sempre: o carregamento de dentro do carregar_config()
     # não sobrepõe o que já está no ambiente, por isso a caixa configurada da
     # loja nunca chegava a ser usada e a avaliação corria contra
     # "apoio@loja.pt". Os casos interpolam {mailbox} e {domain}, por isso os
     # resultados eram os mesmos -- mas o cabeçalho dizia uma caixa e a loja
     # tinha outra, e o caso do anti-ciclo testava um domínio que não era o
     # dela.
-    a.load_dotenv()
+    #
+    # carregar_ambiente() e não load_dotenv(): com ENV_FILE definido, o .env da
+    # pasta não pode ser lido. Um load_dotenv() aqui era uma porta lateral por
+    # onde a caixa de outra loja entrava no ensaio desta.
+    a.carregar_ambiente()
 
     # Só quando não há .env nenhum: uma caixa de recurso, para o ensaio poder
     # correr numa árvore acabada de clonar.
