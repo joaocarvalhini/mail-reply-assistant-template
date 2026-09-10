@@ -282,7 +282,9 @@ SERVIDOR=root@1.2.3.4 LOJA_DIR=lojas/a-nova-loja deploy/enviar.sh
 ```
 
 Corre os testes e a triagem antes de escrever no servidor, e aborta se algum
-falhar.
+falhar. O `LOJA_DIR` aceita mais do que uma loja, separadas por espaços — num
+servidor que sirva várias, enviar todas de uma vez evita três arquivos, três
+ligações e três momentos diferentes em que o servidor está a meio.
 
 > [!IMPORTANT] Nem o servidor nem a loja têm omissão
 > O script pára se faltar `SERVIDOR` ou `LOJA_DIR`. É de propósito: este
@@ -290,26 +292,99 @@ falhar.
 > do servidor da loja anterior — um deploy distraído escrevia o código de uma
 > loja por cima da de outra.
 
-São **quatro** as unidades systemd em `deploy/`, e as quatro têm de ser
-copiadas para `/etc/systemd/system/` — o passo está no
-[`README.md`](../../README.md#linux--para-produção), com a tabela do que cada
-uma faz e do que acontece se ficar por instalar. O erro fácil é copiar só o
-`assistente.service`: o sistema arranca na mesma, mas o `OnFailure=` aponta
-para uma unidade inexistente e uma falha deixa de avisar ninguém.
+## 9 · Pôr a correr, no servidor
 
-Se correr mais do que uma loja no mesmo servidor, renomeie-as por loja
-(`assistente-nome.*`, `assistente-nome-aquecer.*`, …), ajuste o `Unit=` de cada
-`.timer` e o `OnFailure=` do serviço principal, e dê a cada instalação o seu
-`.env` com o seu `LOJA_DIR`.
+O código chegou; falta a loja ficar a correr. São duas coisas, por esta ordem:
+o ficheiro de ambiente, que é escrito por uma pessoa, e as unidades, que são
+instaladas por um comando.
 
-> [!IMPORTANT] Várias lojas no mesmo servidor: o que NÃO é preciso separar
-> A base de dados, as cópias e os logs separam-se sozinhos — vêm todos de
-> `estado/<nome-da-loja>/`, derivado do `LOJA_DIR`. Não há nada para
-> configurar e não há nome de ficheiro para acertar.
->
-> Se duas lojas acabarem com o mesmo nome de pasta (`lojas/x` e
-> `outra-coisa/x`), o assistente **pára no arranque** em vez de as deixar
-> partilhar o cursor. Dê-lhes nomes de pasta diferentes.
+### 9.1 · O ficheiro de ambiente da loja
+
+Cada loja tem o seu, em `env/<loja>.env`. **Não é o `.env`.**
+
+O `.env` é por pasta de instalação e não por loja: duas lojas na mesma máquina
+partilhavam-no, e um ficheiro de segredos partilhado entre dois clientes não é
+uma inconveniência. A separação de estado já resolvia isto do lado dos dados
+(`estado/<loja>/`); do lado das credenciais faltava.
+
+```bash
+# Na máquina da agência, para ter o ponto de partida com os identificadores
+# já preenchidos:
+python criar_loja.py --env --loja a-nova-loja
+
+# No servidor, colar num ficheiro só desta loja e fechá-lo a quem passa:
+sudo -u assistente nano /opt/assistente/env/a-nova-loja.env
+sudo chmod 600 /opt/assistente/env/a-nova-loja.env
+```
+
+As unidades passam `ENV_FILE=/opt/assistente/env/%i.env`. Com essa variável
+definida, **o `.env` da pasta deixa de ser lido** — não se juntam os dois, de
+propósito: se juntassem, uma variável em falta no ficheiro de uma loja era
+silenciosamente preenchida pelo valor de outra, e a `SHOPIFY_STORE` de um
+cliente respondia pela do outro. Um `ENV_FILE` que aponte para um ficheiro que
+não existe pára o arranque, em vez de cair no partilhado.
+
+### 9.2 · As unidades
+
+```bash
+sudo deploy/instalar-loja.sh a-nova-loja --simular   # diz o que faria
+sudo deploy/instalar-loja.sh a-nova-loja
+```
+
+Confirma que a loja e o ficheiro de ambiente chegaram, instala as unidades
+modelo, ativa os cinco temporizadores desta loja e corre a verificação com o
+utilizador e o ambiente do serviço.
+
+São **unidades modelo** (`assistente@.service`), uma instância por loja. O `%i`
+é o nome da loja, e dele derivam o `LOJA_DIR`, o `ENV_FILE`, a pasta de estado,
+o nome no journal e o alerta. Não há ficheiros para renomear nem `Unit=` para
+acertar.
+
+| Temporizador | Cadência | O que faz |
+|---|---|---|
+| `assistente@<loja>` | 2 em 2 min | A passagem: lê a caixa, decide, escreve rascunhos |
+| `assistente-aquecer@<loja>` | 20 em 20 min | Mantém a cache do prompt quente |
+| `assistente-ciclo@<loja>` | 9h30 e 18h30 | Verifica o destino dos rascunhos. Não chama o modelo |
+| `assistente-manutencao@<loja>` | 4h30 | Cópia de segurança e purga do texto livre |
+| `assistente-perguntas@<loja>` | 19h | Manda ao lojista até três perguntas sobre o que ele editou |
+
+`assistente-alerta@<loja>` não tem temporizador: é o `OnFailure=` da passagem
+que o invoca, e o nome da loja vai no alerta.
+
+```bash
+systemctl list-timers 'assistente*@a-nova-loja*'
+journalctl -u assistente@a-nova-loja -f
+sudo systemctl disable --now assistente@a-nova-loja.timer   # parar só esta
+```
+
+> [!WARNING] O timer das perguntas precisa do webhook
+> A unidade corre `aprender.py --perguntar 3 --enviar`, e o `--enviar` sem
+> `PERGUNTAS_WEBHOOK_URL` no ficheiro de ambiente **desta loja** sai com erro
+> todas as noites. Uma unidade cronicamente falhada é o que treina uma equipa a
+> ignorar `systemctl --failed`. Enquanto não houver canal decidido, desative-a:
+> `sudo systemctl disable --now assistente-perguntas@a-nova-loja.timer`.
+
+> [!NOTE] As unidades antigas continuam a existir
+> `assistente.service` e as irmãs sem `@` ficam em `deploy/` para as
+> instalações que já correm com elas. Uma instalação nova usa as modelo. Migrar
+> uma antiga é desativar as antigas **antes** de ativar as novas — as duas ao
+> mesmo tempo dão duas passagens em paralelo sobre a mesma base.
+
+## 10 · O primeiro dia
+
+```bash
+# Como está:
+sudo -u assistente env LOJA_DIR=lojas/a-nova-loja   ENV_FILE=/opt/assistente/env/a-nova-loja.env   /opt/assistente/.venv/bin/python situacao.py
+```
+
+E, na máquina da agência, acrescentar a loja ao `frota.toml` — a partir daí ela
+aparece no `python frota.py` ao lado das outras, e uma paragem passa a ser
+visível sem ninguém entrar no servidor.
+
+**Fica em `DRY_RUN=true` durante dias, com o lojista a ler os rascunhos.** É a
+única forma de descobrir o que falta na base antes que falte a um cliente.
+
+---
 
 ---
 
@@ -380,6 +455,8 @@ enganar no passo 2 fica sem nada a assinalá-lo.
 | `Não encontrei o .../loja.toml` | O `LOJA_DIR` aponta para uma pasta que não é uma loja |
 | `Base de conhecimento vazia` | A `knowledge/` não tem ficheiros `.md`, ou têm outra extensão |
 | `ModuleNotFoundError: msal` | Falta o passo 0 |
+| `ENV_FILE aponta para ... que não existe` | O caminho no `Environment=` da unidade não bate certo com o ficheiro em `env/`. Não se cai no `.env` de propósito |
+| `... é um dublê de ensaio` | O `.env` tem `FORNECEDOR=falso` (ou `PLATAFORMA=falsa`, ou `FORNECEDOR_IA=falso`) com `DRY_RUN=false`. São os adaptadores da loja de prova |
 | Tudo escala | A base está vazia ou ambígua. É o comportamento correto |
 | O prompt custa muito mais do que o esperado | A cache está a ser reescrita. Ver `docs/case-study/tripat3s/06-engineering/cost-optimization.md` |
 

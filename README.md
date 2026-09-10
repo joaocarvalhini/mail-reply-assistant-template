@@ -68,6 +68,8 @@ estado/<nome>/    ESTADO — nunca versionado
   logs/           no Windows; no Linux vai para o journal do systemd
 
 .env              segredos e ambiente da instalação — nunca versionado
+env/<nome>.env    o mesmo, mas por loja: é o que permite várias no mesmo
+                  servidor sem partilharem credenciais. Nunca versionado
 ```
 
 O que isto garante:
@@ -80,8 +82,12 @@ O que isto garante:
   sem partilhar cursor, decisões ou correspondência. Se duas lojas acabarem
   com o mesmo nome de pasta, o assistente pára no arranque em vez de as deixar
   misturar estado.
-- **Os segredos ficam fora do Git.** Chaves e credenciais vivem só no `.env`,
-  que é ignorado, tal como `estado/`, qualquer `*.db` e os logs.
+- **Os segredos ficam fora do Git.** Chaves e credenciais vivem só no `.env`
+  (ou no `env/<loja>.env`), ignorados tal como `estado/`, qualquer `*.db` e os
+  logs.
+- **Cada loja pode ter os seus segredos.** Com `ENV_FILE` definido, o `.env` da
+  pasta deixa de ser lido — é o que impede duas lojas na mesma máquina de
+  partilharem um ficheiro de credenciais.
 - **Não há loja por omissão.** Sem `LOJA_DIR` o assistente não arranca — uma
   omissão codificada seria a loja da instalação anterior.
 
@@ -375,67 +381,100 @@ onde estava e a passagem seguinte apanha tudo o que chegou entretanto.
 
 ### Linux — para produção
 
-São quatro unidades, e as quatro estão em `deploy/`. Copiar só o
-`assistente.service` deixa o assistente a correr — mas sem aviso nenhum quando
-falha e sem cache quente, e os dois sintomas são silenciosos.
+São **unidades modelo**: uma instância por loja, com o nome da loja no `%i`.
+Instalar uma loja é um comando.
 
 ```bash
-sudo cp deploy/assistente*.service deploy/assistente*.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now assistente.timer assistente-aquecer.timer
-
-# Só depois de PERGUNTAS_WEBHOOK_URL estar no .env — ver a nota abaixo.
-sudo systemctl enable --now assistente-perguntas.timer
+# Uma vez por servidor: o utilizador, a pasta e o venv (ver o guião).
+# Por loja, depois de o deploy/enviar.sh ter levado o código lá:
+sudo deploy/instalar-loja.sh a-sua-loja --simular   # diz o que faria
+sudo deploy/instalar-loja.sh a-sua-loja
 ```
+
+O script confirma que a loja e o ficheiro de ambiente dela chegaram, instala as
+unidades, ativa os cinco temporizadores e corre a verificação com o utilizador
+e o ambiente do serviço. Não escreve segredos: o `env/<loja>.env` é escrito por
+uma pessoa.
 
 | Unidade | Cadência | O que faz | Se ficar por instalar |
 |---|---|---|---|
-| `assistente.timer` | 2 em 2 min | A passagem: lê a caixa, decide, escreve rascunhos | Não há assistente nenhum |
-| `assistente-aquecer.timer` | 20 em 20 min | Mantém a cache do prompt quente (`aquecer.py`) | Corre na mesma, e cada passagem depois de 60 min de silêncio paga escrita de cache (2× a entrada) em vez de leitura (0,1×). Só se vê na fatura |
-| `assistente-perguntas.timer` | 19:00, diário | Manda ao lojista até três perguntas sobre os rascunhos que ele editou (`aprender.py --perguntar`) | O ciclo de melhoria da base de conhecimento nunca arranca |
-| `assistente-alerta.service` | — | Avisa quando a passagem falha (`deploy/alertar.py`) | O `OnFailure=` do serviço principal aponta para uma unidade inexistente: **uma falha deixa de avisar seja quem for** |
+| `assistente@<loja>.timer` | 2 em 2 min | A passagem: lê a caixa, decide, escreve rascunhos | Não há assistente nenhum |
+| `assistente-aquecer@<loja>.timer` | 20 em 20 min | Mantém a cache do prompt quente | Corre na mesma, e cada passagem depois de 60 min de silêncio paga escrita de cache (2× a entrada) em vez de leitura (0,1×). Só se vê na fatura |
+| `assistente-ciclo@<loja>.timer` | 9h30 e 18h30 | Verifica pelo id o que aconteceu a cada rascunho. **Não chama o modelo** | A taxa de aceitação — o número que diz se isto serve para alguma coisa — nunca chega a ser medida |
+| `assistente-manutencao@<loja>.timer` | 4h30 | Cópia de segurança da base e purga do texto livre com mais de 90 dias | O cursor fica sem cópia, e a correspondência de clientes acumula-se para sempre |
+| `assistente-perguntas@<loja>.timer` | 19h | Manda ao lojista até três perguntas sobre os rascunhos que ele editou | O ciclo de melhoria da base de conhecimento nunca arranca |
+| `assistente-alerta@<loja>.service` | — | Avisa quando a passagem falha | O `OnFailure=` aponta para uma unidade inexistente: **uma falha deixa de avisar seja quem for** |
 
-O `assistente-alerta.service` não se ativa nem tem timer — quem o invoca é o
-`OnFailure=` do `assistente.service`. Mas tem de estar instalado: sem o
-ficheiro, o systemd não tem para onde saltar, e a falha passa despercebida, que
-é exatamente o que este alerta existe para evitar.
+```bash
+systemctl list-timers 'assistente*@a-sua-loja*'
+journalctl -u assistente@a-sua-loja -f
+sudo systemctl disable --now assistente@a-sua-loja.timer     # parar só esta loja
+```
+
+> [!IMPORTANT] Cada loja tem o seu ficheiro de ambiente
+> As unidades passam `ENV_FILE=/opt/assistente/env/%i.env`, e com essa variável
+> definida o `.env` da pasta deixa de ser lido. É o que impede duas lojas na
+> mesma máquina de partilharem segredos — o `.env` é por pasta de instalação, e
+> não por loja. Um `ENV_FILE` que não exista pára o arranque em vez de cair no
+> ficheiro partilhado.
+
+> [!NOTE] As unidades sem `@` continuam a existir
+> `assistente.service` e as irmãs ficam em `deploy/` para as instalações que já
+> correm com elas. Migrar uma é desativar as antigas **antes** de ativar as
+> novas: as duas ao mesmo tempo dão duas passagens em paralelo sobre a mesma
+> base de dados.
 
 > [!WARNING] O timer das perguntas precisa do webhook antes de ser ativado
 > A unidade corre `aprender.py --perguntar 3 --enviar`, e o `--enviar` sem
-> `PERGUNTAS_WEBHOOK_URL` não tem para onde enviar: sai com erro, e a unidade
-> fica marcada como falhada todas as noites. Uma unidade cronicamente falhada
-> é o que treina uma equipa a ignorar `systemctl --failed` — e é daí que vem
-> o aviso de que o assistente parou.
->
-> Enquanto não houver canal decidido, deixe o timer desativado e corra
-> `aprender.py --perguntar 3` à mão: compõe a mensagem e imprime-a para
-> copiar, sem tentar enviar nada.
-
-Assume o projeto em `/opt/assistente` e um utilizador `assistente`. Ajustar nos
-`.service` se for outro sítio.
-
-```bash
-systemctl list-timers 'assistente*'      # as três próximas passagens
-journalctl -u assistente -f              # logs em direto
-sudo systemctl disable --now assistente.timer assistente-aquecer.timer assistente-perguntas.timer
-```
+> `PERGUNTAS_WEBHOOK_URL` no ficheiro de ambiente dessa loja sai com erro todas
+> as noites. Uma unidade cronicamente falhada é o que treina uma equipa a
+> ignorar `systemctl --failed` — e é daí que vem o aviso de que o assistente
+> parou. Desative-a até haver canal decidido, e corra `aprender.py --perguntar 3`
+> à mão.
 
 > [!IMPORTANT] O `deploy/enviar.sh` não toca nas unidades
 > O envio é um `git archive` para `/opt/assistente`: o código chega, os
 > ficheiros de `deploy/` chegam, mas o que está em `/etc/systemd/system/` fica
-> como estava. Se alterar um `.service` ou um `.timer`, repita o `cp` e o
-> `daemon-reload` à mão — senão continua a correr a versão antiga, sem nada o
-> assinalar.
+> como estava. Depois de alterar um modelo, repita o `instalar-loja.sh` (ou o
+> `cp` e o `daemon-reload`) — senão continua a correr a versão antiga, sem nada
+> o assinalar.
+
+Assume o projeto em `/opt/assistente` e um utilizador `assistente`. Ajustar com
+`DESTINO=` e `UTILIZADOR=` no `instalar-loja.sh`.
 
 O timer usa `OnUnitActiveSec`, e não `OnCalendar`, para que duas passagens nunca
 se sobreponham se uma demorar mais do que o intervalo. No Windows, o equivalente
 é o `MultipleInstances IgnoreNew`.
+
+> [!WARNING] No Windows, uma loja de cada vez
+> O `deploy/agendar-windows.ps1` regista uma tarefa só e lê o `LOJA_DIR` do
+> `.env` da pasta. Duas lojas agendadas na mesma máquina Windows continuariam a
+> partilhar esse ficheiro. É o caminho da fase de testes, e não de produção:
+> em produção são as unidades do systemd acima.
 
 Durante a primeira semana cada rascunho começa com a linha
 `--- rascunho automático · rever e apagar esta linha ---`. Se ela aparecer num
 email enviado a um cliente, ficas a saber no próprio dia que ninguém está a
 rever. Custo: zero. Esvazia-se o `DRAFT_PREFIX` quando a revisão estiver
 estabelecida.
+
+### Ver as lojas todas
+
+```bash
+python situacao.py           # esta loja: viva, o que custou, onde vai o ciclo
+python frota.py              # todas, a partir do frota.toml
+python frota.py --json       # o mesmo, para outra ferramenta ler
+```
+
+O `situacao.py` corre no servidor da loja e lê só a base de dados e a
+configuração — sem credenciais, sem rede, sem chamadas ao modelo. O `frota.py`
+corre do lado da agência: lê o `frota.toml` (que diz que loja está em que
+máquina), corre o `situacao.py` em cada uma por `ssh`, e junta as respostas.
+Uma loja que não responde aparece como **inacessível**, nunca como saudável.
+
+Não há agente nas máquinas dos clientes, nem porta aberta, nem base de dados
+central: é o `ssh` que o deploy já usa. Copie o `frota.example.toml` para
+`frota.toml` — que não é versionado, tal como o `.env`.
 
 ### Manutenção do registo
 
@@ -447,16 +486,11 @@ python manutencao.py --simular    # diz o que faria, sem escrever
 python manutencao.py              # cópia de segurança + purga; é o que o cron corre
 ```
 
-Uma linha no crontab do utilizador `assistente`, a correr de madrugada:
-
-```cron
-30 4 * * * cd /opt/assistente && .venv/bin/python manutencao.py 2>&1 | logger -t manutencao
-```
-
-A saída vai para o journal (`journalctl -t manutencao`) e não para um ficheiro:
-o caminho de um log por loja é `estado/<loja>/logs/`, deriva do `LOJA_DIR` e
-não é conhecido pelo crontab. Escrever para uma pasta fixa era a forma de duas
-lojas na mesma máquina voltarem a partilhar um ficheiro.
+Em produção corre sozinha, no `assistente-manutencao@<loja>.timer`, às 4h30.
+Era uma linha de crontab escrita à mão por loja, e passou a unidade pela mesma
+razão que as outras: uma linha de crontab não aparece no `systemctl
+list-timers`, não deixa rasto no journal com o nome da loja, e não é vista por
+quem instala a loja seguinte.
 
 **A cópia de segurança** usa a API de backup do SQLite, e não um `cp`, para não
 apanhar a base a meio de uma escrita — o timer corre de dois em dois minutos e

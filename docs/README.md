@@ -15,6 +15,7 @@ fazer, a outra conta o que aconteceu uma vez.
 | Área | O que é | Usar para |
 |---|---|---|
 | [`template/`](template/README.md) | A documentação do produto | **Tudo.** Perceber a arquitetura, criar uma loja nova, trocar de fornecedor de correio ou de plataforma de comércio |
+| [`decisoes/`](decisoes/) | As decisões que não se leem no código | Perceber porque é que uma coisa está como está, e quando a rever |
 | [`case-study/tripat3s/`](case-study/tripat3s/README.md) | A auditoria da primeira instalação, congelada | Perceber *porquê* — custos medidos, métricas reais, decisões e o que se perdeu com cada uma |
 
 ## Comece aqui
@@ -24,6 +25,7 @@ fazer, a outra conta o que aconteceu uma vez.
 | perceber como isto está organizado | [`template/README.md`](template/README.md) |
 | admitir um cliente novo | [`template/admissao-de-uma-loja.md`](template/admissao-de-uma-loja.md) |
 | pôr o assistente numa loja nova | [`template/como-acrescentar-uma-loja.md`](template/como-acrescentar-uma-loja.md) |
+| saber porque é que umas lojas partilham servidor e outras não | [`decisoes/2026-09-10-alojamento-hibrido.md`](decisoes/2026-09-10-alojamento-hibrido.md) |
 | preparar a chamada com um lojista novo | [`template/guiao-de-onboarding.md`](template/guiao-de-onboarding.md) |
 | usar Gmail ou IMAP em vez do Outlook | [`template/como-acrescentar-um-fornecedor.md`](template/como-acrescentar-um-fornecedor.md) |
 | usar WooCommerce em vez da Shopify | [`template/como-acrescentar-uma-plataforma-de-comercio.md`](template/como-acrescentar-uma-plataforma-de-comercio.md) |
