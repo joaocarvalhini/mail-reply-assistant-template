@@ -61,45 +61,49 @@ def main(argv: list[str] | None = None) -> int:
     linhas = a.emails_processados(con, desde)
     resultados_draft = a.resultados_medidos(con, desde)
     custos = a.custos_por_email(con, desde)
+    ferramentas = a.consumo_por_ferramenta(con, desde)
 
     janela = "todo o histórico" if args.tudo else f"últimos {args.dias} dia(s)"
     print(f"\n{len(linhas)} email(is) processado(s) · {janela}\n")
-    if not linhas:
+    # Uma loja em dry-run tem o aquecimento a correr e ainda não tem emails: o
+    # custo existe na mesma, e sair aqui escondia-o.
+    if not linhas and not ferramentas:
         print("Sem registos nesta janela.\n")
         return 0
 
-    acoes = Counter(acao or "(vazio)" for acao, *_ in linhas)
-    total = len(linhas)
-    print("─" * LARGURA)
-    for chave in ("rascunhar", "escalar", "saltar"):
-        n = acoes.get(chave, 0)
-        print(f"  {chave:<12} {n:>4}  {_barra(n, total)}  {n/total:.0%}")
-    outras = total - sum(acoes.get(c, 0) for c in ("rascunhar", "escalar", "saltar"))
-    if outras:
-        print(f"  outro/erro   {outras:>4}")
+    if linhas:
+        acoes = Counter(acao or "(vazio)" for acao, *_ in linhas)
+        total = len(linhas)
+        print("─" * LARGURA)
+        for chave in ("rascunhar", "escalar", "saltar"):
+            n = acoes.get(chave, 0)
+            print(f"  {chave:<12} {n:>4}  {_barra(n, total)}  {n/total:.0%}")
+        outras = total - sum(acoes.get(c, 0) for c in ("rascunhar", "escalar", "saltar"))
+        if outras:
+            print(f"  outro/erro   {outras:>4}")
 
-    escalados = [l for l in linhas if l[0] == "escalar"]
-    if escalados:
-        _tabela(
-            f"Categoria dos {len(escalados)} escalado(s)",
-            Counter(cat or "(sem categoria)" for _, cat, _, _ in escalados),
-            len(escalados),
-        )
+        escalados = [l for l in linhas if l[0] == "escalar"]
+        if escalados:
+            _tabela(
+                f"Categoria dos {len(escalados)} escalado(s)",
+                Counter(cat or "(sem categoria)" for _, cat, _, _ in escalados),
+                len(escalados),
+            )
 
-        # A etiqueta "Urgente" só vale enquanto for rara: se disparar muito
-        # acima do que se via nos dados históricos (~2 por semana), deixou de
-        # querer dizer alguma coisa e o critério no prompt tem de apertar.
-        urgentes = [l for l in escalados
-                    if (l[2] or "").strip().lower() in ("sim", "alto", "alta")]
-        if urgentes:
-            print(f"\n{len(urgentes)} de {len(escalados)} escalado(s) marcados "
-                  f"URGENTE ({len(urgentes) / len(escalados) * 100:.0f}%)")
+            # A etiqueta "Urgente" só vale enquanto for rara: se disparar muito
+            # acima do que se via nos dados históricos (~2 por semana), deixou de
+            # querer dizer alguma coisa e o critério no prompt tem de apertar.
+            urgentes = [l for l in escalados
+                        if (l[2] or "").strip().lower() in ("sim", "alto", "alta")]
+            if urgentes:
+                print(f"\n{len(urgentes)} de {len(escalados)} escalado(s) marcados "
+                      f"URGENTE ({len(urgentes) / len(escalados) * 100:.0f}%)")
 
-        # Escalar não é ficar calado: quase todos devem trazer a resposta de
-        # retenção já escrita, para quem revê não começar do zero.
-        com_resposta = [l for l in escalados if (l[3] or "").strip()]
-        print(f"{len(com_resposta)} de {len(escalados)} escalado(s) já trazem "
-              f"resposta escrita ({len(com_resposta) / len(escalados) * 100:.0f}%)")
+            # Escalar não é ficar calado: quase todos devem trazer a resposta de
+            # retenção já escrita, para quem revê não começar do zero.
+            com_resposta = [l for l in escalados if (l[3] or "").strip()]
+            print(f"{len(com_resposta)} de {len(escalados)} escalado(s) já trazem "
+                  f"resposta escrita ({len(com_resposta) / len(escalados) * 100:.0f}%)")
 
     if resultados_draft:
         estados = Counter(r[0] for r in resultados_draft)
@@ -117,8 +121,11 @@ def main(argv: list[str] | None = None) -> int:
         print("\nResultado dos rascunhos: sem dados ainda. Correr "
               "'medir_deriva.py --fechar-ciclo' periodicamente para começar a medir.")
 
+    custo_emails = sum(c[1] or 0 for c in custos)
+    custo_ferramentas = sum(f[2] or 0 for f in ferramentas)
+
     if custos:
-        total = sum(c[1] or 0 for c in custos)
+        total = custo_emails
         chamadas = sum(c[6] or 0 for c in custos)
         escrita = sum(c[4] or 0 for c in custos)
         leitura = sum(c[5] or 0 for c in custos)
@@ -156,6 +163,29 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("\nCusto: sem dados ainda. O registo de tokens começou a 30/08/2026; "
               "emails anteriores não o têm.")
+
+    # O custo que não é de nenhum email. O aquecimento da cache corre num
+    # temporizador todo o dia, o aprender.py compõe perguntas todas as noites,
+    # e as ferramentas de bancada gastam por corrida. Ficava tudo fora desta
+    # conta -- e a fatura da API é uma só, mensal e agregada.
+    if ferramentas:
+        print(f"\n{'─' * LARGURA}")
+        print("Custo fora do caminho do email\n")
+        for ferramenta, chamadas_f, custo_f, *_tokens in ferramentas:
+            print(f"  {ferramenta:<25} ${custo_f:.4f}"
+                  f"  ({chamadas_f} chamada(s))")
+        print(f"\n  {'total das ferramentas':<25} ${custo_ferramentas:.2f}")
+    else:
+        print("\nFerramentas: sem consumo gravado nesta janela.")
+
+    if custos or ferramentas:
+        # A única linha que responde à pergunta "quanto é que esta loja custou".
+        # As duas parcelas ficam à vista porque não se leem da mesma maneira: a
+        # de cima escala com o volume de emails, a de baixo com o que nós
+        # fizermos à loja.
+        print(f"\n  {'TOTAL DA LOJA':<25} ${custo_emails + custo_ferramentas:.2f}"
+              f"   (emails ${custo_emails:.2f} + ferramentas "
+              f"${custo_ferramentas:.2f})")
 
     print(f"\n{'─' * LARGURA}")
     print("Para ver quais casos e não só quantos: lacunas.py")

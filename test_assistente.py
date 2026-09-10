@@ -49,6 +49,7 @@ RESPOSTA_PERGUNTA = {
     "fecho": "f",
 }
 import aquecer
+import metricas
 from aquecer import (
     CHAVE_ULTIMO_AQUECIMENTO,
     MINUTOS_ATE_AQUECER,
@@ -2872,6 +2873,72 @@ class NenhumaChamadaPerdida(unittest.TestCase):
     def test_a_passagem_grava_esse_uso_na_linha_do_email(self) -> None:
         origem = Path("passagem.py").read_text(encoding="utf-8")
         self.assertIn('"uso": decisao.get("_uso")', origem)
+
+
+class CustoTotalDaLoja(unittest.TestCase):
+    """O painel tem de responder "quanto custou esta loja", e não "quanto
+    custaram os emails desta loja".
+
+    São coisas diferentes e leem-se de maneiras diferentes: a parcela dos
+    emails escala com o volume que o lojista recebe, a das ferramentas escala
+    com o que nós fizermos à loja. Somadas sem distinção, uma tarde a afinar o
+    prompt parecia um mês de tráfego.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "t.db"
+        self.con = abrir_db(self.db)
+        self.addCleanup(self.con.close)
+
+    def _correr(self) -> str:
+        saida = io.StringIO()
+        with patch.object(metricas.a, "carregar_config",
+                          lambda *a, **k: cfg(db=self.db)), \
+             patch.object(metricas.a, "abrir_db_existente", lambda c: self.con), \
+             contextlib.redirect_stdout(saida):
+            metricas.main(["--tudo"])
+        return saida.getvalue()
+
+    def test_o_total_soma_as_duas_parcelas(self) -> None:
+        registar(self.con, msg(), "rascunhar", "x", "corpo",
+                 modelo="claude-sonnet-5", fornecedor_modelo="anthropic",
+                 uso={"entrada": 1_000_000, "chamadas": 1})
+        registar_consumo(self.con, "aquecer",
+                         cfg(modelo="claude-sonnet-5", fornecedor_ia="anthropic"),
+                         {"entrada": 1_000_000})
+        texto = self._correr()
+        self.assertIn("TOTAL DA LOJA", texto)
+        self.assertIn("$6.00", texto)
+        self.assertIn("emails $3.00 + ferramentas $3.00", texto)
+
+    def test_as_ferramentas_aparecem_uma_a_uma(self) -> None:
+        """Saber que se gastou não chega: interessa saber em quê. O
+        aquecimento que corre sozinho e uma corrida do eval não têm a mesma
+        resposta."""
+        registar_consumo(self.con, "aquecer", cfg(), {"entrada": 1_000})
+        registar_consumo(self.con, "eval", cfg(), {"entrada": 9_000}, chamadas=12)
+        texto = self._correr()
+        self.assertIn("aquecer", texto)
+        self.assertIn("eval", texto)
+        self.assertIn("12 chamada(s)", texto)
+
+    def test_sem_consumo_nenhum_diz_que_nao_ha_e_nao_rebenta(self) -> None:
+        registar(self.con, msg(), "saltar", "newsletter", "")
+        texto = self._correr()
+        self.assertIn("Ferramentas: sem consumo gravado", texto)
+
+    def test_uma_loja_so_com_ferramentas_ainda_da_total(self) -> None:
+        """O caso de uma loja em dry-run: o aquecimento já corre, os emails
+        ainda não chegam ao modelo. O custo existe na mesma."""
+        registar(self.con, msg(), "saltar", "newsletter", "")
+        registar_consumo(self.con, "aquecer",
+                         cfg(modelo="claude-sonnet-5", fornecedor_ia="anthropic"),
+                         {"entrada": 1_000_000})
+        texto = self._correr()
+        self.assertIn("TOTAL DA LOJA", texto)
+        self.assertIn("emails $0.00 + ferramentas $3.00", texto)
 
 
 class CompararGravado(unittest.TestCase):
