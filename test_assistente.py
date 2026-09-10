@@ -22,6 +22,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -4871,6 +4872,168 @@ class SituacaoDaLoja(unittest.TestCase):
                       Path("deploy/enviar.sh").read_text(encoding="utf-8"))
 
 
+class CustoEmBaseLegacy(unittest.TestCase):
+    """O situacao.py contra uma base mais antiga do que a coluna `origem`, ou
+    mais antiga do que a própria tabela `consumo`.
+
+    O `custo_dos_emails()` chamava sempre o `consumo_de_email()`, que faz
+    `... AND origem = 'email'`. Numa base sem essa coluna -- ou sem a tabela
+    `consumo` nenhuma -- isso é um `sqlite3.OperationalError`, e o
+    `_tolerante()` do situacao.py engolia a EXCEÇÃO INTEIRA: não só a parte
+    que dependia de `consumo`, mas também a soma feita sobre `processados`,
+    que não tem nada que ver com a falta da coluna e estava correta.
+
+    O resultado visível era uma loja com histórico real -- `chamadas_modelo`
+    e `custo_estimado` gravados desde sempre em `processados` -- a mostrar
+    `$0.00` e `0 chamadas` no instantâneo, só por a base ainda não ter
+    passado pela migração mais recente. Numa base só de leitura isso não se
+    corrige sozinho: a base fica naquele esquema até alguém a abrir com
+    `abrir_db()` a sério.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _base_sem_tabela_consumo(self) -> Path:
+        """A mais antiga das duas: só `meta` e `processados`, de antes de a
+        Fase B introduzir a tabela `consumo`."""
+        caminho = Path(self.tmp.name) / "sem_consumo.db"
+        con = sqlite3.connect(caminho)
+        con.executescript("""
+            CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);
+            CREATE TABLE processados (
+                message_id TEXT PRIMARY KEY, conversation_id TEXT,
+                assunto TEXT, acao TEXT, motivo TEXT, corpo TEXT, em TEXT,
+                chamadas_modelo INTEGER, custo_estimado REAL,
+                tokens_cache_leitura INTEGER, tokens_cache_escrita INTEGER
+            );
+            INSERT INTO meta VALUES ('cursor', '2026-08-01T10:00:00Z');
+            INSERT INTO processados
+                (message_id, acao, em, chamadas_modelo, custo_estimado,
+                 tokens_cache_leitura, tokens_cache_escrita)
+                VALUES ('<legacy-a@x>', 'rascunhar', '2026-08-01T09:00:00Z',
+                        1, 0.05, 29000, 0);
+        """)
+        con.commit()
+        con.close()
+        return caminho
+
+    def _base_sem_coluna_origem(self) -> Path:
+        """A intermédia: já tem `consumo` -- com linhas de ferramenta reais
+        -- mas de antes de a coluna `origem` existir."""
+        caminho = Path(self.tmp.name) / "sem_origem.db"
+        con = sqlite3.connect(caminho)
+        con.executescript("""
+            CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);
+            CREATE TABLE processados (
+                message_id TEXT PRIMARY KEY, conversation_id TEXT,
+                assunto TEXT, acao TEXT, motivo TEXT, corpo TEXT, em TEXT,
+                chamadas_modelo INTEGER, custo_estimado REAL,
+                tokens_cache_leitura INTEGER, tokens_cache_escrita INTEGER
+            );
+            CREATE TABLE consumo (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, em TEXT NOT NULL,
+                ferramenta TEXT NOT NULL, fornecedor_modelo TEXT, modelo TEXT,
+                entrada INTEGER, saida INTEGER, cache_escrita INTEGER,
+                cache_leitura INTEGER, chamadas INTEGER, latencia_ms INTEGER,
+                custo_estimado REAL, regime TEXT
+            );
+            INSERT INTO meta VALUES ('cursor', '2026-08-01T10:00:00Z');
+            INSERT INTO processados
+                (message_id, acao, em, chamadas_modelo, custo_estimado,
+                 tokens_cache_leitura, tokens_cache_escrita)
+                VALUES ('<legacy-b@x>', 'rascunhar', '2026-08-01T09:00:00Z',
+                        1, 0.05, 29000, 0);
+            INSERT INTO consumo (em, ferramenta, chamadas, custo_estimado)
+                VALUES ('2026-08-01T08:00:00Z', 'aquecer', 3, 0.5);
+        """)
+        con.commit()
+        con.close()
+        return caminho
+
+    # ── nucleo/registo.py, diretamente ───────────────────────────────────
+    def test_custo_dos_emails_sem_tabela_consumo(self) -> None:
+        con = sqlite3.connect(self._base_sem_tabela_consumo())
+        self.addCleanup(con.close)
+        d = custo_dos_emails(con)
+        self.assertEqual(d["emails"], 1)
+        self.assertAlmostEqual(d["custo"], 0.05)
+        self.assertEqual(d["chamadas"], 1)
+        self.assertEqual(d["cache_leitura"], 29000)
+
+    def test_custo_dos_emails_sem_coluna_origem(self) -> None:
+        con = sqlite3.connect(self._base_sem_coluna_origem())
+        self.addCleanup(con.close)
+        d = custo_dos_emails(con)
+        self.assertEqual(d["emails"], 1)
+        self.assertAlmostEqual(d["custo"], 0.05)
+        self.assertEqual(d["chamadas"], 1)
+
+    def test_consumo_por_ferramenta_sem_tabela(self) -> None:
+        """Sem a tabela, não há consumo de ferramenta registado nenhum --
+        `[]` é a verdade, não uma falha."""
+        con = sqlite3.connect(self._base_sem_tabela_consumo())
+        self.addCleanup(con.close)
+        self.assertEqual(consumo_por_ferramenta(con), [])
+
+    def test_consumo_por_ferramenta_sem_coluna_origem_preserva_o_que_ja_la_estava(self) -> None:
+        """A tabela existe, sem a coluna: as linhas que já lá estavam --
+        anteriores à distinção email/ferramenta -- são todas de ferramenta, e
+        continuam a aparecer."""
+        con = sqlite3.connect(self._base_sem_coluna_origem())
+        self.addCleanup(con.close)
+        [(ferramenta, chamadas, custo, *_)] = consumo_por_ferramenta(con)
+        self.assertEqual(ferramenta, "aquecer")
+        self.assertEqual(chamadas, 3)
+        self.assertAlmostEqual(custo, 0.5)
+
+    def test_consumo_de_email_sem_tabela_e_sem_coluna_e_zero_e_nao_falha(self) -> None:
+        for construtor in (self._base_sem_tabela_consumo,
+                          self._base_sem_coluna_origem):
+            with self.subTest(base=construtor.__name__):
+                con = sqlite3.connect(construtor())
+                self.addCleanup(con.close)
+                self.assertEqual(consumo_de_email(con),
+                                 {"custo": 0.0, "chamadas": 0,
+                                  "cache_leitura": 0, "cache_escrita": 0})
+
+    # ── de ponta a ponta, pelo situacao.py ────────────────────────────────
+    def test_situacao_preserva_os_valores_legacy_sem_tabela_consumo(self) -> None:
+        """O caso visível: uma loja com histórico real a mostrar $0.00 só por
+        a base ainda não ter a tabela mais recente."""
+        d = situacao.situacao(cfg(db=self._base_sem_tabela_consumo()), dias=9999)
+        self.assertEqual(d["processados"], {"rascunhar": 1})
+        self.assertAlmostEqual(d["custo"]["emails"], 0.05)
+        self.assertAlmostEqual(d["custo"]["total"], 0.05)
+        self.assertEqual(d["custo"]["chamadas_de_email"], 1)
+        self.assertEqual(d["custo"]["cache_leitura"], 29000)
+
+    def test_situacao_preserva_os_valores_legacy_sem_coluna_origem(self) -> None:
+        d = situacao.situacao(cfg(db=self._base_sem_coluna_origem()), dias=9999)
+        self.assertEqual(d["processados"], {"rascunhar": 1})
+        self.assertAlmostEqual(d["custo"]["emails"], 0.05)
+        self.assertAlmostEqual(d["custo"]["ferramentas"], 0.5)
+        self.assertAlmostEqual(d["custo"]["total"], 0.55)
+        self.assertEqual(d["custo"]["chamadas_de_email"], 1)
+        self.assertEqual(d["custo"]["chamadas_de_ferramentas"], 3)
+        self.assertEqual(d["custo"]["por_ferramenta"]["aquecer"], 0.5)
+
+    def test_a_base_fica_byte_a_byte_igual_apos_a_leitura(self) -> None:
+        """A garantia que interessa mais do que qualquer número: ler o
+        instantâneo de uma base legacy não pode ser a forma como ela deixa
+        de o ser. Read-only quer dizer isto, e não só "não escrevi por
+        querer"."""
+        for construtor in (self._base_sem_tabela_consumo,
+                          self._base_sem_coluna_origem):
+            with self.subTest(base=construtor.__name__):
+                caminho = construtor()
+                antes = hashlib.sha256(caminho.read_bytes()).hexdigest()
+                situacao.situacao(cfg(db=caminho), dias=9999)
+                depois = hashlib.sha256(caminho.read_bytes()).hexdigest()
+                self.assertEqual(antes, depois)
+
+
 class FrotaLeDoisSitios(unittest.TestCase):
     """A frota junta os instantâneos das lojas, estejam onde estiverem.
 
@@ -5218,6 +5381,77 @@ class LojaParadaEDetetada(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(frota.main([]), 1)
 
+    # ── um documento coerente consigo mesmo, e não só bem tipado ─────────
+    #
+    # A validação de tipos (test_um_booleano_em_texto_e_recusado, acima)
+    # garantia que `viva` era um bool e `saude` era texto -- mas não que os
+    # três campos concordassem entre si. Um documento com
+    # `viva=false, estado=falhas, saude=ok` passava os testes de tipo todos, e
+    # a frota tratava uma loja parada e a falhar como saudável: o próprio
+    # ponto da validação, contornado por um documento que se contradiz a si
+    # mesmo em vez de mal formado.
+
+    def test_saude_ok_com_viva_false_e_recusado(self) -> None:
+        """A reprodução exata do achado: os três campos são individualmente
+        válidos, e a combinação não é."""
+        d = self._resposta(json.dumps({"contrato": "situacao/1", "loja": "b",
+                                       "viva": False, "estado": "falhas",
+                                       "saude": "ok"}))
+        self.assertEqual(d["estado"], "inacessivel")
+        self.assertIn("viva", d["nota"])
+        # E o exit code, de ponta a ponta: já não é 0 para uma loja parada.
+        with patch.object(frota, "carregar_frota",
+                          lambda c: [{"nome": "b", "local": True,
+                                      "loja_dir": "lojas/b"}]), \
+             patch.object(frota.subprocess, "run", lambda *a, **k: type(
+                 "R", (), {"returncode": 0, "stdout": json.dumps(
+                     {"contrato": "situacao/1", "loja": "b", "viva": False,
+                      "estado": "falhas", "saude": "ok"}), "stderr": ""})()), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(frota.main([]), 1)
+
+    def test_saude_ok_com_estado_mau_e_recusado(self) -> None:
+        """A loja está viva -- corre de dois em dois minutos -- mas o próprio
+        `estado` que o documento traz é um dos que situacao.py considera não
+        saudáveis. `saude=ok` não pode dizer o contrário do `estado` no mesmo
+        documento."""
+        for estado_mau in ("erro-graph", "erro-saida", "erro-inesperado",
+                           "falhas"):
+            with self.subTest(estado=estado_mau):
+                d = self._resposta(json.dumps({
+                    "contrato": "situacao/1", "loja": "b", "viva": True,
+                    "estado": estado_mau, "saude": "ok"}))
+                self.assertEqual(d["estado"], "inacessivel")
+                self.assertIn("estado", d["nota"])
+
+    def test_saude_fora_do_vocabulario_e_recusado(self) -> None:
+        """Só três valores existem (situacao.py, saude()). Qualquer outro --
+        de um bug, de uma versão futura do contrato, ou de uma resposta
+        forjada -- não pode ser aceite só porque é uma string."""
+        for saude_estranha in ("excelente", "OK", "", "None", "ótima"):
+            with self.subTest(saude=saude_estranha):
+                d = self._resposta(json.dumps({
+                    "contrato": "situacao/1", "loja": "b", "viva": True,
+                    "estado": "ok", "saude": saude_estranha}))
+                self.assertEqual(d["estado"], "inacessivel")
+                self.assertIn("vocabulário", d["nota"])
+
+    def test_documentos_coerentes_continuam_todos_a_passar(self) -> None:
+        """A correção não pode reprovar o que já era válido -- as três
+        combinações que situacao.saude() produz de facto."""
+        for viva, estado, saude_esperada in (
+            (True, "ok", "ok"),
+            (True, "erro-graph", "degradada"),
+            (False, "sem-mensagens", "parada"),
+            (False, "ok", "parada"),
+        ):
+            with self.subTest(viva=viva, estado=estado, saude=saude_esperada):
+                d = self._resposta(json.dumps({
+                    "contrato": "situacao/1", "loja": "b", "viva": viva,
+                    "estado": estado, "saude": saude_esperada}))
+                self.assertNotEqual(d["estado"], "inacessivel")
+                self.assertEqual(d["saude"], saude_esperada)
+
 
 class AmbientePorLoja(unittest.TestCase):
     """Os segredos passam a poder ser por loja, e não por pasta de instalação.
@@ -5484,6 +5718,74 @@ class AmbientePorLoja(unittest.TestCase):
         with patch.object(nucleo.config, "find_dotenv", nao_devia_ser_chamado):
             nucleo.config.carregar_ambiente()
         self.assertEqual(os.environ.get("MAILBOX"), "apoio@b.invalid")
+
+
+class AlertarPorCaminhoAbsoluto(unittest.TestCase):
+    """O deploy/alertar.py, corrido exatamente como a unidade o corre.
+
+    A unidade não invoca `python deploy/alertar.py` a partir da raiz: invoca
+    `/opt/assistente/.venv/bin/python /opt/assistente/deploy/alertar.py`, por
+    caminho absoluto. Para um script invocado assim, o Python põe
+    `sys.path[0]` na pasta que o contém -- `deploy/` -- e não usa o
+    `WorkingDirectory` da unidade para nada disto. O `import nucleo` falhava
+    sempre nesse arranque, engolido em silêncio pelo `except` que o próprio
+    ficheiro já tinha: o aviso saía para o journal, mas nunca lia o
+    `ENV_FILE`, e o webhook da loja nunca disparava.
+
+    Os testes correm um subprocesso a sério, sem `PYTHONPATH`, com o mesmo
+    caminho absoluto e o mesmo `WorkingDirectory` que a unidade declara --
+    é a única forma de provar isto sem depender de o processo de teste já
+    ter o projeto no `sys.path`.
+    """
+
+    RAIZ = Path(__file__).resolve().parent
+    SCRIPT = RAIZ / "deploy" / "alertar.py"
+
+    def _ambiente_minimo(self, **extra: str) -> dict:
+        """O mínimo para o Python arrancar no sistema operativo -- sem
+        PYTHONPATH, e sem nenhuma variável de uma loja anterior."""
+        base = {chave: os.environ[chave] for chave in
+                ("PATH", "PATHEXT", "SystemRoot", "SYSTEMROOT", "SystemDrive",
+                 "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE")
+                if chave in os.environ}
+        base.update(extra)
+        return base
+
+    def _correr(self, **ambiente_extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(self.SCRIPT)],
+            cwd=str(self.RAIZ),  # o WorkingDirectory=/opt/assistente da unidade
+            env=self._ambiente_minimo(**ambiente_extra),
+            capture_output=True, text=True, timeout=15,
+        )
+
+    def test_corre_por_caminho_absoluto_sem_pythonpath(self) -> None:
+        """A reprodução exata do finding: sem isto, o stderr dizia "sem
+        ambiente (ModuleNotFoundError)"."""
+        r = self._correr()
+        self.assertNotIn("sem ambiente", r.stderr)
+        self.assertNotIn("ModuleNotFoundError", r.stderr)
+        self.assertEqual(r.returncode, 0)
+
+    def test_o_env_file_e_mesmo_lido_neste_arranque(self) -> None:
+        """Não chega o import não falhar: a prova é o ENV_FILE ter sido lido
+        e usado. Um webhook para uma porta que recusa a ligação (127.0.0.1:1)
+        falha de imediato -- e só é tentado se o carregar_ambiente() tiver
+        corrido."""
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env_file = Path(self.tmp.name) / "loja.env"
+        env_file.write_text("ALERTA_WEBHOOK_URL=http://127.0.0.1:1/nope\n",
+                            encoding="utf-8")
+        r = self._correr(ENV_FILE=str(env_file))
+        self.assertIn("falhou a enviar o alerta", r.stderr)
+
+    def test_sem_env_file_continua_a_avisar_so_para_o_journal(self) -> None:
+        """O comportamento sem nenhum ambiente configurado: escreve para o
+        stderr e sai com 0, como sempre fez."""
+        r = self._correr()
+        self.assertIn("falhou.", r.stderr)
+        self.assertEqual(r.returncode, 0)
 
 
 class NomeTecnicoDeLoja(unittest.TestCase):

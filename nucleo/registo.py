@@ -528,21 +528,59 @@ def registar_consumo_se_houver_base(caminho: Path, ferramenta: str, cfg: Config,
     return True
 
 
+def _estado_da_tabela_consumo(con: sqlite3.Connection) -> tuple[bool, bool]:
+    """(a tabela `consumo` existe, tem a coluna `origem`) -- nunca escreve.
+
+    Duas leituras de esquema puras (`sqlite_master`, `PRAGMA table_info`), as
+    únicas formas seguras de saber isto numa ligação `mode=ro`: uma base
+    aberta para leitura não pode ser migrada, e por isso as funções que leem
+    `consumo` não podem assumir a forma que o `abrir_db()` lhe daria.
+
+    A tabela nasceu depois da Fase A (uma base ainda mais antiga não a tem
+    nenhuma); a coluna `origem` nasceu depois da tabela, no mesmo commit que
+    passou a escrever `origem='email'` -- por isso uma base sem a coluna
+    nunca teve uma linha dessa origem, e não é preciso ler nenhuma para o
+    saber.
+    """
+    existe = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='consumo'"
+    ).fetchone() is not None
+    if not existe:
+        return False, False
+    tem_origem = any(
+        linha[1] == "origem" for linha in con.execute("PRAGMA table_info(consumo)")
+    )
+    return True, tem_origem
+
+
 def consumo_por_ferramenta(con: sqlite3.Connection, desde: str = "") -> list[tuple]:
     """(ferramenta, chamadas, custo, entrada, saida, cache_escrita,
     cache_leitura) por ferramenta, da mais cara para a menos."""
+    existe, tem_origem = _estado_da_tabela_consumo(con)
+    if not existe:
+        # Uma base sem a tabela nenhuma não tem consumo de ferramenta
+        # nenhum registado -- não é uma falha, é a base a dizer a verdade
+        # sobre o que tem.
+        return []
     condicao, valores = _janela(desde)
     # Só o que é de ferramenta. Uma chamada provocada por um email continua a
     # ser consumo de email mesmo quando a resposta veio ilegível -- contá-la
     # aqui punha a conta das ferramentas artificialmente alta e a dos emails
     # artificialmente baixa, e as duas passavam a estar erradas.
+    #
+    # Sem a coluna `origem`, nenhuma linha pode ser de email -- ver a nota em
+    # _estado_da_tabela_consumo() -- por isso o filtro nem é escrito: referir
+    # uma coluna que não existe rebentava a consulta inteira, e com ela as
+    # linhas de ferramenta que a base tem de verdade.
+    filtro_origem = (
+        " AND COALESCE(origem, 'ferramenta') != 'email' " if tem_origem else " "
+    )
     return con.execute(
         f"SELECT ferramenta, COALESCE(SUM(chamadas), 0), "
         f"       COALESCE(SUM(custo_estimado), 0), COALESCE(SUM(entrada), 0), "
         f"       COALESCE(SUM(saida), 0), COALESCE(SUM(cache_escrita), 0), "
         f"       COALESCE(SUM(cache_leitura), 0) "
-        f"FROM consumo WHERE {condicao} "
-        f"  AND COALESCE(origem, 'ferramenta') != 'email' "
+        f"FROM consumo WHERE {condicao}{filtro_origem}"
         f"GROUP BY ferramenta ORDER BY 3 DESC",
         valores,
     ).fetchall()
@@ -692,7 +730,14 @@ def consumo_de_email(con: sqlite3.Connection, desde: str = "") -> dict:
     Fica na tabela `consumo`, com `origem='email'`, e é somado do lado dos
     emails. É o mínimo que não mente sobre a categoria: chamar-lhe ferramenta
     baixava a conta dos emails e subia a das ferramentas ao mesmo tempo.
+
+    Uma base sem a tabela `consumo`, ou sem a coluna `origem`, nunca teve uma
+    linha desta origem -- ver a nota em _estado_da_tabela_consumo(). Devolve
+    zero, e é a verdade: não há nada para somar, não uma falha de leitura.
     """
+    existe, tem_origem = _estado_da_tabela_consumo(con)
+    if not existe or not tem_origem:
+        return {"custo": 0.0, "chamadas": 0, "cache_leitura": 0, "cache_escrita": 0}
     condicao, valores = _janela(desde)
     linha = con.execute(
         f"SELECT COALESCE(SUM(custo_estimado), 0), COALESCE(SUM(chamadas), 0), "

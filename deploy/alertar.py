@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import httpx
 
@@ -80,8 +81,21 @@ def carregar_ambiente_da_loja() -> None:
     para o journal -- não pode depender de mais nada importar. Se o núcleo não
     importar, sai o aviso sem webhook, que é melhor do que não sair aviso
     nenhum. O que não se faz, em caso nenhum, é ler o ficheiro partilhado.
+
+    A unidade corre este ficheiro pelo caminho absoluto
+    (`/opt/assistente/deploy/alertar.py`), e é isso que faz o import falhar
+    sempre, não só às vezes: para um script invocado por caminho, o Python põe
+    `sys.path[0]` na pasta que o contém -- `deploy/` -- e não usa o diretório
+    de trabalho (`WorkingDirectory=/opt/assistente` na unidade) para nada
+    disto. O `nucleo/` vive um nível acima, e sem essa pasta no `sys.path` o
+    `import nucleo` falhava sempre, silenciosamente engolido pelo `except` --
+    o aviso saía para o journal, mas nunca lia o `ENV_FILE`, e o webhook da
+    loja nunca chegava a disparar.
     """
     try:
+        raiz = Path(__file__).resolve().parent.parent
+        if str(raiz) not in sys.path:
+            sys.path.insert(0, str(raiz))
         from nucleo.config import carregar_ambiente
     except Exception as exc:  # noqa: BLE001
         print(f"[assistente] sem ambiente ({type(exc).__name__}): o aviso vai "

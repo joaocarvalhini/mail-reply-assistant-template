@@ -54,6 +54,14 @@ FROTA = Path("frota.toml")
 # outro significado, e isso le-se pior do que nao ter documento nenhum.
 CONTRATO = "situacao/1"
 
+# O vocabulário de `saude` que um documento situacao/1 pode mesmo produzir
+# (ver situacao.py, saude()), e os estados que essa função trata como não
+# saudáveis (situacao.py, ESTADOS_MAUS). Repetidos aqui, e não importados,
+# pela mesma razão que o CONTRATO acima é uma string literal e não um import:
+# o situacao.py arrasta o assistente inteiro, e a frota é só stdlib.
+SAUDE_VOCABULARIO = ("parada", "degradada", "ok")
+ESTADOS_MAUS = ("erro-graph", "erro-saida", "erro-inesperado", "falhas")
+
 # Segundos até desistir de uma máquina. Uma loja que não responde em 30
 # segundos é uma loja com um problema, e é isso que se quer ver -- não uma
 # frota inteira presa à espera dela.
@@ -263,6 +271,21 @@ def validar(documento: object, loja: dict) -> str:
     for campo in ("estado", "saude"):
         if not isinstance(documento.get(campo), str):
             return f"campo {campo!r} não é texto: {documento.get(campo)!r}"
+
+    # Coerência mínima entre os três campos, e não só o tipo de cada um. Sem
+    # isto, um `viva=false, estado=falhas, saude=ok` passava por aqui: os
+    # três são strings e booleanos válidos, e a frota tratava uma loja parada
+    # e a falhar como saudável -- o próprio ponto da validação, contornado
+    # por um documento que se contradiz a si mesmo em vez de estar mal
+    # formado.
+    viva, estado, saude = (documento["viva"], documento["estado"],
+                           documento["saude"])
+    if saude not in SAUDE_VOCABULARIO:
+        return f"saude fora do vocabulário: {saude!r}"
+    if saude == "ok" and not viva:
+        return "saude='ok' mas viva=false"
+    if saude == "ok" and estado in ESTADOS_MAUS:
+        return f"saude='ok' mas estado={estado!r}"
     return ""
 
 
