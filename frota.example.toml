@@ -30,7 +30,10 @@ nome     = "a-primeira-loja"
 host     = "assistente@servidor-da-primeira.example"
 destino  = "/opt/assistente"
 loja_dir = "lojas/a-primeira-loja"
-# python = ".venv/bin/python"     # opcional; é esta a omissão
+# Não há campo para escolher o interpretador. Uma instalação remota corre
+# sempre o venv do destino (.venv/bin/python): "qualquer executável" nomeado
+# num ficheiro de topologia e corrido por ssh num servidor de cliente é uma
+# escolha que este ficheiro não devia poder fazer.
 
 # Duas lojas no mesmo host: mesma linha de `host`, `loja_dir` e `env_file`
 # diferentes. Cada uma continua a ter o seu processo, o seu estado e os seus

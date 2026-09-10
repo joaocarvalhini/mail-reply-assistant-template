@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -88,6 +89,59 @@ def carregar_frota(caminho: Path) -> list[dict]:
     return lojas
 
 
+# O interpretador de uma instalação remota. Fixo, e não configurável: o
+# frota.toml passou a poder nomear qualquer executável, e "qualquer
+# executável" corrido por `ssh` num servidor de cliente é uma escolha que um
+# ficheiro de topologia não devia poder fazer. Uma instalação usa o venv do
+# sítio para onde o deploy escreve, e é sempre este caminho.
+PYTHON_REMOTO = ".venv/bin/python"
+
+# O que um subprocesso precisa do sistema para arrancar, e mais nada. Ver
+# ambiente_da_loja(): tudo o que diga respeito a uma loja é deixado de fora de
+# propósito.
+DO_SISTEMA = (
+    "PATH", "PATHEXT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "SystemRoot", "SYSTEMROOT", "SystemDrive", "COMSPEC", "TEMP", "TMP",
+    "LANG", "LC_ALL", "PYTHONPATH", "PYTHONIOENCODING", "PYTHONHOME",
+)
+
+
+def confirmar_host(host: str) -> str:
+    """Um destino de ssh, e não uma opção de ssh.
+
+    O host entra na linha de comandos antes do comando remoto, onde o `ssh`
+    ainda aceita opções: um valor começado por `-` deixa de ser um destino e
+    passa a ser uma instrução ao cliente de ssh. O ficheiro de topologia não
+    tem nada que poder fazer isso.
+    """
+    if not host or host.startswith("-"):
+        sys.exit(f"host inválido no frota.toml: {host!r}")
+    if any(c.isspace() for c in host):
+        sys.exit(f"host com espaços no frota.toml: {host!r}")
+    return host
+
+
+def ambiente_da_loja(loja: dict) -> dict:
+    """O ambiente de um instantâneo local. **Não herda o desta ferramenta.**
+
+    Copiava o `os.environ` inteiro e trocava duas chaves. Bastava correr o
+    `frota.py` a partir de uma shell onde alguém tivesse exportado `ENV_FILE`,
+    `DB_FILE` ou `MAILBOX` de uma loja -- ou correr a frota logo a seguir a
+    olhar para uma loja -- para o instantâneo da loja seguinte ser tirado com
+    metade da configuração da anterior. E um instantâneo errado numa frota é
+    pior do que instantâneo nenhum: parece uma resposta.
+
+    Fica só o que o sistema operativo precisa para arrancar um Python, mais as
+    duas variáveis que dizem qual é a loja.
+    """
+    ambiente = {chave: os.environ[chave] for chave in DO_SISTEMA
+                if chave in os.environ}
+    ambiente["LOJA_DIR"] = loja["loja_dir"]
+    if loja.get("env_file"):
+        ambiente["ENV_FILE"] = loja["env_file"]
+    return ambiente
+
+
 def comando(loja: dict) -> list[str]:
     """O comando que produz o instantâneo desta loja.
 
@@ -95,21 +149,19 @@ def comando(loja: dict) -> list[str]:
     instalação. Nos dois casos é o mesmo `situacao.py --json`: o que muda é o
     transporte, e é só isso que esta ferramenta sabe fazer.
     """
-    python = loja.get("python") or (
-        ".venv/bin/python" if not loja.get("local") else sys.executable)
-    dentro = [python, "situacao.py", "--json"]
+    if loja.get("local"):
+        # Localmente o ambiente vai no subprocess (ver ambiente_da_loja) e não
+        # na linha de comandos, e o interpretador é este mesmo.
+        return [sys.executable, "situacao.py", "--json"]
+
     ambiente = {"LOJA_DIR": loja["loja_dir"]}
     if loja.get("env_file"):
         ambiente["ENV_FILE"] = loja["env_file"]
-
-    if loja.get("local"):
-        # Localmente o ambiente vai no subprocess, não na linha de comandos.
-        return dentro
-
+    dentro = [PYTHON_REMOTO, "situacao.py", "--json"]
     atribuicoes = " ".join(f"{k}={shlex.quote(v)}" for k, v in ambiente.items())
     remoto = (f"cd {shlex.quote(loja.get('destino', '/opt/assistente'))} && "
               f"{atribuicoes} {' '.join(shlex.quote(p) for p in dentro)}")
-    return ["ssh", *OPCOES_SSH, loja["host"], remoto]
+    return ["ssh", *OPCOES_SSH, confirmar_host(loja.get("host", "")), remoto]
 
 
 def perguntar(loja: dict) -> dict:
@@ -121,17 +173,17 @@ def perguntar(loja: dict) -> dict:
     igual -- uma loja que não responde aparece como problema, e não some da
     lista.
     """
-    ambiente = None
-    if loja.get("local"):
-        import os
-
-        ambiente = dict(os.environ, LOJA_DIR=loja["loja_dir"])
-        if loja.get("env_file"):
-            ambiente["ENV_FILE"] = loja["env_file"]
-
+    ambiente = ambiente_da_loja(loja) if loja.get("local") else None
     try:
         r = subprocess.run(comando(loja), capture_output=True, text=True,
-                           timeout=TIMEOUT, env=ambiente)
+                           timeout=TIMEOUT, env=ambiente,
+                           # A pasta do projeto, e não a de onde alguém chamou
+                           # a frota: o situacao.py resolve `lojas/<loja>` a
+                           # partir do diretório de trabalho, e correr a frota
+                           # de outra pasta dava "sem-dados" em todas as lojas
+                           # locais.
+                           cwd=str(Path(__file__).resolve().parent)
+                           if loja.get("local") else None)
     except subprocess.TimeoutExpired:
         return _inacessivel(loja, f"não respondeu em {TIMEOUT}s")
     except OSError as exc:

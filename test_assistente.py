@@ -4524,6 +4524,83 @@ class FrotaLeDoisSitios(unittest.TestCase):
         self.assertNotIn("env/c.env", cmd_b)
         self.assertIn("lojas/c", cmd_c)
 
+    def test_uma_loja_local_nao_herda_o_ambiente_da_frota(self) -> None:
+        """O finding: o comando local copiava o `os.environ` inteiro e trocava
+        duas chaves.
+
+        Bastava correr a frota a partir de uma shell onde alguém tivesse
+        exportado `ENV_FILE` ou `MAILBOX` de uma loja para o instantâneo da
+        seguinte ser tirado com metade da configuração da anterior. Um
+        instantâneo errado numa frota é pior do que instantâneo nenhum: parece
+        uma resposta.
+        """
+        loja = {"nome": "b", "local": True, "loja_dir": "lojas/b",
+                "env_file": "env/b.env"}
+        sujo = {"ENV_FILE": "env/a.env", "LOJA_DIR": "lojas/a",
+                "MAILBOX": "apoio@a.invalid", "DB_FILE": "estado/a/x.db",
+                "LOJA_FILE": "lojas/a/loja.toml",
+                "SHOPIFY_STORE": "loja-a.myshopify.com"}
+        with patch.dict(os.environ, sujo):
+            ambiente = frota.ambiente_da_loja(loja)
+        self.assertEqual(ambiente["LOJA_DIR"], "lojas/b")
+        self.assertEqual(ambiente["ENV_FILE"], "env/b.env")
+        for chave in ("MAILBOX", "DB_FILE", "LOJA_FILE", "SHOPIFY_STORE"):
+            with self.subTest(variavel=chave):
+                self.assertNotIn(chave, ambiente)
+
+    def test_o_ambiente_leva_o_que_o_sistema_precisa(self) -> None:
+        """Limpar demais era partir o subprocesso: um Python sem PATH nem
+        SystemRoot não arranca no Windows."""
+        with patch.dict(os.environ, {"PATH": "/usr/bin"}):
+            ambiente = frota.ambiente_da_loja(
+                {"local": True, "loja_dir": "lojas/x"})
+        self.assertEqual(ambiente.get("PATH"), "/usr/bin")
+
+    def test_sem_env_file_declarado_nao_se_inventa_um(self) -> None:
+        """Uma loja sem `env_file` no frota.toml usa o `.env` da pasta. Herdar
+        o ENV_FILE de quem chamou a frota apontava-a a outra loja."""
+        with patch.dict(os.environ, {"ENV_FILE": "env/a.env"}):
+            ambiente = frota.ambiente_da_loja(
+                {"local": True, "loja_dir": "lojas/x"})
+        self.assertNotIn("ENV_FILE", ambiente)
+
+    def test_uma_loja_local_corre_na_pasta_do_projeto(self) -> None:
+        """O situacao.py resolve `lojas/<loja>` a partir do diretório de
+        trabalho. Correr a frota de outra pasta dava "sem-dados" em todas as
+        lojas locais -- e "sem-dados" lê-se como um facto sobre a loja."""
+        vistos = {}
+
+        def espiar(*a, **kw):
+            vistos.update(kw)
+            return type("R", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
+
+        with patch.object(frota.subprocess, "run", espiar):
+            frota.perguntar({"nome": "x", "local": True, "loja_dir": "lojas/prova"})
+        self.assertEqual(Path(vistos["cwd"]).resolve(),
+                         Path("frota.py").resolve().parent)
+
+    def test_o_ficheiro_de_topologia_nao_escolhe_o_executavel(self) -> None:
+        """"Qualquer executável" nomeado num ficheiro de topologia e corrido
+        por ssh num servidor de cliente é uma escolha que este ficheiro não
+        devia poder fazer."""
+        comando = frota.comando({"nome": "x", "host": "u@h",
+                                 "loja_dir": "lojas/x",
+                                 "python": "/tmp/qualquer-coisa"})
+        self.assertNotIn("/tmp/qualquer-coisa", " ".join(comando))
+        self.assertIn(frota.PYTHON_REMOTO, comando[-1])
+        # E o exemplo versionado deixou de o anunciar.
+        exemplo = Path("frota.example.toml").read_text(encoding="utf-8")
+        self.assertNotIn('python = ', exemplo)
+
+    def test_um_host_que_parece_uma_opcao_e_recusado(self) -> None:
+        """O host entra na linha de comandos antes do comando remoto, onde o
+        ssh ainda aceita opções."""
+        for mau in ("-oProxyCommand=touch /tmp/x", "-4", "", "u@h com espaco"):
+            with self.subTest(host=mau):
+                with self.assertRaises(SystemExit):
+                    frota.comando({"nome": "x", "host": mau,
+                                   "loja_dir": "lojas/x"})
+
     def test_o_ssh_nunca_pede_palavra_passe(self) -> None:
         """Sem BatchMode, um servidor que peça palavra-passe deixa a frota
         inteira à espera de alguém escrever no teclado."""
