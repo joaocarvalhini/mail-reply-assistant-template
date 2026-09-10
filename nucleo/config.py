@@ -238,6 +238,43 @@ def _confirmar_dono(pasta: Path, raiz: Path) -> None:
         )
 
 
+def carregar_ambiente() -> None:
+    """De onde vêm os segredos desta instalação.
+
+    Sem `ENV_FILE`, é o `.env` da pasta do projeto, como sempre foi. Uma
+    instalação existente não muda nada.
+
+    Com `ENV_FILE`, é esse ficheiro e **mais nenhum** -- e é essa a parte que
+    interessa. O `.env` é por pasta de instalação, não por loja: duas lojas no
+    mesmo servidor partilhavam-no, e partilhar um ficheiro de segredos entre
+    dois clientes não é uma inconveniência, é a falha que a separação de estado
+    já tinha resolvido do lado dos dados e que continuava aberta do lado das
+    credenciais.
+
+    Pior do que partilhar seria misturar: se este ficheiro carregasse os dois,
+    uma variável que faltasse no ficheiro da loja B era silenciosamente
+    preenchida pelo valor da loja A -- a `SHOPIFY_STORE` de um cliente a
+    responder pela do outro, sem nada o assinalar. Por isso é um ou outro,
+    nunca os dois.
+
+    Um `ENV_FILE` que aponte para um ficheiro que não existe **pára o
+    arranque**. A alternativa era cair no `.env` da pasta, que é exatamente a
+    mistura que isto existe para impedir, e no pior momento possível: quando
+    alguém se enganou no caminho.
+    """
+    caminho = (os.environ.get("ENV_FILE") or "").strip()
+    if not caminho:
+        load_dotenv()
+        return
+    if not Path(caminho).is_file():
+        sys.exit(
+            f"ENV_FILE aponta para {caminho}, que não existe.\n"
+            "Não se carrega o .env da pasta em substituição: num servidor com "
+            "mais do que uma loja, isso dava a esta loja os segredos de outra."
+        )
+    load_dotenv(caminho)
+
+
 def carregar_loja(caminho: Path) -> dict:
     """O que a loja é e diz. Ausente, é erro -- não é omissão.
 
@@ -271,7 +308,7 @@ def carregar_config(
     fica com um valor reconhecível; tudo o resto continua a parar o arranque
     se faltar, que é o comportamento que se quer numa passagem a sério.
     """
-    load_dotenv()
+    carregar_ambiente()
     # Uma variável decide a loja; as quatro abaixo derivam dela. Continuam a
     # poder ser sobrepostas uma a uma (correr a mesma loja contra outra base
     # de conhecimento, por exemplo), mas ninguém precisa de acertar em cinco

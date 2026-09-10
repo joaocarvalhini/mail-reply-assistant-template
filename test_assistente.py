@@ -4628,6 +4628,105 @@ class LojaParadaEDetetada(unittest.TestCase):
             self.assertEqual(frota.main([]), 1)
 
 
+class AmbientePorLoja(unittest.TestCase):
+    """Os segredos passam a poder ser por loja, e não por pasta de instalação.
+
+    O `.env` é lido a partir da pasta do projeto. Enquanto cada loja teve o seu
+    servidor, chegou. No momento em que duas lojas partilham uma máquina --
+    que é o que esta fase existe para permitir -- passa a ser um ficheiro de
+    segredos partilhado entre dois clientes.
+
+    A separação de estado já tinha resolvido isto do lado dos dados
+    (estado/<loja>/); do lado das credenciais continuava aberto.
+
+    O pior caso não é partilhar, é **misturar**: se os dois ficheiros fossem
+    carregados, uma variável em falta no ficheiro da loja B era silenciosamente
+    preenchida pelo valor da loja A. A SHOPIFY_STORE de um cliente a responder
+    pela do outro, sem nada o assinalar.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        guardado = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(guardado)))
+        os.environ.pop("ENV_FILE", None)
+
+    def _ficheiro(self, nome: str, texto: str) -> Path:
+        caminho = Path(self.tmp.name) / nome
+        caminho.write_text(texto, encoding="utf-8")
+        return caminho
+
+    def test_sem_env_file_nada_muda(self) -> None:
+        """Uma instalação existente não sabe que isto aconteceu."""
+        chamadas = []
+        with patch.object(nucleo.config, "load_dotenv",
+                          lambda *a, **k: chamadas.append(a)):
+            nucleo.config.carregar_ambiente()
+        self.assertEqual(chamadas, [()])
+
+    def test_com_env_file_le_esse_e_nao_o_da_pasta(self) -> None:
+        alvo = self._ficheiro("loja-b.env", "MAILBOX=b@b.invalid\n")
+        chamadas = []
+        with patch.dict(os.environ, {"ENV_FILE": str(alvo)}), \
+             patch.object(nucleo.config, "load_dotenv",
+                          lambda *a, **k: chamadas.append(a)):
+            nucleo.config.carregar_ambiente()
+        self.assertEqual(chamadas, [(str(alvo),)])
+
+    def test_um_env_file_inexistente_para_o_arranque(self) -> None:
+        """A alternativa seria cair no .env da pasta -- que é exatamente a
+        mistura que isto existe para impedir, e no pior momento possível:
+        quando alguém se enganou no caminho."""
+        with patch.dict(os.environ, {"ENV_FILE": str(Path(self.tmp.name) / "nao.env")}):
+            with self.assertRaises(SystemExit) as erro:
+                nucleo.config.carregar_ambiente()
+        self.assertIn("ENV_FILE", str(erro.exception))
+        self.assertIn("segredos de outra", str(erro.exception))
+
+    def test_duas_lojas_no_mesmo_host_nao_herdam_uma_da_outra(self) -> None:
+        """O teste que fecha a fuga, com o dotenv a sério e não com um dublê.
+
+        A loja B não declara SHOPIFY_STORE. Se o ficheiro da loja A fosse lido
+        a seguir -- ou antes -- a loja B ficava com a loja da A.
+        """
+        a_env = self._ficheiro("a.env", "MAILBOX=apoio@a.invalid\n"
+                                        "SHOPIFY_STORE=loja-a.myshopify.com\n")
+        b_env = self._ficheiro("b.env", "MAILBOX=apoio@b.invalid\n")
+
+        def ler(caminho: Path) -> dict:
+            for chave in ("MAILBOX", "SHOPIFY_STORE"):
+                os.environ.pop(chave, None)
+            with patch.dict(os.environ, {"ENV_FILE": str(caminho)}):
+                nucleo.config.carregar_ambiente()
+                return {"MAILBOX": os.environ.get("MAILBOX", ""),
+                        "SHOPIFY_STORE": os.environ.get("SHOPIFY_STORE", "")}
+
+        valores_a = ler(a_env)
+        valores_b = ler(b_env)
+        self.assertEqual(valores_a["MAILBOX"], "apoio@a.invalid")
+        self.assertEqual(valores_a["SHOPIFY_STORE"], "loja-a.myshopify.com")
+        self.assertEqual(valores_b["MAILBOX"], "apoio@b.invalid")
+        self.assertEqual(valores_b["SHOPIFY_STORE"], "",
+                         "a loja B herdou a loja da A")
+
+    def test_a_variavel_do_processo_continua_a_ganhar(self) -> None:
+        """Um systemd que passe LOJA_DIR na unidade tem de ganhar ao ficheiro,
+        como já ganhava ao .env."""
+        alvo = self._ficheiro("c.env", "LOJA_DIR=lojas/do-ficheiro\n")
+        with patch.dict(os.environ, {"ENV_FILE": str(alvo),
+                                     "LOJA_DIR": "lojas/do-processo"}):
+            nucleo.config.carregar_ambiente()
+            self.assertEqual(os.environ["LOJA_DIR"], "lojas/do-processo")
+
+    def test_o_carregar_config_passa_por_aqui(self) -> None:
+        """A guarda não vale nada se houver um caminho que a contorne."""
+        origem = Path("nucleo/config.py").read_text(encoding="utf-8")
+        self.assertIn("carregar_ambiente()", origem)
+        self.assertEqual(origem.count("load_dotenv("), 2,
+                         "há um load_dotenv fora do carregar_ambiente()")
+
+
 class EstadoForaDoGit(unittest.TestCase):
     """Nada de estado pode ser comitado por acidente.
 
