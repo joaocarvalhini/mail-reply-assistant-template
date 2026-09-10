@@ -4727,6 +4727,103 @@ class AmbientePorLoja(unittest.TestCase):
                          "há um load_dotenv fora do carregar_ambiente()")
 
 
+class UnitsSemLojaLiteral(unittest.TestCase):
+    """As unidades do systemd passam a ser uma por loja, sem edição à mão.
+
+    O guião mandava copiar quatro unidades e renomeá-las por loja, acertando o
+    `Unit=` de cada timer e o `OnFailure=` do serviço. Com três clientes eram
+    doze ficheiros editados à mão, e cada um deles uma oportunidade de apontar
+    uma loja para o estado de outra -- que é a falha mais cara que este sistema
+    pode ter.
+
+    Uma unidade modelo (`assistente@.service`) resolve-o: `systemctl enable
+    assistente@a-sua-loja.timer` e mais nada. O que estes testes protegem é a
+    condição que o torna verdade -- **nenhum modelo pode nomear uma loja**.
+    """
+
+    PASTA = Path("deploy")
+
+    def modelos(self) -> list[Path]:
+        return sorted(p for p in self.PASTA.iterdir() if "@" in p.name)
+
+    def test_ha_modelos(self) -> None:
+        nomes = {p.name for p in self.modelos()}
+        for esperado in ("assistente@.service", "assistente@.timer",
+                         "assistente-aquecer@.service", "assistente-aquecer@.timer",
+                         "assistente-perguntas@.service", "assistente-perguntas@.timer",
+                         "assistente-alerta@.service"):
+            with self.subTest(unidade=esperado):
+                self.assertIn(esperado, nomes)
+
+    def test_nenhum_modelo_nomeia_uma_loja(self) -> None:
+        """A condição toda. Um nome de loja num modelo dava a mesma loja a
+        todas as instâncias -- e uma delas a servir clientes de outra."""
+        lojas = [p.name for p in Path("lojas").iterdir() if p.is_dir()]
+        for modelo in self.modelos():
+            texto = modelo.read_text(encoding="utf-8")
+            for loja in lojas:
+                with self.subTest(unidade=modelo.name, loja=loja):
+                    self.assertNotIn(f"lojas/{loja}", texto)
+
+    def test_cada_modelo_recebe_a_loja_e_o_ambiente_dela(self) -> None:
+        """As duas variáveis que fazem a unidade ser de uma loja. Sem o
+        ENV_FILE, duas lojas na mesma máquina voltavam a partilhar o .env."""
+        for modelo in self.modelos():
+            if not modelo.name.endswith(".service"):
+                continue
+            texto = modelo.read_text(encoding="utf-8")
+            with self.subTest(unidade=modelo.name):
+                self.assertIn("Environment=LOJA_DIR=lojas/%i", texto)
+                self.assertIn("Environment=ENV_FILE=", texto)
+                self.assertIn("%i.env", texto)
+
+    def test_cada_timer_aponta_ao_servico_da_sua_instancia(self) -> None:
+        """Um `Unit=` sem %i punha todos os temporizadores a acordar o serviço
+        da mesma loja -- e as outras nunca corriam, em silêncio."""
+        for modelo in self.modelos():
+            if not modelo.name.endswith(".timer"):
+                continue
+            texto = modelo.read_text(encoding="utf-8")
+            servico = modelo.name.replace("@.timer", "@%i.service")
+            with self.subTest(unidade=modelo.name):
+                self.assertIn(f"Unit={servico}", texto)
+                self.assertIn(f"Requires={servico}", texto)
+
+    def test_o_alerta_e_da_loja_que_falhou(self) -> None:
+        """Com várias lojas na mesma máquina, um alerta sem nome de loja manda
+        alguém procurar em qual."""
+        texto = (self.PASTA / "assistente@.service").read_text(encoding="utf-8")
+        self.assertIn("OnFailure=assistente-alerta@%i.service", texto)
+
+    def test_as_unidades_antigas_continuam_la(self) -> None:
+        """As instalações que já correm usam-nas. Apagá-las seria partir a
+        Tripat3s a partir do repositório."""
+        for antiga in ("assistente.service", "assistente.timer",
+                       "assistente-alerta.service"):
+            with self.subTest(unidade=antiga):
+                self.assertTrue((self.PASTA / antiga).is_file())
+
+    def test_o_instalador_existe_e_nao_escreve_segredos(self) -> None:
+        """Um script que escreva credenciais é uma questão de tempo até as
+        commitar. O ficheiro de ambiente é escrito por uma pessoa."""
+        texto = (self.PASTA / "instalar-loja.sh").read_text(encoding="utf-8")
+        self.assertIn("--simular", texto)
+        self.assertIn("não o escreve", texto)
+        for proibido in ("ANTHROPIC_API_KEY=", "CLIENT_SECRET=", "> $AMBIENTE",
+                         ">> $AMBIENTE"):
+            with self.subTest(proibido=proibido):
+                self.assertNotIn(proibido, texto)
+
+    def test_o_instalador_valida_antes_de_ativar(self) -> None:
+        """A ordem que interessa: sem loja e sem ambiente, não se ativa nada.
+        Um temporizador ativo sobre uma loja incompleta corre de dois em dois
+        minutos a falhar."""
+        texto = (self.PASTA / "instalar-loja.sh").read_text(encoding="utf-8")
+        posicao_validacao = texto.index("Nada foi instalado.")
+        posicao_ativacao = texto.index("systemctl enable --now")
+        self.assertLess(posicao_validacao, posicao_ativacao)
+
+
 class EstadoForaDoGit(unittest.TestCase):
     """Nada de estado pode ser comitado por acidente.
 
@@ -4885,7 +4982,10 @@ class EnvioPorLoja(unittest.TestCase):
                          "o envio voltou a levar o repositório inteiro")
         self.assertNotIn("git ls-tree --name-only HEAD | grep -v", guiao,
                          "o envio voltou a derivar os comuns por exclusão")
-        self.assertIn('git archive HEAD -- "${COMUNS[@]}" "$LOJA_DIR"', guiao)
+        # "${LOJAS[@]}" e não "$LOJA_DIR": o envio passou a aceitar mais do que
+        # uma loja, e o array é o que impede um nome com espaços de se partir
+        # em dois pathspecs que não existem.
+        self.assertIn('git archive HEAD -- "${COMUNS[@]}" "${LOJAS[@]}"', guiao)
 
     def test_tudo_o_que_a_allowlist_nomeia_existe(self) -> None:
         """Um nome mal escrito sairia do arquivo em silêncio: o git archive

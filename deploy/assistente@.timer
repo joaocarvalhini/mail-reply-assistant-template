@@ -1,0 +1,20 @@
+[Unit]
+Description=Corre o assistente da loja %i de 2 em 2 minutos
+Requires=assistente@%i.service
+
+[Timer]
+# Dois minutos depois do arranque, e depois de 2 em 2 minutos a contar do fim
+# da passagem anterior. OnUnitActiveSec, e não OnCalendar, para que duas
+# passagens nunca se sobreponham se uma demorar mais do que o intervalo.
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+# Espalha o arranque em até 30 segundos. Com várias lojas na mesma máquina isto
+# passa a valer o dobro: sem ele, todas as passagens partiam no mesmo instante
+# e disputavam a mesma CPU e a mesma ligação.
+RandomizedDelaySec=30s
+
+Unit=assistente@%i.service
+
+[Install]
+WantedBy=timers.target

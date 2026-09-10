@@ -1,0 +1,30 @@
+[Unit]
+Description=Avisa quando o assistente da loja %i falha
+Documentation=file:///opt/assistente/docs/template/README.md
+
+[Service]
+Type=oneshot
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+Environment=LOJA_DIR=lojas/%i
+Environment=ENV_FILE=/opt/assistente/env/%i.env
+
+# O alertar.py descobre sozinho que unidade falhou, pelo MONITOR_UNIT que o
+# systemd põe no ambiente de quem é chamado por OnFailure=. Com unidades por
+# loja, esse nome traz o nome da loja -- que é precisamente o que o comentário
+# do qual_unidade() antecipava.
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/deploy/alertar.py
+TimeoutStartSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/assistente
+
+StandardOutput=journal
+StandardError=journal

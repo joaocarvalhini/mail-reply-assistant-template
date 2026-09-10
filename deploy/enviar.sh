@@ -3,7 +3,12 @@
 # testes. Substitui o "git archive | ssh" feito à mão, que não tinha nenhum
 # gate antes de escrever em produção -- ver Finding M-5.
 #
-#   SERVIDOR=root@1.2.3.4 DESTINO=/opt/assistente deploy/enviar.sh
+#   SERVIDOR=root@1.2.3.4 LOJA_DIR=lojas/a-sua-loja deploy/enviar.sh
+#   SERVIDOR=root@1.2.3.4 LOJA_DIR="lojas/a lojas/b" deploy/enviar.sh
+#
+# O LOJA_DIR aceita mais do que uma loja, separadas por espacos. Num
+# servidor que sirva varias, enviar todas de uma vez evita tres arquivos,
+# tres ligacoes e tres momentos diferentes em que o servidor esta a meio.
 #
 # O SERVIDOR não tem omissão, de propósito. Este ficheiro vive num template
 # que é copiado de loja para loja: uma omissão codificada aqui era o endereço
@@ -32,19 +37,27 @@ if [ -z "$LOJA_DIR" ]; then
   echo "Falta LOJA_DIR (ex.: LOJA_DIR=lojas/a-sua-loja). Nada foi enviado." >&2
   exit 1
 fi
-if [ ! -d "$LOJA_DIR" ]; then
-  echo "LOJA_DIR aponta para '$LOJA_DIR', que não é uma pasta. Nada foi enviado." >&2
-  exit 1
-fi
+# Uma ou varias, separadas por espacos. A validacao e por loja: enviar
+# metade das lojas porque a terceira estava mal escrita deixava o servidor
+# a meio.
+read -ra LOJAS <<< "$LOJA_DIR"
+for loja in "${LOJAS[@]}"; do
+  if [ ! -d "$loja" ]; then
+    echo "LOJA_DIR nomeia '$loja', que não é uma pasta. Nada foi enviado." >&2
+    exit 1
+  fi
+done
 
 # O envio leva o que está no git, e não o que está no disco: uma loja ainda
 # por comitar sairia do `git archive` em silêncio e o servidor arrancava sem
 # prompt nenhum.
-if [ -z "$(git ls-tree --name-only HEAD -- "$LOJA_DIR")" ]; then
-  echo "'$LOJA_DIR' não está comitado em HEAD. Faz commit da loja primeiro." >&2
-  echo "Nada foi enviado." >&2
-  exit 1
-fi
+for loja in "${LOJAS[@]}"; do
+  if [ -z "$(git ls-tree --name-only HEAD -- "$loja")" ]; then
+    echo "'$loja' não está comitado em HEAD. Faz commit da loja primeiro." >&2
+    echo "Nada foi enviado." >&2
+    exit 1
+  fi
+done
 
 if [ -z "$SERVIDOR" ]; then
   cat >&2 <<'FIM'
@@ -77,11 +90,14 @@ fi
 
 echo
 echo "== 2/3 · triagem determinística (eval.py --triagem, grátis) =="
-if ! LOJA_DIR="$LOJA_DIR" "$PYTHON" eval.py --triagem; then
-  echo
-  echo "ABORTADO: a triagem regrediu. Nada foi enviado para $SERVIDOR." >&2
-  exit 1
-fi
+for loja in "${LOJAS[@]}"; do
+  echo "-- $loja"
+  if ! LOJA_DIR="$loja" "$PYTHON" eval.py --triagem; then
+    echo
+    echo "ABORTADO: a triagem de '$loja' regrediu. Nada foi enviado." >&2
+    exit 1
+  fi
+done
 
 echo
 echo "== 3/4 · impacto na cache da Anthropic =="
@@ -97,14 +113,14 @@ echo "== 3/4 · impacto na cache da Anthropic =="
 # O \r\n é normalizado: o checkout no Windows tem CRLF e o servidor recebe LF
 # via git archive, e sem isto a impressão digital nunca batia certo.
 impressao() {
-  LOJA="$LOJA_DIR" "$1" -c "
+  LOJA="${LOJAS[*]}" "$1" -c "
 import hashlib, os, pathlib
 import assistente
-loja = pathlib.Path(os.environ['LOJA'])
 h = hashlib.sha256(assistente._NUCLEO.encode())
-for sub in ('prompt', 'knowledge'):
-    for f in sorted((loja / sub).glob('*.md')):
-        h.update(f.read_bytes().replace(b'\r\n', b'\n'))
+for loja in sorted(os.environ['LOJA'].split()):
+    for sub in ('prompt', 'knowledge'):
+        for f in sorted((pathlib.Path(loja) / sub).glob('*.md')):
+            h.update(f.read_bytes().replace(b'\r\n', b'\n'))
 print(h.hexdigest()[:12])
 " 2>/dev/null
 }
@@ -116,14 +132,14 @@ print(h.hexdigest()[:12])
 # a falha, e só se notou porque um segundo deploy, com o mesmo conteúdo,
 # voltou a reportar "ALTERADO" em vez de "inalterado".
 impressao_remota() {
-  ssh "$SERVIDOR" "cd '$DESTINO' 2>/dev/null && LOJA='$LOJA_DIR' sudo -u '$UTILIZADOR_REMOTO' .venv/bin/python -c \"
+  ssh "$SERVIDOR" "cd '$DESTINO' 2>/dev/null && LOJA='${LOJAS[*]}' sudo -u '$UTILIZADOR_REMOTO' .venv/bin/python -c \"
 import hashlib, os, pathlib
 import assistente
-loja = pathlib.Path(os.environ['LOJA'])
 h = hashlib.sha256(assistente._NUCLEO.encode())
-for sub in ('prompt', 'knowledge'):
-    for f in sorted((loja / sub).glob('*.md')):
-        h.update(f.read_bytes().replace(b'\r\n', b'\n'))
+for loja in sorted(os.environ['LOJA'].split()):
+    for sub in ('prompt', 'knowledge'):
+        for f in sorted((pathlib.Path(loja) / sub).glob('*.md')):
+            h.update(f.read_bytes().replace(b'\r\n', b'\n'))
 print(h.hexdigest()[:12])
 \"" 2>/dev/null
 }
@@ -209,7 +225,7 @@ for caminho in "${COMUNS[@]}"; do
   fi
 done
 
-git archive HEAD -- "${COMUNS[@]}" "$LOJA_DIR" | ssh "$SERVIDOR" "
+git archive HEAD -- "${COMUNS[@]}" "${LOJAS[@]}" | ssh "$SERVIDOR" "
   set -e
   tar -x -C '$DESTINO'
   chown -R '$UTILIZADOR_REMOTO:$UTILIZADOR_REMOTO' '$DESTINO'

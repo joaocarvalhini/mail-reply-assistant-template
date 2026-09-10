@@ -1,0 +1,44 @@
+[Unit]
+Description=Perguntas ao lojista da loja %i, ao fim do dia
+Documentation=file:///opt/assistente/docs/template/README.md
+After=network-online.target
+Wants=network-online.target
+# Sem OnFailure: falhar a enviar as perguntas não afeta nenhum cliente, e a
+# mensagem fica impressa no journal para seguir à mão.
+
+[Service]
+Type=oneshot
+
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+Environment=LOJA_DIR=lojas/%i
+Environment=ENV_FILE=/opt/assistente/env/%i.env
+
+# Três padrões: a correr todos os dias, a mensagem tem de se ler de pé.
+#
+# O --enviar marca os casos como revistos assim que a mensagem sai. Sem isso, a
+# correr sozinho todas as noites, reenviava os mesmos casos indefinidamente.
+#
+# O PERGUNTAS_WEBHOOK_URL é por loja e vive no ENV_FILE dela: duas lojas na
+# mesma máquina mandam as perguntas a lojistas diferentes.
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/aprender.py --perguntar 3 --enviar
+
+# Vai ao correio buscar o email original de cada caso, mais uma chamada ao
+# modelo. Cinco minutos é folga larga.
+TimeoutStartSec=300
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/assistente
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

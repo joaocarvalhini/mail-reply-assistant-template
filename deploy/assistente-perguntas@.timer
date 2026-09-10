@@ -1,0 +1,25 @@
+[Unit]
+Description=Perguntas diárias ao lojista da loja %i
+Requires=assistente-perguntas@%i.service
+
+[Timer]
+# Diário e não semanal por causa da memória dele: ao fim do dia ainda se lembra
+# do email que editou de manhã. À segunda seguinte já não, e uma pergunta sobre
+# um caso de que já não se lembra ou não tem resposta ou tem uma resposta
+# inventada -- que é pior, porque vira regra.
+#
+# Nas noites sem divergências não sai mensagem nenhuma, e o máximo é de três
+# casos.
+OnCalendar=*-*-* 19:00 Europe/Lisbon
+
+# Sem Persistent: se o servidor estiver em baixo às 19h, o dia seguinte apanha
+# tudo à mesma -- as divergências ficam à espera na base de dados.
+#
+# Cinco minutos de dispersão, que com várias lojas na mesma máquina também
+# evita três chamadas ao modelo no mesmo segundo.
+RandomizedDelaySec=5min
+
+Unit=assistente-perguntas@%i.service
+
+[Install]
+WantedBy=timers.target

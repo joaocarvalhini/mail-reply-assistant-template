@@ -1,0 +1,62 @@
+[Unit]
+# Uma unidade por loja: `assistente@a-sua-loja.service`. O %i é o nome da loja.
+#
+# Existia um conjunto de unidades sem nome de loja, e o guião mandava copiá-las
+# e renomeá-las à mão para cada loja nova -- quatro ficheiros, mais o Unit= de
+# cada timer e o OnFailure= do serviço a acertar. Com três clientes eram doze
+# ficheiros editados à mão, e cada um deles uma oportunidade de apontar uma
+# loja para o estado de outra.
+#
+# As unidades antigas (assistente.service e irmãs) continuam nesta pasta, para
+# as instalações que já correm com elas. Uma instalação nova usa estas.
+Description=Assistente de rascunhos de apoio ao cliente (loja %i)
+Documentation=file:///opt/assistente/docs/template/README.md
+After=network-online.target
+Wants=network-online.target
+# O alerta é da loja que falhou, e não do serviço em geral: com várias lojas na
+# mesma máquina, um alerta sem nome de loja manda alguém procurar em qual.
+OnFailure=assistente-alerta@%i.service
+
+[Service]
+# Uma passagem e sai. Não é um serviço permanente — quem agenda é o .timer.
+Type=oneshot
+
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+
+# As duas variáveis que fazem esta unidade ser desta loja e de mais nenhuma.
+#
+# O ENV_FILE é o que impede duas lojas na mesma máquina de partilharem
+# segredos: sem ele, as duas liam o mesmo .env da pasta. Ver nucleo/config.py,
+# carregar_ambiente() -- um ENV_FILE que não exista pára o arranque, em vez de
+# cair no ficheiro partilhado.
+#
+# O ficheiro é criado à mão por quem instala, e nunca por uma ferramenta que
+# versione ficheiros. Modo 600, dono `assistente`.
+Environment=LOJA_DIR=lojas/%i
+Environment=ENV_FILE=/opt/assistente/env/%i.env
+
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/assistente.py
+
+# Uma passagem normal demora segundos. Dez minutos significa que encravou.
+TimeoutStartSec=600
+
+# Nada disto é preciso para ler uma caixa de correio e falar com duas APIs.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+# A única coisa que precisa de escrever: o SQLite e os logs.
+ReadWritePaths=/opt/assistente
+
+# O stdout vai para o journal: journalctl -u assistente@a-sua-loja -f
+# Cada linha traz também `loja=` -- ver nucleo/texto.py, log().
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
