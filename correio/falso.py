@@ -231,4 +231,3 @@ class CorreioDeEnsaio(CorreioFalso):
     def __init__(self, cfg: Config) -> None:
         super().__init__(novas=caixa_de_ensaio(cfg))
         self.cfg = cfg
-

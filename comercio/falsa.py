@@ -126,4 +126,3 @@ class ComercioDeEnsaio(ShopifyFalsa):
         encomendas = encomendas_de_ensaio(cfg)
         super().__init__(por_numero=encomendas, por_email=encomendas)
         self.cfg = cfg
-
