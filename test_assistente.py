@@ -4104,6 +4104,233 @@ class EstadoPorLoja(unittest.TestCase):
             self.assertEqual(pasta_de_estado(Path("lojas/exemplo")), self.estado / "exemplo")
 
 
+class DuasLojasNaoSeMisturam(unittest.TestCase):
+    """Duas lojas, duas passagens inteiras, um só processo.
+
+    É a afirmação central do template posta à prova de ponta a ponta. O
+    `LojaNova` copia o molde e compara prompts; o `EstadoPorLoja` compara
+    caminhos. Nenhum dos dois corria o sistema. Este corre: duas passagens
+    completas -- triagem, decisão, registo, categorias -- uma a seguir à
+    outra, no mesmo processo, pelas fábricas a sério.
+
+    O processo é o mesmo de propósito. Um estado global esquecido (o nome da
+    loja no log, uma cache de prompt, um caminho de base de dados calculado
+    uma vez) só se vê assim: em produção são processos separados, e um
+    processo separado esconde exatamente o defeito que isto procura.
+
+    A loja B é a `lojas/prova`, versionada. A loja A é uma cópia do molde --
+    como manda o guia de onboarding, e como o LojaNova já faz -- porque o
+    molde está congelado e não pode ganhar uma caixa de entrada de ensaio.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.estado = Path(self.tmp.name) / "estado"
+        for alvo, valor in (("ESTADO", self.estado),):
+            remendo = patch.object(nucleo.config, alvo, valor)
+            remendo.start()
+            self.addCleanup(remendo.stop)
+        sem_dotenv = patch.object(nucleo.config, "load_dotenv", lambda *a, **k: False)
+        sem_dotenv.start()
+        self.addCleanup(sem_dotenv.stop)
+
+        # A loja A é uma cópia do molde com uma caixa de ensaio acrescentada.
+        self.raiz_a = Path(self.tmp.name) / "lojas" / "exemplo"
+        shutil.copytree(Path("lojas/exemplo"), self.raiz_a)
+        (self.raiz_a / "fixtures" / "caixa.json").write_text(json.dumps([{
+            "id": "ensaio-a-1",
+            "message_id": "<so-da-loja-a@ficcao.invalid>",
+            "conversation_id": "conversa-a-1",
+            "assunto": "Prazo de entrega",
+            "de": "cliente-a@ficcao.invalid",
+            "nome": "Cliente A",
+            "recebido": "2026-09-01T09:00:00Z",
+            "corpo": "Quanto tempo demora a entrega?",
+        }]), encoding="utf-8")
+
+        self.raiz_b = Path("lojas/prova")
+
+    def _cfg(self, raiz: Path, caixa: str):
+        ambiente = {
+            "LOJA_DIR": str(raiz), "MAILBOX": caixa,
+            "FORNECEDOR": "falso", "PLATAFORMA": "falsa",
+            "FORNECEDOR_IA": "falso", "DRY_RUN": "true", "REGIME": "ensaio",
+        }
+        with patch.dict(os.environ, ambiente):
+            os.environ.pop("DB_FILE", None)
+            return carregar_config(None)
+
+    def _passagem(self, cfg_loja) -> str:
+        """Uma passagem completa pelas fábricas. Devolve o que foi para o log."""
+        saida = io.StringIO()
+        with patch.object(passagem, "carregar_config", lambda *a, **k: cfg_loja), \
+             contextlib.redirect_stdout(saida):
+            # Duas: a primeira só fixa o cursor (é o que uma instalação nova
+            # faz), a segunda é que vê mensagens.
+            passagem.main([])
+            passagem.main([])
+        return saida.getvalue()
+
+    def _linhas(self, cfg_loja, tabela: str = "processados") -> list[tuple]:
+        con = abrir_db(cfg_loja.db)
+        try:
+            return con.execute(f"SELECT message_id FROM {tabela}").fetchall()
+        finally:
+            con.close()
+
+    def _correr_as_duas(self):
+        # Carregar uma e correr, carregar a outra e correr -- e nao carregar as
+        # duas primeiro. E o que um processo a serio faz, e a ordem importa: o
+        # nome que vai em cada linha de log e posto pelo carregar_config(), num
+        # global do processo. Ver test_o_nome_do_log_vem_do_carregar_config.
+        self.cfg_a = self._cfg(self.raiz_a, "apoio@loja-a.invalid")
+        self.log_a = self._passagem(self.cfg_a)
+        self.cfg_b = self._cfg(self.raiz_b, "apoio@loja-b.invalid")
+        self.log_b = self._passagem(self.cfg_b)
+
+    # ── configuração ─────────────────────────────────────────────────────
+    def test_cada_loja_monta_o_seu_prompt(self) -> None:
+        cfg_a = self._cfg(self.raiz_a, "apoio@loja-a.invalid")
+        cfg_b = self._cfg(self.raiz_b, "apoio@loja-b.invalid")
+        prompt_a = construir_prompt(cfg_a)
+        prompt_b = construir_prompt(cfg_b)
+
+        self.assertIn("Loja Exemplo", prompt_a)
+        self.assertIn("Cerâmica do Norte", prompt_b)
+        # E, o que interessa mesmo: nada de uma aparece na outra.
+        for marca in ("Cerâmica do Norte", "Barcelos", "palha", "Até breve"):
+            with self.subTest(marca=marca):
+                self.assertNotIn(marca, prompt_a)
+        # Marcas de identidade, e nao frases soltas: a voz da loja de prova
+        # cita "Com os melhores cumprimentos" na lista do que NAO usar, e uma
+        # proibicao nao e contaminacao.
+        for marca in ("Loja Exemplo", "Equipa Loja Exemplo"):
+            with self.subTest(marca=marca):
+                self.assertNotIn(marca, prompt_b)
+        self.assertIn("Ate breve,".replace("Ate", "Até"), prompt_b)
+
+    def test_as_politicas_de_uma_nao_chegam_a_outra(self) -> None:
+        """O prazo de devolução é o caso caro: o assistente calcula um prazo a
+        partir do TOML e cita outro da base. Entre lojas, seria citar o prazo
+        de outra empresa a um cliente."""
+        cfg_a = self._cfg(self.raiz_a, "apoio@loja-a.invalid")
+        cfg_b = self._cfg(self.raiz_b, "apoio@loja-b.invalid")
+        self.assertEqual(cfg_a.prazo_devolucao_dias, 30)
+        self.assertEqual(cfg_b.prazo_devolucao_dias, 14)
+        self.assertEqual(cfg_a.limiar_urgencia_eur, 80)
+        self.assertEqual(cfg_b.limiar_urgencia_eur, 300)
+        self.assertIn("acima de ~80 EUR", construir_prompt(cfg_a))
+        self.assertIn("acima de ~300 EUR", construir_prompt(cfg_b))
+
+    def test_as_categorias_da_caixa_sao_de_cada_loja(self) -> None:
+        cfg_a = self._cfg(self.raiz_a, "apoio@loja-a.invalid")
+        cfg_b = self._cfg(self.raiz_b, "apoio@loja-b.invalid")
+        self.assertEqual(cfg_a.cat_humano, "Precisa de humano")
+        self.assertEqual(cfg_b.cat_humano, "Ver com uma pessoa")
+
+    def test_o_identificador_e_de_cada_uma(self) -> None:
+        self.assertEqual(self._cfg(self.raiz_a, "a@x.invalid").identificador,
+                         "exemplo")
+        self.assertEqual(self._cfg(self.raiz_b, "b@x.invalid").identificador,
+                         "prova-ceramica")
+
+    # ── estado ───────────────────────────────────────────────────────────
+    def test_cada_loja_escreve_na_sua_base(self) -> None:
+        self._correr_as_duas()
+        self.assertNotEqual(self.cfg_a.db, self.cfg_b.db)
+        ids_a = {i for (i,) in self._linhas(self.cfg_a)}
+        ids_b = {i for (i,) in self._linhas(self.cfg_b)}
+        self.assertIn("<so-da-loja-a@ficcao.invalid>", ids_a)
+        self.assertIn("<peca-partida@ficcao.invalid>", ids_b)
+        self.assertEqual(ids_a & ids_b, set(),
+                         "há uma mensagem gravada nas duas bases")
+
+    def test_os_cursores_sao_independentes(self) -> None:
+        """O defeito que a separação existe para evitar: a loja cuja passagem
+        corresse a seguir empurrava o cursor da outra, e essa passava a saltar
+        emails de clientes sem nada o assinalar."""
+        self._correr_as_duas()
+        con_a, con_b = abrir_db(self.cfg_a.db), abrir_db(self.cfg_b.db)
+        self.addCleanup(con_a.close)
+        self.addCleanup(con_b.close)
+        gravar_cursor(con_a, "2030-01-01T00:00:00Z")
+        self.assertNotEqual(cursor_atual(con_a), cursor_atual(con_b))
+
+    def test_a_marca_de_dono_nomeia_a_dona(self) -> None:
+        self._correr_as_duas()
+        marca_a = (self.estado / "exemplo" / "loja.txt").read_text(encoding="utf-8")
+        marca_b = (self.estado / "prova" / "loja.txt").read_text(encoding="utf-8")
+        self.assertIn("exemplo", marca_a)
+        self.assertNotIn("prova", marca_a)
+        self.assertIn("prova", marca_b)
+
+    def test_o_batimento_e_de_cada_loja(self) -> None:
+        """Duas lojas, dois batimentos. Um batimento partilhado dava uma loja
+        parada a parecer viva por causa da outra."""
+        self._correr_as_duas()
+        con_a, con_b = abrir_db(self.cfg_a.db), abrir_db(self.cfg_b.db)
+        self.addCleanup(con_a.close)
+        self.addCleanup(con_b.close)
+        self.assertNotEqual(batimento(con_a)["ultima_passagem"], "")
+        self.assertNotEqual(batimento(con_b)["ultima_passagem"], "")
+
+    # ── observabilidade ──────────────────────────────────────────────────
+    def test_cada_linha_de_log_diz_de_que_loja_e(self) -> None:
+        """No mesmo servidor, dois assistentes escrevem para o mesmo journal.
+        Sem isto, nenhuma pergunta de frota tem resposta."""
+        self._correr_as_duas()
+        for texto, minha, outra in ((self.log_a, "loja=exemplo", "loja=prova"),
+                                    (self.log_b, "loja=prova", "loja=exemplo")):
+            linhas = [l for l in texto.splitlines() if " | " in l]
+            self.assertTrue(linhas, "a passagem não escreveu no log")
+            with self.subTest(loja=minha):
+                self.assertTrue(all(minha in l for l in linhas),
+                                f"há linhas sem {minha}: {linhas}")
+                self.assertFalse(any(outra in l for l in linhas))
+
+    def test_o_nome_do_log_vem_do_carregar_config(self) -> None:
+        """A invariante que faz a linha de log dizer a loja certa.
+
+        O nome vive num global do processo (nucleo/texto._LOJA) e e posto uma
+        vez, dentro do carregar_config(). Em producao chega, porque cada
+        processo carrega a sua configuracao e mais nenhuma.
+
+        O que isto fixa e a condicao: **quem obtiver uma Config sem passar pelo
+        carregar_config fica com o nome da loja anterior no log.** Uma
+        ferramenta futura que percorra varias lojas no mesmo processo tem de
+        chamar definir_loja() a cada uma, ou passar loja= em cada log().
+        """
+        self._cfg(self.raiz_a, "apoio@loja-a.invalid")
+        self.assertEqual(nucleo.texto._LOJA, "exemplo")
+        self._cfg(self.raiz_b, "apoio@loja-b.invalid")
+        self.assertEqual(nucleo.texto._LOJA, "prova")
+
+    def test_a_blocklist_e_de_cada_loja(self) -> None:
+        """A loja de prova descarta um domínio que a outra não conhece."""
+        self._correr_as_duas()
+        self.assertIn("<newsletter@feira-de-ceramica.invalid>",
+                      {i for (i,) in self._linhas(self.cfg_b)})
+        con = abrir_db(self.cfg_b.db)
+        self.addCleanup(con.close)
+        [(acao,)] = con.execute(
+            "SELECT acao FROM processados WHERE message_id = ?",
+            ("<newsletter@feira-de-ceramica.invalid>",)).fetchall()
+        self.assertEqual(acao, "saltar")
+
+    def test_o_consumo_e_de_cada_loja(self) -> None:
+        """O que motivou metade desta fase: o custo tem de ser atribuível a uma
+        loja e a mais nenhuma."""
+        self._correr_as_duas()
+        con_b = abrir_db(self.cfg_b.db)
+        self.addCleanup(con_b.close)
+        registar_consumo(con_b, "aquecer", self.cfg_b, {"entrada": 100})
+        con_a = abrir_db(self.cfg_a.db)
+        self.addCleanup(con_a.close)
+        self.assertEqual(len(consumo_por_ferramenta(con_b)), 1)
+        self.assertEqual(consumo_por_ferramenta(con_a), [])
+
+
 class EstadoForaDoGit(unittest.TestCase):
     """Nada de estado pode ser comitado por acidente.
 
