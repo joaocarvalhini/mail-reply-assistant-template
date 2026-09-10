@@ -1,0 +1,50 @@
+# A topologia da frota: que loja está em que máquina.
+#
+# Copie para `frota.toml` e escreva as suas lojas. O `frota.toml` NÃO é
+# versionado, pela mesma razão que o `.env` não é: tem endereços de servidores
+# de clientes.
+#
+# Uma entrada por loja. Duas entradas com o mesmo `host` são duas lojas na
+# mesma máquina; entradas com `host` diferente são lojas em máquinas
+# diferentes. As duas formas funcionam ao mesmo tempo, de propósito -- é o que
+# permite ter uma instalação antiga onde está e as novas noutro lado, sem
+# migrar nada para poder ver as duas.
+#
+#   python frota.py            uma linha por loja
+#   python frota.py --json     para outra ferramenta ler
+#
+# O frota.py só lê. Não escreve, não reinicia, não corrige e não instala.
+
+# Uma loja que corre nesta máquina -- a de prova, por exemplo, ou uma loja em
+# dry-run durante o onboarding.
+[[loja]]
+nome     = "prova"
+local    = true
+loja_dir = "lojas/prova"
+# env_file = "env/prova.env"      # opcional; sem isto usa-se o .env da pasta
+
+# Uma loja no servidor dela. É a forma de uma instalação antiga, com um host
+# só para ela.
+[[loja]]
+nome     = "a-primeira-loja"
+host     = "assistente@servidor-da-primeira.example"
+destino  = "/opt/assistente"
+loja_dir = "lojas/a-primeira-loja"
+# python = ".venv/bin/python"     # opcional; é esta a omissão
+
+# Duas lojas no mesmo host: mesma linha de `host`, `loja_dir` e `env_file`
+# diferentes. Cada uma continua a ter o seu processo, o seu estado e os seus
+# segredos -- o que se partilha é a máquina e mais nada.
+[[loja]]
+nome     = "loja-b"
+host     = "assistente@plataforma.example"
+destino  = "/opt/assistente"
+loja_dir = "lojas/loja-b"
+env_file = "/opt/assistente/env/loja-b.env"
+
+[[loja]]
+nome     = "loja-c"
+host     = "assistente@plataforma.example"
+destino  = "/opt/assistente"
+loja_dir = "lojas/loja-c"
+env_file = "/opt/assistente/env/loja-c.env"

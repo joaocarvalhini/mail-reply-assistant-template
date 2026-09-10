@@ -49,8 +49,10 @@ RESPOSTA_PERGUNTA = {
     "fecho": "f",
 }
 import aquecer
+import frota
 import metricas
 import situacao
+import subprocess
 from aquecer import (
     CHAVE_ULTIMO_AQUECIMENTO,
     MINUTOS_ATE_AQUECER,
@@ -4473,6 +4475,157 @@ class SituacaoDaLoja(unittest.TestCase):
         uma coisa que não está lá."""
         self.assertIn("situacao.py",
                       Path("deploy/enviar.sh").read_text(encoding="utf-8"))
+
+
+class FrotaLeDoisSitios(unittest.TestCase):
+    """A frota junta os instantâneos das lojas, estejam onde estiverem.
+
+    Não há agente nas máquinas dos clientes, não há porta aberta, não há base
+    central e não há credencial nova: é o `ssh` que o deploy já usa a correr o
+    `situacao.py` que já lá está.
+
+    A topologia -- que loja está em que máquina -- vive no frota.toml e em mais
+    lado nenhum. É isso que permite mudar uma loja de máquina, ou distribuir as
+    lojas por várias, sem alterar contrato nenhum.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.caminho = Path(self.tmp.name) / "frota.toml"
+
+    def _escrever(self, texto: str) -> Path:
+        self.caminho.write_text(texto, encoding="utf-8")
+        return self.caminho
+
+    def test_uma_loja_local_e_outra_remota_convivem(self) -> None:
+        f = self._escrever(
+            '[[loja]]\nnome = "aqui"\nlocal = true\nloja_dir = "lojas/prova"\n'
+            '[[loja]]\nnome = "la"\nhost = "u@h"\nloja_dir = "lojas/outra"\n')
+        lojas = frota.carregar_frota(f)
+        self.assertEqual([l["nome"] for l in lojas], ["aqui", "la"])
+        self.assertNotIn("ssh", frota.comando(lojas[0]))
+        self.assertEqual(frota.comando(lojas[1])[0], "ssh")
+
+    def test_duas_lojas_no_mesmo_host_sao_dois_comandos(self) -> None:
+        """A forma que a fase inteira existe para permitir: mesma máquina,
+        processos, estados e segredos separados."""
+        f = self._escrever(
+            '[[loja]]\nnome = "b"\nhost = "u@h"\nloja_dir = "lojas/b"\n'
+            'env_file = "/opt/assistente/env/b.env"\n'
+            '[[loja]]\nnome = "c"\nhost = "u@h"\nloja_dir = "lojas/c"\n'
+            'env_file = "/opt/assistente/env/c.env"\n')
+        b, c = frota.carregar_frota(f)
+        cmd_b, cmd_c = frota.comando(b)[-1], frota.comando(c)[-1]
+        self.assertIn("lojas/b", cmd_b)
+        self.assertIn("env/b.env", cmd_b)
+        self.assertNotIn("lojas/c", cmd_b)
+        self.assertNotIn("env/c.env", cmd_b)
+        self.assertIn("lojas/c", cmd_c)
+
+    def test_o_ssh_nunca_pede_palavra_passe(self) -> None:
+        """Sem BatchMode, um servidor que peça palavra-passe deixa a frota
+        inteira à espera de alguém escrever no teclado."""
+        f = self._escrever('[[loja]]\nnome = "x"\nhost = "u@h"\n'
+                           'loja_dir = "lojas/x"\n')
+        comando = frota.comando(frota.carregar_frota(f)[0])
+        self.assertIn("BatchMode=yes", comando)
+
+    def test_sem_ficheiro_diz_o_que_falta(self) -> None:
+        with self.assertRaises(SystemExit) as erro:
+            frota.carregar_frota(Path(self.tmp.name) / "nao-existe.toml")
+        self.assertIn("frota.example.toml", str(erro.exception))
+
+    def test_o_exemplo_versionado_carrega(self) -> None:
+        """O ficheiro que se copia tem de ser válido: um exemplo que não carrega
+        manda quem o copiou depurar o exemplo."""
+        lojas = frota.carregar_frota(Path("frota.example.toml"))
+        self.assertGreaterEqual(len(lojas), 2)
+        for loja in lojas:
+            with self.subTest(loja=loja.get("nome")):
+                self.assertIn("loja_dir", loja)
+
+    def test_a_frota_nao_escreve_nem_executa_mais_nada(self) -> None:
+        """Uma ferramenta de frota que age é orquestração, e orquestração é
+        outra fase -- com outras garantias e outro tipo de revisão."""
+        origem = Path("frota.py").read_text(encoding="utf-8")
+        for proibido in ("systemctl", "restart", "rm ", "install", "write_text"):
+            with self.subTest(proibido=proibido):
+                self.assertNotIn(proibido, origem)
+
+    def test_o_frota_toml_nao_e_versionado(self) -> None:
+        """Tem endereços de servidores de clientes. Mesma regra do .env."""
+        ignorados = Path(".gitignore").read_text(encoding="utf-8")
+        self.assertIn("frota.toml", ignorados)
+        self.assertIn("!frota.example.toml", ignorados)
+
+
+class LojaParadaEDetetada(unittest.TestCase):
+    """O juízo que decide se alguém é acordado, e a distinção que ele tem de
+    manter.
+
+    **Inacessível nunca é saudável.** É a mesma distinção que a sonda de restos
+    do deploy/enviar.sh faz com o código 9: um servidor que não respondeu não é
+    um servidor limpo, é um servidor sobre o qual ninguém sabe nada.
+    """
+
+    def _loja(self, **over) -> dict:
+        base = {"nome": "x", "local": True, "loja_dir": "lojas/prova"}
+        base.update(over)
+        return base
+
+    def test_um_host_inacessivel_nao_conta_como_saudavel(self) -> None:
+        d = frota._inacessivel(self._loja(local=False, host="u@h"),
+                               "não respondeu em 30s")
+        self.assertFalse(d["viva"])
+        self.assertEqual(d["estado"], "inacessivel")
+        self.assertIn("30s", d["nota"])
+
+    def test_uma_resposta_que_nao_e_o_documento_e_inacessivel(self) -> None:
+        """Um servidor que devolve uma mensagem de erro do shell não está a
+        dizer que está bem -- está a dizer que ninguém sabe."""
+        with patch.object(frota.subprocess, "run", lambda *a, **k: type(
+                "R", (), {"returncode": 0, "stdout": "bash: situacao.py: not found",
+                          "stderr": ""})()):
+            d = frota.perguntar(self._loja())
+        self.assertEqual(d["estado"], "inacessivel")
+        self.assertFalse(d["viva"])
+
+    def test_um_timeout_aparece_como_problema_e_nao_some(self) -> None:
+        def rebenta(*a, **k):
+            raise subprocess.TimeoutExpired("ssh", frota.TIMEOUT)
+
+        with patch.object(frota.subprocess, "run", rebenta):
+            d = frota.perguntar(self._loja(local=False, host="u@h"))
+        self.assertEqual(d["estado"], "inacessivel")
+
+    def test_uma_loja_viva_passa_com_o_documento_dela(self) -> None:
+        documento = {"contrato": "situacao/1", "loja": "prova", "viva": True,
+                     "estado": "ok", "custo": {"total": 1.5}}
+        with patch.object(frota.subprocess, "run", lambda *a, **k: type(
+                "R", (), {"returncode": 0, "stdout": json.dumps(documento),
+                          "stderr": ""})()):
+            d = frota.perguntar(self._loja())
+        self.assertTrue(d["viva"])
+        self.assertEqual(d["onde"], "local")
+
+    def test_o_codigo_de_saida_diz_se_ha_alguma_a_precisar_de_atencao(self) -> None:
+        """Assim isto serve num cron sem ninguém ter de ler a tabela."""
+        vivas = {"contrato": "situacao/1", "loja": "a", "viva": True,
+                 "estado": "ok"}
+        with patch.object(frota, "carregar_frota",
+                          lambda c: [{"nome": "a", "local": True,
+                                      "loja_dir": "lojas/prova"}]), \
+             patch.object(frota, "perguntar", lambda l: dict(vivas)), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(frota.main([]), 0)
+        with patch.object(frota, "carregar_frota",
+                          lambda c: [{"nome": "a", "local": True,
+                                      "loja_dir": "lojas/prova"}]), \
+             patch.object(frota, "perguntar",
+                          lambda l: dict(vivas, viva=False, estado="parada")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(frota.main([]), 1)
 
 
 class EstadoForaDoGit(unittest.TestCase):

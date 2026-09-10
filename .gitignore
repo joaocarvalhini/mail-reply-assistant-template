@@ -3,6 +3,16 @@
 .env.*
 !.env.example
 
+# Um ficheiro de ambiente por loja, para várias lojas no mesmo host. Mesma
+# regra do .env: nunca entra no git. Ver nucleo/config.py, ENV_FILE.
+env/
+
+# A topologia da frota: que loja está em que máquina. Tem endereços de
+# servidores de clientes, e por isso segue a regra do .env -- versiona-se o
+# exemplo, nunca o real.
+frota.toml
+!frota.example.toml
+
 # Todo o estado de runtime: uma base de dados por loja, as cópias de
 # segurança e os logs. Ver nucleo/config.py, pasta_de_estado().
 estado/
