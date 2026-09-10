@@ -5294,6 +5294,50 @@ class UnitsSemLojaLiteral(unittest.TestCase):
         posicao_ativacao = texto.index("systemctl enable --now")
         self.assertLess(posicao_validacao, posicao_ativacao)
 
+    def test_a_verificacao_corre_antes_da_ativacao(self) -> None:
+        """A ordem era a inversa: instalava, ativava os cinco temporizadores, e
+        só depois verificava. Uma verificação falhada deixava a loja a correr de
+        dois em dois minutos contra uma configuração acabada de descobrir
+        errada -- com a caixa de um cliente do outro lado."""
+        texto = (self.PASTA / "instalar-loja.sh").read_text(encoding="utf-8")
+        verificacao = texto.index("verificar.py")
+        # A primeira ativação a sério (a do plano é dentro de um echo).
+        ativacao = texto.index('systemctl enable --now "$nome"')
+        instalacao = texto.index('cp "$DESTINO/deploy/$modelo"')
+        self.assertLess(verificacao, instalacao)
+        self.assertLess(verificacao, ativacao)
+        self.assertIn("ABORTADO: a verificação falhou", texto)
+
+    def test_uma_verificacao_falhada_nao_deixa_nada_ativo(self) -> None:
+        """O `exit 1` tem de estar entre a verificação e a instalação, e não
+        depois dela."""
+        texto = (self.PASTA / "instalar-loja.sh").read_text(encoding="utf-8")
+        aborto = texto.index("Nada foi instalado nem ativado.")
+        instalacao = texto.index('cp "$DESTINO/deploy/$modelo"')
+        self.assertLess(aborto, instalacao)
+
+    def test_o_caminho_e_o_utilizador_vem_das_unidades(self) -> None:
+        """Aceitava DESTINO, UTILIZADOR e PYTHON como variáveis, e as unidades
+        ignoravam-nas: continuavam com /opt/assistente e User=assistente
+        escritos lá dentro. Uma instalação com DESTINO=/srv/assistente punha os
+        ficheiros num sítio e o systemd ia buscar o código a outro -- e o erro
+        só aparecia dois minutos depois, na primeira passagem."""
+        texto = (self.PASTA / "instalar-loja.sh").read_text(encoding="utf-8")
+        self.assertIn("sed -n 's/^WorkingDirectory=//p'", texto)
+        self.assertIn("sed -n 's/^User=//p'", texto)
+        self.assertIn("nao e suportado: a unidade diz", texto)
+
+    def test_o_que_o_instalador_le_bate_certo_com_a_unidade(self) -> None:
+        """A leitura só vale se a unidade continuar a declarar as três coisas
+        pelos nomes que o script procura."""
+        unidade = (self.PASTA / "assistente@.service").read_text(encoding="utf-8")
+        self.assertIn("WorkingDirectory=/opt/assistente", unidade)
+        self.assertIn("User=assistente", unidade)
+        [execstart] = [l for l in unidade.splitlines()
+                       if l.startswith("ExecStart=")]
+        self.assertTrue(execstart.split("=", 1)[1].split(" ")[0].endswith(
+            "/.venv/bin/python"))
+
 
 class FechoDeCicloAutomatico(unittest.TestCase):
     """O elo do ciclo de melhoria que só acontecia se alguém se lembrasse.

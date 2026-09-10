@@ -44,10 +44,63 @@ case "$LOJA" in
     exit 1 ;;
 esac
 
-DESTINO="${DESTINO:-/opt/assistente}"
-UTILIZADOR="${UTILIZADOR:-assistente}"
+# ── Onde e com que utilizador, lido das unidades ────────────────────────────
+#
+# Isto aceitava DESTINO, UTILIZADOR e PYTHON como variaveis de ambiente, e as
+# unidades ignoravam-nas: continuavam com /opt/assistente e User=assistente
+# escritos la dentro. Uma instalacao com DESTINO=/srv/assistente punha os
+# ficheiros num sitio e o systemd ia buscar o codigo a outro -- e o erro so
+# aparecia dois minutos depois, na primeira passagem.
+#
+# Passam a ser LIDOS da unidade, que e quem manda. Editar a unidade muda os
+# tres de uma vez, e nao ha forma de ficarem em desacordo.
+DESTINO_PEDIDO="${DESTINO:-}"
+UTILIZADOR_PEDIDO="${UTILIZADOR:-}"
+PYTHON_PEDIDO="${PYTHON:-}"
+
+AQUI="$(cd "$(dirname "$0")" && pwd)"
+MODELO_PRINCIPAL="$AQUI/assistente@.service"
+
+if [ ! -f "$MODELO_PRINCIPAL" ]; then
+  echo "Nao encontrei $MODELO_PRINCIPAL." >&2
+  echo "Corre isto a partir do deploy/ da instalacao." >&2
+  exit 1
+fi
+
+DESTINO="$(sed -n 's/^WorkingDirectory=//p' "$MODELO_PRINCIPAL" | head -1)"
+UTILIZADOR="$(sed -n 's/^User=//p' "$MODELO_PRINCIPAL" | head -1)"
+PYTHON="$(sed -n 's/^ExecStart=//p' "$MODELO_PRINCIPAL" | head -1 | cut -d" " -f1)"
 UNIDADES="${UNIDADES:-/etc/systemd/system}"
-PYTHON="${PYTHON:-$DESTINO/.venv/bin/python}"
+
+if [ -z "$DESTINO" ] || [ -z "$UTILIZADOR" ] || [ -z "$PYTHON" ]; then
+  echo "Nao consegui ler WorkingDirectory/User/ExecStart de $MODELO_PRINCIPAL." >&2
+  exit 1
+fi
+
+# O --simular corre fora do servidor, so para se ver o plano. So ai o destino
+# pode ser outro: numa instalacao a serio, quem manda e a unidade.
+if [ -n "$SIMULAR" ] && [ -n "$DESTINO_PEDIDO" ]; then
+  DESTINO="$DESTINO_PEDIDO"
+  PYTHON="$DESTINO/.venv/bin/python"
+  DESTINO_PEDIDO=""
+  PYTHON_PEDIDO=""
+fi
+
+# Uma opcao que a unidade ignora e pior do que nenhuma opcao: da a instalar com
+# a conviccao de se ter configurado alguma coisa.
+for par in "DESTINO:$DESTINO_PEDIDO:$DESTINO"            "UTILIZADOR:$UTILIZADOR_PEDIDO:$UTILIZADOR"            "PYTHON:$PYTHON_PEDIDO:$PYTHON"; do
+  nome="${par%%:*}"
+  resto="${par#*:}"
+  pedido="${resto%%:*}"
+  lido="${resto#*:}"
+  if [ -n "$pedido" ] && [ "$pedido" != "$lido" ]; then
+    echo "$nome=$pedido nao e suportado: a unidade diz '$lido'." >&2
+    echo "Estes valores vem de deploy/assistente@.service. Para mudar o" >&2
+    echo "caminho ou o utilizador, edite as unidades -- se so mudar aqui, o" >&2
+    echo "systemd continua a ir buscar o codigo ao sitio antigo." >&2
+    exit 1
+  fi
+done
 
 if [ -z "$LOJA" ]; then
   cat >&2 <<'FIM'
@@ -81,7 +134,7 @@ PASTA_DA_LOJA="$DESTINO/lojas/$LOJA"
 echo "== loja $LOJA em $DESTINO =="
 echo
 
-# ── 1/4 · o que tem de existir antes ─────────────────────────────────────────
+# ── 1/5 · o que tem de existir antes ─────────────────────────────────────────
 faltou=""
 
 if [ ! -d "$PASTA_DA_LOJA" ]; then
@@ -126,8 +179,9 @@ fi
 echo "  ok   as ${#MODELOS[@]} unidades modelo"
 echo
 
-# ── 2/4 · o plano ────────────────────────────────────────────────────────────
+# ── 2/5 · o plano ────────────────────────────────────────────────────────────
 echo "== o que vai ser feito =="
+echo "  $PYTHON verificar.py   (LOJA_DIR=lojas/$LOJA, como $UTILIZADOR)"
 echo "  cp deploy/assistente*@.* $UNIDADES/"
 echo "  systemctl daemon-reload"
 for t in "${TIMERS[@]}"; do
@@ -135,20 +189,39 @@ for t in "${TIMERS[@]}"; do
   [ "$t" != "assistente" ] && nome="assistente-$t@$LOJA.timer"
   echo "  systemctl enable --now $nome"
 done
-echo "  $PYTHON verificar.py --json   (LOJA_DIR=lojas/$LOJA)"
 echo
 
 if [ -n "$SIMULAR" ]; then
-  echo "--simular: nada foi escrito nem ativado."
+  echo "--simular: nada foi verificado, escrito nem ativado."
   exit 0
 fi
 
-# ── 3/4 · instalar ───────────────────────────────────────────────────────────
+# ── 3/5 · verificar ANTES de ativar ──────────────────────────────────────────
+#
+# A ordem era a inversa: instalava, ativava os cinco temporizadores, e so
+# depois verificava. Uma verificacao falhada deixava a loja a correr de dois em
+# dois minutos contra uma configuracao que se acabara de descobrir errada --
+# com a caixa de um cliente do outro lado.
+#
+# Nada e ativado sem isto passar. Uma loja que nao verifica nao entra ao
+# servico, e o servidor fica como estava.
+echo "== verificação =="
+# Como o utilizador do servico e com o ambiente da loja: verificar como root,
+# com outro ambiente, responderia a uma pergunta diferente da que interessa.
+if ! sudo -u "$UTILIZADOR" env LOJA_DIR="lojas/$LOJA" ENV_FILE="$AMBIENTE"      "$PYTHON" "$DESTINO/verificar.py"; then
+  echo >&2
+  echo "ABORTADO: a verificação falhou. Nada foi instalado nem ativado." >&2
+  echo "Corrigir o $AMBIENTE e correr outra vez." >&2
+  exit 1
+fi
+
+# ── 4/5 · instalar ───────────────────────────────────────────────────────────
 for modelo in "${MODELOS[@]}"; do
   cp "$DESTINO/deploy/$modelo" "$UNIDADES/$modelo"
 done
 systemctl daemon-reload
 
+# ── 5/5 · ativar ─────────────────────────────────────────────────────────────
 for t in "${TIMERS[@]}"; do
   nome="assistente@$LOJA.timer"
   [ "$t" != "assistente" ] && nome="assistente-$t@$LOJA.timer"
@@ -157,29 +230,9 @@ done
 echo
 systemctl list-timers "assistente*@$LOJA*" --no-pager || true
 
-# ── 4/4 · validar ────────────────────────────────────────────────────────────
-echo
-echo "== verificação =="
-# Corre como o utilizador do serviço e com o ambiente da loja: verificar como
-# root, com outro ambiente, responderia a uma pergunta diferente da que
-# interessa.
-if sudo -u "$UTILIZADOR" env LOJA_DIR="lojas/$LOJA" ENV_FILE="$AMBIENTE" \
-     "$PYTHON" "$DESTINO/verificar.py"; then
-  echo
-  echo "Loja $LOJA instalada e a correr."
-else
-  echo >&2
-  echo "A loja está instalada e os temporizadores estão ativos, mas a" >&2
-  echo "verificação reprovou. Ver acima o que falhou, corrigir o" >&2
-  echo "$AMBIENTE, e correr outra vez:" >&2
-  echo "  sudo -u $UTILIZADOR env LOJA_DIR=lojas/$LOJA ENV_FILE=$AMBIENTE $PYTHON verificar.py" >&2
-  echo >&2
-  echo "Para parar entretanto:" >&2
-  echo "  systemctl disable --now assistente@$LOJA.timer" >&2
-  exit 1
-fi
-
 cat <<FIM
+
+Loja $LOJA verificada, instalada e a correr.
 
 A seguir, e por esta ordem:
 
