@@ -1,0 +1,47 @@
+[Unit]
+Description=Fecha o ciclo dos rascunhos da loja %i
+Documentation=file:///opt/assistente/docs/template/README.md
+After=network-online.target
+Wants=network-online.target
+# Sem OnFailure: falhar a medir não afeta nenhum cliente. A medição seguinte
+# apanha os mesmos rascunhos, porque só sai da lista o que já tem estado final.
+
+[Service]
+Type=oneshot
+
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+Environment=LOJA_DIR=lojas/%i
+Environment=ENV_FILE=/opt/assistente/env/%i.env
+
+# Pergunta ao correio, pelo id de cada rascunho, o que lhe aconteceu: enviado
+# tal e qual, enviado com alterações, ou apagado. **Não chama o modelo** -- é
+# leitura do correio e mais nada, e por isso não custa nada correr todos os
+# dias.
+#
+# Era o único elo do ciclo de melhoria que só acontecia se alguém se lembrasse
+# de o correr à mão. Não se lembrava, e a taxa de aceitação -- o número que diz
+# se o assistente está a servir para alguma coisa -- ficava por medir.
+#
+# O -n limita as chamadas ao correio por corrida. A lista de rascunhos por
+# fechar cresce com o tempo, e sem limite uma loja com meses de histórico
+# faria centenas de pedidos de cada vez.
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/medir_deriva.py --fechar-ciclo -n 50 --json
+
+TimeoutStartSec=600
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/assistente
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

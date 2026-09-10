@@ -153,6 +153,7 @@ from assistente import (
     registar_consumo,
     registar_consumo_se_houver_base,
     consumo_por_ferramenta,
+    contar_rascunhos_por_fechar,
     ultimo_consumo,
     somar_uso,
     resumir_encomenda,
@@ -4822,6 +4823,130 @@ class UnitsSemLojaLiteral(unittest.TestCase):
         posicao_validacao = texto.index("Nada foi instalado.")
         posicao_ativacao = texto.index("systemctl enable --now")
         self.assertLess(posicao_validacao, posicao_ativacao)
+
+
+class FechoDeCicloAutomatico(unittest.TestCase):
+    """O elo do ciclo de melhoria que só acontecia se alguém se lembrasse.
+
+    O `--fechar-ciclo` não chama o modelo: pergunta ao correio, pelo id de cada
+    rascunho, o que lhe aconteceu. Não custa nada correr todos os dias, é
+    idempotente, e mede o único número que diz se o assistente está a servir
+    para alguma coisa -- quantos rascunhos foram enviados sem alterações.
+
+    Corria à mão. Ninguém se lembrava, e o número ficava por medir.
+    """
+
+    PASTA = Path("deploy")
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.con = abrir_db(Path(self.tmp.name) / "t.db")
+        self.addCleanup(self.con.close)
+
+    def _rascunho(self, message_id: str, estado: str = "") -> None:
+        registar(self.con, msg(message_id=message_id), "rascunhar", "x", "corpo",
+                 rascunho_id=f"AAMk-{message_id}")
+        if estado:
+            gravar_resultado(self.con, message_id, estado, 95.0)
+            self.con.commit()
+
+    def _correr(self, graph, **kw) -> str:
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            fechar_ciclo(graph, self.con, kw.pop("limite", 0), **kw)
+        return saida.getvalue()
+
+    # ── o comportamento ──────────────────────────────────────────────────
+    def test_um_rascunho_ja_fechado_nao_e_verificado_outra_vez(self) -> None:
+        """A corrida automática tem de ser barata sempre, e não só da
+        primeira vez: só sai da lista o que já tem estado final."""
+        self._rascunho("<fechado@x>", "enviado-tal-e-qual")
+        g = CorreioFalso()
+        self._correr(g)
+        self.assertNotIn("detalhe_rascunho", [c[0] for c in g.chamadas])
+
+    def test_um_pendente_continua_a_ser_verificado(self) -> None:
+        """Um rascunho na pasta fica lá o tempo que o lojista demorar. Sair da
+        lista ao primeiro "pendente" era perder o resultado dele."""
+        self._rascunho("<pendente@x>")
+        self._correr(CorreioFalso(detalhe_rascunho={"id": "x"}))
+        [(estado,)] = self.con.execute(
+            "SELECT resultado_estado FROM processados").fetchall()
+        self.assertEqual(estado, "pendente")
+        self.assertEqual(contar_rascunhos_por_fechar(self.con), 1)
+
+    def test_o_limite_trava_as_chamadas_ao_correio(self) -> None:
+        """A lista cresce com o tempo. Sem limite, uma loja com meses de
+        histórico faria centenas de pedidos de cada vez -- e é isso que o
+        temporizador corre, sozinho, duas vezes por dia."""
+        for i in range(5):
+            self._rascunho(f"<r{i}@x>")
+        g = CorreioFalso(detalhe_rascunho={"id": "x"})
+        self._correr(g, limite=2)
+        self.assertEqual(
+            len([c for c in g.chamadas if c[0] == "detalhe_rascunho"]), 2)
+
+    def test_nao_chama_o_modelo(self) -> None:
+        """A condição que torna aceitável correr isto sozinho todos os dias."""
+        origem = Path("medir_deriva.py").read_text(encoding="utf-8")
+        corpo = origem[origem.index("def fechar_ciclo"):
+                       origem.index("def casos_do_registo")]
+        for proibido in ("decidir(", "responder(", "criar_modelo"):
+            with self.subTest(proibido=proibido):
+                self.assertNotIn(proibido, corpo)
+
+    # ── a saída para o temporizador ──────────────────────────────────────
+    def test_o_json_diz_o_mesmo_que_a_tabela(self) -> None:
+        self._rascunho("<a@x>")
+        self._rascunho("<b@x>")
+        texto = self._correr(CorreioFalso(detalhe_rascunho={"id": "x"}),
+                             como_json=True)
+        d = json.loads(texto)
+        self.assertEqual(d["contrato"], "ciclo/1")
+        self.assertEqual(d["verificados"], 2)
+        self.assertEqual(d["estados"]["pendente"], 2)
+        self.assertEqual(d["pendentes"], 2)
+
+    def test_sem_rascunhos_o_json_continua_a_ser_json(self) -> None:
+        """O temporizador corre em lojas que ainda não criaram rascunho
+        nenhum. Uma linha de prosa nesse caso obriga quem lê o journal a
+        tratar dois formatos."""
+        d = json.loads(self._correr(CorreioFalso(), como_json=True))
+        self.assertEqual(d["verificados"], 0)
+
+    # ── as unidades ──────────────────────────────────────────────────────
+    def test_ha_unidade_e_temporizador_para_o_ciclo(self) -> None:
+        servico = (self.PASTA / "assistente-ciclo@.service").read_text(
+            encoding="utf-8")
+        self.assertIn("--fechar-ciclo", servico)
+        self.assertIn("--json", servico)
+        self.assertIn("-n 50", servico)
+        self.assertTrue((self.PASTA / "assistente-ciclo@.timer").is_file())
+
+    def test_a_manutencao_deixa_de_ser_uma_linha_de_crontab(self) -> None:
+        """Uma linha de crontab não aparece no systemctl list-timers, não deixa
+        rasto no journal com o nome da loja, e não é vista por quem instala a
+        loja seguinte."""
+        servico = (self.PASTA / "assistente-manutencao@.service").read_text(
+            encoding="utf-8")
+        self.assertIn("manutencao.py", servico)
+        self.assertIn("Environment=LOJA_DIR=lojas/%i", servico)
+        self.assertTrue((self.PASTA / "assistente-manutencao@.timer").is_file())
+
+    def test_o_instalador_ativa_os_cinco(self) -> None:
+        texto = (self.PASTA / "instalar-loja.sh").read_text(encoding="utf-8")
+        self.assertIn("TIMERS=(assistente aquecer perguntas ciclo manutencao)",
+                      texto)
+
+    def test_nenhum_dos_dois_acorda_ninguem_a_falhar(self) -> None:
+        """Falhar a medir ou a fazer uma cópia não afeta cliente nenhum. Um
+        OnFailure aqui treinava a equipa a ignorar alertas."""
+        for unidade in ("assistente-ciclo@.service",
+                        "assistente-manutencao@.service"):
+            with self.subTest(unidade=unidade):
+                texto = (self.PASTA / unidade).read_text(encoding="utf-8")
+                self.assertNotIn("OnFailure=", texto)
 
 
 class EstadoForaDoGit(unittest.TestCase):

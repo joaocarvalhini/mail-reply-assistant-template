@@ -1,0 +1,19 @@
+[Unit]
+Description=Manutenção diária do registo da loja %i
+Requires=assistente-manutencao@%i.service
+
+[Timer]
+# De madrugada, como a linha de crontab que isto substitui. A cópia usa a API
+# de backup do SQLite e não incomoda a passagem, mas o VACUUM da purga pode
+# demorar -- e às 4h30 não há ninguém à espera de um rascunho.
+OnCalendar=*-*-* 04:30 Europe/Lisbon
+Persistent=true
+
+# Com várias lojas na mesma máquina, meia hora de dispersão evita cinco VACUUM
+# ao mesmo tempo no mesmo disco.
+RandomizedDelaySec=30min
+
+Unit=assistente-manutencao@%i.service
+
+[Install]
+WantedBy=timers.target

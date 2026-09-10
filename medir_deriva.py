@@ -79,6 +79,7 @@ a variável de o código ter mudado entretanto.
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 import sys
 from collections import Counter
@@ -181,7 +182,13 @@ def comparar_gravado(graph: a.Graph, cfg: a.Config, con: sqlite3.Connection,
             print(f"\n[O QUE FOI REALMENTE ENVIADO]\n{real[:1200]}")
 
 
-def fechar_ciclo(graph: a.Graph, con: sqlite3.Connection, limite: int) -> None:
+# A versao do documento que o --json produz. Sobe quando um campo desaparecer
+# ou mudar de significado.
+CONTRATO_CICLO = "ciclo/1"
+
+
+def fechar_ciclo(graph: a.Graph, con: sqlite3.Connection, limite: int,
+                 como_json: bool = False) -> None:
     """Verifica, pelo id do próprio rascunho, se cada um foi enviado tal e
     qual, editado, apagado sem ser enviado, ou continua pendente -- e grava
     o resultado. Só lê o Graph; não chama o Claude."""
@@ -189,6 +196,11 @@ def fechar_ciclo(graph: a.Graph, con: sqlite3.Connection, limite: int) -> None:
     if limite:
         linhas = linhas[:limite]
     if not linhas:
+        if como_json:
+            print(json.dumps({"contrato": CONTRATO_CICLO, "em": a.agora(),
+                              "verificados": 0, "estados": {}, "pendentes": 0},
+                             ensure_ascii=False))
+            return
         print("\nNenhum rascunho por verificar: ou nenhum tem rascunho_id ainda "
               "(só passou a ser gravado a partir de 27/08/2026), ou todos já têm "
               "um resultado final.\n")
@@ -212,10 +224,23 @@ def fechar_ciclo(graph: a.Graph, con: sqlite3.Connection, limite: int) -> None:
         a.gravar_resultado(con, message_id, estado, semelhante)
     con.commit()
 
+    pendentes = contagem["pendente"]
+    if como_json:
+        # Uma linha, para o journal de um temporizador. Este modo corre sozinho
+        # duas vezes por dia e ninguém o lê a não ser quando algo correu mal --
+        # nessa altura, uma linha que se pesquisa vale mais do que uma tabela.
+        print(json.dumps({
+            "contrato": CONTRATO_CICLO,
+            "em": a.agora(),
+            "verificados": len(linhas),
+            "estados": dict(contagem),
+            "pendentes": pendentes,
+        }, ensure_ascii=False))
+        return
+
     print(f"\n{len(linhas)} rascunho(s) verificado(s) pelo id\n")
     for estado, n in contagem.most_common():
         print(f"  {estado:<20} {n}")
-    pendentes = contagem["pendente"]
     if pendentes:
         print(f"\n{pendentes} continuam pendentes (ainda na pasta de rascunhos, "
               "nem enviados nem apagados) -- ficam para a próxima verificação.")
@@ -285,6 +310,11 @@ def main(argv: list[str] | None = None) -> int:
              "ou apagado; grava o resultado. Só lê o Graph, não gasta créditos.",
     )
     p.add_argument(
+        "--json", action="store_true",
+        help="com --fechar-ciclo, uma linha de JSON em vez da tabela. É o que o "
+             "temporizador corre: o journal fica com uma linha pesquisável.",
+    )
+    p.add_argument(
         "--comparar-gravado", action="store_true",
         help="compara o corpo gravado na altura (não regenerado) com o que foi "
              "realmente enviado. Só lê o Graph, não gasta créditos.",
@@ -298,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     graph = a.criar_correio(cfg)
 
     if args.fechar_ciclo:
-        fechar_ciclo(graph, a.abrir_db_existente(cfg.db), args.n)
+        fechar_ciclo(graph, a.abrir_db_existente(cfg.db), args.n, args.json)
         return 0
 
     if args.comparar_gravado:

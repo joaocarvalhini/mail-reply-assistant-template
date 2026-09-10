@@ -1,0 +1,45 @@
+[Unit]
+Description=Cópia de segurança e purga do registo da loja %i
+Documentation=file:///opt/assistente/docs/template/README.md
+# Sem OnFailure: uma cópia falhada avisa no journal e tenta outra vez amanhã.
+
+[Service]
+Type=oneshot
+
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+Environment=LOJA_DIR=lojas/%i
+Environment=ENV_FILE=/opt/assistente/env/%i.env
+
+# Duas responsabilidades, e nenhuma é opcional:
+#
+#   a cópia   o assistente.db guarda o cursor da caixa. Perdê-lo não é perder
+#             histórico, é perder o sítio onde o assistente ia -- e uma
+#             reinstalação sem cursor começa em "agora" e salta em silêncio
+#             tudo o que chegou entretanto.
+#   a purga   a tabela guarda o corpo dos rascunhos, que é correspondência de
+#             clientes. Sem uma janela declarada, acumula-se para sempre. É um
+#             problema de RGPD e não de disco.
+#
+# Era uma linha de crontab, escrita à mão por loja. Uma linha de crontab não
+# aparece no `systemctl list-timers`, não deixa rasto no journal com o nome da
+# loja, e não é vista por quem instala a loja seguinte.
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/manutencao.py
+
+TimeoutStartSec=600
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/assistente
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

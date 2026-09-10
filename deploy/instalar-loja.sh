@@ -50,11 +50,13 @@ fi
 # Os cinco temporizadores e as duas unidades sem temporizador. Escrito por
 # extenso: um ficheiro novo em deploy/ não é instalado por engano, e um que
 # desapareça dá erro aqui em vez de deixar a loja meia instalada.
-TIMERS=(assistente aquecer perguntas)
+TIMERS=(assistente aquecer perguntas ciclo manutencao)
 MODELOS=(
   "assistente@.service" "assistente@.timer"
   "assistente-aquecer@.service" "assistente-aquecer@.timer"
   "assistente-perguntas@.service" "assistente-perguntas@.timer"
+  "assistente-ciclo@.service" "assistente-ciclo@.timer"
+  "assistente-manutencao@.service" "assistente-manutencao@.timer"
   "assistente-alerta@.service"
 )
 

@@ -1,0 +1,24 @@
+[Unit]
+Description=Fecha o ciclo dos rascunhos da loja %i, duas vezes por dia
+Requires=assistente-ciclo@%i.service
+
+[Timer]
+# Duas vezes por dia, e não de hora a hora: um rascunho fica na pasta o tempo
+# que o lojista demorar a olhar para ele, e verificá-lo dez vezes por dia dá o
+# mesmo resultado com dez vezes mais pedidos ao correio.
+#
+# Às 9h30 apanha o que ficou da noite; às 18h30, o trabalho do dia.
+OnCalendar=*-*-* 09:30 Europe/Lisbon
+OnCalendar=*-*-* 18:30 Europe/Lisbon
+
+# Persistent aqui faz sentido, ao contrário do timer das perguntas: se a
+# máquina esteve em baixo, medir mais tarde dá o mesmo resultado -- os
+# rascunhos não desaparecem, e nada é enviado a ninguém por causa disto.
+Persistent=true
+
+RandomizedDelaySec=10min
+
+Unit=assistente-ciclo@%i.service
+
+[Install]
+WantedBy=timers.target
