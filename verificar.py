@@ -38,6 +38,7 @@ import argparse
 import contextlib
 import json
 import sys
+import tomllib
 
 import httpx
 
@@ -112,17 +113,55 @@ class Relatorio:
         }
 
 
+# Os erros que uma configuração mal escrita produz, e que este ficheiro existe
+# para apanhar. Um `MAX_BODY_CHARS=banana` é um ValueError vindo de um int(),
+# um loja.toml partido é um TOMLDecodeError, um ficheiro sem permissões é um
+# OSError. São falhas de configuração, e uma verificação que rebenta com
+# traceback perante uma delas é uma verificação que não serve para verificar.
+#
+# A lista é fechada de propósito: um erro de programação não tem nada que se
+# disfarçar de "falha estruturada" num JSON bem formado.
+ERROS_DE_CONFIGURACAO = (ValueError, OSError, tomllib.TOMLDecodeError)
+
+
 def verificar_config(r: Relatorio) -> a.Config | None:
     try:
-        cfg = a.carregar_config(True)
+        # `None` e não `True`: forçar o dry_run fazia esta ferramenta verificar
+        # uma instalação que não é a que vai correr. O aviso abaixo -- que
+        # existe desde o primeiro dia -- nunca chegava a disparar, porque a
+        # própria chamada garantia que a condição era falsa.
+        cfg = a.carregar_config(None)
     except SystemExit as exc:
-        r.falha("config", "Configuração", str(exc))
+        r.falha("config", "Configuração", str(exc) or "configuração recusada")
+        return None
+    except ERROS_DE_CONFIGURACAO as exc:
+        r.falha("config", "Configuração", f"{type(exc).__name__}: {exc}")
         return None
     r.ok("config", "Configuração", f"caixa {cfg.mailbox}, modelo {cfg.modelo}")
     if not cfg.dry_run:
         r.aviso("dry_run", "DRY_RUN",
                 "está desligado: uma execução vai escrever na caixa")
     return cfg
+
+
+def verificar_costuras(r: Relatorio, cfg: a.Config) -> bool:
+    """Os três nomes configurados existem, e nenhum é um dublê a sério.
+
+    É a mesma pergunta que a passagem faz no arranque, e tem de ser feita aqui
+    também: quem corre o verificar.py está a decidir se liga o assistente, e
+    uma instalação com `FORNECEDOR=falso` e `DRY_RUN=false` passava a
+    verificação inteira -- os dublês respondem a tudo -- para depois não
+    responder a um único cliente.
+    """
+    try:
+        a.confirmar_costuras(cfg)
+    except SystemExit as exc:
+        r.falha("costuras", "Costuras configuradas", str(exc))
+        return False
+    r.ok("costuras", "Costuras configuradas",
+         f"correio {cfg.fornecedor}, comércio {cfg.plataforma}, "
+         f"ia {cfg.fornecedor_ia}")
+    return True
 
 
 def contar_tokens(cfg: a.Config, prompt: str) -> tuple[int, bool]:
@@ -342,11 +381,17 @@ def main(argv: list[str] | None = None) -> int:
 
     def tudo() -> a.Config | None:
         c = verificar_config(r)
-        if c is not None:
-            verificar_base(r, c)
-            verificar_modelo(r, c)
-            verificar_graph(r, c, args.outra_caixa)
-            verificar_comercio(r, c)
+        if c is None:
+            return None
+        # As costuras primeiro: sem elas, as verificações seguintes constroem
+        # adaptadores que a passagem se recusaria a construir, e diriam que
+        # está tudo bem numa instalação que não arranca.
+        if not verificar_costuras(r, c):
+            return c
+        verificar_base(r, c)
+        verificar_modelo(r, c)
+        verificar_graph(r, c, args.outra_caixa)
+        verificar_comercio(r, c)
         return c
 
     if args.json:

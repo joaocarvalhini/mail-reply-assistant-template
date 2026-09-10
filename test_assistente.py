@@ -6290,6 +6290,61 @@ class VerificacaoEmJson(unittest.TestCase):
             with self.subTest(id=v["id"]):
                 self.assertIn(v["estado"], ("ok", "falha", "aviso"))
 
+    def test_um_duble_em_producao_reprova(self) -> None:
+        """Os dublês respondem a tudo: sem esta verificação, uma instalação com
+        `FORNECEDOR=falso` e `DRY_RUN=false` passava o relatório inteiro para
+        depois não responder a um único cliente."""
+        texto, codigo = self._correr("--json", DRY_RUN="false")
+        documento = json.loads(texto)
+        por_id = {v["id"]: v for v in documento["verificacoes"]}
+        self.assertEqual(por_id["costuras"]["estado"], "falha")
+        self.assertIn("DRY_RUN", por_id["costuras"]["detalhe"])
+        self.assertEqual(codigo, 1)
+
+    def test_o_dry_run_verificado_e_o_da_instalacao(self) -> None:
+        """O aviso do DRY_RUN existe desde o primeiro dia e nunca disparava: a
+        própria chamada ao carregar_config forçava a condição a ser falsa."""
+        documento = json.loads(self._correr("--json", DRY_RUN="false")[0])
+        estados = {v["id"]: v["estado"] for v in documento["verificacoes"]}
+        self.assertEqual(estados.get("dry_run"), "aviso")
+
+    def test_sem_costuras_nao_se_verifica_o_resto(self) -> None:
+        """As verificações seguintes construiriam adaptadores que a passagem se
+        recusaria a construir, e diriam que está tudo bem numa instalação que
+        não arranca."""
+        documento = json.loads(self._correr("--json", DRY_RUN="false")[0])
+        ids = {v["id"] for v in documento["verificacoes"]}
+        self.assertNotIn("ia.credencial", ids)
+        self.assertNotIn("correio.caixa", ids)
+
+    def test_uma_configuracao_invalida_ainda_da_documento(self) -> None:
+        """`MAX_BODY_CHARS=banana` é um ValueError vindo de um int(). Uma
+        verificação que rebenta com traceback perante uma configuração mal
+        escrita é uma verificação que não serve para verificar -- e quem a
+        chamar por HTTP recebe um corpo vazio em vez de um diagnóstico."""
+        texto, codigo = self._correr("--json", MAX_BODY_CHARS="banana")
+        documento = json.loads(texto)
+        self.assertEqual(documento["contrato"], "verificacao/1")
+        self.assertEqual(documento["resumo"]["estado"], "falha")
+        [falha] = [v for v in documento["verificacoes"] if v["estado"] == "falha"]
+        self.assertEqual(falha["id"], "config")
+        self.assertIn("banana", falha["detalhe"])
+        self.assertEqual(codigo, 1)
+
+    def test_uma_loja_inexistente_ainda_da_documento(self) -> None:
+        """O outro erro de configuração que acontece a sério, no dia da
+        instalação: o LOJA_DIR mal escrito."""
+        texto, codigo = self._correr("--json", LOJA_DIR="lojas/nao-existe")
+        documento = json.loads(texto)
+        self.assertEqual(documento["resumo"]["falhas"], 1)
+        self.assertEqual(codigo, 1)
+
+    def test_um_erro_de_programacao_nao_se_disfarca_de_falha(self) -> None:
+        """A lista de erros apanhados é fechada de propósito: um bug não tem
+        nada que se disfarçar de "falha estruturada" num JSON bem formado."""
+        self.assertNotIn(Exception, verificar.ERROS_DE_CONFIGURACAO)
+        self.assertNotIn(RuntimeError, verificar.ERROS_DE_CONFIGURACAO)
+
     def test_a_verificacao_nao_grava_consumo_sem_base(self) -> None:
         """Corre-se antes de a loja existir. Criar a base aqui era criar o
         ficheiro de 0 bytes que o abrir_db_existente evita."""
