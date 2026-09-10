@@ -216,15 +216,30 @@ def _com_a_base(documento: dict, con: sqlite3.Connection, dias: int) -> dict:
         "apagados": resultados.get("apagado", 0),
     }
     documento["aprendizagem"] = {
-        "divergencias_por_rever": _tolerante(
+        # Chamava-se `divergencias_por_rever`, e não é isso que conta: conta as
+        # linhas com rascunho gravado e fio que ainda não foram marcadas como
+        # olhadas. Se houve divergência entre o rascunho e o que o lojista
+        # enviou -- e quanta -- só se sabe depois de o aprender.py ir buscar a
+        # resposta real e comparar. Um nome que promete um juízo já feito faz
+        # ler o número como uma medida de qualidade, e ele é uma fila de
+        # trabalho.
+        "casos_por_analisar": _tolerante(
             lambda: a.contar_divergencias(con, "revisto_em"), 0),
     }
+    # As chamadas ficam separadas pela mesma razão que o custo: as de email
+    # escalam com o volume que o lojista recebe, as das ferramentas com o que
+    # nós fizermos à loja. Um campo `chamadas` sozinho -- que só contava as de
+    # email -- lia-se como o total, e uma tarde a afinar o prompt desaparecia
+    # da conta.
+    chamadas_de_ferramentas = sum(f[1] or 0 for f in ferramentas)
     documento["custo"] = {
         "emails": round(custo_emails["custo"], 4),
         "ferramentas": round(custo_ferramentas, 4),
         "total": round(custo_emails["custo"] + custo_ferramentas, 4),
         "emails_que_chegaram_ao_modelo": custo_emails["emails"],
-        "chamadas": custo_emails["chamadas"],
+        "chamadas_de_email": custo_emails["chamadas"],
+        "chamadas_de_ferramentas": chamadas_de_ferramentas,
+        "chamadas_total": custo_emails["chamadas"] + chamadas_de_ferramentas,
         "por_ferramenta": {f[0]: round(f[2] or 0, 4) for f in ferramentas},
         "cache_leitura": custo_emails["cache_leitura"],
         "cache_escrita": custo_emails["cache_escrita"],
@@ -272,11 +287,14 @@ def _linhas(d: dict) -> list[str]:
         f"{ciclo['editados']} editados · {ciclo['apagados']} apagados · "
         f"{ciclo['por_fechar']} por fechar",
         f"  último fecho         {ciclo['ultimo_fecho_em'] or '(nunca)'}",
-        f"  por rever            "
-        f"{d['aprendizagem']['divergencias_por_rever']} divergência(s)",
+        f"  por analisar         "
+        f"{d['aprendizagem']['casos_por_analisar']} caso(s) com rascunho",
         "",
         f"  custo                ${custo['total']:.2f}  "
         f"(emails ${custo['emails']:.2f} + ferramentas ${custo['ferramentas']:.2f})",
+        f"  chamadas             {custo['chamadas_total']} "
+        f"({custo['chamadas_de_email']} de email + "
+        f"{custo['chamadas_de_ferramentas']} de ferramentas)",
         "",
     ]
     return linhas

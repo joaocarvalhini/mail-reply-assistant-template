@@ -4433,6 +4433,30 @@ class SituacaoDaLoja(unittest.TestCase):
         self.assertAlmostEqual(d["custo"]["ferramentas"], 3.0)
         self.assertAlmostEqual(d["custo"]["total"], 6.0)
         self.assertEqual(d["custo"]["por_ferramenta"]["aquecer"], 3.0)
+        # As chamadas ficam separadas: as de email escalam com o volume que o
+        # lojista recebe, as das ferramentas com o que nos fizermos a loja. Um
+        # campo `chamadas` sozinho -- que so contava as de email -- lia-se como
+        # o total.
+        self.assertEqual(d["custo"]["chamadas_de_email"], 1)
+        self.assertEqual(d["custo"]["chamadas_de_ferramentas"], 1)
+        self.assertEqual(d["custo"]["chamadas_total"], 2)
+
+    def test_os_nomes_do_contrato_dizem_o_que_os_numeros_sao(self) -> None:
+        """O contrato e novo: os nomes enganadores corrigem-se agora, antes de
+        ganharem consumidores.
+
+        O `divergencias_por_rever` nao contava divergencias: contava linhas com
+        rascunho gravado ainda por olhar. Se houve divergencia -- e quanta --
+        so se sabe depois de o aprender.py ir buscar a resposta real e
+        comparar. Um nome que promete um juizo ja feito faz ler o numero como
+        uma medida de qualidade, e ele e uma fila de trabalho.
+        """
+        con = self._con()
+        registar(con, msg(message_id="<d@x>"), "rascunhar", "x", "um corpo")
+        d = situacao.situacao(self.cfg)
+        self.assertEqual(d["aprendizagem"]["casos_por_analisar"], 1)
+        self.assertNotIn("divergencias_por_rever", d["aprendizagem"])
+        self.assertNotIn("chamadas", d["custo"])
 
     def test_o_estado_do_ciclo_esta_la(self) -> None:
         con = self._con()
@@ -4522,7 +4546,7 @@ class SituacaoDaLoja(unittest.TestCase):
         # rebentam.
         self.assertEqual(d["ciclo"]["por_fechar"], 0)
         self.assertEqual(d["custo"]["total"], 0)
-        self.assertEqual(d["aprendizagem"]["divergencias_por_rever"], 0)
+        self.assertEqual(d["aprendizagem"]["casos_por_analisar"], 0)
         # E a base antiga continua exatamente como estava: nem migrada, nem
         # tocada.
         self.assertEqual(hashlib.sha256(antiga.read_bytes()).hexdigest(), antes)
