@@ -6187,6 +6187,105 @@ class BatimentoDaPassagem(unittest.TestCase):
             passagem.main([])
         self.assertEqual(cursor_atual(self.con), "2026-05-05T10:00:00Z")
 
+    # ── os caminhos terminais que escapavam ──────────────────────────────
+    def _correr_e_apanhar(self, **remendos) -> BaseException | None:
+        """Corre a passagem com um remendo que a faz sair pelo caminho mau, e
+        devolve o que saiu. Re-lançar é o comportamento esperado."""
+        gravar_cursor(self.con, "2026-01-01T00:00:00Z")
+        base = {
+            "carregar_config": lambda *a, **k: self.cfg,
+            "abrir_db": lambda c: self.con,
+            "criar_correio": lambda c: GraphFalso(novas=[msg()]),
+            "criar_comercio": lambda c: ShopifyFalsa(),
+            "criar_modelo": lambda c: ClienteFalso({}),
+            "construir_prompt": lambda c: "prompt",
+        }
+        base.update(remendos)
+        pilha = contextlib.ExitStack()
+        with pilha:
+            for nome, valor in base.items():
+                pilha.enter_context(patch.object(passagem, nome, valor))
+            try:
+                passagem.main([])
+            except BaseException as exc:  # noqa: BLE001
+                return exc
+        return None
+
+    def test_um_token_que_nao_veio_deixa_rasto(self) -> None:
+        """O `sys.exit` do _token() é um SystemExit, e um `except Exception`
+        não o apanha. A loja ficava calada, e uma loja calada na frota lê-se
+        como uma caixa sem emails."""
+        def rebenta(cfg):
+            raise SystemExit("Graph: o MSAL não devolveu token")
+
+        saiu = self._correr_e_apanhar(criar_correio=rebenta)
+        self.assertIsInstance(saiu, SystemExit)
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "erro-saida")
+        self.assertIn("não devolveu token", b["ultimo_erro"])
+
+    def test_o_alerta_de_seguranca_deixa_rasto(self) -> None:
+        """O caminho mais grave do sistema: a aplicação leu uma caixa que não
+        é a sua. Saía com a mensagem e sem uma linha no registo."""
+        def alerta(con, cfg, graph):
+            raise SystemExit("ALERTA DE SEGURANÇA: a aplicação conseguiu ler ...")
+
+        saiu = self._correr_e_apanhar(verificar_restricao_diaria=alerta)
+        self.assertIsInstance(saiu, SystemExit)
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "erro-saida")
+        self.assertIn("ALERTA DE SEGURANÇA", b["ultimo_erro"])
+
+    def test_um_prompt_que_nao_se_constroi_deixa_rasto(self) -> None:
+        """`Base de conhecimento vazia` é um sys.exit no meio da passagem."""
+        def rebenta(cfg):
+            raise SystemExit("Base de conhecimento vazia")
+
+        self._correr_e_apanhar(construir_prompt=rebenta)
+        self.assertEqual(batimento(self.con)["estado"], "erro-saida")
+
+    def test_um_adaptador_que_nao_se_constroi_deixa_rasto(self) -> None:
+        def rebenta(cfg):
+            raise SystemExit("PLATAFORMA='x' não existe")
+
+        self._correr_e_apanhar(criar_comercio=rebenta)
+        self.assertEqual(batimento(self.con)["estado"], "erro-saida")
+
+    def test_uma_excecao_inesperada_do_lote_deixa_rasto_e_continua_a_falhar(self) -> None:
+        """Um erro de programação não pode virar um estado silencioso -- mas
+        também não pode ser engolido. Fica escrito **e** volta a ser lançado:
+        o processo falha, o systemd vê, e o OnFailure dispara."""
+        def rebenta(*a, **k):
+            raise KeyError("uma chave que ninguém esperava")
+
+        saiu = self._correr_e_apanhar(processar=rebenta)
+        self.assertIsInstance(saiu, KeyError)
+        b = batimento(self.con)
+        self.assertEqual(b["estado"], "erro-inesperado")
+        self.assertIn("KeyError", b["ultimo_erro"])
+
+    def test_o_alerta_de_falhas_seguidas_tambem_deixa_rasto(self) -> None:
+        """O sys.exit do fim da passagem é o alerta que existe para acordar
+        alguém. Aparecer na frota é metade do ponto."""
+        gravar_meta(self.con, "falhas_seguidas", "2")
+        saiu = self._correr_e_apanhar(
+            criar_modelo=lambda c: ClienteFalso(RuntimeError("sem saldo")))
+        self.assertIsInstance(saiu, SystemExit)
+        self.assertEqual(batimento(self.con)["estado"], "erro-saida")
+
+    def test_o_batimento_nunca_tapa_o_erro_que_o_motivou(self) -> None:
+        """Se a base estiver trancada, o registo do problema falha -- e o
+        problema original é mais importante do que o registo dele."""
+        def rebenta(*a, **k):
+            raise RuntimeError("base trancada")
+
+        with patch.object(passagem, "gravar_batimento", rebenta):
+            saiu = self._correr_e_apanhar(
+                construir_prompt=lambda c: (_ for _ in ()).throw(
+                    SystemExit("prompt em falta")))
+        self.assertIsInstance(saiu, SystemExit)
+        self.assertIn("prompt em falta", str(saiu))
+
     def test_uma_loja_que_nunca_correu_diz_isso_e_nao_rebenta(self) -> None:
         self.assertEqual(batimento(self.con)["ultima_passagem"], "")
         self.assertEqual(batimento(self.con)["falhas_seguidas"], 0)

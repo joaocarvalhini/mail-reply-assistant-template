@@ -532,6 +532,19 @@ def deve_alertar(seguidas: int) -> bool:
             or seguidas % PASSAGENS_ENTRE_AVISOS == 0)
 
 
+def _batimento_seguro(con: sqlite3.Connection, estado: str, erro: str) -> None:
+    """Grava o batimento sem nunca tapar o erro que o motivou.
+
+    Se a base estiver trancada ou o disco cheio, o registo do problema falha --
+    e o problema original é mais importante do que o registo dele. Uma exceção
+    daqui substituiria a causa pela consequência no journal.
+    """
+    try:
+        gravar_batimento(con, estado, erro=erro)
+    except Exception as exc:  # noqa: BLE001
+        log("erro-batimento", erro=f"{type(exc).__name__}: {exc}"[:200])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Uma passagem pela caixa de apoio")
     grupo = parser.add_mutually_exclusive_group()
@@ -546,6 +559,32 @@ def main(argv: list[str] | None = None) -> int:
     confirmar_costuras(cfg)
     con = abrir_db(cfg.db)
 
+    # A partir daqui há onde escrever, e por isso não há saída sem rasto.
+    #
+    # Os caminhos que escapavam eram os terminais e os mais graves: um
+    # `sys.exit` do token que não veio, o alerta de segurança da verificação
+    # diária, um adaptador ou um prompt que não se conseguem construir, uma
+    # exceção inesperada a meio do lote. Todos deixavam a loja calada -- e uma
+    # loja calada, na frota, lê-se como uma caixa sem emails.
+    #
+    # Re-lançar é a parte que não se negoceia: o processo continua a falhar, o
+    # systemd continua a ver a falha e o OnFailure continua a disparar. O que
+    # muda é que fica escrito que aconteceu, e o quê.
+    try:
+        return _passagem(cfg, con, args)
+    except SystemExit as exc:
+        # Uma saída deliberada -- o alerta de segurança, um token que não veio,
+        # um nome que não existe. Tem mensagem, e é ela que interessa.
+        _batimento_seguro(con, "erro-saida",
+                          str(exc) or f"saiu com código {exc.code}")
+        raise
+    except Exception as exc:
+        _batimento_seguro(con, "erro-inesperado",
+                          f"{type(exc).__name__}: {exc}")
+        raise
+
+
+def _passagem(cfg: Config, con: sqlite3.Connection, args) -> int:
     cursor = cursor_atual(con)
     if not cursor:
         # Primeira passagem: começa agora. Responder a um ano de arquivo seria
