@@ -44,6 +44,7 @@ from admissao import formulario
 from admissao import gerar as gerador
 from admissao import guardas
 from admissao import validacao
+from nucleo.config import confirmar_slug
 from nucleo.texto import saida_utf8
 
 # Os formulários gerados são entregáveis, não código: vivem em entregas/, que
@@ -74,8 +75,13 @@ def _nome_da_loja(valor: str) -> str:
 
     As duas formas aparecem naturalmente: o nome é o que se escreve, o caminho
     é o que a shell completa.
+
+    O nome é confirmado como slug técnico: vai dar o nome a uma pasta, a uma
+    unidade do systemd (`assistente@%i.service`) e a um comando remoto. É aqui
+    que se apanha, porque é aqui que ele é escolhido -- depois de a loja
+    existir, mudá-lo obriga a mover estado.
     """
-    return Path(valor.rstrip("/\\")).name
+    return confirmar_slug(Path(valor.rstrip("/" + chr(92))).name, "nome da loja")
 
 
 def _gravar(caminho: Path, texto: str) -> None:

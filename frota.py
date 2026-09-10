@@ -111,6 +111,21 @@ DO_SISTEMA = (
 )
 
 
+def nome_da_loja(loja: dict) -> str:
+    """O nome técnico desta entrada, e uma recusa se ele não for utilizável.
+
+    Aqui aplica-se o mínimo e não o slug inteiro: uma loja instalada há meses
+    com um nome fora da regra tem de continuar a poder ser observada -- excluir
+    da frota precisamente a loja mais antiga seria o contrário do objetivo. O
+    que se recusa é o que parte um comando remoto.
+    """
+    nome = loja.get("nome") or Path(loja["loja_dir"]).name
+    mau = [c for c in nome if c.isspace() or c in "\"'`$;&|<>()"]
+    if not nome or mau or nome.startswith("-"):
+        sys.exit(f"nome de loja inválido no frota.toml: {nome!r}")
+    return nome
+
+
 def confirmar_host(host: str) -> str:
     """Um destino de ssh, e não uma opção de ssh.
 
@@ -233,7 +248,7 @@ def validar(documento: object, loja: dict) -> str:
     if documento.get("contrato") != CONTRATO:
         return f"contrato inesperado: {documento.get('contrato')!r}"
 
-    esperada = loja.get("nome") or Path(loja["loja_dir"]).name
+    esperada = nome_da_loja(loja)
     if documento.get("loja") != esperada:
         return (f"pedi a loja {esperada!r} e respondeu {documento.get('loja')!r}")
     if loja.get("identificador") and documento.get("identificador") != loja["identificador"]:

@@ -7,6 +7,7 @@ por aqui também.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -154,6 +155,70 @@ LOJAS = Path("lojas")
 ESTADO = Path("estado")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# O nome técnico de uma loja
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# O nome da pasta não é um nome comercial: é um identificador técnico que
+# aparece no nome de uma unidade do systemd (`assistente@%i.service`), num
+# caminho de ficheiro, num comando remoto por `ssh` e numa linha de tabela. Um
+# nome com um espaço lá dentro não é um nome difícil -- é um nome que parte
+# essas quatro coisas, cada uma à sua maneira e nenhuma delas de forma óbvia.
+#
+# O nome comercial -- "A Minha Loja, Lda." -- é outra coisa, vive no `[loja]
+# nome` do loja.toml e entra no prompt. O slug é o que a máquina usa:
+# `a-minha-loja`. Confundi-los põe uma vírgula no nome de uma unidade.
+SLUG_TECNICO = re.compile(r"[a-z0-9][a-z0-9._-]{0,30}[a-z0-9]")
+
+# O que nunca pode aparecer num nome, venha ele de onde vier. É deliberadamente
+# mais permissivo do que o slug: uma instalação que já corre há meses com um
+# nome fora da regra não pode deixar de arrancar por causa desta ronda --
+# renomear uma loja move estado e tem procedimento próprio. O que se recusa
+# aqui é só o que é de facto perigoso num caminho, numa shell ou numa unidade.
+_CARACTERES_PROIBIDOS = set(
+    " " + chr(9) + chr(10) + chr(13) + chr(34) + chr(39) + chr(96)
+    + "$;&|<>()[]{}*?!%" + chr(92) + "/"
+)
+
+
+def slug_valido(nome: str) -> bool:
+    """A regra dos nomes novos, sem levantar nada."""
+    return bool(nome) and SLUG_TECNICO.fullmatch(nome) is not None
+
+
+def confirmar_slug(nome: str, onde: str = "a loja") -> str:
+    """A regra aplicada onde um nome **novo** é escolhido: ao criar uma loja,
+    ao instalar uma no servidor. Um nome escolhido hoje não tem razão nenhuma
+    para ser difícil amanhã."""
+    if slug_valido(nome):
+        return nome
+    sys.exit(
+        f"{onde}: {nome!r} não serve como nome técnico.\n"
+        "Minúsculas, dígitos, '-', '_' e '.', a começar e acabar em letra ou "
+        "dígito, até 32 caracteres. Ex.: ceramica-do-norte\n"
+        "O nome comercial da loja é outra coisa, e vive no [loja] nome do "
+        "loja.toml."
+    )
+
+
+def confirmar_nome_utilizavel(nome: str) -> str:
+    """O mínimo, aplicado ao que já existe: nada que parta um caminho, uma
+    shell ou uma unidade do systemd."""
+    # "." e ".." não têm caracteres proibidos e são os piores de todos: a pasta
+    # de estado é `estado/<nome>`, e `estado/..` é a raiz do projeto.
+    if nome in (".", ".."):
+        sys.exit(f"O nome de loja {nome!r} aponta para fora da pasta de estado.")
+    mau = sorted(_CARACTERES_PROIBIDOS & set(nome))
+    if not nome or mau or nome.startswith("-"):
+        sys.exit(
+            f"O nome de loja {nome!r} não é utilizável: "
+            + (f"tem {mau!r}" if mau else "começa por '-'" if nome else "está vazio")
+            + ".\nEle vai para um caminho, para uma unidade do systemd e para "
+            "um comando remoto. Ver docs: renomear uma loja."
+        )
+    return nome
+
+
 def pasta_da_loja() -> Path:
     """A pasta da loja a servir, lida do LOJA_DIR. Sem omissão nenhuma.
 
@@ -177,6 +242,10 @@ def pasta_da_loja() -> Path:
     pasta = Path(valor)
     if not pasta.is_dir():
         sys.exit(f"LOJA_DIR aponta para {pasta}, que não é uma pasta.")
+    # Só o mínimo, e não o slug inteiro: uma instalação que já corre com um
+    # nome fora da regra não pode deixar de arrancar por causa desta
+    # verificação. Ver confirmar_nome_utilizavel().
+    confirmar_nome_utilizavel(pasta.name)
     return pasta
 
 

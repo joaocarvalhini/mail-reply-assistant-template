@@ -5128,6 +5128,76 @@ class AmbientePorLoja(unittest.TestCase):
         self.assertEqual(os.environ.get("MAILBOX"), "apoio@b.invalid")
 
 
+class NomeTecnicoDeLoja(unittest.TestCase):
+    """O nome da pasta não é o nome comercial.
+
+    O nome técnico aparece no nome de uma unidade do systemd
+    (`assistente@%i.service`), num caminho de ficheiro, num comando remoto por
+    `ssh` e numa linha de tabela. Um nome com um espaço lá dentro não é um nome
+    difícil -- é um nome que parte essas quatro coisas, cada uma à sua maneira
+    e nenhuma delas de forma óbvia.
+
+    "Cerâmica do Norte" é o nome comercial e vive no `[loja] nome` do
+    loja.toml, que entra no prompt. O slug é `ceramica-do-norte`.
+
+    Duas regras e não uma, de propósito: a estrita aplica-se onde um nome
+    **novo** é escolhido; a mínima, ao que já existe. Uma instalação que corre
+    há meses com um nome fora da regra não pode deixar de arrancar por causa
+    desta ronda -- renomear uma loja move estado e tem procedimento próprio.
+    """
+
+    def test_a_regra_dos_nomes_novos(self) -> None:
+        for bom in ("ceramica-do-norte", "prova", "loja_1", "a-b.c", "x1"):
+            with self.subTest(nome=bom):
+                self.assertTrue(nucleo.config.slug_valido(bom))
+        for mau in ("Loja", "com espaco", "-inicio", "fim-", "", "a",
+                    "a" * 40, "loja/outra", "x;y", "acentuação"):
+            with self.subTest(nome=mau):
+                self.assertFalse(nucleo.config.slug_valido(mau))
+
+    def test_criar_uma_loja_com_nome_mau_e_recusado(self) -> None:
+        """É aqui que o nome nasce, e é aqui que se apanha: depois de a loja
+        existir, mudá-lo obriga a mover estado."""
+        with self.assertRaises(SystemExit) as erro:
+            criar_loja._nome_da_loja("Loja Com Espaços")
+        self.assertIn("nome técnico", str(erro.exception))
+
+    def test_criar_uma_loja_com_nome_bom_passa(self) -> None:
+        self.assertEqual(criar_loja._nome_da_loja("lojas/ceramica-do-norte"),
+                         "ceramica-do-norte")
+
+    def test_uma_loja_ja_instalada_com_nome_legado_continua_a_arrancar(self) -> None:
+        """A compatibilidade que não se sacrifica: o mínimo recusa o que parte
+        um caminho ou uma shell, e mais nada."""
+        self.assertEqual(
+            nucleo.config.confirmar_nome_utilizavel("Loja_Antiga_2024"),
+            "Loja_Antiga_2024")
+
+    def test_um_nome_perigoso_para_o_arranque(self) -> None:
+        for mau in ("com espaco", "x;rm -rf /", "..", "-x", "a`b`", "a$b"):
+            with self.subTest(nome=mau):
+                with self.assertRaises(SystemExit):
+                    nucleo.config.confirmar_nome_utilizavel(mau)
+
+    def test_a_frota_recusa_um_nome_que_parte_o_comando(self) -> None:
+        with self.assertRaises(SystemExit):
+            frota.nome_da_loja({"nome": "loja; rm -rf /", "loja_dir": "lojas/x"})
+
+    def test_a_frota_aceita_um_nome_legado(self) -> None:
+        """Excluir da frota precisamente a loja mais antiga seria o contrário
+        do objetivo."""
+        self.assertEqual(
+            frota.nome_da_loja({"nome": "Loja_Antiga", "loja_dir": "lojas/x"}),
+            "Loja_Antiga")
+
+    def test_o_instalador_recusa_um_nome_mau(self) -> None:
+        """A mesma regra, escrita no shell porque o script corre antes de haver
+        Python garantido."""
+        guiao = Path("deploy/instalar-loja.sh").read_text(encoding="utf-8")
+        self.assertIn("*[!a-z0-9._-]* | -* | *- )", guiao)
+        self.assertIn("Nome de loja invalido", guiao)
+
+
 class UnitsSemLojaLiteral(unittest.TestCase):
     """As unidades do systemd passam a ser uma por loja, sem edição à mão.
 

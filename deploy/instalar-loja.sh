@@ -29,6 +29,21 @@ SIMULAR=""
 [ "${2:-}" = "--simular" ] && SIMULAR="sim"
 [ "${1:-}" = "--simular" ] && { SIMULAR="sim"; LOJA="${2:-}"; }
 
+# O nome da loja da o nome a uma instancia do systemd, a uma pasta e a um
+# comando remoto. Um nome com um espaco la dentro nao e um nome dificil: e um
+# nome que parte essas tres coisas, cada uma a sua maneira. A regra e a mesma
+# do nucleo/config.py, escrita aqui porque este script corre antes de haver
+# Python garantido.
+case "$LOJA" in
+  "" ) ;;  # tratado a seguir, com a mensagem de uso
+  *[!a-z0-9._-]* | -* | *- )
+    echo "Nome de loja invalido: '$LOJA'." >&2
+    echo "Minusculas, digitos, '-', '_' e '.', a comecar e acabar em letra ou" >&2
+    echo "digito. Ex.: ceramica-do-norte" >&2
+    echo "O nome comercial da loja e outra coisa, e vive no loja.toml." >&2
+    exit 1 ;;
+esac
+
 DESTINO="${DESTINO:-/opt/assistente}"
 UTILIZADOR="${UTILIZADOR:-assistente}"
 UNIDADES="${UNIDADES:-/etc/systemd/system}"
