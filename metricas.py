@@ -62,12 +62,18 @@ def main(argv: list[str] | None = None) -> int:
     resultados_draft = a.resultados_medidos(con, desde)
     custos = a.custos_por_email(con, desde)
     ferramentas = a.consumo_por_ferramenta(con, desde)
+    # As chamadas que um email provocou e cuja resposta não se conseguiu ler:
+    # não têm linha em `processados` -- a mensagem não pode ser marcada como
+    # vista, ou nunca mais era tentada -- e ficam no consumo com origem de
+    # email.
+    ilegiveis = a.consumo_de_email(con, desde)
 
     janela = "todo o histórico" if args.tudo else f"últimos {args.dias} dia(s)"
     print(f"\n{len(linhas)} email(is) processado(s) · {janela}\n")
     # Uma loja em dry-run tem o aquecimento a correr e ainda não tem emails: o
-    # custo existe na mesma, e sair aqui escondia-o.
-    if not linhas and not ferramentas:
+    # custo existe na mesma, e sair aqui escondia-o. O mesmo vale para uma loja
+    # cujo único gasto foi uma chamada cuja resposta não se conseguiu ler.
+    if not linhas and not ferramentas and not ilegiveis["chamadas"]:
         print("Sem registos nesta janela.\n")
         return 0
 
@@ -121,7 +127,11 @@ def main(argv: list[str] | None = None) -> int:
         print("\nResultado dos rascunhos: sem dados ainda. Correr "
               "'medir_deriva.py --fechar-ciclo' periodicamente para começar a medir.")
 
-    custo_emails = sum(c[1] or 0 for c in custos)
+    # O custo dos emails tem duas parcelas: as decisões gravadas, e as chamadas
+    # que um email provocou e cuja resposta não se conseguiu ler -- essas não
+    # têm linha em `processados`. Somar as duas parcelas aqui é o que impede a
+    # conta dos emails de sair curta.
+    custo_emails = sum(c[1] or 0 for c in custos) + ilegiveis["custo"]
     custo_ferramentas = sum(f[2] or 0 for f in ferramentas)
 
     if custos:
@@ -160,9 +170,15 @@ def main(argv: list[str] | None = None) -> int:
                 soma = sum(c[1] or 0 for c in linhas_acao)
                 print(f"  {etiqueta:<25} ${soma/len(linhas_acao):.4f}  "
                       f"({len(linhas_acao)} email(is), ${soma:.2f})")
-    else:
+    elif not ilegiveis["chamadas"]:
         print("\nCusto: sem dados ainda. O registo de tokens começou a 30/08/2026; "
               "emails anteriores não o têm.")
+
+    if ilegiveis["chamadas"]:
+        # Fora do bloco de cima de propósito: há lojas com chamadas ilegíveis e
+        # nenhuma bem sucedida, e essas são as que mais precisam de aparecer.
+        print(f"\n  respostas ilegíveis       {ilegiveis['chamadas']} chamada(s) "
+              f"pagas sem decisão (${ilegiveis['custo']:.4f})")
 
     # O custo que não é de nenhum email. O aquecimento da cache corre num
     # temporizador todo o dia, o aprender.py compõe perguntas todas as noites,
@@ -178,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("\nFerramentas: sem consumo gravado nesta janela.")
 
-    if custos or ferramentas:
+    if custos or ferramentas or ilegiveis["chamadas"]:
         # A única linha que responde à pergunta "quanto é que esta loja custou".
         # As duas parcelas ficam à vista porque não se leem da mesma maneira: a
         # de cima escala com o volume de emails, a de baixo com o que nós

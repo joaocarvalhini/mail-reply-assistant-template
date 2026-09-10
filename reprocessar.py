@@ -105,6 +105,9 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
             except Exception as exc:
+                # Paga na mesma: ver o comentario igual no eval.py.
+                if isinstance(exc, a.RespostaIlegivel):
+                    a.somar_uso(total, exc.uso)
                 contagem["erro-modelo"] += 1
                 print(f"  ERRO  {assunto[:44]:44}  {type(exc).__name__}")
                 continue

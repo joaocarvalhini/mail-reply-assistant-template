@@ -393,7 +393,10 @@ def main(argv: list[str] | None = None) -> int:
 
             try:
                 decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
-            except Exception:
+            except Exception as exc:
+                # Paga na mesma: ver o comentario igual no eval.py.
+                if isinstance(exc, a.RespostaIlegivel):
+                    a.somar_uso(total, exc.uso)
                 continue
             a.somar_uso(total, decisao["_uso"])
             acao, rascunho = decisao["acao"], decisao["corpo"]

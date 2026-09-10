@@ -133,6 +133,12 @@ def avaliar(caso: dict, cfg: a.Config, bloqueados: frozenset[str],
             imagens, caso.get("nota_anexos", ""),
         )
     except Exception as exc:
+        # A chamada foi paga mesmo quando a resposta nao se conseguiu ler. Aqui
+        # e consumo de ferramenta, porque foi uma corrida do eval que a
+        # provocou -- ao contrario da passagem, onde a mesma falha e consumo de
+        # email. Ver nucleo/modelo.RespostaIlegivel.
+        if total is not None and isinstance(exc, a.RespostaIlegivel):
+            a.somar_uso(total, exc.uso)
         return ERRO, "modelo", f"{type(exc).__name__}: {exc}"[:110]
 
     if total is not None:

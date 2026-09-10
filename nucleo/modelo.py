@@ -33,6 +33,31 @@ if TYPE_CHECKING:
     from nucleo.config import Config
 
 
+class RespostaIlegivel(ValueError):
+    """O modelo respondeu, a chamada foi paga, e o texto não é JSON válido.
+
+    Existe por uma razão só: **transportar o `uso`**. O `decidir()` acumula o
+    que a chamada gastou e só depois interpreta a resposta; quando a resposta
+    vem truncada, o `json.loads` levantava e o gasto morria com a exceção. A
+    chamada tinha saído da conta na mesma, e a fatura é mensal e agregada --
+    esse custo não se recupera depois de nenhum lado.
+
+    Herda de `ValueError` de propósito, que é o que o `json.JSONDecodeError`
+    já era: todos os `except Exception` e `except ValueError` que existem
+    continuam a apanhá-la exatamente como antes, e quem não souber o que ela é
+    não tem de saber. Quem quiser gravar o gasto lê o `.uso`.
+
+    **Não é uma arquitetura de erros.** É uma exceção com um atributo, no
+    módulo que a levanta. Não está no `nucleo/protocolos.py` de propósito: não
+    faz parte do contrato dos fornecedores -- um adaptador não a levanta nem a
+    conhece.
+    """
+
+    def __init__(self, causa: Exception, uso: dict) -> None:
+        self.uso = dict(uso)
+        super().__init__(f"resposta ilegível do modelo: {causa}")
+
+
 def decidir(
     cliente: Modelo, cfg: Config, prompt: str, msg: dict,
     dados_encomenda: str = "", historico: str = "", aviso_identidade: str = "",
@@ -95,7 +120,12 @@ def decidir(
     uso["chamadas"] += 1
     for chave, valor in gasto.items():
         uso[chave] = uso.get(chave, 0) + valor
-    dados = json.loads(texto)
+    try:
+        dados = json.loads(texto)
+    except json.JSONDecodeError as exc:
+        # A chamada foi feita e foi paga. O que falhou foi ler a resposta, e
+        # sem isto o `uso` morria com a exceção -- ver RespostaIlegivel.
+        raise RespostaIlegivel(exc, uso) from exc
 
     def _validar(valor: str, validos: tuple[str, ...], omissao: str) -> str:
         """Os enums saíram dos esquemas (ver nota acima de ESQUEMA_NUCLEO); a

@@ -35,7 +35,7 @@ from nucleo.anexos import (
     selecionar_anexos_de_imagem,
 )
 from nucleo.config import Config, carregar_config
-from nucleo.modelo import decidir
+from nucleo.modelo import RespostaIlegivel, decidir
 from nucleo.prompt import construir_prompt
 from nucleo.registo import (
     abrir_db,
@@ -51,6 +51,7 @@ from nucleo.registo import (
     ja_processado,
     ler_meta,
     registar,
+    registar_consumo,
     resumir_compromissos,
 )
 from nucleo.taxonomia import ETIQUETA_URGENTE, etiquetas
@@ -307,6 +308,22 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
     except Exception as exc:
         # Uma falha técnica não é uma decisão. Fica por marcar para a passagem
         # seguinte tentar outra vez — nunca se perde um email por causa disto.
+        if isinstance(exc, RespostaIlegivel):
+            # ... mas o que já foi pago fica gravado. A chamada saiu da conta e
+            # a fatura é mensal e agregada: este custo não se recupera depois.
+            #
+            # Vai para a tabela `consumo` e **não** para `processados`, e a
+            # razão é a linha de cima: uma linha em `processados` marcava a
+            # mensagem como vista, e o ja_processado() da passagem seguinte
+            # devolvia "repetido" -- o email nunca mais seria tentado.
+            #
+            # Com `origem="email"`, porque é o que é: uma chamada provocada por
+            # uma mensagem continua a ser consumo de email mesmo quando a
+            # resposta veio ilegível. Ver consumo_de_email().
+            registar_consumo(
+                con, "email.resposta-ilegivel", cfg, exc.uso,
+                chamadas=exc.uso.get("chamadas", 1), origem="email",
+            )
         log("erro-modelo", email=msg["message_id"][:40], erro=f"{type(exc).__name__}: {exc}")
         return "falhado"
 

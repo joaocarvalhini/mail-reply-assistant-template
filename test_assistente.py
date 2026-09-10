@@ -76,6 +76,7 @@ from admissao import guardas as guardas_admissao
 from admissao import moldes as moldes_admissao
 from admissao import validacao as validacao_admissao
 import criar_loja
+from eval import avaliar
 from comercio import PLATAFORMAS, criar as criar_comercio
 from ia import FORNECEDORES_DE_IA, criar as criar_modelo
 from ia.anthropic import Anthropic
@@ -153,6 +154,9 @@ from assistente import (
     registar,
     registar_consumo,
     registar_consumo_se_houver_base,
+    consumo_de_email,
+    custo_dos_emails,
+    RespostaIlegivel,
     consumo_por_ferramenta,
     contar_rascunhos_por_fechar,
     ultimo_consumo,
@@ -2795,6 +2799,238 @@ class ConsumoDasFerramentas(unittest.TestCase):
         self.assertEqual(somar_uso({}, {"nova": 5})["nova"], 5)
 
 
+class RespostaIlegivelDoModelo(unittest.TestCase):
+    """Uma chamada paga cuja resposta não se consegue ler não pode desaparecer.
+
+    O `decidir()` acumula o que a chamada gastou e só depois interpreta a
+    resposta. Quando ela vem truncada, o `json.loads` levantava e o gasto morria
+    com a exceção -- mas a chamada tinha saído da conta na mesma, e a fatura é
+    mensal e agregada.
+
+    O que se grava, e onde, tem de respeitar uma distinção que o contrato
+    `situacao/1` acabou de fazer: **uma chamada provocada por um email continua
+    a ser consumo de email**, mesmo quando a resposta veio ilegível. Contá-la
+    como ferramenta punha duas contas erradas ao mesmo tempo -- a dos emails
+    curta, a das ferramentas comprida.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.con = abrir_db(Path(self.tmp.name) / "t.db")
+        self.addCleanup(self.con.close)
+        self.cfg = cfg(modelo="claude-sonnet-5", fornecedor_ia="anthropic")
+
+    # O que um modelo devolve quando a resposta é cortada a meio: JSON que
+    # começa bem e não fecha. É o caso real visto em produção a 20/08/2026.
+    TRUNCADA = '{"acao": "rascunhar", "motivo": "sim", "corpo": "Olá, Ana,'
+
+    def _cliente(self, texto: str, uso: dict | None = None) -> object:
+        """Um dublê que devolve texto cru e um uso não-zero. O ClienteFalso
+        devolve dicionários já feitos, e o que aqui interessa é precisamente o
+        texto não ser interpretável."""
+        gasto = uso or {"entrada": 1_000_000, "saida": 40, "cache_escrita": 0,
+                        "cache_leitura": 0, "latencia_ms": 900}
+
+        class Duble:
+            modelo = "claude-sonnet-5"
+
+            def responder(self, **kw):
+                return texto, dict(gasto)
+
+        return Duble()
+
+    def _consumo(self) -> list[tuple]:
+        return self.con.execute(
+            "SELECT ferramenta, origem, chamadas, custo_estimado, entrada "
+            "FROM consumo ORDER BY id").fetchall()
+
+    # ── 1 e 2 · o uso sobrevive à exceção ────────────────────────────────
+    def test_a_excecao_transporta_o_uso_ja_pago(self) -> None:
+        with self.assertRaises(RespostaIlegivel) as erro:
+            decidir(self._cliente(self.TRUNCADA), self.cfg, "prompt", msg(), "", "")
+        self.assertEqual(erro.exception.uso["entrada"], 1_000_000)
+        self.assertEqual(erro.exception.uso["chamadas"], 1)
+        self.assertEqual(erro.exception.uso["latencia_ms"], 900)
+
+    def test_continua_a_ser_um_valueerror(self) -> None:
+        """Herda de ValueError, que é o que o JSONDecodeError já era: todos os
+        `except Exception` e `except ValueError` que existem continuam a
+        apanhá-la exatamente como antes."""
+        self.assertTrue(issubclass(RespostaIlegivel, ValueError))
+        with self.assertRaises(ValueError):
+            decidir(self._cliente(self.TRUNCADA), self.cfg, "prompt", msg(), "", "")
+
+    def test_nao_faz_parte_do_contrato_dos_fornecedores(self) -> None:
+        """Um adaptador não a levanta nem a conhece. Está no módulo que a
+        levanta, e não no protocolo."""
+        self.assertNotIn(
+            "RespostaIlegivel",
+            Path("nucleo/protocolos.py").read_text(encoding="utf-8"))
+        for adaptador in ("ia/anthropic.py", "ia/falso.py"):
+            with self.subTest(adaptador=adaptador):
+                self.assertNotIn("RespostaIlegivel",
+                                 Path(adaptador).read_text(encoding="utf-8"))
+
+    # ── 3 e 4 · a mensagem não fica marcada, e continua retentável ───────
+    def test_o_email_nao_fica_marcado_como_processado(self) -> None:
+        m = msg()
+        resultado = processar(m, self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                              self._cliente(self.TRUNCADA), "prompt", BLOQUEADOS)
+        self.assertEqual(resultado, "falhado")
+        self.assertFalse(ja_processado(self.con, m["message_id"]),
+                         "o email ficou marcado e nunca mais seria tentado")
+        self.assertEqual(
+            self.con.execute("SELECT COUNT(*) FROM processados").fetchone()[0], 0)
+
+    def test_a_passagem_seguinte_volta_a_tentar_e_consegue(self) -> None:
+        """A prova de que continua retentável: a mesma mensagem, com o modelo
+        a responder bem à segunda, é decidida normalmente."""
+        m = msg()
+        processar(m, self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                  self._cliente(self.TRUNCADA), "prompt", BLOQUEADOS)
+        boa = ClienteFalso({"acao": "escalar", "motivo": "x", "corpo": "",
+                            "categoria": "OUTRO"})
+        resultado = processar(m, self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                              boa, "prompt", BLOQUEADOS)
+        self.assertEqual(resultado, "escalado")
+        self.assertTrue(ja_processado(self.con, m["message_id"]))
+
+    def test_o_cursor_nao_avanca_por_causa_de_uma_falha(self) -> None:
+        """O cursor_seguro() recua até antes da primeira falhada. Uma linha em
+        `processados` teria avançado o cursor -- é a segunda razão para o
+        consumo não ir para lá."""
+        antes = cursor_atual(self.con)
+        processar(msg(), self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                  self._cliente(self.TRUNCADA), "prompt", BLOQUEADOS)
+        self.assertEqual(cursor_atual(self.con), antes)
+
+    # ── 5 e 6 · a categoria certa ────────────────────────────────────────
+    def test_o_gasto_fica_gravado_como_consumo_de_email(self) -> None:
+        processar(msg(), self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                  self._cliente(self.TRUNCADA), "prompt", BLOQUEADOS)
+        [(ferramenta, origem, chamadas, custo, entrada)] = self._consumo()
+        self.assertEqual(ferramenta, "email.resposta-ilegivel")
+        self.assertEqual(origem, "email")
+        self.assertEqual(chamadas, 1)
+        self.assertEqual(entrada, 1_000_000)
+        # 1M de entrada a 3,00 $/M mais 40 de saida a 15,00 $/M.
+        self.assertAlmostEqual(custo, 3.0006)
+
+    def test_nao_aparece_na_conta_das_ferramentas(self) -> None:
+        """A metade do finding que a revisão levantou: contá-la como ferramenta
+        punha a conta das ferramentas artificialmente alta."""
+        processar(msg(), self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                  self._cliente(self.TRUNCADA), "prompt", BLOQUEADOS)
+        self.assertEqual(consumo_por_ferramenta(self.con), [],
+                         "uma chamada de email apareceu como ferramenta")
+
+    def test_aparece_na_conta_dos_emails(self) -> None:
+        processar(msg(), self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                  self._cliente(self.TRUNCADA), "prompt", BLOQUEADOS)
+        emails = custo_dos_emails(self.con)
+        self.assertEqual(emails["chamadas"], 1)
+        self.assertAlmostEqual(emails["custo"], 3.0006)
+        # E fica dito que essa chamada não produziu decisão nenhuma: um email
+        # cuja resposta se leu e um cuja resposta se perdeu contam os dois para
+        # o custo, e só o primeiro conta para o que o assistente fez.
+        self.assertEqual(emails["emails"], 0)
+        self.assertEqual(emails["chamadas_sem_decisao"], 1)
+
+    def test_as_tres_contagens_do_contrato_batem_certo(self) -> None:
+        """chamadas_de_email + chamadas_de_ferramentas == chamadas_total, com
+        uma resposta ilegível pelo meio."""
+        registar(self.con, msg(message_id="<bom@x>"), "rascunhar", "x", "corpo",
+                 modelo="claude-sonnet-5", fornecedor_modelo="anthropic",
+                 uso={"entrada": 10, "chamadas": 1})
+        registar_consumo(self.con, "aquecer", self.cfg, {"entrada": 5})
+        processar(msg(message_id="<mau@x>"), self.cfg, GraphFalso(), ShopifyFalsa(),
+                  self.con, self._cliente(self.TRUNCADA), "prompt", BLOQUEADOS)
+
+        d = situacao.situacao(cfg(db=Path(self.tmp.name) / "t.db"))
+        custo = d["custo"]
+        self.assertEqual(custo["chamadas_de_email"], 2)      # o bom + o ilegível
+        self.assertEqual(custo["chamadas_de_ferramentas"], 1)  # o aquecimento
+        self.assertEqual(custo["chamadas_total"], 3)
+        self.assertEqual(
+            custo["chamadas_de_email"] + custo["chamadas_de_ferramentas"],
+            custo["chamadas_total"])
+
+    # ── 7 · as ferramentas ───────────────────────────────────────────────
+    def test_uma_ferramenta_preserva_o_uso_das_chamadas_anteriores(self) -> None:
+        """Numa ferramenta, a mesma falha é consumo de ferramenta: foi uma
+        corrida do eval que a provocou, não um email."""
+        total: dict = {}
+        somar_uso(total, {"entrada": 100, "chamadas": 1})
+        try:
+            decidir(self._cliente(self.TRUNCADA), self.cfg, "prompt", msg(), "", "")
+        except RespostaIlegivel as exc:
+            somar_uso(total, exc.uso)
+        self.assertEqual(total["chamadas"], 2)
+        self.assertEqual(total["entrada"], 1_000_100)
+
+    def test_o_eval_soma_o_uso_de_um_caso_que_falhou(self) -> None:
+        total: dict = {}
+        caso = {"id": "x", "email": {"from": "cliente@fora.example",
+                                     "from_name": "C", "subject": "Olá",
+                                     "to": ["{mailbox}"], "body": "Bom dia"},
+                "expect": "rascunhar"}
+        obtido, etapa, _detalhe = avaliar(
+            caso, self.cfg, BLOQUEADOS, self._cliente(self.TRUNCADA), "prompt",
+            Path("lojas/exemplo/fixtures"), total)
+        self.assertEqual(etapa, "modelo")
+        self.assertEqual(total.get("chamadas"), 1)
+        self.assertEqual(total.get("entrada"), 1_000_000)
+
+    # ── 9 · o caminho normal fica igual ──────────────────────────────────
+    def test_com_json_valido_nada_muda(self) -> None:
+        """A decisão, o `_uso` e a ausência de linha no consumo: tudo como
+        antes de esta exceção existir."""
+        boa = {"acao": "rascunhar", "motivo": "porque sim", "corpo": "Olá,",
+               "categoria": "OUTRO"}
+        cliente = self._cliente(json.dumps(boa))
+        decisao = decidir(cliente, self.cfg, "prompt", msg(), "", "")
+        self.assertEqual(decisao["acao"], "rascunhar")
+        self.assertEqual(decisao["motivo"], "porque sim")
+        self.assertEqual(decisao["_uso"]["chamadas"], 1)
+        self.assertEqual(decisao["_uso"]["entrada"], 1_000_000)
+
+    def test_uma_passagem_normal_nao_grava_consumo_de_email(self) -> None:
+        processar(msg(), self.cfg, GraphFalso(), ShopifyFalsa(), self.con,
+                  ClienteFalso({"acao": "escalar", "motivo": "x", "corpo": "",
+                                "categoria": "OUTRO"}),
+                  "prompt", BLOQUEADOS)
+        self.assertEqual(self._consumo(), [],
+                         "uma decisão normal criou uma linha de consumo")
+
+    # ── retrocompatibilidade da coluna ───────────────────────────────────
+    def test_uma_base_com_consumo_sem_origem_ganha_a_coluna(self) -> None:
+        """As linhas antigas são lidas como ferramenta -- que é o que todas
+        eram, porque esta era a única origem que existia."""
+        antiga = Path(self.tmp.name) / "antiga.db"
+        con = sqlite3.connect(antiga)
+        con.executescript(
+            "CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);"
+            "CREATE TABLE processados (message_id TEXT PRIMARY KEY, em TEXT);"
+            "CREATE TABLE consumo (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " em TEXT NOT NULL, ferramenta TEXT NOT NULL, fornecedor_modelo TEXT,"
+            " modelo TEXT, entrada INTEGER, saida INTEGER, cache_escrita INTEGER,"
+            " cache_leitura INTEGER, chamadas INTEGER, latencia_ms INTEGER,"
+            " custo_estimado REAL, regime TEXT);"
+            "INSERT INTO consumo (em, ferramenta, chamadas, custo_estimado)"
+            " VALUES ('2026-09-01T10:00:00Z', 'aquecer', 3, 0.5);")
+        con.commit()
+        con.close()
+
+        migrada = abrir_db(antiga)
+        self.addCleanup(migrada.close)
+        colunas = {l[1] for l in migrada.execute("PRAGMA table_info(consumo)")}
+        self.assertIn("origem", colunas)
+        [(ferramenta, chamadas, *_)] = consumo_por_ferramenta(migrada)
+        self.assertEqual((ferramenta, chamadas), ("aquecer", 3))
+        self.assertEqual(consumo_de_email(migrada)["chamadas"], 0)
+
+
 class NenhumaChamadaPerdida(unittest.TestCase):
     """A guarda que fecha a porta a esta classe de defeito voltar.
 
@@ -2908,6 +3144,22 @@ class NenhumaChamadaPerdida(unittest.TestCase):
         origem = Path("passagem.py").read_text(encoding="utf-8")
         self.assertIn('"uso": decisao.get("_uso")', origem)
 
+    def test_o_motor_tambem_devolve_o_uso_quando_nao_ha_decisao(self) -> None:
+        """A excepção do DEVOLVEM tem duas metades, e a segunda é a que faltava:
+        quando há decisão, o `_uso` vai no resultado; quando a resposta não se
+        consegue ler, vai na excepção. Sem as duas, a excepção deste teste
+        deixava de ser verdadeira metade das vezes -- precisamente as vezes em
+        que se perdia dinheiro."""
+        origem = Path("nucleo/modelo.py").read_text(encoding="utf-8")
+        self.assertIn("raise RespostaIlegivel(exc, uso)", origem)
+        # E quem chama grava-o, em vez de o deitar fora com a excepção.
+        self.assertIn("isinstance(exc, RespostaIlegivel)",
+                      Path("passagem.py").read_text(encoding="utf-8"))
+        for ferramenta in ("eval.py", "reprocessar.py", "medir_deriva.py"):
+            with self.subTest(ferramenta=ferramenta):
+                self.assertIn("RespostaIlegivel",
+                              Path(ferramenta).read_text(encoding="utf-8"))
+
 
 class CustoTotalDaLoja(unittest.TestCase):
     """O painel tem de responder "quanto custou esta loja", e não "quanto
@@ -2962,6 +3214,19 @@ class CustoTotalDaLoja(unittest.TestCase):
         registar(self.con, msg(), "saltar", "newsletter", "")
         texto = self._correr()
         self.assertIn("Ferramentas: sem consumo gravado", texto)
+
+    def test_uma_resposta_ilegivel_conta_como_email_e_nao_como_ferramenta(self) -> None:
+        """O painel tem de pôr esta chamada do lado certo. Uma loja cujo único
+        gasto foi uma resposta que não se conseguiu ler dizia "Sem registos
+        nesta janela" -- o custo existia e não aparecia em lado nenhum."""
+        registar_consumo(self.con, "email.resposta-ilegivel",
+                         cfg(modelo="claude-sonnet-5", fornecedor_ia="anthropic"),
+                         {"entrada": 1_000_000}, origem="email")
+        texto = self._correr()
+        self.assertIn("respostas ilegíveis", texto)
+        self.assertIn("TOTAL DA LOJA", texto)
+        self.assertIn("emails $3.00 + ferramentas $0.00", texto)
+        self.assertNotIn("Sem registos nesta janela", texto)
 
     def test_uma_loja_so_com_ferramentas_ainda_da_total(self) -> None:
         """O caso de uma loja em dry-run: o aquecimento já corre, os emails

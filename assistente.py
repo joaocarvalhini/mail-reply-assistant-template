@@ -135,6 +135,7 @@ from nucleo.registo import (  # noqa: E402
     batimento,
     casos_processados,
     compromissos_do_fio,
+    consumo_de_email,
     consumo_por_ferramenta,
     contagem_de_resultados,
     contagem_por_acao,
@@ -220,7 +221,7 @@ from nucleo.custo import (  # noqa: E402
 )
 
 
-from nucleo.modelo import decidir  # noqa: E402
+from nucleo.modelo import RespostaIlegivel, decidir  # noqa: E402
 
 
 from passagem import (  # noqa: E402

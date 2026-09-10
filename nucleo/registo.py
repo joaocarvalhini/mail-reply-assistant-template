@@ -145,7 +145,19 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
             chamadas          INTEGER,
             latencia_ms       INTEGER,
             custo_estimado    REAL,
-            regime            TEXT
+            regime            TEXT,
+            -- De onde veio esta chamada: "ferramenta" (o aquecimento, o
+            -- eval, o aprender) ou "email" (uma chamada provocada por uma
+            -- mensagem, que nao chegou a ter linha em `processados`).
+            --
+            -- Sem esta coluna, o custo de um email cuja resposta veio
+            -- truncada era contado como custo de ferramenta: a chamada de
+            -- email desaparecia da conta dos emails e aparecia na das
+            -- ferramentas. Duas contas erradas em vez de uma.
+            --
+            -- NULL nas linhas anteriores a esta coluna, e por isso lidas
+            -- como "ferramenta" -- que e o que todas eram.
+            origem            TEXT
         );
         CREATE INDEX IF NOT EXISTS consumo_em ON consumo (em);
         """
@@ -156,6 +168,11 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
     for nome, tipo in COLUNAS_NOVAS:
         if nome not in existentes:
             con.execute(f"ALTER TABLE processados ADD COLUMN {nome} {tipo}")
+    # O mesmo do lado do consumo, pela mesma razao: uma base que ja tenha a
+    # tabela sem a coluna nao pode ser recriada.
+    do_consumo = {linha[1] for linha in con.execute("PRAGMA table_info(consumo)")}
+    if "origem" not in do_consumo:
+        con.execute("ALTER TABLE consumo ADD COLUMN origem TEXT")
     con.commit()
     return con
 
@@ -431,7 +448,8 @@ def batimento(con: sqlite3.Connection) -> dict:
 
 
 def registar_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
-                     uso: dict, chamadas: int = 1) -> None:
+                     uso: dict, chamadas: int = 1,
+                     origem: str = "ferramenta") -> None:
     """Uma linha por chamada ao modelo que não é sobre uma mensagem.
 
     Recebe a Config e lê-lhe três campos -- o modelo, quem o serve e o regime.
@@ -448,15 +466,15 @@ def registar_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
     con.execute(
         "INSERT INTO consumo (em, ferramenta, fornecedor_modelo, modelo, "
         " entrada, saida, cache_escrita, cache_leitura, chamadas, "
-        " latencia_ms, custo_estimado, regime) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " latencia_ms, custo_estimado, regime, origem) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agora(), ferramenta, cfg.fornecedor_ia, cfg.modelo,
             uso.get("entrada", 0), uso.get("saida", 0),
             uso.get("cache_escrita", 0), uso.get("cache_leitura", 0),
             chamadas, uso.get("latencia_ms", 0),
             custo_estimado(cfg.fornecedor_ia, cfg.modelo, uso),
-            cfg.regime,
+            cfg.regime, origem,
         ),
     )
     con.commit()
@@ -514,12 +532,18 @@ def consumo_por_ferramenta(con: sqlite3.Connection, desde: str = "") -> list[tup
     """(ferramenta, chamadas, custo, entrada, saida, cache_escrita,
     cache_leitura) por ferramenta, da mais cara para a menos."""
     condicao, valores = _janela(desde)
+    # Só o que é de ferramenta. Uma chamada provocada por um email continua a
+    # ser consumo de email mesmo quando a resposta veio ilegível -- contá-la
+    # aqui punha a conta das ferramentas artificialmente alta e a dos emails
+    # artificialmente baixa, e as duas passavam a estar erradas.
     return con.execute(
         f"SELECT ferramenta, COALESCE(SUM(chamadas), 0), "
         f"       COALESCE(SUM(custo_estimado), 0), COALESCE(SUM(entrada), 0), "
         f"       COALESCE(SUM(saida), 0), COALESCE(SUM(cache_escrita), 0), "
         f"       COALESCE(SUM(cache_leitura), 0) "
-        f"FROM consumo WHERE {condicao} GROUP BY ferramenta ORDER BY 3 DESC",
+        f"FROM consumo WHERE {condicao} "
+        f"  AND COALESCE(origem, 'ferramenta') != 'email' "
+        f"GROUP BY ferramenta ORDER BY 3 DESC",
         valores,
     ).fetchall()
 
@@ -657,8 +681,37 @@ def contar_divergencias(con: sqlite3.Connection, coluna_revisto: str) -> int:
     return int(quantas)
 
 
+def consumo_de_email(con: sqlite3.Connection, desde: str = "") -> dict:
+    """O que se gastou por causa de um email e não ficou numa linha de
+    `processados`.
+
+    Hoje há uma só origem para isto: uma resposta do modelo que veio truncada.
+    A chamada foi paga, mas não houve decisão para gravar -- e a mensagem não
+    pode ser marcada como processada, ou nunca mais era tentada.
+
+    Fica na tabela `consumo`, com `origem='email'`, e é somado do lado dos
+    emails. É o mínimo que não mente sobre a categoria: chamar-lhe ferramenta
+    baixava a conta dos emails e subia a das ferramentas ao mesmo tempo.
+    """
+    condicao, valores = _janela(desde)
+    linha = con.execute(
+        f"SELECT COALESCE(SUM(custo_estimado), 0), COALESCE(SUM(chamadas), 0), "
+        f"       COALESCE(SUM(cache_leitura), 0), COALESCE(SUM(cache_escrita), 0) "
+        f"FROM consumo WHERE {condicao} AND origem = 'email'",
+        valores,
+    ).fetchone()
+    custo, chamadas, leitura, escrita = linha
+    return {"custo": float(custo), "chamadas": int(chamadas),
+            "cache_leitura": int(leitura), "cache_escrita": int(escrita)}
+
+
 def custo_dos_emails(con: sqlite3.Connection, desde: str = "") -> dict:
-    """O que os emails custaram na janela, já somado."""
+    """O que os emails custaram na janela, já somado.
+
+    Duas parcelas, e a segunda é pequena e importante: as decisões gravadas em
+    `processados`, mais as chamadas que um email provocou e cuja resposta não
+    se conseguiu ler. As duas são custo de email.
+    """
     condicao, valores = _janela(desde)
     linha = con.execute(
         f"SELECT COUNT(*), COALESCE(SUM(custo_estimado), 0), "
@@ -669,9 +722,17 @@ def custo_dos_emails(con: sqlite3.Connection, desde: str = "") -> dict:
         valores,
     ).fetchone()
     emails, custo, chamadas, leitura, escrita = linha
+    ilegiveis = consumo_de_email(con, desde)
     return {
-        "emails": int(emails), "custo": float(custo), "chamadas": int(chamadas),
-        "cache_leitura": int(leitura), "cache_escrita": int(escrita),
+        "emails": int(emails),
+        "custo": float(custo) + ilegiveis["custo"],
+        "chamadas": int(chamadas) + ilegiveis["chamadas"],
+        "cache_leitura": int(leitura) + ilegiveis["cache_leitura"],
+        "cache_escrita": int(escrita) + ilegiveis["cache_escrita"],
+        # À parte, porque não é a mesma coisa: um email cuja resposta se leu e
+        # um cuja resposta se perdeu contam os dois para o custo, e só o
+        # primeiro conta para o que o assistente fez.
+        "chamadas_sem_decisao": ilegiveis["chamadas"],
     }
 
 
