@@ -355,60 +355,67 @@ def main(argv: list[str] | None = None) -> int:
     ja_nao_rascunha = 0
     total: dict = {}
 
-    for msg, real in casos:
-        if a.triar(msg, cfg, bloqueados):
-            continue
-        graph.detalhe(msg, cfg.max_body)
-        # Sem isto, um email do formulário de devolução (noreply@formspree.io,
-        # com list-unsubscribe carimbado por cima) era descartado aqui como se
-        # fosse bulk mail -- exatamente o bug de produção de 22/08/2026 que a
-        # exceção em triar_cabecalhos() existe para evitar.
-        veio_contacto, veio_devolucao, motivo_formulario = a.desembrulhar_formularios(msg)
-        if motivo_formulario or a.triar_cabecalhos(msg, veio_contacto, veio_devolucao):
-            continue
+    # Ver o mesmo `finally` no eval.py: uma corrida interrompida a meio ja
+    # pagou as chamadas que fez, e o dinheiro nao volta atras.
+    try:
+        for msg, real in casos:
+            if a.triar(msg, cfg, bloqueados):
+                continue
+            graph.detalhe(msg, cfg.max_body)
+            # Sem isto, um email do formulário de devolução (noreply@formspree.io,
+            # com list-unsubscribe carimbado por cima) era descartado aqui como se
+            # fosse bulk mail -- exatamente o bug de produção de 22/08/2026 que a
+            # exceção em triar_cabecalhos() existe para evitar.
+            veio_contacto, veio_devolucao, motivo_formulario = a.desembrulhar_formularios(msg)
+            if motivo_formulario or a.triar_cabecalhos(msg, veio_contacto, veio_devolucao):
+                continue
 
-        assunto = msg["assunto"]
-        historico = ""
-        try:
-            historico = a.resumir_historico(
-                graph.historico(msg, cfg.fio_mensagens, cfg.fio_chars), cfg.mailbox
-            )
-        except Exception:
-            pass
-
-        dados = ""
-        numero = a.extrair_numero_encomenda(msg["assunto"], msg["corpo"]) or (
-            a.extrair_numero_encomenda("", historico) if historico else None
-        )
-        if numero:
+            assunto = msg["assunto"]
+            historico = ""
             try:
-                encomenda = shopify.encomenda(numero, msg["de"])
-                if encomenda:
-                    dados = a.resumir_encomenda(encomenda)
+                historico = a.resumir_historico(
+                    graph.historico(msg, cfg.fio_mensagens, cfg.fio_chars), cfg.mailbox
+                )
             except Exception:
                 pass
 
-        try:
-            decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
-        except Exception:
-            continue
-        a.somar_uso(total, decisao["_uso"])
-        acao, rascunho = decisao["acao"], decisao["corpo"]
-        if acao != "rascunhar" or not rascunho.strip():
-            ja_nao_rascunha += 1
-            continue
+            dados = ""
+            numero = a.extrair_numero_encomenda(msg["assunto"], msg["corpo"]) or (
+                a.extrair_numero_encomenda("", historico) if historico else None
+            )
+            if numero:
+                try:
+                    encomenda = shopify.encomenda(numero, msg["de"])
+                    if encomenda:
+                        dados = a.resumir_encomenda(encomenda)
+                except Exception:
+                    pass
 
-        resultados.append((assunto, rascunho, real, semelhanca(rascunho, real)))
+            try:
+                decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
+            except Exception:
+                continue
+            a.somar_uso(total, decisao["_uso"])
+            acao, rascunho = decisao["acao"], decisao["corpo"]
+            if acao != "rascunhar" or not rascunho.strip():
+                ja_nao_rascunha += 1
+                continue
+
+            resultados.append((assunto, rascunho, real, semelhanca(rascunho, real)))
+
+    finally:
+        if total:
+            a.registar_consumo_se_houver_base(
+                cfg.db, "medir_deriva", cfg, total,
+                chamadas=total.get("chamadas", 0))
 
     resultados.sort(key=lambda r: r[3])
 
     # O modo que regenera chama o modelo uma vez por caso, com o prompt
     # inteiro. Os outros tres modos -- fechar-ciclo, comparar-gravado e o
     # que le uma pasta -- so leem o Graph, e por isso nao passam por aqui.
-    if total:
-        a.registar_consumo_se_houver_base(
-            cfg.db, "medir_deriva", cfg, total,
-            chamadas=total.get("chamadas", 0))
+    # Fica gravado no `finally` acima, para uma corrida interrompida nao o
+    # perder.
 
     print(f"\n{len(resultados)} rascunho(s) com resposta real para comparar "
           f"({sem_resposta} sem resposta ainda visível na caixa, "

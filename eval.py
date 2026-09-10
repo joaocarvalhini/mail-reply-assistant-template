@@ -307,16 +307,19 @@ def main(argv: list[str] | None = None) -> int:
 
     pasta_fixtures = caminho_casos.parent / "fixtures"
     total: dict = {}
-    resultados = [
-        (c, avaliar(c, cfg, bloqueados, cliente, prompt or "", pasta_fixtures, total))
-        for c in casos
-    ]
-    # So se houver base: uma corrida com --triagem nao chama o modelo, e uma
-    # corrida numa maquina que nao e o servidor da loja nao esta a medir o
-    # consumo dessa loja -- esta a experimentar o prompt.
-    if total:
-        a.registar_consumo_se_houver_base(
-            cfg.db, "eval", cfg, total, chamadas=total.get("chamadas", 0))
+    # O `finally` nao e zelo: sem ele, uma corrida interrompida a meio -- um
+    # Ctrl-C, um erro na leitura de um caso -- perdia o custo de todas as
+    # chamadas ja pagas ate ai. O dinheiro ja tinha saido.
+    try:
+        resultados = [
+            (c, avaliar(c, cfg, bloqueados, cliente, prompt or "",
+                        pasta_fixtures, total))
+            for c in casos
+        ]
+    finally:
+        if total:
+            a.registar_consumo_se_houver_base(
+                cfg.db, "eval", cfg, total, chamadas=total.get("chamadas", 0))
     return relatar(resultados, args.triagem)
 
 

@@ -2851,8 +2851,11 @@ class NenhumaChamadaPerdida(unittest.TestCase):
             if relativo in self.DEVOLVEM:
                 continue
             with self.subTest(modulo=relativo):
+                # **Chamadas, e não presença textual.** A versão anterior
+                # procurava a palavra `registar_consumo` no ficheiro, e um
+                # comentário a dizer "isto não grava consumo" passava no teste.
                 self.assertTrue(
-                    any(g in origem for g in self.GRAVAM),
+                    any(self._chama(arvore, g) for g in self.GRAVAM),
                     f"{relativo} chama o modelo e não grava o consumo. "
                     "Ou grava, ou entra no DEVOLVEM com a razão escrita.")
         # Se um dia ninguém chamar o modelo, é porque a procura deixou de
@@ -2870,8 +2873,31 @@ class NenhumaChamadaPerdida(unittest.TestCase):
             relativo = caminho.as_posix()
             with self.subTest(modulo=relativo):
                 self.assertTrue(
-                    any(g in origem for g in self.GRAVAM) or "registar(" in origem,
+                    any(self._chama(arvore, g) for g in self.GRAVAM)
+                    or self._chama(arvore, "registar"),
                     f"{relativo} chama o decidir() e não grava o consumo")
+
+    def test_uma_corrida_interrompida_nao_perde_o_que_ja_pagou(self) -> None:
+        """As ferramentas de várias chamadas acumulam o consumo e gravam-no no
+        fim. Um Ctrl-C ou um erro a ir buscar o email seguinte perdia o custo
+        de todas as chamadas já pagas até aí -- e o dinheiro já tinha saído.
+
+        A gravação passa a estar num `finally`. Isto lê o código: um `finally`
+        que se perca numa reescrita não dá erro nenhum, dá silêncio.
+        """
+        for ficheiro in ("eval.py", "reprocessar.py", "medir_deriva.py"):
+            with self.subTest(ferramenta=ficheiro):
+                arvore = ast.parse(Path(ficheiro).read_text(encoding="utf-8"))
+                protegidas = [
+                    no for no in ast.walk(arvore)
+                    if isinstance(no, ast.Try) and no.finalbody
+                    and any(self._chama(ast.Module(body=no.finalbody, type_ignores=[]), g)
+                            for g in self.GRAVAM)
+                ]
+                self.assertTrue(
+                    protegidas,
+                    f"{ficheiro} grava o consumo fora de um finally: uma "
+                    "corrida interrompida perde o que já pagou")
 
     def test_o_motor_devolve_o_uso_a_quem_chamou(self) -> None:
         """A excepção só é válida enquanto isto for verdade."""

@@ -55,78 +55,84 @@ def main(argv: list[str] | None = None) -> int:
     mudaram = []
     total: dict = {}
 
-    for message_id, assunto, motivo_antigo in linhas:
-        msg = buscar_email(graph, message_id)
-        if msg is None:
-            contagem["desaparecido"] += 1
-            print(f"  --   {assunto[:44]:44}  já não está na caixa")
-            continue
+    # O `finally` nao e zelo: sem ele, uma corrida interrompida a meio --
+    # um Ctrl-C, um erro a ir buscar o email seguinte -- perdia o custo de
+    # todas as chamadas ja pagas ate ai. O dinheiro ja tinha saido.
+    try:
+        for message_id, assunto, motivo_antigo in linhas:
+            msg = buscar_email(graph, message_id)
+            if msg is None:
+                contagem["desaparecido"] += 1
+                print(f"  --   {assunto[:44]:44}  já não está na caixa")
+                continue
 
-        if a.triar(msg, cfg, bloqueados):
-            contagem["saltar"] += 1
-            continue
-        graph.detalhe(msg, cfg.max_body)
-        # Sem isto, um email do formulário de devolução (noreply@formspree.io,
-        # com list-unsubscribe carimbado por cima) era descartado aqui como se
-        # fosse bulk mail -- exatamente o bug de produção de 22/08/2026 que a
-        # exceção em triar_cabecalhos() existe para evitar.
-        veio_contacto, veio_devolucao, motivo_formulario = a.desembrulhar_formularios(msg)
-        if motivo_formulario or a.triar_cabecalhos(msg, veio_contacto, veio_devolucao):
-            contagem["saltar"] += 1
-            continue
+            if a.triar(msg, cfg, bloqueados):
+                contagem["saltar"] += 1
+                continue
+            graph.detalhe(msg, cfg.max_body)
+            # Sem isto, um email do formulário de devolução (noreply@formspree.io,
+            # com list-unsubscribe carimbado por cima) era descartado aqui como se
+            # fosse bulk mail -- exatamente o bug de produção de 22/08/2026 que a
+            # exceção em triar_cabecalhos() existe para evitar.
+            veio_contacto, veio_devolucao, motivo_formulario = a.desembrulhar_formularios(msg)
+            if motivo_formulario or a.triar_cabecalhos(msg, veio_contacto, veio_devolucao):
+                contagem["saltar"] += 1
+                continue
 
-        historico = ""
-        if msg["conversation_id"]:
+            historico = ""
+            if msg["conversation_id"]:
+                try:
+                    historico = a.resumir_historico(
+                        graph.historico(msg, cfg.fio_mensagens, cfg.fio_chars), cfg.mailbox
+                    )
+                except Exception:
+                    historico = ""
+
+            dados = ""
+            numero = a.extrair_numero_encomenda(msg["assunto"], msg["corpo"]) or (
+                a.extrair_numero_encomenda("", historico) if historico else None
+            )
+            if numero:
+                try:
+                    encomenda = shopify.encomenda(numero, msg["de"])
+                except Exception as exc:
+                    encomenda = None
+                    contagem["erro-shopify"] += 1
+                    print(f"  erro Shopify em {numero}: {type(exc).__name__}")
+                if encomenda:
+                    dados = a.resumir_encomenda(encomenda)
+
             try:
-                historico = a.resumir_historico(
-                    graph.historico(msg, cfg.fio_mensagens, cfg.fio_chars), cfg.mailbox
-                )
-            except Exception:
-                historico = ""
-
-        dados = ""
-        numero = a.extrair_numero_encomenda(msg["assunto"], msg["corpo"]) or (
-            a.extrair_numero_encomenda("", historico) if historico else None
-        )
-        if numero:
-            try:
-                encomenda = shopify.encomenda(numero, msg["de"])
+                decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
             except Exception as exc:
-                encomenda = None
-                contagem["erro-shopify"] += 1
-                print(f"  erro Shopify em {numero}: {type(exc).__name__}")
-            if encomenda:
-                dados = a.resumir_encomenda(encomenda)
+                contagem["erro-modelo"] += 1
+                print(f"  ERRO  {assunto[:44]:44}  {type(exc).__name__}")
+                continue
 
-        try:
-            decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
-        except Exception as exc:
-            contagem["erro-modelo"] += 1
-            print(f"  ERRO  {assunto[:44]:44}  {type(exc).__name__}")
-            continue
+            a.somar_uso(total, decisao["_uso"])
+            acao, motivo, corpo = decisao["acao"], decisao["motivo"], decisao["corpo"]
+            contagem[acao] += 1
+            # marcadores: fio recuperado, nº encontrado, dados vieram da Shopify
+            marca = (
+                ("fio " if historico else "    ")
+                + ("nº " if numero else "   ")
+                + ("shopify " if dados else "        ")
+            )
+            mudou = acao != args.acao
+            if mudou:
+                mudaram.append((assunto, motivo_antigo, acao, motivo, corpo))
+            print(f"  {'MUDOU' if mudou else '  =  '} {assunto[:44]:44} {marca} {acao}")
 
-        a.somar_uso(total, decisao["_uso"])
-        acao, motivo, corpo = decisao["acao"], decisao["motivo"], decisao["corpo"]
-        contagem[acao] += 1
-        # marcadores: fio recuperado, nº encontrado, dados vieram da Shopify
-        marca = (
-            ("fio " if historico else "    ")
-            + ("nº " if numero else "   ")
-            + ("shopify " if dados else "        ")
-        )
-        mudou = acao != args.acao
-        if mudou:
-            mudaram.append((assunto, motivo_antigo, acao, motivo, corpo))
-        print(f"  {'MUDOU' if mudou else '  =  '} {assunto[:44]:44} {marca} {acao}")
+    finally:
+        if total:
+            a.registar_consumo(con, "reprocessar", cfg, total,
+                               chamadas=total.get("chamadas", 0))
 
+    # Reprocessar são dezenas de chamadas com o prompt inteiro, a mando de quem
+    # está a afinar a loja. É custo desta loja como qualquer outro, e a coluna
+    # `ferramenta` é o que o separa do custo de produção. Fica gravado no
+    # `finally` acima, para uma corrida interrompida não o perder.
     print(f"\n{'─' * 70}")
-    # Reprocessar sao dezenas de chamadas com o prompt inteiro, a mando de
-    # quem esta a afinar a loja. E custo desta loja como qualquer outro, e a
-    # coluna `ferramenta` e o que o separa do custo de producao.
-    if total:
-        a.registar_consumo(con, "reprocessar", cfg, total,
-                           chamadas=total.get("chamadas", 0))
-
     for k, v in contagem.most_common():
         print(f"{v:5}  {k}")
     processados = sum(v for k, v in contagem.items() if k in ("rascunhar", "escalar", "saltar"))
