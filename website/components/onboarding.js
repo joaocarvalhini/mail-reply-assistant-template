@@ -30,6 +30,8 @@ function control(field, id) {
     return `<div class="field-choices" role="group" aria-labelledby="${id}-label"${desc}${groupReq}>` +
       field.escolhas.map((choice, index) => `<label class="choice"><input type="checkbox" name="${name}" id="${id}-${index}" value="${e(choice)}"><span>${e(choice)}</span></label>`).join('') + '</div>';
   }
+  if (field.tipo === 'texto_longo') return `<textarea name="${name}" id="${id}" rows="3" maxlength="2000"${desc}${req}${pre}></textarea>`;
+  if (field.tipo === 'numero') return `<input name="${name}" id="${id}" type="number" min="0"${desc}${req}${pre}>`;
   if (field.tipo === 'url') return `<input name="${name}" id="${id}" type="url" maxlength="200" autocomplete="url" placeholder="https://"${desc}${req}${pre}>`;
   if (field.tipo === 'email') return `<input name="${name}" id="${id}" type="email" maxlength="254" autocomplete="email"${desc}${req}${pre}>`;
   return `<input name="${name}" id="${id}" maxlength="200"${desc}${req}${pre}>`;

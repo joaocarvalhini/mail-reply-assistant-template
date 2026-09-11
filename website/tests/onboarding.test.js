@@ -6,7 +6,8 @@ import { renderField, renderBlock, fieldId } from '../components/onboarding.js';
 import { renderOnboardingDialog } from '../components/dialogs.js';
 
 const blocoA = blockFields(onboardingContract, 'loja');
-const byKey = key => blocoA.find(field => field.chave === key);
+const todosCampos = contractBlocks(onboardingContract).flatMap(bloco => bloco.campos);
+const byKey = key => todosCampos.find(field => field.chave === key);
 
 test('o contrato de onboarding é próprio e separado do de qualificação', () => {
   assert.equal(onboardingContract.contrato, CONTRACT_VERSION);

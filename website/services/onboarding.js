@@ -1,7 +1,7 @@
 // Lógica do contrato de onboarding, sem DOM. O contrato vive em
 // content/onboarding.js; este módulo só valida a versão e dá acesso aos blocos,
 // para que o dialog e os testes partilhem a mesma leitura.
-export const CONTRACT_VERSION = 1;
+export const CONTRACT_VERSION = 2;
 
 // Uma versão desconhecida não rende bloco nenhum: mostrar uma forma que este
 // código não foi escrito para ler é pior do que não mostrar nada.
