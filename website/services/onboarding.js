@@ -15,3 +15,38 @@ export function contractBlocks(contract) {
 export function blockFields(contract, id) {
   return contractBlocks(contract).find(bloco => bloco.id === id)?.campos ?? [];
 }
+
+// Destino mínimo das respostas enquanto não há backend: um ficheiro JSON
+// gerado no browser, só por ação explícita do utilizador (nada é enviado nem
+// persistido). O serializer é genérico — lê qualquer campo do espaço onb.* a
+// partir dos pares do formulário (FormData.entries() ou equivalente), por isso
+// blocos futuros (B, C, ...) entram no payload sem mexer aqui.
+export const ONBOARDING_FILE = 'mail-reply-assistant-onboarding.json';
+
+export function serializeOnboarding(entries, contract) {
+  // Campos declarados como multi-escolha são sempre arrays, mesmo com uma só
+  // opção marcada; uma chave repetida fora do contrato também acumula, para um
+  // campo múltiplo futuro não se perder antes de o contrato o declarar.
+  const multiplos = new Set(
+    contractBlocks(contract)
+      .flatMap(bloco => bloco.campos)
+      .filter(campo => campo.tipo === 'multipla')
+      .map(campo => campo.chave));
+  const respostas = {};
+  for (const [chave, valor] of entries) {
+    if (typeof chave !== 'string' || !chave.startsWith('onb.')) continue;
+    if (multiplos.has(chave)) {
+      (respostas[chave] ??= []).push(valor);
+    } else if (chave in respostas) {
+      const atual = respostas[chave];
+      respostas[chave] = Array.isArray(atual) ? [...atual, valor] : [atual, valor];
+    } else {
+      respostas[chave] = valor;
+    }
+  }
+  return { contrato: contract.contrato, respostas };
+}
+
+export function onboardingFileText(entries, contract) {
+  return JSON.stringify(serializeOnboarding(entries, contract), null, 2) + '\n';
+}

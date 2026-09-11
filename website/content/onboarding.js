@@ -78,9 +78,11 @@ export const onboardingConfig = {
   seguinte: 'Seguinte',
   progresso: (atual, total) => `Passo ${atual} de ${total}`,
   // Último passo enquanto só existe o Bloco A: o formulário valida e termina
-  // aqui. Nada é enviado nem guardado — não há backend nesta fase.
+  // aqui. Nada é enviado nem guardado — não há backend nesta fase — por isso o
+  // destino das respostas é um ficheiro JSON descarregado pelo próprio.
   fim: {
     titulo: 'Obrigado.',
-    nota: 'Os próximos passos serão adicionados em breve. A informação desta página não foi enviada.',
+    nota: 'A informação desta página não foi enviada nem guardada. Descarregue as respostas em JSON e envie-as à equipa para continuarmos.',
+    download: 'Descarregar respostas (JSON)',
   },
 };

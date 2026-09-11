@@ -1,11 +1,12 @@
 import { onboardingConfig, onboardingContract } from '../content/onboarding.js';
-import { contractBlocks } from '../services/onboarding.js';
+import { contractBlocks, ONBOARDING_FILE, onboardingFileText } from '../services/onboarding.js';
 import { mountDialogControls } from './dialog-controls.js';
 
 // Onboarding pós-venda. Abre por deep-link (#onboarding) — o cliente recebe o
 // URL direto depois da venda — ou por um elemento com [data-onboarding-open].
 // Nesta fase não há envio nem persistência: o Seguinte valida o bloco atual e
-// avança; depois do último bloco fica o passo `fim`.
+// avança; depois do último bloco fica o passo `fim`, onde o utilizador pode
+// descarregar as respostas em JSON. Fechar o dialog continua a apagar tudo.
 export function mountOnboarding() {
   const dialog = document.querySelector('#onboarding-dialog');
   if (!dialog) return;
@@ -52,6 +53,10 @@ export function mountOnboarding() {
   back.addEventListener('click', () => show(current - 1));
   // Não há submit: o Enter num campo não pode sair do bloco sem validar.
   form.addEventListener('submit', event => event.preventDefault());
+  // O download é o único destino dos dados e só acontece por clique explícito:
+  // o ficheiro é gerado no browser a partir do estado atual do formulário.
+  form.querySelector('[data-onboarding-download]').addEventListener('click', () =>
+    downloadOnboarding(new FormData(form)));
   dialog.addEventListener('close', () => { form.reset(); show(0, { focus: false }); });
 
   mountDialogControls(dialog.parentNode ?? document);
@@ -62,4 +67,18 @@ export function mountOnboarding() {
   openFromHash();
 
   show(0, { focus: false });
+}
+
+// O mesmo padrão do download do pedido de leads (components/lead-form.js):
+// Blob + anchor temporário, sem rede e sem armazenamento. Exportado para os
+// testes conseguirem provar que o ficheiro só nasce desta invocação.
+export function downloadOnboarding(entries) {
+  const url = URL.createObjectURL(new Blob([onboardingFileText(entries, onboardingContract)], { type: 'application/json;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = ONBOARDING_FILE;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
