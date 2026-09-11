@@ -13,4 +13,5 @@ ferramenta do repositório que não lê o ambiente — a loja entra por `--loja`
     guardas.py      as invariantes verificadas antes de escrever
     moldes.py       a prosa controlada
     formulario.py   os Markdown que o cliente lê
+    onboarding.py   a ponte do onboarding.json do website para a ficha
 """

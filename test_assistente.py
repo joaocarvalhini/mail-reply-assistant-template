@@ -3077,12 +3077,33 @@ class NenhumaChamadaPerdida(unittest.TestCase):
                 return True
         return False
 
+    def _chama_o_modelo(self, arvore: ast.AST) -> bool:
+        """O `responder` do protocolo de IA, e só ele.
+
+        O protocolo é keyword-only (`ia/anthropic.py`: `def responder(self, *,
+        sistema, texto, ...)`), por isso toda a chamada ao modelo leva
+        `texto=` ou `sistema=`. Exigir a assinatura é o que separa a chamada
+        ao modelo do `Ficha.responder` da admissão, que grava uma resposta na
+        ficha e nunca fala com o modelo -- procurar só o nome punha os dois
+        no mesmo saco.
+        """
+        for n in ast.walk(arvore):
+            if not isinstance(n, ast.Call):
+                continue
+            func = n.func
+            e_responder = (
+                isinstance(func, ast.Attribute) and func.attr == "responder"
+            ) or (isinstance(func, ast.Name) and func.id == "responder")
+            if e_responder and any(k.arg in ("texto", "sistema") for k in n.keywords):
+                return True
+        return False
+
     def test_quem_chama_o_modelo_grava_o_que_gastou(self) -> None:
         vistos = []
         for caminho in self._modulos():
             origem = caminho.read_text(encoding="utf-8")
             arvore = ast.parse(origem, str(caminho))
-            if not self._chama(arvore, "responder"):
+            if not self._chama_o_modelo(arvore):
                 continue
             relativo = caminho.as_posix()
             vistos.append(relativo)
