@@ -495,11 +495,32 @@ def _fragmento_env(f: ficheiro.Ficha) -> str:
     ferramenta que versiona ficheiros é uma questão de tempo até ser
     commitado. Quem instala cola isto no .env da máquina e preenche as três
     linhas que faltam.
+
+    Duas linhas são decisão da casa e não da ficha: uma loja nova arranca
+    sempre com DRY_RUN=true e REGIME=ensaio. Sem a segunda escrita, a omissão
+    do runtime é producao — e uma loja nova nunca começa em produção por
+    omissão. Um fornecedor ou plataforma SEM ADAPTADOR sai comentado: uma
+    linha executável fingia uma integração que não existe.
     """
     linhas = [
         "# Fragmento gerado da ficha. Cole no .env e preencha os segredos.",
         f"LOJA_DIR=lojas/{f.loja}",
     ]
+    for variavel, adaptador, chave in (
+        ("FORNECEDOR", ativacao.adaptador_correio(f), "qual.fornecedor_email"),
+        ("PLATAFORMA", ativacao.adaptador_comercio(f), "qual.plataforma"),
+    ):
+        if adaptador:
+            linhas.append(f"{variavel}={adaptador}")
+            continue
+        valor = f.valor(chave)
+        if valor is None:
+            linhas.append(f"# {variavel}=     # por responder na ficha: {chave}")
+        else:
+            linhas.append(f"# {variavel}=     # SEM ADAPTADOR para «{valor}» —")
+            linhas.append("#                  sem integração não há configuração executável")
+    linhas.append("DRY_RUN=true        # uma loja nova começa sempre em simulação")
+    linhas.append("REGIME=ensaio       # sem esta linha, a omissão é producao")
     por_variavel: dict[str, str] = {}
     for campo in tabela.CAMPOS:
         if not campo.destino.startswith(".env "):

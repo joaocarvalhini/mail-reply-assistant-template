@@ -699,6 +699,52 @@ class ProntidaoCLI(CriarLojaCLI):
         self.assertIn("outra loja", saida)
 
 
+class FragmentoEnv(unittest.TestCase):
+    """O fragmento impresso pelo --env: identidade, simulação e ensaio sempre,
+    segredos nunca, e nenhuma configuração executável para o que não tem
+    adaptador."""
+
+    REPO = Path(__file__).resolve().parent
+
+    def ouro(self) -> Ficha:
+        return ficheiro.de_ficheiro(self.REPO / "admissao" / "ficha-exemplo.json")
+
+    def test_inclui_fornecedor_plataforma_dry_run_e_regime(self) -> None:
+        fragmento = criar_loja._fragmento_env(self.ouro())
+        self.assertIn("LOJA_DIR=lojas/loja-nova", fragmento)
+        self.assertIn("FORNECEDOR=outlook", fragmento)
+        self.assertIn("PLATAFORMA=shopify", fragmento)
+        self.assertIn("DRY_RUN=true", fragmento)
+        self.assertIn("REGIME=ensaio", fragmento)
+
+    def test_nunca_imprime_segredos(self) -> None:
+        fragmento = criar_loja._fragmento_env(self.ouro())
+        for variavel, _nota in criar_loja._SEGREDOS:
+            for linha in fragmento.splitlines():
+                if linha.startswith(variavel + "="):
+                    valor = linha.split("=", 1)[1].split("#", 1)[0].strip()
+                    self.assertEqual(valor, "", linha)
+
+    def test_sem_adaptador_sai_comentado_e_nao_executavel(self) -> None:
+        f = self.ouro()
+        f.responder("qual.plataforma", "WooCommerce", estado="confirmado",
+                    por="Ana", em="2026-02-03")
+        fragmento = criar_loja._fragmento_env(f)
+        self.assertIn("SEM ADAPTADOR", fragmento)
+        for linha in fragmento.splitlines():
+            self.assertFalse(linha.startswith("PLATAFORMA="), linha)
+        # E o correio, que tem adaptador, continua executável.
+        self.assertIn("FORNECEDOR=outlook", fragmento)
+
+    def test_ficha_vazia_comenta_mas_nunca_omite_o_ensaio(self) -> None:
+        fragmento = criar_loja._fragmento_env(Ficha(loja="x"))
+        self.assertIn("# FORNECEDOR=", fragmento)
+        self.assertIn("# PLATAFORMA=", fragmento)
+        self.assertIn("por responder", fragmento)
+        self.assertIn("DRY_RUN=true", fragmento)
+        self.assertIn("REGIME=ensaio", fragmento)
+
+
 class ParidadeAdaptadores(unittest.TestCase):
     """A tabela fechada do ativacao não pode divergir dos registos reais.
 
