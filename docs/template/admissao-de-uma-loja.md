@@ -54,19 +54,20 @@ mesma coisa vista de fora: quem faz, quando, e o que o cliente recebe.
 | 3 | Fecho | `--tecnica`, e o pedido de acessos | o pedido de registo da app |
 | — | Acessos prontos | `verificar.py` | — |
 | 4 | Antes da chamada | `casos_antigos.py -n 50` | — |
-| — | Antes da chamada | transcrever o que apareceu, em `indicado` | — |
+| — | Antes da chamada | `--transcrever` com o que apareceu, em `indicado` | — |
 | — | Antes da chamada | `--validar` — a lista **é** o guião da chamada | — |
 | — | Agendada | a chamada, 30-40 minutos | — |
 | 5 | Se sobrou muito da chamada | `--formulario` | 83 perguntas |
 | 5b | Cliente preencheu o onboarding no site | `--importar onboarding.json` | — |
-| 6 | Depois da chamada | transcrever e confirmar, com nome e data | — |
+| 6 | Depois da chamada | `--transcrever` e `--confirmar`, com nome e data | — |
 | 7 | — | `--validar` | — |
 | 8 | Ficha respondida | `--preview --escrever` | a base como vai ficar, para ler |
 | 9 | Com o feedback dele | `--seguimento` | ~12 perguntas, só o que bloqueia |
 | 10 | Revisto | `--gerar --escrever` | — |
 | 11 | Gerada | exemplos e casos de ensaio, à mão | — |
 | 12 | — | suite, `verificar_kb.py`, `eval --triagem` | — |
-| 13 | Aprovado | dry-run, e o go-live | rascunhos na caixa dele |
+| 12b | — | `--prontidao` — verde só sem blockers | — |
+| 13 | Aprovado | instalação com dry-run obrigatório; go-live humano | rascunhos na caixa dele |
 
 O formulário grande está no passo 5, e não no princípio, de propósito: com o
 passo 4 feito e a chamada dada, ele serve só para o que sobrar. Mandá-lo em
@@ -100,7 +101,12 @@ aprovação que dependa de alguém se lembrar.
 | **Rascunho** | existe ficha | `--preview`, que escreve para `entregas/` e nunca para `lojas/` |
 | **Revisto** | 0 obrigatórios em falta, 0 inválidos, 0 contradições | `--validar` sai com 0 |
 | **Pronto para dry-run** | revisto, **e** todos os campos críticos confirmados | `--gerar --escrever`, que é onde nasce o `loja.toml` |
-| **Pronto para go-live** | dry-run corrido com o lojista a ler rascunhos, `verificar_kb.py` lido, suite verde, `eval --triagem` limpo | `deploy/enviar.sh` |
+| **Pronto para go-live** | dry-run corrido com o lojista a ler rascunhos, `verificar_kb.py` lido, suite verde, `eval --triagem` limpo, `--prontidao` verde | `deploy/enviar.sh` |
+
+Os três primeiros são estados da ficha. «Pronta para ativar» **não é um
+quinto estado gravado**: é derivado na hora pelo `--prontidao` a partir das
+fontes reais, e nunca persistido — um checklist guardado ficaria velho no
+primeiro dia.
 
 Um campo **crítico** é aquele em que uma resposta errada faz o assistente
 afirmar uma política falsa a um cliente. Esses têm de estar `confirmado` — com
@@ -162,6 +168,12 @@ O `--env` imprime o fragmento com os identificadores já preenchidos, e deixa
 três linhas por escrever. **Imprime, não escreve**: um ficheiro com credenciais
 criado por uma ferramenta que versiona ficheiros é uma questão de tempo até ser
 commitado.
+
+O fragmento traz ainda, sempre: `FORNECEDOR` e `PLATAFORMA` conforme a ficha
+(comentados, nunca executáveis, quando não há adaptador), e duas linhas que são
+decisão da casa — `DRY_RUN=true` e `REGIME=ensaio`. Sem a segunda escrita, a
+omissão do runtime é `producao`, e uma loja nova nunca começa em produção por
+omissão.
 
 **Nunca peça credenciais pelo formulário.** Identificadores — tenant, client id,
 domínio — não são segredos e vivem na ficha. Chaves, client secrets e tokens não
@@ -247,6 +259,39 @@ correr o mesmo ficheiro duas vezes não muda um byte.
 Sem `--loja`, o nome técnico deriva do nome da loja no ficheiro; com `--loja`,
 respeita-o. Uma ficha existente cujo website ou nome não corresponda ao do
 ficheiro recusa o import — estados de lojas diferentes nunca se misturam.
+
+### Transcrever sem editar JSON
+
+A ficha não se edita à mão. As respostas entram pelo `--transcrever`, que
+valida a chave, o tipo e as escolhas contra a tabela de campos antes de gravar:
+
+```bash
+python criar_loja.py --transcrever --loja a-nova-loja \
+    dev.prazo_dias=30 dev.aceita=sim "qual.idiomas=Português; Inglês"
+python criar_loja.py --transcrever --loja a-nova-loja  # pergunta, um a um, o que falta
+python criar_loja.py --transcrever --loja a-nova-loja --nao-aplicavel trocas.aceita
+```
+
+Tudo entra como `indicado`, com a proveniência que se der (`--fonte`,
+`--referencia`, `--por`). Um campo confirmado que receba valor novo volta a
+`indicado` — a confirmação não se herda, confirma-se outra vez. Recusos (chave
+inexistente, escolha fora da lista, pergunta com a condição fechada, texto com
+chavetas) não tocam na ficha. Correr duas vezes o mesmo comando não muda um
+byte.
+
+### Confirmar, com nome e data
+
+```bash
+python criar_loja.py --confirmar --loja a-nova-loja --por "Ana Ramos" dev.prazo_dias
+python criar_loja.py --confirmar --loja a-nova-loja --por "Ana Ramos" --criticos
+python criar_loja.py --confirmar --loja a-nova-loja --por "Ana Ramos" --todos
+```
+
+Confirmar nunca muda o valor: regista quem reviu e quando (`--em`, por omissão
+hoje), e mantém a fonte de onde a resposta veio. Um campo sem valor não se
+confirma — confirmar não inventa respostas — e um inválido corrige-se primeiro
+no `--transcrever`. Repetir uma confirmação não a altera: quem confirmou
+primeiro é que fica.
 
 No resto, a regra é a de sempre: as respostas entram na ficha como `indicado`;
 passam a `confirmado` quando a pessoa responsável as confirmar, com nome e data.
@@ -343,11 +388,49 @@ python assistente.py --dry-run
 O `--dry-run` corre **dias**, com o lojista a ler os rascunhos. É o passo que
 não se pode encurtar.
 
+## 12b · Prontidão
+
+```bash
+python criar_loja.py --prontidao --loja a-nova-loja
+```
+
+Responde a uma pergunta só: **está pronta para ativar?** É derivado na hora,
+das fontes reais — ficha, `lojas/<loja>/`, os adaptadores registados e o
+ficheiro de ambiente lido sem o injetar — e read-only: não grava ficha, não
+cria `estado/`, não escreve em `lojas/`, e pode correr-se as vezes que forem
+precisas enquanto se fecham blockers.
+
+Verde exige tudo: ficha pronta para dry-run, geração em dia, correio e
+comércio com adaptador registado, ambiente coerente, segredos presentes. Duas
+regras merecem nome próprio:
+
+- **Um `.env` de outra loja não passa.** O `LOJA_DIR`, a `MAILBOX` e o
+  `SHOPIFY_STORE` do ambiente têm de ser os da ficha. Credenciais que
+  *funcionam* mas apontam para a caixa de outro cliente são exatamente o erro
+  que esta verificação existe para apanhar.
+- **Segredos nunca aparecem.** De cada um reporta-se PRESENTE, VAZIO ou EM
+  FALTA, e mais nada — nem no relatório, nem em mensagens de erro.
+
+O que fala com a rede não é automatizado: o `verificar.py` e o `eval` aparecem
+como passos humanos, junto com o que resta substituir do molde (exemplos,
+casos). Fornecedor ou plataforma sem adaptador dá `SEM ADAPTADOR` e nunca
+verde — a base pode gerar-se, mas a loja não se ativa.
+
 ## 13 · Go-live
 
 ```bash
 SERVIDOR=root@1.2.3.4 LOJA_DIR=lojas/a-nova-loja deploy/enviar.sh
 ```
+
+No servidor, a instalação é `sudo deploy/instalar-loja.sh a-nova-loja`, e tem
+guarda mecânica: **a primeira ativação recusa-se sem `DRY_RUN=true` e
+`REGIME=ensaio`** no ambiente da loja, e recusa um `LOJA_DIR` que não seja o
+dela. «Primeira» lê-se do timer do systemd estar enabled — é o estado que o
+instalador controla, e nenhum outro passo o cria (o `assistente.db` não
+serviria: o dry-run manual, o aquecer e o aprender também o criam). Sair de
+simulação, dias depois e com os rascunhos revistos, é uma decisão humana:
+edita-se o ficheiro de ambiente e mais nada — os timers relêem-no a cada
+disparo.
 
 E, no mesmo dia, gerar a ficha pública para o histórico ficar em git:
 
