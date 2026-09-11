@@ -120,6 +120,28 @@ test('o JSON final inclui automaticamente todos os campos onb.* dos seis blocos'
   }
 });
 
+test('campos condicionais entram no JSON quando preenchidos; ausentes ficam de fora', () => {
+  // O serializer é genérico: o que chega como par onb.* entra, o que o
+  // formulário deixou disabled (condição inativa) nem sequer aparece.
+  const com = serializeOnboarding([
+    ['onb.plataforma', 'Outra'],
+    ['onb.plataforma_outra', 'Wix'],
+    ['onb.idiomas', 'PT'],
+    ['onb.idiomas', 'Outro'],
+    ['onb.idiomas_outro', 'DE'],
+  ], onboardingContract);
+  assert.equal(com.respostas['onb.plataforma_outra'], 'Wix');
+  assert.equal(com.respostas['onb.idiomas_outro'], 'DE');
+  assert.deepEqual(com.respostas['onb.idiomas'], ['PT', 'Outro']);
+  const sem = serializeOnboarding([
+    ['onb.plataforma', 'Shopify'],
+    ['onb.shopify_dominio', 'loja.myshopify.com'],
+  ], onboardingContract);
+  assert.equal(sem.respostas['onb.shopify_dominio'], 'loja.myshopify.com');
+  assert.ok(!('onb.plataforma_outra' in sem.respostas));
+  assert.ok(!('onb.fornecedor_email_outro' in sem.respostas));
+});
+
 test('o texto do ficheiro é JSON válido com o contrato e as respostas', () => {
   const text = onboardingFileText(respostasCompletas, onboardingContract);
   assert.deepEqual(JSON.parse(text), serializeOnboarding(respostasCompletas, onboardingContract));

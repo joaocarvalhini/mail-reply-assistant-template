@@ -1,5 +1,5 @@
 import { onboardingConfig, onboardingContract } from '../content/onboarding.js';
-import { contractBlocks, ONBOARDING_FILE, onboardingFileText } from '../services/onboarding.js';
+import { contractBlocks, matchesCondition, ONBOARDING_FILE, onboardingFileText } from '../services/onboarding.js';
 import { mountDialogControls } from './dialog-controls.js';
 
 // Onboarding pós-venda. Abre por deep-link (#onboarding) — o cliente recebe o
@@ -53,6 +53,34 @@ export function mountOnboarding() {
   back.addEventListener('click', () => show(current - 1));
   // Não há submit: o Enter num campo não pode sair do bloco sem validar.
   form.addEventListener('submit', event => event.preventDefault());
+
+  // Campos condicionais (condicao no contrato): o gate lê-se do DOM — um
+  // valor para escolha única, os marcados para multi-seleção. Um campo
+  // inativo fica hidden, disabled (logo fora do FormData/JSON) e sem
+  // required, e o valor abandonado é limpo; reativado, recupera o required
+  // se o contrato o marcar obrigatório. Corre no arranque e a cada mudança.
+  const gateValues = chave =>
+    [...form.querySelectorAll(`[name="${chave}"]`)]
+      .filter(el => (el.type === 'checkbox' || el.type === 'radio' ? el.checked : true))
+      .map(el => el.value);
+  function syncConditionals() {
+    for (const bloco of contractBlocks(onboardingContract)) {
+      for (const field of bloco.campos) {
+        if (!field.condicao) continue;
+        const active = matchesCondition(field.condicao, gateValues(field.condicao.campo));
+        const node = form.querySelector(`.field[data-campo="${field.chave}"]`);
+        if (!node) continue;
+        node.hidden = !active;
+        node.querySelectorAll('input,select,textarea').forEach(input => {
+          input.disabled = !active;
+          input.required = active && !!field.obrigatorio;
+          if (!active) input.value = '';
+        });
+      }
+    }
+  }
+  form.addEventListener('change', syncConditionals);
+  syncConditionals();
   // O download é o único destino dos dados e só acontece por clique explícito:
   // o ficheiro é gerado no browser a partir do estado atual do formulário.
   form.querySelector('[data-onboarding-download]').addEventListener('click', () =>

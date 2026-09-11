@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { onboardingContract, onboardingConfig } from '../content/onboarding.js';
-import { CONTRACT_VERSION, contractBlocks, blockFields } from '../services/onboarding.js';
+import { CONTRACT_VERSION, contractBlocks, blockFields, matchesCondition } from '../services/onboarding.js';
 import { renderField, renderBlock, fieldId } from '../components/onboarding.js';
 import { renderOnboardingDialog } from '../components/dialogs.js';
 
@@ -26,6 +26,7 @@ test('o Bloco A é o primeiro e tem os campos da especificação, por ordem', ()
     'onb.website',
     'onb.mercado',
     'onb.idiomas',
+    'onb.idiomas_outro',
     'onb.contacto_nome',
     'onb.contacto_email',
   ]);
@@ -43,11 +44,12 @@ test('a V1 tem os seis blocos por esta ordem', () => {
   ]);
 });
 
-test('os campos obrigatórios são exatamente os 16 decididos na V1', () => {
+test('os campos obrigatórios são exatamente os decididos na V1', () => {
   // A regra: sem omissão segura, não inferível pela equipa e necessário para
   // configurar a loja sem voltar ao cliente. Se esta contagem mudar, muda por
   // decisão explícita — o teste é o registo dela.
-  assert.deepEqual(todosCampos.filter(field => field.obrigatorio).map(field => field.chave), [
+  const incondicionais = todosCampos.filter(field => field.obrigatorio && !field.condicao).map(field => field.chave);
+  assert.deepEqual(incondicionais, [
     'onb.nome_loja',
     'onb.website',
     'onb.mercado',
@@ -65,7 +67,43 @@ test('os campos obrigatórios são exatamente os 16 decididos na V1', () => {
     'onb.pol_devolucao_dias',
     'onb.pol_devolucao_portes',
   ]);
-  assert.equal(todosCampos.length, 28);
+  // Obrigatórios só sob condição: o gate certo ativa a exigência.
+  assert.deepEqual(todosCampos.filter(field => field.obrigatorio && field.condicao).map(field => field.chave), [
+    'onb.idiomas_outro',
+    'onb.fornecedor_email_outro',
+    'onb.plataforma_outra',
+    'onb.shopify_dominio',
+  ]);
+  assert.equal(todosCampos.length, 31);
+});
+
+test('toda a condicao aponta para um campo que existe no contrato', () => {
+  for (const field of todosCampos.filter(field => field.condicao)) {
+    assert.ok(byKey(field.condicao.campo), `${field.chave} depende de ${field.condicao.campo}, que não existe`);
+    assert.ok(typeof field.condicao.igual === 'string', field.chave);
+  }
+});
+
+test('campos condicionais nascem escondidos e sem required no markup', () => {
+  for (const field of todosCampos.filter(field => field.condicao)) {
+    const html = renderField(field);
+    assert.match(html, /<div class="field" data-campo="[^"]+" hidden>/, field.chave);
+    assert.doesNotMatch(html, /required/, field.chave);
+  }
+});
+
+test('matchesCondition: igualdade simples, multi-seleção e gate por responder', () => {
+  const cond = { campo: 'onb.plataforma', igual: 'Shopify' };
+  assert.equal(matchesCondition(cond, ['Shopify']), true);
+  assert.equal(matchesCondition(cond, ['shopify']), true, 'ignora maiúsculas');
+  assert.equal(matchesCondition(cond, ['WooCommerce']), false);
+  assert.equal(matchesCondition(cond, []), false, 'gate por responder deixa o campo inativo');
+  assert.equal(matchesCondition(cond, undefined), false);
+  // Multi-seleção: basta um dos valores marcados corresponder.
+  const idiomas = { campo: 'onb.idiomas', igual: 'Outro' };
+  assert.equal(matchesCondition(idiomas, ['PT', 'Outro']), true);
+  assert.equal(matchesCondition(idiomas, ['PT', 'EN']), false);
+  assert.equal(matchesCondition(null, ['qualquer']), true, 'sem condição está sempre ativo');
 });
 
 test('as escolhas dos novos campos de escolha única são as da especificação', () => {
@@ -76,13 +114,16 @@ test('as escolhas dos novos campos de escolha única são as da especificação'
   assert.deepEqual(byKey('onb.pol_devolucao_portes').escolhas, ['O cliente paga', 'A loja paga', 'Depende do motivo']);
 });
 
-test('texto_longo rende textarea e numero rende input numérico', () => {
+test('texto_longo rende textarea e numero rende input numérico com o passo certo', () => {
   assert.match(renderField(byKey('onb.voz_evitar')), /<textarea[^>]*name="onb\.voz_evitar"/);
   const limiar = renderField(byKey('onb.esc_limiar_eur'));
   assert.match(limiar, /type="number"/);
   assert.match(limiar, /min="0"/);
+  assert.match(limiar, /step="any"/, 'valores monetários aceitam decimais');
   assert.doesNotMatch(limiar, /required/);
-  assert.match(renderField(byKey('onb.pol_devolucao_dias')), /type="number"[^>]*required/);
+  const dias = renderField(byKey('onb.pol_devolucao_dias'));
+  assert.match(dias, /type="number"[^>]*required/);
+  assert.match(dias, /step="1"/, 'dias são inteiros');
 });
 
 test('nenhum campo pede segredos, e o Bloco B diz como se configuram', () => {

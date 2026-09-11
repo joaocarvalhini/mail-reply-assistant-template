@@ -18,9 +18,9 @@ export function renderLeadDialog() {
 
 // Onboarding pós-venda. O contrato é um import estático, por isso os blocos são
 // pré-renderizados todos de uma vez; mountOnboarding trata da navegação entre
-// eles. O passo `fim` é o destino do Seguinte enquanto só existe o Bloco A e
-// propõe a descarga das respostas — type="button", nunca submit: o ficheiro só
-// nasce de um clique explícito.
+// eles. O passo `fim` é o destino do Seguinte depois do último bloco e propõe
+// a descarga das respostas — type="button", nunca submit: o ficheiro só nasce
+// de um clique explícito.
 export function renderOnboardingDialog() {
   const steps = contractBlocks(onboardingContract).map(bloco =>
     `<section class="lead-step" data-step="${e(bloco.id)}" hidden aria-labelledby="onboarding-title-${e(bloco.id)}"><h3 class="step-title" id="onboarding-title-${e(bloco.id)}" tabindex="-1">${e(bloco.titulo)}</h3>${bloco.nota ? `<p class="step-note">${e(bloco.nota)}</p>` : ''}${renderBlock(bloco)}</section>`).join('');

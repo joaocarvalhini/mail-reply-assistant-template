@@ -10,7 +10,9 @@ export function fieldId(chave) { return chave.replace(/[^a-z0-9]+/gi, '-'); }
 function control(field, id) {
   const name = e(field.chave);
   const desc = field.ajuda ? ` aria-describedby="${id}-hint"` : '';
-  const req = field.obrigatorio ? ' required' : '';
+  // Campos condicionais começam inativos: o required só aparece quando o gate
+  // os ativa (components/onboarding-form.js, syncConditionals).
+  const req = field.obrigatorio && !field.condicao ? ' required' : '';
   // `data-prefill` marca os campos que admitem preenchimento prévio. A fonte
   // dos dados ainda não existe; quando existir, lê estes atributos.
   const pre = field.prefill ? ` data-prefill="${e(field.prefill)}"` : '';
@@ -31,7 +33,8 @@ function control(field, id) {
       field.escolhas.map((choice, index) => `<label class="choice"><input type="checkbox" name="${name}" id="${id}-${index}" value="${e(choice)}"><span>${e(choice)}</span></label>`).join('') + '</div>';
   }
   if (field.tipo === 'texto_longo') return `<textarea name="${name}" id="${id}" rows="3" maxlength="2000"${desc}${req}${pre}></textarea>`;
-  if (field.tipo === 'numero') return `<input name="${name}" id="${id}" type="number" min="0"${desc}${req}${pre}>`;
+  // inteiros (dias) rejeitam decimais; valores monetários aceitam-nos.
+  if (field.tipo === 'numero') return `<input name="${name}" id="${id}" type="number" min="0" step="${field.inteiro ? '1' : 'any'}"${desc}${req}${pre}>`;
   if (field.tipo === 'url') return `<input name="${name}" id="${id}" type="url" maxlength="200" autocomplete="url" placeholder="https://"${desc}${req}${pre}>`;
   if (field.tipo === 'email') return `<input name="${name}" id="${id}" type="email" maxlength="254" autocomplete="email"${desc}${req}${pre}>`;
   return `<input name="${name}" id="${id}" maxlength="200"${desc}${req}${pre}>`;
@@ -47,7 +50,7 @@ export function renderField(field) {
   const label = isGroup
     ? `<span class="field-label" id="${id}-label">${text}</span>`
     : `<label class="field-label" for="${id}">${text}</label>`;
-  return `<div class="field" data-campo="${e(field.chave)}">${label}${hint}${control(field, id)}</div>`;
+  return `<div class="field" data-campo="${e(field.chave)}"${field.condicao ? ' hidden' : ''}>${label}${hint}${control(field, id)}</div>`;
 }
 
 export function renderBlock(bloco) { return bloco.campos.map(renderField).join(''); }

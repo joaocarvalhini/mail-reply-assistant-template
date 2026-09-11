@@ -1,8 +1,10 @@
 // Contrato do onboarding pós-venda. Escrito à mão no website — ao contrário de
 // content/qualificacao.json, não é gerado pelo motor Python, que esta fase não
 // toca. É um contrato separado do de qualificação, com blocos próprios: cada
-// entrada em `blocos` é um passo do formulário, e blocos futuros (B, C, ...)
-// acrescentam-se ao array sem mexer no que já existe.
+// entrada em `blocos` é um passo do formulário. Campos com `condicao`
+// ({ campo, igual }) seguem o padrão da qualificação: só existem quando o
+// campo de que dependem tem o valor indicado — e o gate tanto pode ser
+// escolha única como multi-seleção.
 export const onboardingContract = {
   contrato: 2,
   blocos: [
@@ -43,6 +45,16 @@ export const onboardingContract = {
           pergunta: 'Idiomas de atendimento',
           obrigatorio: true,
           escolhas: ['PT', 'EN', 'ES', 'FR', 'Outro'],
+          ajuda: '',
+          prefill: null,
+        },
+        {
+          chave: 'onb.idiomas_outro',
+          tipo: 'texto',
+          pergunta: 'Que outros idiomas de atendimento?',
+          obrigatorio: true,
+          condicao: { campo: 'onb.idiomas', igual: 'Outro' },
+          escolhas: [],
           ajuda: '',
           prefill: null,
         },
@@ -92,6 +104,16 @@ export const onboardingContract = {
           prefill: null,
         },
         {
+          chave: 'onb.fornecedor_email_outro',
+          tipo: 'texto',
+          pergunta: 'Qual fornecedor de email?',
+          obrigatorio: true,
+          condicao: { campo: 'onb.fornecedor_email', igual: 'Outro' },
+          escolhas: [],
+          ajuda: '',
+          prefill: null,
+        },
+        {
           chave: 'onb.plataforma',
           tipo: 'escolha',
           pergunta: 'Plataforma da loja online',
@@ -101,12 +123,23 @@ export const onboardingContract = {
           prefill: null,
         },
         {
+          chave: 'onb.plataforma_outra',
+          tipo: 'texto',
+          pergunta: 'Qual plataforma?',
+          obrigatorio: true,
+          condicao: { campo: 'onb.plataforma', igual: 'Outra' },
+          escolhas: [],
+          ajuda: '',
+          prefill: null,
+        },
+        {
           chave: 'onb.shopify_dominio',
           tipo: 'texto',
           pergunta: 'Domínio Shopify da loja',
-          obrigatorio: false,
+          obrigatorio: true,
+          condicao: { campo: 'onb.plataforma', igual: 'Shopify' },
           escolhas: [],
-          ajuda: 'Só se a loja for Shopify — termina em .myshopify.com.',
+          ajuda: 'Termina em .myshopify.com.',
           prefill: null,
         },
       ],
@@ -175,10 +208,10 @@ export const onboardingContract = {
         {
           chave: 'onb.esc_limiar_eur',
           tipo: 'numero',
-          pergunta: 'A partir de que valor (€) um pedido deve ir sempre para uma pessoa',
+          pergunta: 'Limiar (€) para marcar um caso como urgente',
           obrigatorio: false,
           escolhas: [],
-          ajuda: 'Se ficar vazio, usamos 150 €.',
+          ajuda: 'Acima deste valor o assistente assinala o caso como urgente para a equipa rever com prioridade. Se ficar vazio, usamos 150 €.',
           prefill: null,
         },
         {
@@ -193,10 +226,10 @@ export const onboardingContract = {
         {
           chave: 'onb.esc_email',
           tipo: 'email',
-          pergunta: 'Email para onde seguem os pedidos escalados',
+          pergunta: 'Contacto operacional para casos que precisam de uma pessoa',
           obrigatorio: false,
           escolhas: [],
-          ajuda: 'Se ficar vazio, usamos o email do contacto operacional.',
+          ajuda: 'A equipa usa este contacto ao configurar o processo de escalamento. Se ficar vazio, usamos o email do contacto operacional.',
           prefill: null,
         },
         {
@@ -241,6 +274,7 @@ export const onboardingContract = {
           tipo: 'numero',
           pergunta: 'Prazo de devolução, em dias',
           obrigatorio: true,
+          inteiro: true,
           escolhas: [],
           ajuda: 'A política concreta da sua loja — não assumimos nenhum prazo por si.',
           prefill: null,

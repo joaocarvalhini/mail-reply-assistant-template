@@ -50,3 +50,16 @@ export function serializeOnboarding(entries, contract) {
 export function onboardingFileText(entries, contract) {
   return JSON.stringify(serializeOnboarding(entries, contract), null, 2) + '\n';
 }
+
+// Condições de visibilidade, alinhadas com o padrão da qualificação
+// (services/qualificacao.js): um gate por responder deixa o campo inativo, e
+// a comparação ignora maiúsculas. `values` é sempre um array — um valor para
+// escolhas únicas, vários para multi-seleção — por isso "idiomas inclui
+// Outro" e "plataforma é Outra" usam exatamente a mesma regra.
+export function matchesCondition(condicao, values) {
+  if (!condicao) return true;
+  if (!Array.isArray(values) || !values.length) return false;
+  const expected = Array.isArray(condicao.igual) ? condicao.igual : [condicao.igual];
+  return values.some(value =>
+    expected.some(alvo => String(value).trim().toLowerCase() === String(alvo).trim().toLowerCase()));
+}
