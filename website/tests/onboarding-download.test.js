@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { onboardingContract, onboardingConfig } from '../content/onboarding.js';
-import { CONTRACT_VERSION, ONBOARDING_FILE, serializeOnboarding, onboardingFileText } from '../services/onboarding.js';
+import { CONTRACT_VERSION, ONBOARDING_FILE, serializeOnboarding, onboardingFileText, contractBlocks } from '../services/onboarding.js';
 import { renderOnboardingDialog } from '../components/dialogs.js';
 import { downloadOnboarding } from '../components/onboarding-form.js';
 
@@ -96,6 +96,28 @@ test('o serializer lê diretamente de um FormData, como no click do dialog', () 
   const data = new FormData();
   for (const [chave, valor] of respostasCompletas) data.append(chave, valor);
   assert.deepEqual(serializeOnboarding(data, onboardingContract), serializeOnboarding(respostasCompletas, onboardingContract));
+});
+
+test('o JSON final inclui automaticamente todos os campos onb.* dos seis blocos', () => {
+  // Entradas sintéticas geradas do próprio contrato: um valor por campo, dois
+  // no multi-seleção. O serializer não conhece a V1 — se um bloco futuro
+  // acrescentar campos, este teste continua a provar a cobertura total.
+  const campos = contractBlocks(onboardingContract).flatMap(bloco => bloco.campos);
+  const entries = campos.flatMap(field =>
+    field.tipo === 'multipla'
+      ? [[field.chave, field.escolhas[0]], [field.chave, field.escolhas[1]]]
+      : [[field.chave, 'valor-' + field.chave]]);
+  const payload = serializeOnboarding(entries, onboardingContract);
+  assert.equal(payload.contrato, CONTRACT_VERSION);
+  assert.deepEqual(Object.keys(payload.respostas), campos.map(field => field.chave));
+  for (const field of campos) {
+    const valor = payload.respostas[field.chave];
+    if (field.tipo === 'multipla') {
+      assert.deepEqual(valor, [field.escolhas[0], field.escolhas[1]], field.chave);
+    } else {
+      assert.equal(valor, 'valor-' + field.chave, field.chave);
+    }
+  }
 });
 
 test('o texto do ficheiro é JSON válido com o contrato e as respostas', () => {

@@ -37,6 +37,65 @@ test('todos os campos do Bloco A são obrigatórios', () => {
   }
 });
 
+test('a V1 tem os seis blocos por esta ordem', () => {
+  assert.deepEqual(contractBlocks(onboardingContract).map(bloco => bloco.id), [
+    'loja', 'operacao', 'voz', 'escalamento', 'politicas', 'fontes',
+  ]);
+});
+
+test('os campos obrigatórios são exatamente os 16 decididos na V1', () => {
+  // A regra: sem omissão segura, não inferível pela equipa e necessário para
+  // configurar a loja sem voltar ao cliente. Se esta contagem mudar, muda por
+  // decisão explícita — o teste é o registo dela.
+  assert.deepEqual(todosCampos.filter(field => field.obrigatorio).map(field => field.chave), [
+    'onb.nome_loja',
+    'onb.website',
+    'onb.mercado',
+    'onb.idiomas',
+    'onb.contacto_nome',
+    'onb.contacto_email',
+    'onb.caixa_apoio',
+    'onb.fornecedor_email',
+    'onb.plataforma',
+    'onb.voz_assinatura',
+    'onb.voz_tratamento',
+    'onb.voz_tom',
+    'onb.pol_entrega',
+    'onb.pol_portes',
+    'onb.pol_devolucao_dias',
+    'onb.pol_devolucao_portes',
+  ]);
+  assert.equal(todosCampos.length, 28);
+});
+
+test('as escolhas dos novos campos de escolha única são as da especificação', () => {
+  assert.deepEqual(byKey('onb.fornecedor_email').escolhas, ['Microsoft 365 / Outlook', 'Gmail / Google Workspace', 'Outro']);
+  assert.deepEqual(byKey('onb.plataforma').escolhas, ['Shopify', 'WooCommerce', 'Outra']);
+  assert.deepEqual(byKey('onb.voz_tratamento').escolhas, ['Você', 'Tu']);
+  assert.deepEqual(byKey('onb.voz_tom').escolhas, ['Direto', 'Equilibrado', 'Caloroso']);
+  assert.deepEqual(byKey('onb.pol_devolucao_portes').escolhas, ['O cliente paga', 'A loja paga', 'Depende do motivo']);
+});
+
+test('texto_longo rende textarea e numero rende input numérico', () => {
+  assert.match(renderField(byKey('onb.voz_evitar')), /<textarea[^>]*name="onb\.voz_evitar"/);
+  const limiar = renderField(byKey('onb.esc_limiar_eur'));
+  assert.match(limiar, /type="number"/);
+  assert.match(limiar, /min="0"/);
+  assert.doesNotMatch(limiar, /required/);
+  assert.match(renderField(byKey('onb.pol_devolucao_dias')), /type="number"[^>]*required/);
+});
+
+test('nenhum campo pede segredos, e o Bloco B diz como se configuram', () => {
+  // Passwords, chaves de API, tokens e credenciais nunca entram no formulário
+  // (criar_loja.py trata-os à parte, por canal seguro).
+  for (const field of todosCampos) {
+    assert.doesNotMatch(field.chave + ' ' + field.pergunta, /password|palavra-passe|secret|token|api.?key|credencial/i, field.chave);
+  }
+  const operacao = contractBlocks(onboardingContract).find(bloco => bloco.id === 'operacao');
+  assert.match(operacao.nota, /nunca/i);
+  assert.match(operacao.nota, /canal seguro/i);
+});
+
 test('as escolhas de mercado e idiomas são as da especificação', () => {
   assert.deepEqual(byKey('onb.mercado').escolhas, ['Portugal', 'Espanha', 'Portugal + UE', 'Internacional', 'Outro']);
   assert.deepEqual(byKey('onb.idiomas').escolhas, ['PT', 'EN', 'ES', 'FR', 'Outro']);
