@@ -164,6 +164,41 @@ else
   esac
 fi
 
+# ── a guarda da primeira ativação ────────────────────────────────────────────
+#
+# Uma loja nunca arranca pela primeira vez em produção: o ensaio em
+# DRY_RUN=true é onde o lojista revê rascunhos. Sair de simulação é uma
+# decisão humana, tomada dias depois — edita-se este ficheiro, sem reinstalar
+# nada, e os timers relêem-no a cada disparo.
+#
+# O marcador de «já foi ativada» é o timer estar enabled: é o estado que este
+# script controla, e nenhum outro passo o cria. O estado/<loja>/assistente.db
+# não serve para isto: o passagem.py abre-o mesmo num --dry-run manual, e o
+# aquecer.py e o aprender.py também o criam antes de haver produção.
+if [ -f "$AMBIENTE" ]; then
+  SYSTEMCTL="${SYSTEMCTL:-systemctl}"
+  if "$SYSTEMCTL" is-enabled --quiet "assistente@$LOJA.timer" 2>/dev/null; then
+    echo "  ok   loja já ativada antes — sair de dry-run é decisão humana"
+  else
+    dry="$(sed -n 's/^DRY_RUN=//p' "$AMBIENTE" | tail -1 | cut -d'#' -f1 | tr -d ' \r' | tr '[:upper:]' '[:lower:]')"
+    regime="$(sed -n 's/^REGIME=//p' "$AMBIENTE" | tail -1 | cut -d'#' -f1 | tr -d ' \r' | tr '[:upper:]' '[:lower:]')"
+    lojadir="$(sed -n 's/^LOJA_DIR=//p' "$AMBIENTE" | tail -1 | cut -d'#' -f1 | tr -d ' \r\"')"
+    case "$dry" in
+      true|1|yes|sim) ;;
+      *) echo "ABORTADO: a primeira ativação de $LOJA exige DRY_RUN=true no $AMBIENTE." >&2
+         faltou="sim" ;;
+    esac
+    if [ "$regime" != "ensaio" ]; then
+      echo "ABORTADO: a primeira ativação exige REGIME=ensaio explícito (a omissão é producao)." >&2
+      faltou="sim"
+    fi
+    if [ -n "$lojadir" ] && [ "$lojadir" != "lojas/$LOJA" ]; then
+      echo "ABORTADO: LOJA_DIR=$lojadir no $AMBIENTE não é lojas/$LOJA — ambiente de outra loja." >&2
+      faltou="sim"
+    fi
+  fi
+fi
+
 for modelo in "${MODELOS[@]}"; do
   if [ ! -f "$DESTINO/deploy/$modelo" ]; then
     echo "FALTA  deploy/$modelo" >&2
@@ -236,8 +271,10 @@ Loja $LOJA verificada, instalada e a correr.
 
 A seguir, e por esta ordem:
 
-  1. Confirmar que o DRY_RUN está a true no $AMBIENTE. Uma loja nova corre
-     dias em simulação, com o lojista a ler os rascunhos.
+  1. Na primeira ativação, o DRY_RUN=true e o REGIME=ensaio foram exigidos à
+     entrada — a loja corre dias em simulação, com o lojista a ler os
+     rascunhos. Sair deles é uma decisão humana: edita-se o $AMBIENTE e mais
+     nada (os timers relêem-no a cada disparo).
   2. Ver como está:  LOJA_DIR=lojas/$LOJA ENV_FILE=$AMBIENTE $PYTHON situacao.py
   3. Acrescentar a loja ao frota.toml da agência.
 

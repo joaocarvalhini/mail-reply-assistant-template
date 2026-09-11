@@ -12,6 +12,7 @@ import contextlib
 import io
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -765,6 +766,127 @@ class ParidadeAdaptadores(unittest.TestCase):
         for nome in ativacao._COMERCIO.values():
             self.assertIn(nome, comercio.PLATAFORMAS)
             self.assertNotIn(nome, comercio.DUBLES)
+
+
+@unittest.skipIf(shutil.which("bash") is None, "precisa de bash")
+class DeployGuard(unittest.TestCase):
+    """A guarda da primeira ativação, corrida a sério com o script real.
+
+    O --simular atravessa o passo 1/5 (existência, permissões, guarda) e sai
+    antes de tocar no systemd: é o sítio exato onde a guarda tem de matar uma
+    instalação errada. O systemctl é um dublê que lê um marcador — «enabled»
+    é o estado que o script controla, e é isso que se finge aqui.
+    """
+
+    REPO = Path(__file__).resolve().parent
+    MODELOS = (
+        "assistente@.service", "assistente@.timer",
+        "assistente-aquecer@.service", "assistente-aquecer@.timer",
+        "assistente-perguntas@.service", "assistente-perguntas@.timer",
+        "assistente-ciclo@.service", "assistente-ciclo@.timer",
+        "assistente-manutencao@.service", "assistente-manutencao@.timer",
+        "assistente-alerta@.service",
+    )
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.destino = Path(self.tmp.name) / "srv"
+        (self.destino / "lojas" / "loja-x").mkdir(parents=True)
+        (self.destino / "env").mkdir(parents=True)
+        (self.destino / "deploy").mkdir(parents=True)
+        for modelo in self.MODELOS:
+            shutil.copy2(self.REPO / "deploy" / modelo, self.destino / "deploy" / modelo)
+        self.marcador = Path(self.tmp.name) / "timer-enabled"
+        self.systemctl = Path(self.tmp.name) / "systemctl"
+        self.systemctl.write_text(
+            "#!/usr/bin/env bash\n"
+            "# Dublê do systemctl: enabled só se o marcador existir.\n"
+            '[ -f "$MARCADOR" ] && exit 0\n'
+            "exit 1\n", encoding="utf-8")
+        self.systemctl.chmod(0o755)
+
+    def escrever_env(self, linhas: dict[str, str]) -> None:
+        alvo = self.destino / "env" / "loja-x.env"
+        alvo.write_text("".join(f"{k}={v}\n" for k, v in linhas.items()),
+                        encoding="utf-8")
+        alvo.chmod(0o600)
+
+    @staticmethod
+    def env_bom() -> dict[str, str]:
+        return {"LOJA_DIR": "lojas/loja-x", "DRY_RUN": "true", "REGIME": "ensaio"}
+
+    def instalar(self) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env["DESTINO"] = str(self.destino).replace("\\", "/")
+        env["SYSTEMCTL"] = str(self.systemctl).replace("\\", "/")
+        env["MARCADOR"] = str(self.marcador).replace("\\", "/")
+        return subprocess.run(
+            ["bash", str(self.REPO / "deploy" / "instalar-loja.sh").replace("\\", "/"),
+             "loja-x", "--simular"],
+            capture_output=True, text=True, encoding="utf-8", env=env, cwd=self.REPO)
+
+    def test_primeira_ativacao_com_dry_run_false_e_recusada(self) -> None:
+        self.escrever_env({**self.env_bom(), "DRY_RUN": "false"})
+        r = self.instalar()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("primeira ativação", r.stderr)
+        self.assertIn("Nada foi instalado.", r.stderr)
+
+    def test_primeira_ativacao_sem_dry_run_e_recusada(self) -> None:
+        env = self.env_bom()
+        del env["DRY_RUN"]
+        r = None
+        self.escrever_env(env)
+        r = self.instalar()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("DRY_RUN", r.stderr)
+
+    def test_primeira_ativacao_em_ensaio_passa(self) -> None:
+        self.escrever_env(self.env_bom())
+        r = self.instalar()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("--simular: nada foi verificado", r.stdout)
+
+    def test_regime_em_falta_e_recusado(self) -> None:
+        env = self.env_bom()
+        del env["REGIME"]
+        self.escrever_env(env)
+        r = self.instalar()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("REGIME=ensaio", r.stderr)
+
+    def test_regime_producao_e_recusado(self) -> None:
+        self.escrever_env({**self.env_bom(), "REGIME": "producao"})
+        r = self.instalar()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("REGIME=ensaio", r.stderr)
+
+    def test_loja_ja_ativada_nao_e_quebrada_por_dry_run_false(self) -> None:
+        """Sair de simulação é a decisão humana: o timer enabled é a prova de
+        que a primeira ativação já aconteceu, e a guarda não se intromete."""
+        self.marcador.touch()
+        self.escrever_env({**self.env_bom(), "DRY_RUN": "false", "REGIME": "producao"})
+        r = self.instalar()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("já ativada antes", r.stdout)
+
+    def test_loja_dir_de_outra_loja_e_recusado(self) -> None:
+        self.escrever_env({**self.env_bom(), "LOJA_DIR": "lojas/outra"})
+        r = self.instalar()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("outra loja", r.stderr)
+
+    def test_dry_run_com_comentario_inline_conta_como_true(self) -> None:
+        """O fragmento do --env escreve «DRY_RUN=true   # …»: a guarda lê o
+        mesmo formato que o dotenv lê, comentário incluído."""
+        self.escrever_env({
+            "LOJA_DIR": "lojas/loja-x",
+            "DRY_RUN": "true        # uma loja nova começa em simulação",
+            "REGIME": "ensaio       # sem esta linha, a omissão é producao",
+        })
+        r = self.instalar()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
 
 
 if __name__ == "__main__":
