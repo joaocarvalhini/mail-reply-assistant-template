@@ -139,6 +139,23 @@ SO_A_BASE = (
     SEGREDOS_DO_GRAPH + SEGREDOS_DA_SHOPIFY + SEGREDOS_DA_ANTHROPIC + ("MAILBOX",)
 )
 
+
+def ler_ambiente(caminho: Path) -> dict[str, str | None]:
+    """Lê um ficheiro de ambiente sem injetar nada no processo.
+
+    A inspeção read-only (a prontidão da admissão) precisa de responder sobre
+    um ficheiro sem o tornar o ambiente do processo — numa máquina com duas
+    lojas, injetar o ficheiro da loja A enquanto se pergunta pela B é o
+    finding que o `ENV_FILE` veio fechar. A chamada ao `dotenv_values` fica
+    aqui, na porta central, porque o teste `AmbientePorLoja` proíbe-a em todo
+    o lado menos neste ficheiro.
+
+    O que sai daqui não se imprime, não se persiste e não entra em mensagens
+    de erro: quem inspeciona reporta «presente/vazio/em falta», e só compara
+    identificadores não-secretos.
+    """
+    return dict(dotenv_values(caminho, encoding="utf-8", interpolate=False))
+
 # O que fica no lugar de um segredo dispensado. Não é vazio de propósito: uma
 # string vazia dá um 401 sem explicação se alguém a usar por engano, e este
 # aparece inteiro na mensagem de erro a dizer o que aconteceu. O ".invalid" é

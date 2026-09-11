@@ -8,6 +8,7 @@
     python criar_loja.py --importar <ficheiro>       o onboarding.json do website → ficha
     python criar_loja.py --transcrever --loja <nome> CAMPO=VALOR…  responde a ficha
     python criar_loja.py --confirmar --loja <nome> --por <quem> CAMPO…  confirma
+    python criar_loja.py --prontidao --loja <nome>   está pronta para ativar? (read-only)
     python criar_loja.py --formulario --loja <nome>  a 1.ª volta, para o cliente
     python criar_loja.py --validar    --loja <nome>  o que falta, o que se contradiz
     python criar_loja.py --seguimento --loja <nome>  a 2.ª volta, só com o que falta
@@ -42,6 +43,7 @@ import json
 from datetime import date
 from pathlib import Path
 
+from admissao import ativacao
 from admissao import campos as tabela
 from admissao import ficha as ficheiro
 from admissao import formulario
@@ -456,6 +458,27 @@ def _confirmar(args, f: ficheiro.Ficha) -> int:
     return 1 if recusados else 0
 
 
+def _prontidao(args) -> int:
+    """Esta loja está pronta para ativar? Derivado das fontes, read-only.
+
+    Não grava ficha, não cria estado/, não escreve em lojas/ e não injeta o
+    ambiente no processo: ler é tudo o que faz, e por isso pode ser corrido
+    as vezes que forem precisas enquanto se fecham blockers.
+    """
+    nome = _nome_da_loja(args.loja)
+    f = onboarding.ficha_existente(nome)
+    if f is None:
+        print(f"Não há ficha em estado/{nome}/ficha.json.")
+        print()
+        print("Comece por:")
+        print(f"  python criar_loja.py --nova {nome}")
+        print("  python criar_loja.py --importar onboarding.json --escrever")
+        return 1
+    rel = ativacao.avaliar_loja(f, ambiente=args.ambiente)
+    print(ativacao.texto(rel))
+    return 0 if rel.pronta else 1
+
+
 # Os segredos que o fragmento deixa por preencher, de propósito. Nenhum deles
 # entra num formulário, numa ficha, ou num ficheiro que esta ferramenta escreva.
 _SEGREDOS = (
@@ -578,6 +601,11 @@ def main(argv: list[str] | None = None) -> int:
                         "sobre o que falta quando não há pares")
     p.add_argument("--confirmar", action="store_true",
                    help="confirma campos já respondidos (precisa de --por)")
+    p.add_argument("--prontidao", action="store_true",
+                   help="está pronta para ativar? Relatório derivado, read-only")
+    p.add_argument("--ambiente", default="", metavar="FICHEIRO",
+                   help="no --prontidao, o ficheiro de ambiente a inspecionar "
+                        "(omissão: env/<loja>.env, depois .env)")
     p.add_argument("--por", default="",
                    help="quem transcreve ou confirma (obrigatório no --confirmar)")
     p.add_argument("--em", default="", metavar="AAAA-MM-DD",
@@ -638,7 +666,8 @@ def main(argv: list[str] | None = None) -> int:
     acoes = [args.contagem, args.qualificacao, args.mapa, args.contrato, args.formulario,
              args.validar, args.seguimento, args.ficha_publica, bool(args.nova),
              bool(args.importar), args.gerar, args.preview, bool(args.adotar),
-             args.tecnica, args.env, args.custo, args.transcrever, args.confirmar]
+             args.tecnica, args.env, args.custo, args.transcrever, args.confirmar,
+             args.prontidao]
     if sum(bool(x) for x in acoes) != 1:
         p.error("escolha uma ação (ver --help)")
 
@@ -697,6 +726,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.importar:
         return _importar(args)
+
+    if args.prontidao:
+        if not args.loja:
+            p.error("o --prontidao precisa de --loja")
+        return _prontidao(args)
 
     if not args.loja:
         p.error("esta ação precisa de --loja")

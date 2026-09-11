@@ -18,7 +18,9 @@ from pathlib import Path
 from unittest import mock
 
 import criar_loja
+from admissao import ativacao
 from admissao import ficha as ficheiro
+from admissao import gerar as gerador
 from admissao import transcricao
 from admissao.campos import POR_CHAVE
 from admissao.ficha import Ficha
@@ -477,6 +479,246 @@ class ConfirmarCLI(CriarLojaCLI):
         codigo, saida = self.correr("--confirmar", "--loja", "loja-x",
                                     "--por", "Ana", "--todos", "--criticos")
         self.assertEqual(codigo, 2, saida)
+
+
+class ProntidaoCLI(CriarLojaCLI):
+    """O --prontidao: derivado, read-only, e a morrer com um .env trocado."""
+
+    REPO = Path(__file__).resolve().parent
+
+    def setUp(self) -> None:
+        super().setUp()
+        shutil.copytree(self.REPO / "lojas" / "exemplo", self.raiz / "lojas" / "exemplo")
+
+    def preparar_loja(self, nome: str = "loja-x", mutar=None) -> Ficha:
+        f = ficheiro.de_ficheiro(self.REPO / "admissao" / "ficha-exemplo.json")
+        f.loja = nome
+        if mutar is not None:
+            mutar(f)
+        ficheiro.gravar(f, origem="teste")
+        return f
+
+    def gerar_loja(self, nome: str = "loja-x") -> None:
+        f = self.ficha(nome)
+        destino = self.raiz / "lojas" / nome
+        ficheiros = gerador.plano(f, destino, True)
+        gerador.escrever(ficheiros, destino, f)
+        ficheiro.gravar(f, origem="gerar")
+
+    def escrever_env(self, nome: str = "loja-x", omitir: tuple = (),
+                     substituir: dict | None = None) -> Path:
+        linhas = {
+            "LOJA_DIR": f"lojas/{nome}",
+            "FORNECEDOR": "outlook",
+            "PLATAFORMA": "shopify",
+            "DRY_RUN": "true",
+            "REGIME": "ensaio",
+            "MAILBOX": "apoio@loja-nova.example",
+            "ANTHROPIC_API_KEY": "sk-ant-teste",
+            "GRAPH_TENANT_ID": "00000000-0000-0000-0000-000000000000",
+            "GRAPH_CLIENT_ID": "11111111-1111-1111-1111-111111111111",
+            "GRAPH_CLIENT_SECRET": "segredo-graph-teste",
+            "SHOPIFY_STORE": "loja-nova.myshopify.com",
+            "SHOPIFY_CLIENT_ID": "22222222",
+            "SHOPIFY_CLIENT_SECRET": "segredo-shopify-teste",
+        }
+        for chave in omitir:
+            linhas.pop(chave)
+        for chave, valor in (substituir or {}).items():
+            linhas[chave] = valor
+        pasta = self.raiz / "env"
+        pasta.mkdir(exist_ok=True)
+        alvo = pasta / f"{nome}.env"
+        alvo.write_text("".join(f"{k}={v}\n" for k, v in linhas.items()),
+                        encoding="utf-8")
+        return alvo
+
+    def test_sem_ficha_recusa_sem_criar_estado(self) -> None:
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("Não há ficha", saida)
+        self.assertFalse((self.raiz / "estado").exists())
+
+    def test_ficha_incompleta_nao_pronta(self) -> None:
+        self.correr("--nova", "loja-x")
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("ESTADO: NÃO PRONTA", saida)
+        self.assertIn("obrigatórios por responder", saida)
+        self.assertIn("--transcrever", saida)
+
+    def test_read_only_nao_toca_em_nada(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env()
+        antes = self.arvore(self.raiz)
+        for _ in range(2):
+            codigo, _ = self.correr("--prontidao", "--loja", "loja-x")
+            self.assertEqual(codigo, 0)
+        self.assertEqual(self.arvore(self.raiz), antes)
+
+    def test_verde_quando_tudo_certo_e_sem_segredos_no_output(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env()
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 0, saida)
+        self.assertIn("ESTADO: PRONTA PARA ATIVAR", saida)
+        self.assertNotIn("BLOCKERS", saida)
+        self.assertIn("MANUAL", saida)  # os exemplos do molde, o verificar.py…
+        # Identificadores aparecem; segredos, nunca.
+        self.assertIn("apoio@loja-nova.example", saida)
+        for segredo in ("sk-ant-teste", "segredo-graph-teste", "segredo-shopify-teste"):
+            self.assertNotIn(segredo, saida)
+
+    def test_geracao_ausente_bloqueia(self) -> None:
+        self.preparar_loja()
+        self.escrever_env()
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("por gerar", saida)
+        self.assertIn("--gerar", saida)
+
+    def test_geracao_desatualizada_bloqueia(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env()
+        # A ficha mudou depois do --gerar: o que está em disco já não é o que
+        # a ficha confirmada geraria. O campo escolhido renderiza, mas não é
+        # bloqueante nem crítico — o estágio mantém-se e é a geração que acusa.
+        codigo, _ = self.correr("--transcrever", "--loja", "loja-x",
+                                "voz.eixo_formalidade=2")
+        self.assertEqual(codigo, 0)
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("desatualizada", saida)
+
+    def test_adapter_inexistente_nunca_e_verde(self) -> None:
+        def sem_shopify(f: Ficha) -> None:
+            f.responder("qual.plataforma", "WooCommerce", estado="confirmado",
+                        por="Ana", em="2026-02-03")
+            for chave in ("tec.shopify_dominio", "tec.shopify_client_id",
+                          "tec.shopify_app_url"):
+                f.campos.pop(chave, None)
+
+        self.preparar_loja(mutar=sem_shopify)
+        self.gerar_loja()
+        self.escrever_env(omitir=("PLATAFORMA", "SHOPIFY_STORE", "SHOPIFY_CLIENT_ID",
+                                  "SHOPIFY_CLIENT_SECRET"))
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("SEM ADAPTADOR", saida)
+        self.assertIn("ESTADO: NÃO PRONTA", saida)
+
+    def test_ambiente_em_falta_bloqueia_e_aponta_o_env(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("ambiente em falta", saida)
+        self.assertIn("--env", saida)
+
+    def test_secret_em_falta_e_vazio_bloqueiam(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env(omitir=("SHOPIFY_CLIENT_SECRET",),
+                          substituir={"GRAPH_CLIENT_SECRET": ""})
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("SHOPIFY_CLIENT_SECRET em falta", saida)
+        self.assertIn("GRAPH_CLIENT_SECRET vazio", saida)
+        self.assertNotIn("segredo", saida)
+
+    def test_mailbox_cruzada_bloqueia(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env(substituir={"MAILBOX": "apoio@outra-loja.example"})
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("MAILBOX", saida)
+        self.assertIn("outra loja", saida)
+
+    def test_shopify_store_cruzada_bloqueia(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env(substituir={"SHOPIFY_STORE": "outra.myshopify.com"})
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("SHOPIFY_STORE", saida)
+        self.assertIn("outra loja", saida)
+
+    def test_loja_dir_cruzado_bloqueia(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env(substituir={"LOJA_DIR": "lojas/outra"})
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("LOJA_DIR", saida)
+        self.assertIn("outra loja", saida)
+
+    def test_dry_run_ausente_ou_false_bloqueia(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env(omitir=("DRY_RUN",))
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("DRY_RUN", saida)
+        self.escrever_env(substituir={"DRY_RUN": "false"})
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("DRY_RUN", saida)
+
+    def test_regime_ausente_ou_producao_bloqueia(self) -> None:
+        self.preparar_loja()
+        self.gerar_loja()
+        self.escrever_env(omitir=("REGIME",))
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("REGIME", saida)
+        self.escrever_env(substituir={"REGIME": "producao"})
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("ensaio", saida)
+
+    def test_duas_lojas_isoladas_e_env_trocado_morre(self) -> None:
+        for nome in ("loja-x", "loja-y"):
+            self.preparar_loja(nome)
+            self.gerar_loja(nome)
+            self.escrever_env(nome)
+        estado_a = self.arvore(self.raiz / "estado" / "loja-x")
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-y")
+        self.assertEqual(codigo, 0, saida)
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-x")
+        self.assertEqual(codigo, 0, saida)
+        # O estado de A não foi tocado pelos comandos sobre B.
+        self.assertEqual(self.arvore(self.raiz / "estado" / "loja-x"), estado_a)
+        # E B com o ambiente de A não fica verde.
+        codigo, saida = self.correr("--prontidao", "--loja", "loja-y",
+                                    "--ambiente", "env/loja-x.env")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("outra loja", saida)
+
+
+class ParidadeAdaptadores(unittest.TestCase):
+    """A tabela fechada do ativacao não pode divergir dos registos reais.
+
+    A admissão não importa o correio/comercio (regra de camadas, verificada
+    no test_assistente); quem garante que os alvos da tabela continuam a
+    existir e a não ser dublês é este teste — como o MAPA do onboarding tem
+    a paridade dele com o contrato JSON.
+    """
+
+    def test_correio(self) -> None:
+        import correio
+        for nome in ativacao._CORREIO.values():
+            self.assertIn(nome, correio.FORNECEDORES)
+            self.assertNotIn(nome, correio.DUBLES)
+
+    def test_comercio(self) -> None:
+        import comercio
+        for nome in ativacao._COMERCIO.values():
+            self.assertIn(nome, comercio.PLATAFORMAS)
+            self.assertNotIn(nome, comercio.DUBLES)
 
 
 if __name__ == "__main__":
