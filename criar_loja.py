@@ -184,8 +184,8 @@ def _importar(args) -> int:
     """onboarding.json do website → ficha. Dry-run por omissão.
 
     A regra de ouro: esta ação nunca toca em lojas/. O que --escrever grava é
-    a ficha em estado/<nome>/, e mais nada -- a geração da loja continua humana,
-    pelo --gerar de sempre.
+    a ficha em estado/<nome>/ e a pré-visualização em entregas/ -- a geração da
+    loja continua humana, pelo --gerar de sempre.
     """
     caminho = Path(args.importar)
     try:
@@ -206,11 +206,44 @@ def _importar(args) -> int:
     if not args.escrever:
         print("Nada foi escrito. Para gravar a ficha, acrescente --escrever.")
         return 0
-    if any(a.resultado in ("novo", "atualizado") for a in aplicacoes):
+
+    # A pré-visualização é o pipeline de sempre (o do --preview), não um
+    # mecanismo segundo. Corre antes do gravar: o escrever() regista na ficha
+    # o sha do que escreveu, e uma única gravação persiste campos e gerados --
+    # é isso que deixa o rerun distinguir "alterado pelo import" de "editado
+    # à mão" em vez de recusar os próprios ficheiros.
+    destino = ENTREGAS / nome / "preview"
+    try:
+        ficheiros = gerador.plano(f, destino, False)
+        gerador.verificar(ficheiros, destino, f, False)
+    except guardas.GuardaFalhou as erro:
+        print()
+        print(f"ABORTADO, nada foi escrito: {erro}")
+        return 1
+    tocados = gerador.escrever(ficheiros, destino, f)
+    if tocados or any(a.resultado in ("novo", "atualizado") for a in aplicacoes):
         ficheiro.gravar(f, origem="importar")
         print(f"Ficha gravada em {ficheiro.caminho(nome)}")
     else:
         print("A ficha já dizia isto: nada mudou, nada foi gravado.")
+    print()
+    print(f"PRÉ-VISUALIZAÇÃO em {destino}")
+    print()
+    for x in ficheiros:
+        print(f"  {x.estado:<11} {x.relativo}")
+    editados = [x for x in ficheiros if x.estado == "editado"]
+    if editados:
+        print()
+        print("Um ficheiro editado à mão não é reescrito. Ou devolve a alteração à")
+        print("ficha, ou entrega-o de vez aos humanos:")
+        for x in editados:
+            print(f"  python criar_loja.py --adotar {x.relativo} --loja {nome}")
+    print()
+    if tocados:
+        print(f"{len(tocados)} ficheiros de pré-visualização escritos.")
+    else:
+        print("A pré-visualização já estava em dia: nenhum ficheiro tocado.")
+    print("lojas/ não foi tocada -- a geração final continua humana, pelo --gerar.")
     return 0
 
 

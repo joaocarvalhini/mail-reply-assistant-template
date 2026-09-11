@@ -58,6 +58,7 @@ mesma coisa vista de fora: quem faz, quando, e o que o cliente recebe.
 | — | Antes da chamada | `--validar` — a lista **é** o guião da chamada | — |
 | — | Agendada | a chamada, 30-40 minutos | — |
 | 5 | Se sobrou muito da chamada | `--formulario` | 83 perguntas |
+| 5b | Cliente preencheu o onboarding no site | `--importar onboarding.json` | — |
 | 6 | Depois da chamada | transcrever e confirmar, com nome e data | — |
 | 7 | — | `--validar` | — |
 | 8 | Ficha respondida | `--preview --escrever` | a base como vai ficar, para ler |
@@ -227,9 +228,30 @@ Não peça a base de conhecimento escrita. Peça respostas.
 
 ## 6 · Transcrever para a ficha
 
-As respostas entram na ficha como `indicado`; passam a `confirmado` quando a
-pessoa responsável as confirmar, com nome e data. Um campo confirmado sem quem
-e quando é considerado inválido — a proveniência não é opcional.
+**Quando o cliente respondeu ao onboarding do website, não se transcreve nada** —
+importa-se o ficheiro que ele descarregou no fim:
+
+```bash
+python criar_loja.py --importar onboarding.json              # o plano; nada é escrito
+python criar_loja.py --importar onboarding.json --escrever   # grava a ficha e o preview
+```
+
+O dry-run mostra o que entra na ficha, o que fica sem destino (com a razão), o
+que não tem adaptador, e o que continua em falta. O `--escrever` grava
+`estado/<loja>/ficha.json` — tudo `indicado`, com proveniência `onboarding` — e
+corre a pré-visualização para `entregas/`. **Nunca toca em `lojas/`**: a geração
+continua a ser o passo 10, humano e separado. Reimportar é seguro: o que uma
+pessoa já confirmou nunca é sobrescrito (aparece no relatório como ignorado), e
+correr o mesmo ficheiro duas vezes não muda um byte.
+
+Sem `--loja`, o nome técnico deriva do nome da loja no ficheiro; com `--loja`,
+respeita-o. Uma ficha existente cujo website ou nome não corresponda ao do
+ficheiro recusa o import — estados de lojas diferentes nunca se misturam.
+
+No resto, a regra é a de sempre: as respostas entram na ficha como `indicado`;
+passam a `confirmado` quando a pessoa responsável as confirmar, com nome e data.
+Um campo confirmado sem quem e quando é considerado inválido — a proveniência
+não é opcional.
 
 Uma resposta que venha de uma página do site escreve-se com `fonte: website` e
 a URL em `referencia`, e fica `indicado` até alguém confirmar. **Não há extração

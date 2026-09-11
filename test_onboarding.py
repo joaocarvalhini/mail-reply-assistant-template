@@ -482,11 +482,47 @@ class ImportarCLI(unittest.TestCase):
 
     def test_rerun_do_mesmo_ficheiro_nao_muda_um_byte(self) -> None:
         self.escrever("onboarding.json")
-        antes = self.arvore(self.raiz / "estado")
+        estado_antes = self.arvore(self.raiz / "estado")
+        entregas_antes = self.arvore(self.raiz / "entregas")
         codigo, saida = self.escrever("onboarding.json")
         self.assertEqual(codigo, 0)
         self.assertIn("nada mudou", saida)
-        self.assertEqual(self.arvore(self.raiz / "estado"), antes)
+        self.assertEqual(self.arvore(self.raiz / "estado"), estado_antes)
+        self.assertEqual(self.arvore(self.raiz / "entregas"), entregas_antes)
+
+    def preview(self, nome: str = "loja-prova") -> Path:
+        return self.raiz / "entregas" / "admissao" / nome / "preview"
+
+    def test_escrever_corre_o_preview_para_entregas(self) -> None:
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0)
+        self.assertIn("PRÉ-VISUALIZAÇÃO", saida)
+        self.assertIn("lojas/ não foi tocada", saida)
+        preview = self.preview()
+        politicas = (preview / "knowledge" / "politicas.md").read_text(encoding="utf-8")
+        self.assertIn("Os portes custam 3,90 €; grátis acima de 50 €.", politicas)
+        voz = (preview / "prompt" / "voz.md").read_text(encoding="utf-8")
+        self.assertIn('"Atenciosamente", "Caro cliente"', voz)
+        self.assertIn("Nunca prometas: datas concretas de reembolso", voz)
+        # A ficha do import está longe dos bloqueantes: o loja.toml fica retido.
+        self.assertIn("retido", saida)
+        self.assertFalse((preview / "loja.toml").exists())
+        # E a lojas/ versionada continua byte a byte igual.
+        self.assertEqual(self.arvore(self.raiz / "lojas"), self.lojas_antes)
+
+    def test_rerun_com_nova_submissao_atualiza_o_preview_sem_o_amarrotar(self) -> None:
+        """Sem o sha dos gerados persistido na ficha, o rerun via os próprios
+        ficheiros de preview como «editado à mão» e recusava-se a atualizá-los."""
+        self.escrever("onboarding.json")
+        respostas = respostas_completas()
+        respostas["onb.pol_portes"] = "4,90 €; grátis acima de 60 €"
+        payload_ficheiro(self.raiz, respostas)
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0)
+        self.assertNotIn("editado", saida)
+        politicas = (self.preview() / "knowledge" / "politicas.md").read_text(
+            encoding="utf-8")
+        self.assertIn("Os portes custam 4,90 €; grátis acima de 60 €.", politicas)
 
     def test_rerun_com_nova_submissao_atualiza_o_indicado(self) -> None:
         self.escrever("onboarding.json")
