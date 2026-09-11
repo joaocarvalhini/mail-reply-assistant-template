@@ -6,6 +6,8 @@
     python criar_loja.py --mapa                      a folha para montar o formulário
     python criar_loja.py --nova <nome>               abre a ficha de uma loja
     python criar_loja.py --importar <ficheiro>       o onboarding.json do website → ficha
+    python criar_loja.py --transcrever --loja <nome> CAMPO=VALOR…  responde a ficha
+    python criar_loja.py --confirmar --loja <nome> --por <quem> CAMPO…  confirma
     python criar_loja.py --formulario --loja <nome>  a 1.ª volta, para o cliente
     python criar_loja.py --validar    --loja <nome>  o que falta, o que se contradiz
     python criar_loja.py --seguimento --loja <nome>  a 2.ª volta, só com o que falta
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import date
 from pathlib import Path
 
 from admissao import campos as tabela
@@ -45,6 +48,7 @@ from admissao import formulario
 from admissao import gerar as gerador
 from admissao import guardas
 from admissao import onboarding
+from admissao import transcricao
 from admissao import validacao
 from nucleo.config import confirmar_slug
 from nucleo.texto import saida_utf8
@@ -247,6 +251,211 @@ def _importar(args) -> int:
     return 0
 
 
+_MARCAS_TRANSCRICAO = {
+    "novo": "[ novo ]",
+    "atualizado": "[atual.]",
+    "inalterado": "[ igual]",
+    "recusado": "[RECUS.]",
+}
+
+
+def _fechar_transcricao(f: ficheiro.Ficha, eventos: list[transcricao.Evento]) -> int:
+    """O relatório da transcrição, a gravação (só se algo mudou) e o exit code."""
+    mudou = [e for e in eventos if e.resultado in ("novo", "atualizado")]
+    recusados = [e for e in eventos if e.resultado == "recusado"]
+    print()
+    for evento in eventos:
+        print(f"  {_MARCAS_TRANSCRICAO[evento.resultado]} {evento.chave}")
+        if evento.detalhe:
+            print(f"           {evento.detalhe}")
+    print()
+    if mudou:
+        ficheiro.gravar(f, origem="transcrever")
+        print(f"Ficha gravada em {ficheiro.caminho(f.loja)} — tudo indicado.")
+        print("Confirmar é outro gesto, e outra pessoa pode fazê-lo:")
+        print(f"  python criar_loja.py --confirmar --loja {f.loja} --por <quem> CAMPO…")
+    else:
+        print("Nada mudou: nada foi gravado.")
+    if recusados:
+        print()
+        print(f"{len(recusados)} recusados ficaram por escrever. Corrija e corra")
+        print("outra vez — o que já estava bem não se perde.")
+    return 1 if recusados else 0
+
+
+def _mostrar_pergunta(campo: tabela.Campo, resultado: validacao.Resultado,
+                      nota: str, f: ficheiro.Ficha) -> None:
+    print()
+    print(f"{campo.seccao} · {campo.chave}")
+    print(f"  {campo.pergunta}")
+    if campo.escolhas:
+        print("  opções: " + " · ".join(campo.escolhas))
+    if campo.exemplo:
+        print(f"  ex.: {campo.exemplo}")
+    if campo.ajuda:
+        print(f"  ({campo.ajuda})")
+    bruto = f.bruto(campo.chave)
+    if resultado.estado == "invalido" and bruto is not None:
+        if isinstance(bruto, list):
+            bruto = "; ".join(str(v) for v in bruto)
+        print(f"  agora: «{bruto}» — {resultado.mensagem}")
+    if nota:
+        print(f"  conflito: {nota}")
+
+
+def _transcrever_interativo(args, f: ficheiro.Ficha, *, por: str, fonte: str,
+                            hoje: str) -> int:
+    """Sem pares na linha de comandos, pergunta-se um a um o que falta.
+
+    A lista de alvos é a mesma do --validar: o que bloqueia, mais os dois lados
+    de cada contradição. Enter salta, «q» termina — e o que já foi respondido
+    fica gravado à mesma, porque uma sessão interrompida não deita fora meia
+    hora de chamada com o cliente.
+    """
+    resultados = validacao.avaliar(f)
+    conflitos = validacao.contradicoes(f)
+    em_conflito = {c for conflito in conflitos for c in conflito.campos}
+    notas: dict[str, str] = {}
+    for conflito in conflitos:
+        for chave in conflito.campos:
+            notas[chave] = f"{conflito.descricao} Perguntar: {conflito.pergunta}"
+    alvos: list[tabela.Campo] = []
+    for campo in tabela.CAMPOS:
+        resultado = resultados.get(campo.chave)
+        if resultado is None:
+            continue
+        if resultado.estado in validacao.BLOQUEIA or campo.chave in em_conflito:
+            alvos.append(campo)
+        elif args.com_complemento and resultado.estado == "opcional_em_falta":
+            alvos.append(campo)
+    if not alvos:
+        print(f"Nada por resolver em {f.loja}.")
+        return 0
+    print()
+    print(f"{f.loja}: {len(alvos)} campos por resolver. Enter salta, «q» termina.")
+    eventos: list[transcricao.Evento] = []
+    for campo in alvos:
+        _mostrar_pergunta(campo, resultados[campo.chave],
+                          notas.get(campo.chave, ""), f)
+        while True:
+            try:
+                linha = input("  > ")
+            except EOFError:
+                print()
+                linha = "q"
+            if linha.strip().lower() == "q":
+                return _fechar_transcricao(f, eventos)
+            if not linha.strip():
+                break
+            # Um par de cada vez, e não o lote inteiro: a resposta pode abrir
+            # a porta condicional da pergunta que vem a seguir.
+            evento = transcricao.transcrever(
+                f, [(campo.chave, linha)], por=por, fonte=fonte, hoje=hoje)[0]
+            if evento.resultado != "recusado":
+                eventos.append(evento)
+                break
+            print(f"     recusado: {evento.detalhe}")
+    return _fechar_transcricao(f, eventos)
+
+
+def _transcrever(args, f: ficheiro.Ficha) -> int:
+    """Responde campos da ficha sem editar JSON à mão.
+
+    Duas formas: pares CAMPO=VALOR na linha de comandos, ou nenhum par e o
+    comando pergunta, um a um, só o que está por resolver. Nada é confirmado
+    aqui: transcrever indica; confirmar é outro gesto.
+    """
+    por = args.por
+    fonte = args.fonte or "transcricao"
+    hoje = date.today().isoformat()
+    if args.nao_aplicavel and args.itens:
+        print("Ou pares CAMPO=VALOR, ou --nao-aplicavel CAMPO… — os dois juntos não.")
+        return 2
+    if args.nao_aplicavel:
+        eventos = transcricao.marcar_nao_aplicavel(
+            f, args.nao_aplicavel, por=por, fonte=fonte, hoje=hoje)
+        return _fechar_transcricao(f, eventos)
+    if not args.itens:
+        return _transcrever_interativo(args, f, por=por, fonte=fonte, hoje=hoje)
+    pares: list[tuple[str, str]] = []
+    for item in args.itens:
+        chave, sep, valor = item.partition("=")
+        if not sep or not chave.strip():
+            print(f"Não percebi «{item}»: o formato é CAMPO=VALOR.")
+            return 2
+        pares.append((chave.strip(), valor))
+    eventos = transcricao.transcrever(
+        f, pares, por=por, fonte=fonte, referencia=args.referencia, hoje=hoje)
+    return _fechar_transcricao(f, eventos)
+
+
+_MARCAS_CONFIRMACAO = {
+    "confirmado": "[conf. ]",
+    "ja_confirmado": "[ igual]",
+    "recusado": "[RECUS.]",
+}
+
+
+def _confirmar(args, f: ficheiro.Ficha) -> int:
+    """Passa campos indicados a confirmado, com quem e quando.
+
+    Confirmar não muda valores: diz «revi e respondo por isto». O import do
+    onboarding e o --transcrever indicam; este comando confirma — e é o único
+    sítio onde o estado confirmado nasce.
+    """
+    if not args.por:
+        print("Falta --por: confirmar sem dizer quem confirmou não é confirmação.")
+        return 2
+    em = args.em or date.today().isoformat()
+    try:
+        date.fromisoformat(em)
+    except ValueError:
+        print(f"Data inválida: «{em}». O formato é AAAA-MM-DD.")
+        return 2
+    combinacoes = sum(bool(x) for x in (args.todos, args.criticos, args.itens))
+    if combinacoes > 1:
+        print("Escolha uma: CAMPO…, --criticos ou --todos.")
+        return 2
+    if args.todos:
+        chaves = [c.chave for c in tabela.CAMPOS if f.estado(c.chave) == "indicado"]
+    elif args.criticos:
+        chaves = validacao.criticos_por_confirmar(f)
+    elif args.itens:
+        chaves = []
+        for item in args.itens:
+            if "=" in item:
+                print(f"«{item}» traz um valor: o --confirmar só recebe nomes de")
+                print("campos. Para responder, use o --transcrever.")
+                return 2
+            chaves.append(item.strip())
+    else:
+        print("Diga o que confirmar: CAMPO…, --criticos ou --todos.")
+        return 2
+    if not chaves:
+        print(f"Nada a confirmar em {f.loja}.")
+        return 0
+    eventos = transcricao.confirmar(f, chaves, por=args.por, em=em)
+    confirmados = [e for e in eventos if e.resultado == "confirmado"]
+    recusados = [e for e in eventos if e.resultado == "recusado"]
+    print()
+    for evento in eventos:
+        print(f"  {_MARCAS_CONFIRMACAO[evento.resultado]} {evento.chave}")
+        if evento.detalhe:
+            print(f"           {evento.detalhe}")
+    print()
+    if confirmados:
+        ficheiro.gravar(f, origem="confirmar")
+        print(f"Ficha gravada — {len(confirmados)} confirmados por {args.por} em {em}.")
+    else:
+        print("Nada mudou: nada foi gravado.")
+    estagio, motivos = validacao.prontidao(f)
+    if estagio == "pronto_dry_run":
+        print()
+        print("A ficha está PRONTA PARA DRY-RUN. A seguir:")
+        print(f"  python criar_loja.py --preview --loja {f.loja}")
+    return 1 if recusados else 0
+
+
 # Os segredos que o fragmento deixa por preencher, de propósito. Nenhum deles
 # entra num formulário, numa ficha, ou num ficheiro que esta ferramenta escreva.
 _SEGREDOS = (
@@ -364,6 +573,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--importar", default="", metavar="FICHEIRO",
                    help="importa um onboarding.json do website para a ficha; "
                         "sem --escrever é só o plano")
+    p.add_argument("--transcrever", action="store_true",
+                   help="responde campos da ficha: CAMPO=VALOR…, ou um a um "
+                        "sobre o que falta quando não há pares")
+    p.add_argument("--confirmar", action="store_true",
+                   help="confirma campos já respondidos (precisa de --por)")
+    p.add_argument("--por", default="",
+                   help="quem transcreve ou confirma (obrigatório no --confirmar)")
+    p.add_argument("--em", default="", metavar="AAAA-MM-DD",
+                   help="a data da confirmação (por omissão: hoje)")
+    p.add_argument("--fonte", default="",
+                   help="de onde vieram as respostas (omissão: transcricao)")
+    p.add_argument("--referencia", default="",
+                   help="p.ex. o email ou a chamada de onde foram transcritas")
+    p.add_argument("--todos", action="store_true",
+                   help="no --confirmar, todos os campos indicados")
+    p.add_argument("--criticos", action="store_true",
+                   help="no --confirmar, só os campos críticos por confirmar")
+    p.add_argument("--nao-aplicavel", nargs="+", default=[], metavar="CAMPO",
+                   dest="nao_aplicavel",
+                   help="no --transcrever, marca campos como não aplicáveis")
     p.add_argument("--contagem", action="store_true",
                    help="quantos campos existem, por volta")
     p.add_argument("--qualificacao", action="store_true",
@@ -400,6 +629,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="no relatório, mostra também os campos que estão bem")
     p.add_argument("--para", default="",
                    help="escreve num ficheiro em vez do sítio por omissão")
+    p.add_argument("itens", nargs="*", metavar="CAMPO=VALOR",
+                   help="no --transcrever, as respostas; no --confirmar, os campos")
     args = p.parse_args(argv)
 
     saida_utf8()
@@ -407,9 +638,12 @@ def main(argv: list[str] | None = None) -> int:
     acoes = [args.contagem, args.qualificacao, args.mapa, args.contrato, args.formulario,
              args.validar, args.seguimento, args.ficha_publica, bool(args.nova),
              bool(args.importar), args.gerar, args.preview, bool(args.adotar),
-             args.tecnica, args.env, args.custo]
+             args.tecnica, args.env, args.custo, args.transcrever, args.confirmar]
     if sum(bool(x) for x in acoes) != 1:
         p.error("escolha uma ação (ver --help)")
+
+    if (args.itens or args.nao_aplicavel) and not (args.transcrever or args.confirmar):
+        p.error("CAMPO=VALOR e --nao-aplicavel só com --transcrever ou --confirmar")
 
     if args.contagem:
         print()
@@ -486,6 +720,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     f = ficheiro.carregar(nome)
+
+    if args.transcrever:
+        return _transcrever(args, f)
+
+    if args.confirmar:
+        return _confirmar(args, f)
 
     if args.validar:
         texto, codigo = _relatorio(f, args.tudo)

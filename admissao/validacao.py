@@ -101,6 +101,16 @@ def _tipo_valido(campo: Campo, valor: object) -> str:
     return ""
 
 
+def erro_de_resposta(campo: Campo, valor: object) -> str:
+    """A mesma regra do `avaliar`, para validar um valor **antes** de o gravar.
+
+    Quem escreve na ficha (a transcrição) não pode esperar pelo relatório de
+    lacunas para saber que um valor não serve: recusa-o na entrada, com a
+    mesma mensagem que o relatório daria.
+    """
+    return _tipo_valido(campo, valor)
+
+
 def avaliar(ficha: Ficha) -> dict[str, Resultado]:
     """Um resultado por campo da tabela.
 
