@@ -2,6 +2,7 @@ import { leadConfig, stepConfig } from '../content/lead.js';
 import { submitLead } from '../services/leads.js';
 import { loadContract, stepFields, siteFields, visibleFields, pruneAnswers, answeredPairs } from '../services/qualificacao.js';
 import { renderStep } from './qualificacao.js';
+import { mountDialogControls } from './dialog-controls.js';
 import { escapeHTML as e } from './shared.js';
 
 // Step 1 asks for the minimum contact information. Completing it does NOT mean
@@ -14,14 +15,7 @@ const STEP_ORDER=['contacto','operacao','contexto'];
 export function mountLeadForm(){
  const dialog=document.querySelector('#lead-dialog'),form=document.querySelector('#lead-form'),status=document.querySelector('#lead-status'),submit=document.querySelector('#lead-submit');
  document.querySelectorAll('[data-lead-open]').forEach(button=>button.addEventListener('click',()=>dialog.showModal()));
- document.querySelectorAll('[data-close-dialog]').forEach(button=>button.addEventListener('click',()=>button.closest('dialog').close()));
- document.querySelectorAll('dialog').forEach(modal=>modal.addEventListener('keydown',event=>{
-  if(event.key!=='Tab')return;
-  const controls=[...modal.querySelectorAll('button,input,textarea,select,summary,a[href],[tabindex="0"]')].filter(el=>!el.disabled&&el.getClientRects().length);
-  const first=controls[0],last=controls.at(-1);
-  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}
-  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
- }));
+ mountDialogControls();
 
  let steps=null; // stays null unless the contract loads
  form.addEventListener('submit',async event=>{

@@ -50,6 +50,11 @@ dialog select{width:100%;background:#0f141b;border:1px solid #465264;border-radi
 dialog .choice input[type="radio"]{appearance:none;width:17px;height:17px;flex-shrink:0;border:1px solid #75869c;border-radius:50%;margin:0;padding:0;display:grid;place-items:center;background:transparent;cursor:pointer}
 dialog .choice input[type="radio"]:checked{border-color:var(--accent)}
 dialog .choice input[type="radio"]:checked::before{content:'';width:9px;height:9px;border-radius:50%;background:var(--accent)}
+/* Multi-select do onboarding: o mesmo visual do .checkbox-label, mas dentro da
+   lista .field-choices. */
+dialog .choice input[type="checkbox"]{appearance:none;width:17px;height:17px;flex-shrink:0;border:1px solid #75869c;border-radius:2px;margin:0;padding:0;display:grid;place-items:center;background:transparent;cursor:pointer}
+dialog .choice input[type="checkbox"]:checked{background:var(--accent);border-color:var(--accent)}
+dialog .choice input[type="checkbox"]:checked::before{content:'';width:8px;height:5px;border-left:2px solid var(--accent-ink);border-bottom:2px solid var(--accent-ink);transform:translateY(-1px) rotate(-45deg)}
 .lead-nav{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:26px}
 .lead-nav .button{width:auto;margin-top:0;gap:14px}
 .step-progress{font:10px var(--utility);color:var(--muted);margin:0;letter-spacing:.08em}

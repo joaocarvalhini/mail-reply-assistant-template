@@ -1,6 +1,7 @@
 import { renderPage } from './components/page.js';
 import { mountWorkflow } from './motion/workflow.js';
 import { mountLeadForm } from './components/lead-form.js';
+import { mountOnboarding } from './components/onboarding-form.js';
 import { product } from './content/product.js';
 import { mountArtDirection } from './motion/art-direction.js';
 
@@ -8,6 +9,7 @@ if(!document.querySelector('#app').hasChildNodes())document.querySelector('#app'
 document.querySelector('main').tabIndex=-1;
 mountWorkflow();
 mountLeadForm();
+mountOnboarding();
 mountArtDirection();
 
 const header=document.querySelector('.site-header');
