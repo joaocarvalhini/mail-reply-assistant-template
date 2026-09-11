@@ -10,10 +10,17 @@ classe ImportarCLI, que trabalha numa pasta descartável.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
+import criar_loja
+from admissao import ficha as ficheiro
 from admissao import onboarding
 from admissao import validacao
 from admissao.campos import POR_CHAVE
@@ -405,6 +412,162 @@ class Relatorio(unittest.TestCase):
         texto = onboarding.relatorio("loja-prova", "onboarding.json", plano, aplicacoes, f)
         self.assertIn("IGNORADO POR JÁ ESTAR CONFIRMADO", texto)
         self.assertIn("Assinatura Confirmada", texto)
+
+
+class ImportarCLI(unittest.TestCase):
+    """O comando --importar do criar_loja.py, end-to-end, numa pasta descartável.
+
+    A pasta tem o mínimo para o comando correr: o contrato canónico (lido de
+    website/content/, relativo à cwd) e a lojas/exemplo versionada, que faz de
+    testemunha -- o import nunca lhe pode tocar, a ela nem a lojas/ nenhuma.
+    """
+
+    def setUp(self) -> None:
+        repo = Path(__file__).resolve().parent
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raiz = Path(self.tmp.name)
+        (self.raiz / "website" / "content").mkdir(parents=True)
+        shutil.copy2(repo / "website" / "content" / "onboarding.json",
+                     self.raiz / "website" / "content" / "onboarding.json")
+        shutil.copytree(repo / "lojas" / "exemplo", self.raiz / "lojas" / "exemplo")
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.raiz)
+        self.payload = payload_ficheiro(self.raiz, respostas_completas())
+        self.lojas_antes = self.arvore(self.raiz / "lojas")
+
+    @staticmethod
+    def arvore(pasta: Path) -> dict[str, bytes]:
+        if not pasta.is_dir():
+            return {}
+        return {str(p.relative_to(pasta)): p.read_bytes()
+                for p in sorted(pasta.rglob("*")) if p.is_file()}
+
+    def correr(self, *argv: str) -> tuple[int, str]:
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            codigo = criar_loja.main(list(argv))
+        return codigo, saida.getvalue()
+
+    def escrever(self, *argv: str) -> tuple[int, str]:
+        return self.correr("--importar", *argv, "--escrever")
+
+    def test_dry_run_nao_escreve_nada(self) -> None:
+        codigo, saida = self.correr("--importar", "onboarding.json")
+        self.assertEqual(codigo, 0)
+        self.assertIn("Nada foi escrito.", saida)
+        for seccao in ("IMPORTADO DO CLIENTE", "CONFIGURAÇÃO/OMISSÃO DA EQUIPA",
+                       "SEM DESTINO", "EM FALTA", "ESTÁGIO"):
+            self.assertIn(seccao, saida)
+        self.assertFalse((self.raiz / "estado").exists())
+        self.assertFalse((self.raiz / "entregas").exists())
+        self.assertEqual(self.arvore(self.raiz / "lojas"), self.lojas_antes)
+
+    def test_escrever_grava_a_ficha_e_nada_mais(self) -> None:
+        codigo, _ = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0)
+        alvo = self.raiz / "estado" / "loja-prova" / "ficha.json"
+        self.assertTrue(alvo.is_file())
+        f = ficheiro.de_ficheiro(alvo, "loja-prova")
+        self.assertEqual(f.valor("voz.assinatura"), "Equipa Loja Prova")
+        self.assertEqual(f.estado("voz.assinatura"), "indicado")
+        self.assertEqual(f.proveniencia("voz.assinatura")["fonte"], "onboarding")
+        self.assertEqual(f.valor("corr.categoria_rascunho"), "IA-Rascunhado")
+        self.assertEqual(f.valor("corr.categoria_humano"), "Precisa de humano")
+        self.assertEqual(f.proveniencia("corr.categoria_rascunho")["fonte"],
+                         "configuracao da equipa")
+        self.assertEqual(f.estado("esc.frequencia_urgente"), "desconhecido")
+        self.assertFalse((self.raiz / "lojas" / "loja-prova").exists())
+        self.assertEqual(self.arvore(self.raiz / "lojas"), self.lojas_antes)
+
+    def test_rerun_do_mesmo_ficheiro_nao_muda_um_byte(self) -> None:
+        self.escrever("onboarding.json")
+        antes = self.arvore(self.raiz / "estado")
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0)
+        self.assertIn("nada mudou", saida)
+        self.assertEqual(self.arvore(self.raiz / "estado"), antes)
+
+    def test_rerun_com_nova_submissao_atualiza_o_indicado(self) -> None:
+        self.escrever("onboarding.json")
+        respostas = respostas_completas()
+        respostas["onb.voz_assinatura"] = "Equipa Nova Assinatura"
+        payload_ficheiro(self.raiz, respostas)
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0)
+        self.assertIn("atualizado", saida)
+        f = ficheiro.carregar("loja-prova")
+        self.assertEqual(f.valor("voz.assinatura"), "Equipa Nova Assinatura")
+        self.assertEqual(f.estado("voz.assinatura"), "indicado")
+
+    def test_confirmado_por_uma_pessoa_nunca_e_sobrescrito(self) -> None:
+        self.escrever("onboarding.json")
+        f = ficheiro.carregar("loja-prova")
+        f.responder("voz.assinatura", "Assinatura Decidida Pela Equipa",
+                    estado="confirmado", por="Ana", em="2026-09-01", fonte="formulario")
+        ficheiro.gravar(f, origem="teste")
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0)
+        self.assertIn("IGNORADO POR JÁ ESTAR CONFIRMADO", saida)
+        self.assertIn("Assinatura Decidida Pela Equipa", saida)
+        relida = ficheiro.carregar("loja-prova")
+        self.assertEqual(relida.valor("voz.assinatura"), "Assinatura Decidida Pela Equipa")
+        self.assertEqual(relida.estado("voz.assinatura"), "confirmado")
+
+    def test_colisao_com_outra_loja_e_recusada_sem_escrita(self) -> None:
+        self.escrever("onboarding.json")
+        alvo = self.raiz / "estado" / "loja-prova" / "ficha.json"
+        antes = alvo.read_bytes()
+        outra = respostas_completas()
+        outra["onb.website"] = "https://outra-loja.example"
+        (self.raiz / "outra.json").write_text(json.dumps(
+            {"contrato": 2, "respostas": outra}, ensure_ascii=False), encoding="utf-8")
+        codigo, saida = self.escrever("outra.json")
+        self.assertEqual(codigo, 1)
+        self.assertIn("Recusado", saida)
+        self.assertIn("Nada foi escrito.", saida)
+        self.assertEqual(alvo.read_bytes(), antes)
+
+    def test_loja_explicita_e_respeitada(self) -> None:
+        codigo, _ = self.escrever("onboarding.json", "--loja", "nome-escolhido")
+        self.assertEqual(codigo, 0)
+        self.assertTrue((self.raiz / "estado" / "nome-escolhido" / "ficha.json").is_file())
+        self.assertFalse((self.raiz / "estado" / "loja-prova").exists())
+
+    def test_contrato_diferente_e_recusado_sem_escrita(self) -> None:
+        payload_ficheiro(self.raiz, respostas_completas(), contrato=3)
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 1)
+        self.assertIn("Nada foi escrito.", saida)
+        self.assertFalse((self.raiz / "estado").exists())
+
+    def test_segredo_no_payload_recusa_tudo_sem_escrita(self) -> None:
+        respostas = respostas_completas()
+        respostas["SHOPIFY_CLIENT_SECRET"] = "segredo-colado-a-mao"
+        payload_ficheiro(self.raiz, respostas)
+        codigo, _ = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 1)
+        self.assertFalse((self.raiz / "estado").exists())
+
+    def test_ficheiro_inexistente_e_recusado(self) -> None:
+        codigo, saida = self.correr("--importar", "nao-existe.json")
+        self.assertEqual(codigo, 1)
+        self.assertIn("Nada foi escrito.", saida)
+
+    def test_sem_adaptador_e_reportado_e_fica_na_ficha(self) -> None:
+        respostas = respostas_completas()
+        respostas["onb.fornecedor_email"] = "Gmail / Google Workspace"
+        respostas["onb.plataforma"] = "WooCommerce"
+        del respostas["onb.shopify_dominio"]  # o gate fecha-se, o campo não viaja
+        payload_ficheiro(self.raiz, respostas)
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0)
+        self.assertIn("SEM ADAPTADOR", saida)
+        self.assertIn("Gmail", saida)
+        self.assertIn("WooCommerce", saida)
+        f = ficheiro.carregar("loja-prova")
+        self.assertEqual(f.valor("qual.fornecedor_email"), "Gmail ou Google Workspace")
+        self.assertEqual(f.valor("qual.plataforma"), "WooCommerce")
 
 
 if __name__ == "__main__":

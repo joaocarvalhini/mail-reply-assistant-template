@@ -5,6 +5,7 @@
     python criar_loja.py --qualificacao              as perguntas de antes do preço
     python criar_loja.py --mapa                      a folha para montar o formulário
     python criar_loja.py --nova <nome>               abre a ficha de uma loja
+    python criar_loja.py --importar <ficheiro>       o onboarding.json do website → ficha
     python criar_loja.py --formulario --loja <nome>  a 1.ª volta, para o cliente
     python criar_loja.py --validar    --loja <nome>  o que falta, o que se contradiz
     python criar_loja.py --seguimento --loja <nome>  a 2.ª volta, só com o que falta
@@ -43,6 +44,7 @@ from admissao import ficha as ficheiro
 from admissao import formulario
 from admissao import gerar as gerador
 from admissao import guardas
+from admissao import onboarding
 from admissao import validacao
 from nucleo.config import confirmar_slug
 from nucleo.texto import saida_utf8
@@ -178,6 +180,40 @@ def _registar_metricas(f: ficheiro.Ficha) -> None:
         saida.write(linha + "\n")
 
 
+def _importar(args) -> int:
+    """onboarding.json do website → ficha. Dry-run por omissão.
+
+    A regra de ouro: esta ação nunca toca em lojas/. O que --escrever grava é
+    a ficha em estado/<nome>/, e mais nada -- a geração da loja continua humana,
+    pelo --gerar de sempre.
+    """
+    caminho = Path(args.importar)
+    try:
+        respostas = onboarding.carregar_payload(caminho)
+        nome = (_nome_da_loja(args.loja) if args.loja
+                else onboarding.derivar_slug(respostas))
+        f = onboarding.ficha_existente(nome) or ficheiro.Ficha(loja=nome)
+        onboarding.confirmar_identidade(f, respostas)
+    except onboarding.ErroOnboarding as erro:
+        print()
+        print(f"Importação recusada: {erro}")
+        print()
+        print("Nada foi escrito.")
+        return 1
+    plano = onboarding.planear(respostas)
+    aplicacoes = onboarding.aplicar(f, plano, referencia=caminho.name)
+    print(onboarding.relatorio(nome, caminho.name, plano, aplicacoes, f))
+    if not args.escrever:
+        print("Nada foi escrito. Para gravar a ficha, acrescente --escrever.")
+        return 0
+    if any(a.resultado in ("novo", "atualizado") for a in aplicacoes):
+        ficheiro.gravar(f, origem="importar")
+        print(f"Ficha gravada em {ficheiro.caminho(nome)}")
+    else:
+        print("A ficha já dizia isto: nada mudou, nada foi gravado.")
+    return 0
+
+
 # Os segredos que o fragmento deixa por preencher, de propósito. Nenhum deles
 # entra num formulário, numa ficha, ou num ficheiro que esta ferramenta escreva.
 _SEGREDOS = (
@@ -292,6 +328,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="nome da loja, ex.: a-nova-loja (ou lojas/a-nova-loja)")
     p.add_argument("--nova", default="", metavar="NOME",
                    help="abre a ficha de uma loja nova")
+    p.add_argument("--importar", default="", metavar="FICHEIRO",
+                   help="importa um onboarding.json do website para a ficha; "
+                        "sem --escrever é só o plano")
     p.add_argument("--contagem", action="store_true",
                    help="quantos campos existem, por volta")
     p.add_argument("--qualificacao", action="store_true",
@@ -311,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gerar", action="store_true",
                    help="mostra o que seria escrito em lojas/<nome>/")
     p.add_argument("--escrever", action="store_true",
-                   help="com --gerar, escreve mesmo")
+                   help="com --gerar ou --importar, escreve mesmo")
     p.add_argument("--preview", action="store_true",
                    help="gera para entregas/, a partir do que está só indicado")
     p.add_argument("--adotar", default="", metavar="FICHEIRO",
@@ -334,8 +373,8 @@ def main(argv: list[str] | None = None) -> int:
 
     acoes = [args.contagem, args.qualificacao, args.mapa, args.contrato, args.formulario,
              args.validar, args.seguimento, args.ficha_publica, bool(args.nova),
-             args.gerar, args.preview, bool(args.adotar), args.tecnica,
-             args.env, args.custo]
+             bool(args.importar), args.gerar, args.preview, bool(args.adotar),
+             args.tecnica, args.env, args.custo]
     if sum(bool(x) for x in acoes) != 1:
         p.error("escolha uma ação (ver --help)")
 
@@ -388,6 +427,9 @@ def main(argv: list[str] | None = None) -> int:
         print("A seguir:")
         print(f"  python criar_loja.py --formulario --loja {nome}")
         return 0
+
+    if args.importar:
+        return _importar(args)
 
     if not args.loja:
         p.error("esta ação precisa de --loja")
