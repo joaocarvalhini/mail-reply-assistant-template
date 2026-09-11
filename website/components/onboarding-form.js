@@ -31,10 +31,23 @@ export function mountOnboarding() {
   }
 
   next.addEventListener('click', () => {
+    // Grupos multi-escolha obrigatórios: "pelo menos uma opção". O required
+    // nativo não serve aqui — num checkbox exige aquela opção específica.
+    for (const group of sections[current].querySelectorAll('[data-required-group]')) {
+      const boxes = [...group.querySelectorAll('input[type="checkbox"]')];
+      boxes[0].setCustomValidity(boxes.some(box => box.checked) ? '' : 'Selecione pelo menos uma opção.');
+      if (!boxes[0].reportValidity()) return;
+    }
     // Só os campos obrigatórios do bloco visível contam, e só ao sair dele.
     const required = [...sections[current].querySelectorAll('input,select,textarea')].filter(input => input.required);
     if (required.some(input => !input.reportValidity())) return;
     show(current + 1);
+  });
+  form.addEventListener('change', event => {
+    const group = event.target.closest?.('[data-required-group]');
+    if (!group) return;
+    const boxes = [...group.querySelectorAll('input[type="checkbox"]')];
+    boxes[0].setCustomValidity(boxes.some(box => box.checked) ? '' : 'Selecione pelo menos uma opção.');
   });
   back.addEventListener('click', () => show(current - 1));
   // Não há submit: o Enter num campo não pode sair do bloco sem validar.

@@ -23,7 +23,11 @@ function control(field, id) {
       field.escolhas.map(choice => `<option value="${e(choice)}">${e(choice)}</option>`).join('') + '</select>';
   }
   if (field.tipo === 'multipla' && field.escolhas.length) {
-    return `<div class="field-choices" role="group" aria-labelledby="${id}-label"${desc}>` +
+    // Obrigatório aqui significa "pelo menos uma opção": o required nativo nos
+    // checkboxes exigiria marcar todas, por isso o grupo leva uma marca própria
+    // e a validação acontece no Seguinte (components/onboarding-form.js).
+    const groupReq = field.obrigatorio ? ' data-required-group aria-required="true"' : '';
+    return `<div class="field-choices" role="group" aria-labelledby="${id}-label"${desc}${groupReq}>` +
       field.escolhas.map((choice, index) => `<label class="choice"><input type="checkbox" name="${name}" id="${id}-${index}" value="${e(choice)}"><span>${e(choice)}</span></label>`).join('') + '</div>';
   }
   if (field.tipo === 'url') return `<input name="${name}" id="${id}" type="url" maxlength="200" autocomplete="url" placeholder="https://"${desc}${req}${pre}>`;

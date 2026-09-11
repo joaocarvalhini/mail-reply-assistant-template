@@ -30,12 +30,9 @@ test('o Bloco A é o primeiro e tem os campos da especificação, por ordem', ()
   ]);
 });
 
-test('obrigatórios: loja, website, contacto e email; mercado e idiomas opcionais', () => {
-  for (const key of ['onb.nome_loja', 'onb.website', 'onb.contacto_nome', 'onb.contacto_email']) {
-    assert.equal(byKey(key).obrigatorio, true, key);
-  }
-  for (const key of ['onb.mercado', 'onb.idiomas']) {
-    assert.equal(byKey(key).obrigatorio, false, key);
+test('todos os campos do Bloco A são obrigatórios', () => {
+  for (const field of blocoA) {
+    assert.equal(field.obrigatorio, true, field.chave);
   }
 });
 
@@ -67,15 +64,25 @@ test('o markup escapa o conteúdo do contrato e liga rótulo a controlo', () => 
 
 test('obrigatório leva required; opcional diz-se no rótulo', () => {
   assert.match(renderField(byKey('onb.nome_loja')), /required/);
-  assert.match(renderField(byKey('onb.mercado')), /\(opcional\)/);
-  assert.doesNotMatch(renderField(byKey('onb.contacto_email')), /\(opcional\)/);
+  // Nenhum campo do Bloco A é opcional; o rótulo "(opcional)" testa-se com um
+  // campo sintético para a regra continuar provada.
+  const opcional = renderField({ chave: 'onb.extra', tipo: 'texto', pergunta: 'Campo extra', obrigatorio: false, escolhas: [], ajuda: '', prefill: null });
+  assert.match(opcional, /\(opcional\)/);
+  assert.doesNotMatch(opcional, /required/);
+  assert.doesNotMatch(renderBlock(contractBlocks(onboardingContract)[0]), /\(opcional\)/);
 });
 
-test('só loja, website e email estão marcados para prefill', () => {
+test('loja, website, contacto operacional e email suportam prefill', () => {
+  const slots = {
+    'onb.nome_loja': 'loja',
+    'onb.website': 'website',
+    'onb.contacto_nome': 'contacto',
+    'onb.contacto_email': 'email',
+  };
   for (const field of blocoA) {
     const html = renderField(field);
-    if (['onb.nome_loja', 'onb.website', 'onb.contacto_email'].includes(field.chave)) {
-      assert.match(html, /data-prefill="[a-z]+"/, field.chave);
+    if (slots[field.chave]) {
+      assert.ok(html.includes(`data-prefill="${slots[field.chave]}"`), field.chave);
     } else {
       assert.doesNotMatch(html, /data-prefill/, field.chave);
     }
@@ -90,6 +97,18 @@ test('idiomas saem em checkboxes agrupados; mercado, com 5 opções, sai em sele
   assert.match(renderField(byKey('onb.mercado')), /<select/);
   assert.match(renderField(byKey('onb.contacto_email')), /type="email"/);
   assert.match(renderField(byKey('onb.website')), /type="url"/);
+});
+
+test('obrigatório num multi-select é do grupo, não de cada checkbox', () => {
+  // required nativo num checkbox exigiria marcar essa opção específica; a
+  // obrigatoriedade do grupo ("pelo menos uma") viaja em data-required-group
+  // e é validada no Seguinte.
+  const idiomas = renderField(byKey('onb.idiomas'));
+  assert.match(idiomas, /data-required-group/);
+  assert.match(idiomas, /aria-required="true"/);
+  assert.doesNotMatch(idiomas, /type="checkbox"[^>]*required/);
+  const mercado = renderField(byKey('onb.mercado'));
+  assert.match(mercado, /<select[^>]* required/);
 });
 
 test('a ajuda do contacto liga-se ao campo por aria-describedby', () => {
