@@ -1,4 +1,4 @@
-﻿# Mail Reply Assistant — website comercial
+# Mail Reply Assistant — website comercial
 
 Website independente em HTML, CSS e módulos JavaScript. O redesenho mantém a stack existente e acrescenta uma cena Three.js. A automação Python, as bases de dados e o deploy do produto não são utilizados pelo website.
 
@@ -54,7 +54,9 @@ A screenshot fornecida e o [Dopamine Studio](https://www.dopaminestudio.io/) ori
 | `motion/workflow.js` | Progressão do scroll, etapas manuais, cenário sem encomenda e revisão |
 | `motion/art-direction.js` | Partículas com trajetórias, máscaras tipográficas, pausas e resposta ao cursor |
 | `scenes/hero.js` | Geometria curva, iluminação, projeção HTML, percurso e ciclo de vida WebGL |
-| `services/leads.js` | Validação, resumo local e contrato para um endpoint futuro |
+| `services/leads.js` | Validação do pedido de avaliação e envio para `/api/lead` |
+| `functions/` | Pages Functions do intake: submissões públicas e consulta administrativa |
+| `migrations/`, `wrangler.toml` | Esquema D1 e configuração do projeto Pages (sem segredos) |
 | `styles/tokens.css` | Paleta, tipos, escalas, espaçamento, raios, motion e camadas |
 | `styles/base.css`, `workflow.css`, `responsive.css` | Composição, estados e adaptação de ecrã |
 | `styles/art-direction.css` | Composição refinada, materiais, luz, transições e microinterações |
@@ -81,9 +83,71 @@ Cada kit aceita `id` único, `name`, `description`, `setup`, `recurring`, `featu
 
 ## Pedido de avaliação
 
-O formulário valida os dados e prepara um ficheiro de texto local. Explica antes e depois que o pedido não é enviado. Ao fechar, limpa os campos. Não usa cookies, armazenamento local, analytics, email ou rede para recolher estes dados.
+O formulário valida os dados no browser e envia-os para `POST /api/lead`, que volta a validar no servidor e guarda no D1. O sucesso só é mostrado depois da confirmação real do servidor; um erro deixa os dados intactos para nova tentativa. Não usa cookies, armazenamento local, analytics ou email. Ver «Intake da beta pública» abaixo.
 
-Para uma integração futura, `leadConfig.mode` pode passar a `endpoint`, com `endpoint` relativo à mesma origem. O adaptador envia JSON por POST e exige uma resposta HTTP bem-sucedida com `{"accepted": true}`. Uma resposta 200 sem confirmação não é tratada como pedido recebido. O backend de receção, a gestão dos pedidos e as condições de tratamento de dados terão de existir antes de ativar este modo. Não foi criado um endpoint fictício.
+## Intake da beta pública
+
+O intake corre em Cloudflare Pages Functions (`functions/`), na mesma origem do site, com persistência em D1. Os payloads pessoais nunca são escritos em logs.
+
+| Rota | Método | Acesso |
+| --- | --- | --- |
+| `/api/lead` | POST | público (honeypot + mesma origem) |
+| `/api/onboarding` | POST | público (honeypot + mesma origem) |
+| `/api/admin/leads` · `/api/admin/leads/<id>` | GET | `Authorization: Bearer $ADMIN_TOKEN` |
+| `/api/admin/onboardings` · `/api/admin/onboardings/<id>` | GET | idem |
+| `/api/admin/onboardings/<id>/ficheiro` | GET | idem; devolve o JSON importável |
+
+**Setup local.**
+
+
+```sh
+cd website
+npm run build
+printf 'ADMIN_TOKEN=um-token-local\n' > .dev.vars   # nunca versionado
+npx wrangler d1 migrations apply mail-reply-assistant-intake --local
+npx wrangler pages dev dist
+```
+
+O `wrangler` corre por `npx`, sem dependência nova no projeto. Sem D1 local, o site estático continua a funcionar com `python -m http.server` como antes — só os envios falham.
+
+**Variáveis e secrets.**
+
+
+- `ADMIN_TOKEN` — secret server-side das rotas `/api/admin/*`. Produção: `npx wrangler pages secret put ADMIN_TOKEN`. Local: `.dev.vars`. Nunca no frontend nem no Git.
+- `wrangler.toml` — tem o `database_id` do D1 (não é segredo); substituir o placeholder depois de `npx wrangler d1 create mail-reply-assistant-intake`.
+
+**Consultar submissões.**
+
+
+```sh
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<site>/api/admin/leads
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<site>/api/admin/leads/<id>
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<site>/api/admin/onboardings
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<site>/api/admin/onboardings/<id>
+```
+
+**Do onboarding à loja (revisão humana).**
+
+
+```sh
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://<site>/api/admin/onboardings/<id>/ficheiro -o onboarding.json
+python criar_loja.py --importar onboarding.json            # dry-run, revê o plano
+python criar_loja.py --importar onboarding.json --escrever # aplica à ficha
+```
+
+A criação da loja continua humana e separada (`--gerar`); a API só lê.
+
+**Deploy (quando autorizado).**
+
+
+```sh
+npx wrangler d1 create mail-reply-assistant-intake   # anotar o database_id no wrangler.toml
+npx wrangler d1 migrations apply mail-reply-assistant-intake --remote
+npx wrangler pages secret put ADMIN_TOKEN
+npx wrangler pages deploy dist
+```
+
 
 ## Factos preservados
 
@@ -142,7 +206,7 @@ O teste cobre 320, 375, 390, 768, 1024, 1440 e 1920 px; estados do workflow; edi
 
 As amostras de 1440 px e mobile tiveram p95 de 7 ms entre callbacks. Uma amostra de 1920 px registou p95 de 28 ms e duas pausas superiores a 50 ms; a repetição isolada de cinco segundos regressou a 7 ms e cerca de 60 desenhos WebGL/s. A inicialização mais longa foi 1,14 s. Isto é evidência local variável, não uma garantia de FPS ou de desempenho em redes móveis. O SVG permanece disponível durante a inicialização.
 
-Limites da validação: Chromium/Chrome local, sem ensaio em dispositivos físicos, Safari ou Firefox. Não equivale a certificação de acessibilidade nem a medição de desempenho em redes móveis. O website ainda não recebe pedidos online e não foi publicado.
+Limites da validação: Chromium/Chrome local, sem ensaio em dispositivos físicos, Safari ou Firefox. Não equivale a certificação de acessibilidade nem a medição de desempenho em redes móveis. Os testes de browser correm contra o build estático, sem as Functions do intake.
 
 ## Ficheiros da auditoria e refinamento atual
 

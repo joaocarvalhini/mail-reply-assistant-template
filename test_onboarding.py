@@ -605,6 +605,33 @@ class ImportarCLI(unittest.TestCase):
         self.assertEqual(f.valor("qual.fornecedor_email"), "Gmail ou Google Workspace")
         self.assertEqual(f.valor("qual.plataforma"), "WooCommerce")
 
+    def test_o_fixture_da_api_importa_end_to_end(self) -> None:
+        """O JSON que GET /api/admin/onboardings/:id/ficheiro devolve — gerado
+        pela validação server-side do website — passa no mesmo comando do
+        download do browser."""
+        repo = Path(__file__).resolve().parent
+        shutil.copy2(repo / "website" / "tests" / "fixtures" / "onboarding-api.json",
+                     self.payload)
+        codigo, saida = self.escrever("onboarding.json")
+        self.assertEqual(codigo, 0, saida)
+        f = ficheiro.carregar("loja-prova")
+        self.assertEqual(f.valor("neg.nome_comercial"), "Loja Prova")
+
+
+class CompatibilidadeComAApi(unittest.TestCase):
+    """O JSON recuperado por GET /api/admin/onboardings/:id/ficheiro continua
+    importável. O fixture é gerado pela validação server-side do website
+    (website/functions/_lib/validar.js — o tests/api-onboarding.test.js garante
+    que o que a API guarda é exatamente este ficheiro)."""
+
+    FIXTURE = Path("website/tests/fixtures/onboarding-api.json")
+
+    def test_payload_da_api_importa_e_planeia(self) -> None:
+        respostas = onboarding.carregar_payload(self.FIXTURE, CONTRATO)
+        plano = onboarding.planear(respostas, CONTRATO)
+        self.assertEqual(respostas["onb.nome_loja"], "Loja Prova")
+        self.assertTrue(plano.propostas, "o payload da API devia gerar propostas")
+
 
 if __name__ == "__main__":
     unittest.main()

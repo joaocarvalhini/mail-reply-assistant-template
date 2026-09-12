@@ -70,3 +70,8 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+
+# Cloudflare: estado local do wrangler e os segredos locais das Functions
+# (o token administrativo). O de produção vive nos secrets do projeto Pages.
+.wrangler/
+.dev.vars
