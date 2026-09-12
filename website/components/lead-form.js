@@ -5,14 +5,14 @@ import { renderStep } from './qualificacao.js';
 import { mountDialogControls } from './dialog-controls.js';
 import { escapeHTML as e } from './shared.js';
 
-// Step 1 asks for the minimum contact information. Completing it does NOT mean
-// the lead was captured: in this phase there is no endpoint, no database and no
-// external service. If the visitor closes the page, what they typed is gone --
-// the summary only exists once they press the button and the browser writes the
-// file. Persistence and delivery are later, functional work.
+// Step 1 asks for the minimum contact information. With leadConfig in
+// 'endpoint' mode the form posts to /api/lead and only reports success after
+// the server confirms reception; in 'download' mode nothing leaves the
+// browser and the summary file says so. Either way, a failure keeps whatever
+// was typed — nothing is cleared on error.
 const STEP_ORDER=['contacto','operacao','contexto'];
 
-export function mountLeadForm(){
+export function mountLeadForm({fetchImpl,formEntries}={}){
  const dialog=document.querySelector('#lead-dialog'),form=document.querySelector('#lead-form'),status=document.querySelector('#lead-status'),submit=document.querySelector('#lead-submit');
  document.querySelectorAll('[data-lead-open]').forEach(button=>button.addEventListener('click',()=>dialog.showModal()));
  mountDialogControls();
@@ -20,10 +20,11 @@ export function mountLeadForm(){
  let steps=null; // stays null unless the contract loads
  form.addEventListener('submit',async event=>{
   event.preventDefault();if(!form.reportValidity()||submit.disabled)return;
-  submit.disabled=true;status.textContent='A preparar o pedido…';
+  submit.disabled=true;
+  status.textContent=leadConfig.mode==='download'?'A preparar o pedido…':'A enviar o pedido…';
   try{
-   const data=Object.fromEntries(new FormData(form));
-   const result=await submitLead(data,leadConfig,{qualification:steps?steps.pairs():[]});
+   const data=Object.fromEntries(formEntries?formEntries():new FormData(form));
+   const result=await submitLead(data,leadConfig,{qualification:steps?steps.pairs():[],fetchImpl});
    if(result.kind==='download'){
     const url=URL.createObjectURL(new Blob([result.text],{type:'text/plain;charset=utf-8'}));
     const anchor=document.createElement('a');anchor.href=url;anchor.download='mail-reply-assistant-pedido.txt';document.body.append(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);
@@ -35,11 +36,11 @@ export function mountLeadForm(){
  dialog.addEventListener('close',()=>{form.reset();steps?.reset();status.textContent=leadConfig.mode==='download'?'O pedido é guardado num ficheiro. Não é enviado.':''});
 
  // Progressive enhancement. Any failure leaves the short form exactly as it is.
- enhance(form,submit).then(controller=>{steps=controller}).catch(()=>{});
+ enhance(form,submit,fetchImpl).then(controller=>{steps=controller}).catch(()=>{});
 }
 
-async function enhance(form,submit){
- const contract=await loadContract();
+async function enhance(form,submit,fetchImpl){
+ const contract=await loadContract('content/qualificacao.json',{fetchImpl});
  if(!contract){console.warn('[lead] contrato de qualificação indisponível; fica o formulário curto.');return null}
  const fields=siteFields(contract);
  const contacto=form.querySelector('#lead-step-contacto');

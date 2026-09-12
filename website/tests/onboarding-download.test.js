@@ -147,12 +147,14 @@ test('o texto do ficheiro é JSON válido com o contrato e as respostas', () => 
   assert.deepEqual(JSON.parse(text), serializeOnboarding(respostasCompletas, onboardingContract));
 });
 
-test('o passo final propõe a descarga como ação explícita, nunca submit', () => {
+test('o passo final tem o envio como CTA principal e a descarga como fallback, nunca submit', () => {
   const html = renderOnboardingDialog();
   const fim = html.slice(html.indexOf('data-step="fim"'));
-  assert.match(fim, /<button class="button" type="button" data-onboarding-download>/);
+  assert.match(fim, /<button class="button" type="button" data-onboarding-submit>/);
+  assert.match(fim, /<button class="quiet-button" type="button" data-onboarding-download>/);
+  assert.ok(fim.indexOf('data-onboarding-submit') < fim.indexOf('data-onboarding-download'), 'o envio vem primeiro');
+  assert.ok(fim.includes(onboardingConfig.fim.enviar));
   assert.ok(fim.includes(onboardingConfig.fim.download));
-  // O placeholder antigo ("nada foi enviado" sem destino) deu lugar à ação.
   assert.ok(fim.includes(onboardingConfig.fim.nota));
 });
 

@@ -1,7 +1,9 @@
-// No invented address or endpoint. The initial action downloads a local summary.
+// O pedido de avaliação vai para POST /api/lead, na mesma origem, que valida
+// e guarda no D1 (website/functions/api/lead.js). O modo 'download' continua
+// disponível para desenvolvimento sem backend.
 export const leadConfig = {
-  mode: 'download', // 'download' | 'endpoint'
-  endpoint: null, // Configure a real, same-origin endpoint before switching mode.
+  mode: 'endpoint', // 'download' | 'endpoint'
+  endpoint: '/api/lead', // Mesma origem, sempre — o adaptador recusa outro destino.
   title: 'Vamos conhecer a sua loja.',
   downloadNotice: 'Prepare o pedido e guarde o resumo. O envio online ainda não está disponível.',
   downloadAction: 'Guardar pedido',

@@ -58,7 +58,11 @@ export async function submitLead(data,config,{fetchImpl=globalThis.fetch,origin=
  if(config.mode!=='endpoint'||!config.endpoint)throw new Error('O envio online ainda não está disponível.');
  const url=new URL(config.endpoint,origin);
  if(url.origin!==origin)throw new Error('O destino de envio precisa de pertencer a este website.');
- const response=await fetchImpl(url.href,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(extra.length?{...lead,qualificacao:Object.fromEntries(extra)}:lead),credentials:'same-origin',signal:AbortSignal.timeout(15000)});
+ const body=extra.length?{...lead,qualificacao:Object.fromEntries(extra)}:{...lead};
+ // Honeypot: o campo `empresa` existe escondido no HTML e tem de ir vazio. O
+ // servidor finge o sucesso e não guarda nada quando vem preenchido.
+ body.empresa=String(data.empresa??'');
+ const response=await fetchImpl(url.href,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'same-origin',signal:AbortSignal.timeout(15000)});
  if(!response.ok)throw new Error('O pedido não foi aceite. Tente novamente mais tarde.');
  const receipt=await response.json();
  if(receipt.accepted!==true)throw new Error('Não foi possível confirmar a receção do pedido.');

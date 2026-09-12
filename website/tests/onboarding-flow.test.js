@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { onboardingContract } from '../content/onboarding.js';
+import { onboardingContract, onboardingConfig } from '../content/onboarding.js';
 import { contractBlocks } from '../services/onboarding.js';
 import { mountOnboarding } from '../components/onboarding-form.js';
 
 // Fake-DOM mínimo: implementa só o que mountOnboarding toca. Se um dia
 // precisar de mais do que isto, o fluxo passa para um script de browser
 // (tests/*.cjs), por convenção do repo — não se constrói aqui um jsdom.
-function mountFake() {
+function mountFake(deps = {}) {
   const total = contractBlocks(onboardingContract).length;
   const validity = new Map(); // índice do bloco -> false = obrigatório por preencher
   const wrappers = {}; // chave condicional -> { hidden, input, querySelectorAll }
@@ -59,10 +59,12 @@ function mountFake() {
     };
   });
 
-  const button = () => ({ hidden: false, handler: null, addEventListener(_t, cb) { this.handler = cb; }, click() { this.handler?.(); } });
+  const button = () => ({ hidden: false, disabled: false, handler: null, addEventListener(_t, cb) { this.handler = cb; }, click() { return this.handler?.(); } });
   const back = button();
   const next = button();
   const download = button();
+  const enviar = button();
+  const envioStatus = { textContent: '' };
   const progress = { hidden: false, textContent: '' };
   const form = {
     listeners: {},
@@ -78,7 +80,7 @@ function mountFake() {
       return [];
     },
     querySelector(sel) {
-      const nav = { '[data-nav="back"]': back, '[data-nav="next"]': next, '#onboarding-progress': progress, '[data-onboarding-download]': download }[sel];
+      const nav = { '[data-nav="back"]': back, '[data-nav="next"]': next, '#onboarding-progress': progress, '[data-onboarding-download]': download, '[data-onboarding-submit]': enviar, '#onboarding-submit-status': envioStatus }[sel];
       if (nav) return nav;
       const campo = sel.match(/^\.field\[data-campo="(.+)"\]$/);
       if (campo) return wrappers[campo[1]] ?? null;
@@ -103,9 +105,9 @@ function mountFake() {
     querySelectorAll: () => [],
   };
   globalThis.matchMedia = () => ({ matches: true });
-  globalThis.location = { hash: '' };
+  globalThis.location = { hash: '', origin: 'https://site.example' };
   globalThis.window = { addEventListener() {} };
-  mountOnboarding();
+  mountOnboarding(deps);
 
   const fireChange = () => { for (const cb of form.listeners.change ?? []) cb({ target: { closest: () => null } }); };
   return {
@@ -118,6 +120,8 @@ function mountFake() {
     dialog,
     validity,
     wrappers,
+    enviar,
+    envioStatus,
     visible: () => sections.findIndex(section => !section.hidden),
     // Marca um idioma (PT) e dispara o change que limpa a validação do grupo.
     checkIdioma() {
@@ -286,5 +290,100 @@ test('idiomas com Outro exige especificação; sem Outro não', () => {
     wrapper.input.value = 'DE';
     env.next.click();
     assert.equal(env.visible(), 1);
+  } finally { env.restore(); }
+});
+
+// ── Envio das respostas (passo final) ───────────────────────────────────────
+
+const entradasProva = [
+  ['onb.nome_loja', 'Loja Prova'],
+  ['onb.website', 'https://loja.example'],
+  ['onb.idiomas', 'PT'],
+  ['empresa', ''],
+];
+
+test('sucesso real: confirmação só depois do 2xx com accepted do servidor', async () => {
+  const pedidos = [];
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async (url, options) => {
+      pedidos.push({ url, options });
+      return { ok: true, json: async () => ({ accepted: true, id: 'onb-x' }) };
+    },
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.enviado);
+    assert.equal(env.enviar.hidden, true, 'o CTA dá lugar à confirmação');
+    assert.equal(pedidos.length, 1);
+    assert.equal(pedidos[0].url, 'https://site.example/api/onboarding');
+    const body = JSON.parse(pedidos[0].options.body);
+    assert.equal(body.contrato, 2);
+    assert.deepEqual(body.respostas, {
+      'onb.nome_loja': 'Loja Prova',
+      'onb.website': 'https://loja.example',
+      'onb.idiomas': ['PT'],
+    });
+    assert.equal(body.empresa, '', 'o honeypot viaja vazio');
+  } finally { env.restore(); }
+});
+
+test('200 sem accepted não é sucesso', async () => {
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
+  });
+  try {
+    await env.enviar.click();
+    assert.notEqual(env.envioStatus.textContent, onboardingConfig.fim.enviado);
+    assert.equal(env.enviar.hidden, false);
+    assert.equal(env.enviar.disabled, false, 'o envio fica recuperável');
+  } finally { env.restore(); }
+});
+
+test('falha de rede: erro recuperável e as respostas não são apagadas', async () => {
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async () => { throw new Error('rede em baixo'); },
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(env.envioStatus.textContent, 'rede em baixo');
+    assert.equal(env.enviar.disabled, false, 'pode tentar de novo');
+    assert.equal(env.form.resetCalls, 0, 'nada foi limpo');
+  } finally { env.restore(); }
+});
+
+test('cliques repetidos durante o envio não duplicam o pedido', async () => {
+  let buscar;
+  let conta = 0;
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: () => { conta++; return new Promise(resolve => { buscar = resolve; }); },
+  });
+  try {
+    const primeiro = env.enviar.click();
+    const segundo = env.enviar.click();
+    assert.equal(conta, 1, 'o segundo clique foi ignorado');
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.enviando);
+    buscar({ ok: true, json: async () => ({ accepted: true }) });
+    await primeiro;
+    await segundo;
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.enviado);
+  } finally { env.restore(); }
+});
+
+test('fechar depois de enviado repõe o passo final para a próxima sessão', async () => {
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ accepted: true }) }),
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(env.enviar.hidden, true);
+    for (const cb of env.dialog.listeners.close ?? []) cb();
+    assert.equal(env.enviar.hidden, false);
+    assert.equal(env.enviar.disabled, false);
+    assert.equal(env.envioStatus.textContent, '');
   } finally { env.restore(); }
 });

@@ -16,13 +16,19 @@ export const onboardingConfig = {
   voltar: 'Voltar',
   seguinte: 'Seguinte',
   progresso: (atual, total) => `Passo ${atual} de ${total}`,
-  // Último passo: o formulário valida e termina aqui. Nada é enviado nem
-  // guardado — não há backend nesta fase — por isso o destino das respostas é
-  // um ficheiro JSON descarregado pelo próprio, que a equipa importa com
-  // `python criar_loja.py --importar` para preparar a automação da loja.
+  // Último passo: o formulário valida e termina aqui. O CTA principal envia
+  // as respostas para POST /api/onboarding, que as valida contra o contrato e
+  // guarda no D1; a confirmação só aparece depois dessa resposta real. O
+  // download do JSON continua disponível como cópia de segurança — o ficheiro
+  // é o mesmo formato que a equipa importa com `python criar_loja.py
+  // --importar` para preparar a automação da loja.
   fim: {
     titulo: 'Obrigado.',
-    nota: 'A informação desta página não foi enviada nem guardada. Descarregue as respostas em JSON: a equipa usa esse ficheiro para preparar a automação da sua loja.',
+    nota: 'Envie as respostas à equipa. Pode também descarregar uma cópia em JSON — é esse ficheiro que a equipa usa para preparar a automação da sua loja.',
+    enviar: 'Enviar respostas',
+    enviando: 'A enviar as respostas…',
+    enviado: 'Respostas recebidas. A equipa dá seguimento por email.',
+    erro: 'Não foi possível enviar. As respostas continuam nesta página — tente novamente, ou descarregue o JSON e envie-o à equipa.',
     download: 'Descarregar respostas (JSON)',
   },
 };

@@ -104,9 +104,11 @@ test('nenhum input do formulário escapa às duas categorias', () => {
   // A invariante que fecha a porta a uma terceira lista de campos: o que o
   // markup pré-renderizado recolhe são campos de contacto, e o que os passos
   // recolhem vem todo do contrato. Um input novo em qualquer dos dois lados sem
-  // declaração faz este teste falhar.
+  // declaração faz este teste falhar. A única exceção declarada é `empresa`, o
+  // honeypot anti-spam: escondido, nunca persistido, e o servidor recusa-o
+  // preenchido.
   const nomes = html => [...new Set([...html.matchAll(/name="([^"]+)"/g)].map(m => m[1]))].sort();
-  assert.deepEqual(nomes(renderLeadDialog()), Object.keys(CONTACT_FIELDS).sort());
+  assert.deepEqual(nomes(renderLeadDialog()), [...Object.keys(CONTACT_FIELDS), 'empresa'].sort());
   for (const nome of nomes(renderStep(siteFields(contract)))) {
     assert.ok(byKey(nome), nome + ' nao existe no contrato');
   }

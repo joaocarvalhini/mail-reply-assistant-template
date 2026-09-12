@@ -1,13 +1,14 @@
 import { onboardingConfig, onboardingContract } from '../content/onboarding.js';
-import { contractBlocks, matchesCondition, ONBOARDING_FILE, onboardingFileText } from '../services/onboarding.js';
+import { contractBlocks, matchesCondition, ONBOARDING_FILE, onboardingFileText, submitOnboarding } from '../services/onboarding.js';
 import { mountDialogControls } from './dialog-controls.js';
 
 // Onboarding pós-venda. Abre por deep-link (#onboarding) — o cliente recebe o
 // URL direto depois da venda — ou por um elemento com [data-onboarding-open].
-// Nesta fase não há envio nem persistência: o Seguinte valida o bloco atual e
-// avança; depois do último bloco fica o passo `fim`, onde o utilizador pode
-// descarregar as respostas em JSON. Fechar o dialog continua a apagar tudo.
-export function mountOnboarding() {
+// O Seguinte valida o bloco atual e avança; depois do último bloco fica o
+// passo `fim`, cujo CTA principal envia as respostas para /api/onboarding e a
+// descarga do JSON fica como cópia de segurança. Uma falha de rede nunca
+// apaga respostas; fechar o dialog continua a apagar tudo.
+export function mountOnboarding({ fetchImpl, formEntries } = {}) {
   const dialog = document.querySelector('#onboarding-dialog');
   if (!dialog) return;
   const form = dialog.querySelector('#onboarding-form');
@@ -16,6 +17,9 @@ export function mountOnboarding() {
   const next = form.querySelector('[data-nav="next"]');
   const progress = form.querySelector('#onboarding-progress');
   const total = contractBlocks(onboardingContract).length;
+  // As respostas leem-se do formulário; em testes, formEntries substitui o
+  // FormData, que precisa de um DOM verdadeiro.
+  const entries = () => (formEntries ? formEntries() : new FormData(form));
   let current = 0;
 
   function show(index, { focus = true } = {}) {
@@ -81,11 +85,41 @@ export function mountOnboarding() {
   }
   form.addEventListener('change', syncConditionals);
   syncConditionals();
-  // O download é o único destino dos dados e só acontece por clique explícito:
-  // o ficheiro é gerado no browser a partir do estado atual do formulário.
+
+  // Envio: o destino principal das respostas. O botão fica inativo durante o
+  // pedido (um clique nunca duplica o envio) e a confirmação só aparece depois
+  // de o servidor confirmar a receção. O download mantém-se como cópia de
+  // segurança, antes e depois do envio.
+  const enviar = form.querySelector('[data-onboarding-submit]');
+  const envioStatus = form.querySelector('#onboarding-submit-status');
+  let recebido = false;
+  enviar.addEventListener('click', async () => {
+    if (enviar.disabled || recebido) return;
+    enviar.disabled = true;
+    envioStatus.textContent = onboardingConfig.fim.enviando;
+    try {
+      await submitOnboarding(entries(), onboardingContract, { fetchImpl });
+      recebido = true;
+      enviar.hidden = true;
+      envioStatus.textContent = onboardingConfig.fim.enviado;
+    } catch (error) {
+      envioStatus.textContent = error.message || onboardingConfig.fim.erro;
+      enviar.disabled = false;
+    }
+  });
+
+  // O download é a cópia de segurança e só acontece por clique explícito: o
+  // ficheiro é gerado no browser a partir do estado atual do formulário.
   form.querySelector('[data-onboarding-download]').addEventListener('click', () =>
-    downloadOnboarding(new FormData(form)));
-  dialog.addEventListener('close', () => { form.reset(); show(0, { focus: false }); });
+    downloadOnboarding(entries()));
+  dialog.addEventListener('close', () => {
+    form.reset();
+    recebido = false;
+    enviar.hidden = false;
+    enviar.disabled = false;
+    envioStatus.textContent = '';
+    show(0, { focus: false });
+  });
 
   mountDialogControls(dialog.parentNode ?? document);
   document.querySelectorAll('[data-onboarding-open]').forEach(button =>

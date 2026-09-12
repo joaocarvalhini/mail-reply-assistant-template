@@ -16,11 +16,12 @@ export function blockFields(contract, id) {
   return contractBlocks(contract).find(bloco => bloco.id === id)?.campos ?? [];
 }
 
-// Destino mínimo das respostas enquanto não há backend: um ficheiro JSON
-// gerado no browser, só por ação explícita do utilizador (nada é enviado nem
-// persistido). O serializer é genérico — lê qualquer campo do espaço onb.* a
-// partir dos pares do formulário (FormData.entries() ou equivalente), por isso
-// blocos futuros (B, C, ...) entram no payload sem mexer aqui.
+// Dois destinos para as respostas: o envio para /api/onboarding (abaixo) e a
+// cópia de segurança — um ficheiro JSON gerado no browser, só por ação
+// explícita do utilizador. Ambos produzem o mesmo payload canónico, e o
+// serializer é genérico — lê qualquer campo do espaço onb.* a partir dos
+// pares do formulário (FormData.entries() ou equivalente), por isso blocos
+// futuros (B, C, ...) entram no payload sem mexer aqui.
 export const ONBOARDING_FILE = 'mail-reply-assistant-onboarding.json';
 
 export function serializeOnboarding(entries, contract) {
@@ -49,6 +50,33 @@ export function serializeOnboarding(entries, contract) {
 
 export function onboardingFileText(entries, contract) {
   return JSON.stringify(serializeOnboarding(entries, contract), null, 2) + '\n';
+}
+
+// Envio real das respostas para POST /api/onboarding (mesma origem), o espelho
+// do submitLead: mesma disciplina de destino, sucesso só com 2xx e confirmação
+// explícita do servidor. O payload é o canónico {contrato, respostas} — o
+// mesmo do download — mais o honeypot `empresa`, que tem de ir vazio. Nada no
+// erro apaga o que está no formulário: quem chama mostra a mensagem e deixa
+// as respostas intactas para nova tentativa.
+export const ONBOARDING_ENDPOINT = '/api/onboarding';
+
+export async function submitOnboarding(entries, contract, { fetchImpl = globalThis.fetch, origin = globalThis.location?.origin, endpoint = ONBOARDING_ENDPOINT } = {}) {
+  const payload = serializeOnboarding(entries, contract);
+  let empresa = '';
+  for (const [chave, valor] of entries) if (chave === 'empresa') empresa = String(valor ?? '');
+  const url = new URL(endpoint, origin);
+  if (url.origin !== origin) throw new Error('O destino de envio precisa de pertencer a este website.');
+  const response = await fetchImpl(url.href, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, empresa }),
+    credentials: 'same-origin',
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error('O envio não foi aceite. As respostas continuam nesta página.');
+  const receipt = await response.json();
+  if (receipt.accepted !== true) throw new Error('Não foi possível confirmar a receção das respostas.');
+  return { kind: 'accepted' };
 }
 
 // Condições de visibilidade, alinhadas com o padrão da qualificação
