@@ -40,14 +40,22 @@ from admissao.ficha import Ficha
 
 MOLDE = Path("lojas/exemplo")
 
-# Copiados do molde e nunca gerados: ou são trabalho humano (exemplos, casos),
-# ou não têm conteúdo de loja nenhum (blocklist, app da Shopify).
+# Copiados do molde sem alteração nenhuma, e nunca gerados: ou são trabalho
+# humano (exemplos, casos), ou não têm conteúdo de loja nenhum (blocklist). O
+# sha deles nunca entra na ficha: quem os escreve depois é uma pessoa, e o
+# gerador não conhece o que não gerou.
 A_COPIAR = (
     "prompt/exemplos.md",
     "casos.json",
     "blocklist.txt",
-    "shopify-app/shopify.app.toml",
 )
+
+# Vem do molde mas é preenchido com a ficha (client_id, application_url):
+# metade copiado, metade gerado. Por isso entra no mesmo registo de sha dos
+# outros gerados — sem ele, um rerun depois de a ficha mudar classificava o
+# ficheiro que a própria ferramenta escreveu como «editado à mão» e retinha
+# os valores velhos.
+DO_MOLDE_PREENCHIDO = "shopify-app/shopify.app.toml"
 
 
 @dataclass
@@ -106,12 +114,17 @@ def plano(ficha: Ficha, destino: Path, producao: bool) -> list[Ficheiro]:
     for relativo in A_COPIAR:
         origem = MOLDE / relativo
         conteudo = origem.read_bytes().decode("utf-8") if origem.is_file() else ""
-        if relativo.endswith("shopify.app.toml"):
-            conteudo = _shopify(conteudo, fonte)
         alvo = destino / relativo
         estado = "copiado" if not alvo.is_file() else _estado(
             destino, relativo, conteudo, ficha)
         ficheiros.append(Ficheiro(relativo, conteudo, estado))
+
+    origem = MOLDE / DO_MOLDE_PREENCHIDO
+    conteudo = _shopify(
+        origem.read_bytes().decode("utf-8") if origem.is_file() else "", fonte)
+    ficheiros.append(Ficheiro(
+        DO_MOLDE_PREENCHIDO, conteudo,
+        _estado(destino, DO_MOLDE_PREENCHIDO, conteudo, ficha)))
 
     return ficheiros
 
@@ -181,7 +194,17 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
     """
     tocados: list[str] = []
     for ficheiro in ficheiros:
-        if ficheiro.estado in ("retido", "inalterado", "editado"):
+        if ficheiro.estado in ("retido", "editado"):
+            continue
+        if ficheiro.estado == "inalterado":
+            if (ficheiro.relativo == DO_MOLDE_PREENCHIDO
+                    and ficheiro.relativo not in ficha.gerados):
+                # Uma loja gerada antes de o shopify.app.toml entrar no registo
+                # tem em disco bytes iguais aos que a ferramenta renderiza —
+                # prova de que foi ela a escrevê-los. Registar o sha aqui é o
+                # que deixa o rerun seguinte atualizá-lo em vez de o proteger
+                # como «editado à mão».
+                ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
             continue
         alvo = destino / ficheiro.relativo
         alvo.parent.mkdir(parents=True, exist_ok=True)

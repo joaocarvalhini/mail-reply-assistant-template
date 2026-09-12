@@ -304,6 +304,32 @@ def criticos_por_confirmar(ficha: Ficha) -> list[str]:
     return fora
 
 
+# Os destinos que a geração transforma em ficheiros de lojas/<nome>/. Ficam de
+# fora «ficha», que não sai da ficha, e «.env», que a ferramenta nunca escreve.
+DESTINOS_GERADOS = ("loja.toml", "knowledge", "prompt/voz.md", "shopify-app")
+
+
+def indicados_nos_artefactos(ficha: Ficha) -> list[str]:
+    """Campos respondidos mas só `indicado`, cujo valor alimenta os artefactos.
+
+    A produção lê só o confirmado: um valor indicado é omitido do loja.toml,
+    da knowledge, da voz ou da app da Shopify sem aviso nenhum. A escrita
+    final recusa-se enquanto esta lista não estiver vazia — ou se confirma o
+    campo, ou se retira a resposta. A pré-visualização não tem este limite,
+    porque não sai de entregas/.
+    """
+    valores = ficha.utilizaveis()
+    fora: list[str] = []
+    for campo in CAMPOS:
+        if campo.derivado or not campo.destino.startswith(DESTINOS_GERADOS):
+            continue
+        if campo.condicao is not None and not campo.condicao.ativa(valores):
+            continue
+        if ficha.estado(campo.chave) == "indicado":
+            fora.append(campo.chave)
+    return fora
+
+
 def prontidao(ficha: Ficha) -> tuple[str, list[str]]:
     """O estágio da loja, e o que falta para o seguinte.
 

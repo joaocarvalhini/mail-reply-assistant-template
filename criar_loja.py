@@ -501,6 +501,10 @@ def _fragmento_env(f: ficheiro.Ficha) -> str:
     do runtime é producao — e uma loja nova nunca começa em produção por
     omissão. Um fornecedor ou plataforma SEM ADAPTADOR sai comentado: uma
     linha executável fingia uma integração que não existe.
+
+    O SHOPIFY_CLIENT_ID entra pela ficha e não pelo varrimento dos destinos
+    `.env`: na tabela o destino dele é o shopify.app.toml, mas o --prontidao
+    também o exige no ambiente. É identificador, não segredo.
     """
     linhas = [
         "# Fragmento gerado da ficha. Cole no .env e preencha os segredos.",
@@ -531,18 +535,30 @@ def _fragmento_env(f: ficheiro.Ficha) -> str:
     caixa = f.valor("qual.caixa_apoio")
     if caixa:
         por_variavel["MAILBOX"] = str(caixa)
+    # O client ID da app Shopify é um identificador, não um segredo, e o
+    # --prontidao exige-o no ambiente. O destino dele na tabela é o
+    # shopify.app.toml e não o .env, por isso o ciclo acima nunca o via — e
+    # quem seguia este fragmento à letra ficava com a loja bloqueada.
+    shopify = ativacao.adaptador_comercio(f) == "shopify"
+    if shopify:
+        client_id = f.valor("tec.shopify_client_id")
+        if client_id is not None:
+            por_variavel["SHOPIFY_CLIENT_ID"] = str(client_id)
     for variavel in sorted(por_variavel):
         linhas.append(f"{variavel}={por_variavel[variavel]}")
     linhas.append("")
     for variavel, nota in _SEGREDOS:
         linhas.append(f"{variavel}=          # {nota}")
-    em_falta = [c.chave for c in tabela.da_fase("tecnica")
+    em_falta = [(c.chave, c.destino) for c in tabela.da_fase("tecnica")
                 if c.destino.startswith(".env ") and f.valor(c.chave) is None]
+    if shopify and f.valor("tec.shopify_client_id") is None:
+        em_falta.append(("tec.shopify_client_id",
+                         ".env SHOPIFY_CLIENT_ID (e shopify-app/shopify.app.toml)"))
     if em_falta:
         linhas.append("")
         linhas.append("# Por responder na ficha, e por isso não vêm preenchidos:")
-        for chave in em_falta:
-            linhas.append(f"#   {chave} -> {tabela.POR_CHAVE[chave].destino}")
+        for chave, destino in em_falta:
+            linhas.append(f"#   {chave} -> {destino}")
     return chr(10).join(linhas)
 
 
@@ -829,6 +845,7 @@ def main(argv: list[str] | None = None) -> int:
         producao = not args.preview
         destino = (Path("lojas") / nome if producao
                    else ENTREGAS / nome / "preview")
+        pendentes: list[str] = []
         if producao:
             estagio, motivos = validacao.prontidao(f)
             if estagio != "pronto_dry_run":
@@ -838,6 +855,27 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  falta: {motivo}")
                 print()
                 print("A pré-visualização não tem esse limite, porque não sai de entregas/:")
+                print(f"  python criar_loja.py --preview --loja {nome}")
+                return 1
+            pendentes = validacao.indicados_nos_artefactos(f)
+            if pendentes and args.escrever:
+                # A geração final lê só o confirmado: estes valores seriam
+                # omitidos dos artefactos sem aviso. A fronteira é esta —
+                # a escrita recusa-se; a pré-visualização continua aberta.
+                print()
+                print(f"Escrita final recusada em lojas/{nome}: {len(pendentes)} respostas")
+                print("que alimentam os artefactos estão preenchidas mas ainda só")
+                print("indicadas, e a produção lê só o confirmado — ficariam fora do")
+                print("loja.toml, da knowledge, da voz ou da app da Shopify, sem aviso:")
+                for chave in pendentes[:8]:
+                    print(f"  {chave}")
+                if len(pendentes) > 8:
+                    print(f"  … e mais {len(pendentes) - 8}")
+                print()
+                print("Confirme-as, ou marque como não aplicáveis as que não o são:")
+                print(f"  python criar_loja.py --confirmar --loja {nome} --por <quem> --todos")
+                print(f"  python criar_loja.py --transcrever --loja {nome} --nao-aplicavel CAMPO…")
+                print("Para as rever no sítio onde apareceriam, sem escrever em lojas/:")
                 print(f"  python criar_loja.py --preview --loja {nome}")
                 return 1
         try:
@@ -854,6 +892,15 @@ def main(argv: list[str] | None = None) -> int:
         print()
         for x in ficheiros:
             print(f"  {x.estado:<11} {x.relativo}")
+        if pendentes:
+            print()
+            print(f"Nota: {len(pendentes)} campos só indicados alimentam estes artefactos")
+            print("e ficariam de fora da escrita final — que é recusada enquanto não")
+            print("forem confirmados:")
+            for chave in pendentes[:8]:
+                print(f"  {chave}")
+            if len(pendentes) > 8:
+                print(f"  … e mais {len(pendentes) - 8}")
         if editados:
             print()
             print("Um ficheiro editado à mão não é reescrito. Ou devolve a alteração à")

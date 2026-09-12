@@ -23,6 +23,7 @@ from admissao import ativacao
 from admissao import ficha as ficheiro
 from admissao import gerar as gerador
 from admissao import transcricao
+from admissao import validacao
 from admissao.campos import POR_CHAVE
 from admissao.ficha import Ficha
 
@@ -744,6 +745,213 @@ class FragmentoEnv(unittest.TestCase):
         self.assertIn("por responder", fragmento)
         self.assertIn("DRY_RUN=true", fragmento)
         self.assertIn("REGIME=ensaio", fragmento)
+
+    def test_shopify_client_id_entra_no_fragmento(self) -> None:
+        """É identificador, não segredo, e o --prontidao exige-o no ambiente."""
+        f = self.ouro()
+        f.responder("tec.shopify_client_id", "id-da-app-123", estado="confirmado",
+                    por="Ana", em="2026-02-03")
+        fragmento = criar_loja._fragmento_env(f)
+        self.assertIn("SHOPIFY_CLIENT_ID=id-da-app-123", fragmento)
+
+    def test_fragmento_cobre_os_identificadores_que_o_prontidao_espera(self) -> None:
+        f = self.ouro()
+        f.responder("tec.shopify_client_id", "id-da-app-123", estado="confirmado",
+                    por="Ana", em="2026-02-03")
+        linhas = criar_loja._fragmento_env(f).splitlines()
+        for var in ("SHOPIFY_STORE=", "SHOPIFY_CLIENT_ID=", "GRAPH_TENANT_ID=",
+                    "MAILBOX="):
+            self.assertTrue(any(l.startswith(var) for l in linhas), var)
+
+    def test_shopify_client_id_em_falta_e_nomeado_nunca_executavel(self) -> None:
+        # A ficha de exemplo é Shopify e não tem o campo: fica nomeado como
+        # pendente, mas nenhuma linha executável é emitida.
+        fragmento = criar_loja._fragmento_env(self.ouro())
+        self.assertIn("tec.shopify_client_id", fragmento)
+        for linha in fragmento.splitlines():
+            self.assertFalse(linha.startswith("SHOPIFY_CLIENT_ID="), linha)
+
+    def test_loja_sem_shopify_nao_recebe_shopify_client_id(self) -> None:
+        f = self.ouro()
+        f.responder("qual.plataforma", "WooCommerce", estado="confirmado",
+                    por="Ana", em="2026-02-03")
+        # Nem um valor residual na ficha produz configuração executável Shopify.
+        f.responder("tec.shopify_client_id", "id-residual", estado="indicado")
+        fragmento = criar_loja._fragmento_env(f)
+        self.assertNotIn("id-residual", fragmento)
+        for linha in fragmento.splitlines():
+            self.assertFalse(linha.startswith("SHOPIFY_CLIENT_ID"), linha)
+
+
+class IndicadosNosArtefactos(unittest.TestCase):
+    """Só contam os campos cujo destino é um ficheiro gerado em lojas/."""
+
+    def test_so_os_que_alimentam_artefactos(self) -> None:
+        f = Ficha(loja="x")
+        f.responder("cont.telefone", "220 000 000", estado="indicado")   # knowledge
+        f.responder("neg.responsavel", "Ana", estado="indicado")         # ficha
+        f.responder("tec.modelo", "claude-haiku-4-5", estado="indicado")  # .env
+        self.assertEqual(validacao.indicados_nos_artefactos(f), ["cont.telefone"])
+
+    def test_condicao_fechada_nao_conta(self) -> None:
+        f = Ficha(loja="x")
+        f.responder("tec.shopify_client_id", "id", estado="indicado")
+        self.assertEqual(validacao.indicados_nos_artefactos(f), [])
+        f.responder("qual.plataforma", "Shopify", estado="indicado")
+        self.assertEqual(validacao.indicados_nos_artefactos(f),
+                         ["tec.shopify_client_id"])
+
+
+class GeracaoComIndicados(CriarLojaCLI):
+    """Finding 2 do ensaio E2E: críticos confirmados chegavam para
+    PRONTO PARA DRY-RUN, e a geração final lia só o confirmado — os
+    não-críticos revistos mas ainda indicados ficavam fora dos artefactos
+    em silêncio. A escrita final recusa; a revisão continua aberta."""
+
+    REPO = Path(__file__).resolve().parent
+
+    def setUp(self) -> None:
+        super().setUp()
+        shutil.copytree(self.REPO / "lojas" / "exemplo", self.raiz / "lojas" / "exemplo")
+
+    def preparar(self, indicados: tuple[str, ...] = ()) -> None:
+        f = ficheiro.de_ficheiro(self.REPO / "admissao" / "ficha-exemplo.json")
+        f.loja = "loja-x"
+        for chave in indicados:
+            f.campos[chave]["estado"] = "indicado"
+        ficheiro.gravar(f, origem="teste")
+
+    def test_escrita_final_recusada_com_indicados(self) -> None:
+        self.preparar(("cont.telefone",))
+        codigo, saida = self.correr("--gerar", "--loja", "loja-x", "--escrever")
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("Escrita final recusada", saida)
+        self.assertIn("cont.telefone", saida)
+        self.assertIn("--confirmar", saida)
+        self.assertFalse((self.raiz / "lojas" / "loja-x").exists())
+
+    def test_dry_run_marca_a_fronteira_sem_escrever(self) -> None:
+        self.preparar(("cont.telefone",))
+        codigo, saida = self.correr("--gerar", "--loja", "loja-x")
+        self.assertEqual(codigo, 0, saida)
+        self.assertIn("só indicados", saida)
+        self.assertIn("cont.telefone", saida)
+        self.assertFalse((self.raiz / "lojas" / "loja-x").exists())
+
+    def test_preview_continua_aberto_para_revisao(self) -> None:
+        self.preparar(("cont.telefone",))
+        codigo, saida = self.correr("--preview", "--loja", "loja-x", "--escrever")
+        self.assertEqual(codigo, 0, saida)
+        politicas = (self.raiz / "entregas" / "admissao" / "loja-x" / "preview"
+                     / "knowledge" / "politicas.md").read_text(encoding="utf-8")
+        self.assertIn("O telefone de apoio é 220 000 000.", politicas)
+        self.assertFalse((self.raiz / "lojas" / "loja-x").exists())
+
+    def test_depois_de_confirmar_a_geracao_passa(self) -> None:
+        self.preparar(("cont.telefone",))
+        codigo, saida = self.correr("--confirmar", "--loja", "loja-x",
+                                    "--por", "Ana", "cont.telefone")
+        self.assertEqual(codigo, 0, saida)
+        codigo, saida = self.correr("--gerar", "--loja", "loja-x", "--escrever")
+        self.assertEqual(codigo, 0, saida)
+        politicas = (self.raiz / "lojas" / "loja-x" / "knowledge"
+                     / "politicas.md").read_text(encoding="utf-8")
+        self.assertIn("O telefone de apoio é 220 000 000.", politicas)
+
+    def test_indicado_fora_dos_artefactos_nao_bloqueia(self) -> None:
+        # neg.responsavel vive só na ficha: não torna os artefactos incompletos.
+        self.preparar(("neg.responsavel",))
+        codigo, saida = self.correr("--gerar", "--loja", "loja-x", "--escrever")
+        self.assertEqual(codigo, 0, saida)
+        self.assertTrue((self.raiz / "lojas" / "loja-x" / "loja.toml").is_file())
+
+
+class ShopifyAppToml(CriarLojaCLI):
+    """Finding 3 do ensaio E2E: o shopify.app.toml era copiado sem registo de
+    sha, e um rerun depois de a ficha mudar classificava o ficheiro que a
+    própria ferramenta escreveu como «editado à mão», retendo os valores
+    velhos. Agora entra no mesmo mecanismo de fingerprint dos outros gerados
+    — e a edição humana continua protegida."""
+
+    REPO = Path(__file__).resolve().parent
+    REL = "shopify-app/shopify.app.toml"
+
+    def setUp(self) -> None:
+        super().setUp()
+        shutil.copytree(self.REPO / "lojas" / "exemplo", self.raiz / "lojas" / "exemplo")
+        f = ficheiro.de_ficheiro(self.REPO / "admissao" / "ficha-exemplo.json")
+        f.loja = "loja-x"
+        f.responder("tec.shopify_client_id", "client-id-1", estado="confirmado",
+                    por="Ana", em="2026-02-03")
+        f.responder("tec.shopify_app_url", "https://app.loja-nova.example",
+                    estado="confirmado", por="Ana", em="2026-02-03")
+        ficheiro.gravar(f, origem="teste")
+
+    def alvo(self) -> Path:
+        return self.raiz / "lojas" / "loja-x" / "shopify-app" / "shopify.app.toml"
+
+    def gerar(self) -> dict[str, str]:
+        f = ficheiro.carregar("loja-x")
+        ficheiros = gerador.plano(f, self.raiz / "lojas" / "loja-x", True)
+        gerador.escrever(ficheiros, self.raiz / "lojas" / "loja-x", f)
+        ficheiro.gravar(f, origem="gerar")
+        return {x.relativo: x.estado for x in ficheiros}
+
+    def mudar_client_id(self, novo: str) -> None:
+        f = ficheiro.carregar("loja-x")
+        f.responder("tec.shopify_client_id", novo, estado="confirmado",
+                    por="Ana", em="2026-02-04")
+        ficheiro.gravar(f, origem="teste")
+
+    def test_primeira_geracao_preenche_e_regista_o_sha(self) -> None:
+        estados = self.gerar()
+        self.assertEqual(estados[self.REL], "novo")
+        texto = self.alvo().read_text(encoding="utf-8")
+        self.assertIn('client_id = "client-id-1"', texto)
+        self.assertIn('application_url = "https://app.loja-nova.example"', texto)
+        self.assertIn(self.REL, ficheiro.carregar("loja-x").gerados)
+
+    def test_rerun_sem_mudancas_e_byte_identico(self) -> None:
+        self.gerar()
+        antes = self.alvo().read_bytes()
+        estados = self.gerar()
+        self.assertEqual(estados[self.REL], "inalterado")
+        self.assertEqual(self.alvo().read_bytes(), antes)
+
+    def test_ficha_mudada_atualiza_o_ficheiro(self) -> None:
+        self.gerar()
+        self.mudar_client_id("client-id-2")
+        estados = self.gerar()
+        # «alterado», não «editado»: fomos nós que o escrevemos da última vez.
+        self.assertEqual(estados[self.REL], "alterado")
+        self.assertIn('client_id = "client-id-2"',
+                      self.alvo().read_text(encoding="utf-8"))
+
+    def test_edicao_humana_continua_protegida(self) -> None:
+        self.gerar()
+        self.alvo().write_bytes(b"# mexido a mao\n")
+        estados = self.gerar()
+        self.assertEqual(estados[self.REL], "editado")
+        self.assertEqual(self.alvo().read_bytes(), b"# mexido a mao\n")
+
+    def test_loja_antiga_sem_sha_entra_no_registo_sem_ser_tocada(self) -> None:
+        """Uma loja gerada antes deste registo: os bytes iguais aos renderizados
+        provam a autoria, e o sha é registado sem escrever o ficheiro."""
+        self.gerar()
+        antes = self.alvo().read_bytes()
+        f = ficheiro.carregar("loja-x")
+        f.gerados.pop(self.REL)
+        ficheiro.gravar(f, origem="teste")
+        estados = self.gerar()
+        self.assertEqual(estados[self.REL], "inalterado")
+        self.assertEqual(self.alvo().read_bytes(), antes)
+        self.assertIn(self.REL, ficheiro.carregar("loja-x").gerados)
+        # E a partir daí uma mudança na ficha atualiza, em vez de proteger.
+        self.mudar_client_id("client-id-2")
+        estados = self.gerar()
+        self.assertEqual(estados[self.REL], "alterado")
+        self.assertIn('client_id = "client-id-2"',
+                      self.alvo().read_text(encoding="utf-8"))
 
 
 class ParidadeAdaptadores(unittest.TestCase):
