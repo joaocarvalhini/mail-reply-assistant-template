@@ -11,5 +11,5 @@ compatibility_date = "2025-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "mail-reply-assistant-intake"
-database_id = "PREENCHER-apos-wrangler-d1-create"
+database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 migrations_dir = "migrations"
