@@ -1,0 +1,15 @@
+# Cloudflare Pages: site estático (dist/) + Functions (functions/) + D1.
+# Nenhum segredo vive aqui — o ADMIN_TOKEN é um secret do projeto
+# (`npx wrangler pages secret put ADMIN_TOKEN`), nunca versionado.
+name = "mail-reply-assistant"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-01-01"
+
+# Depois de `npx wrangler d1 create mail-reply-assistant-intake`, substituir o
+# database_id pelo devolvido pelo comando. O id não é segredo; o placeholder
+# impede apenas um deploy por engano contra a base errada.
+[[d1_databases]]
+binding = "DB"
+database_name = "mail-reply-assistant-intake"
+database_id = "PREENCHER-apos-wrangler-d1-create"
+migrations_dir = "migrations"

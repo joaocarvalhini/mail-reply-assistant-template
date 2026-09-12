@@ -1,0 +1,38 @@
+{
+  "contrato": 2,
+  "respostas": {
+    "onb.nome_loja": "Loja Prova",
+    "onb.website": "https://loja-prova.example",
+    "onb.mercado": "Portugal",
+    "onb.idiomas": [
+      "PT",
+      "EN",
+      "Outro"
+    ],
+    "onb.idiomas_outro": "Alemão",
+    "onb.contacto_nome": "Ana Ramos",
+    "onb.contacto_email": "ana@loja-prova.example",
+    "onb.caixa_apoio": "apoio@loja-prova.example",
+    "onb.fornecedor_email": "Microsoft 365 / Outlook",
+    "onb.plataforma": "Shopify",
+    "onb.shopify_dominio": "loja-prova.myshopify.com",
+    "onb.voz_saudacao": "Olá",
+    "onb.voz_assinatura": "Equipa Loja Prova",
+    "onb.voz_tratamento": "Você",
+    "onb.voz_tom": "Equilibrado",
+    "onb.voz_evitar": "Atenciosamente; Caro cliente",
+    "onb.esc_limiar_eur": 200,
+    "onb.esc_temas_extra": "suspeita de fraude\nchargebacks",
+    "onb.esc_email": "escalamento@loja-prova.example",
+    "onb.esc_nunca_prometer": "datas concretas de reembolso; descontos fora de campanha",
+    "onb.pol_entrega": "2 a 4 dias úteis, Portugal continental",
+    "onb.pol_portes": "3,90 €; grátis acima de 50 €",
+    "onb.pol_devolucao_dias": 30,
+    "onb.pol_devolucao_portes": "A loja paga",
+    "onb.pol_reembolso": "5 dias úteis, pelo mesmo método de pagamento",
+    "onb.pol_garantia": "3 anos; acionada por email com fatura",
+    "onb.font_url_politicas": "https://loja-prova.example/pages/politicas",
+    "onb.font_url_faq": "https://loja-prova.example/pages/faq",
+    "onb.font_materiais": "Guias de tom e exemplos de respostas."
+  }
+}
