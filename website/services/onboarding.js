@@ -55,9 +55,11 @@ export function onboardingFileText(entries, contract) {
 // Envio real das respostas para POST /api/onboarding (mesma origem), o espelho
 // do submitLead: mesma disciplina de destino, sucesso só com 2xx e confirmação
 // explícita do servidor. O payload é o canónico {contrato, respostas} — o
-// mesmo do download — mais o honeypot `empresa`, que tem de ir vazio. Nada no
-// erro apaga o que está no formulário: quem chama mostra a mensagem e deixa
-// as respostas intactas para nova tentativa.
+// mesmo do download — mais o honeypot, que tem de ir vazio: no HTML chama-se
+// `notas` (um nome neutro, fora do vocabulário do autofill — `empresa` era
+// preenchido como organização), mas o contrato com o servidor continua a usar
+// a chave `empresa`. Nada no erro apaga o que está no formulário: quem chama
+// mostra a mensagem e deixa as respostas intactas para nova tentativa.
 //
 // Sucesso exige o recibo completo — accepted:true E o `id` da linha criada.
 // O servidor responde 202 com accepted:true e SEM id quando o honeypot vem
@@ -68,7 +70,7 @@ export const ONBOARDING_ENDPOINT = '/api/onboarding';
 export async function submitOnboarding(entries, contract, { fetchImpl = globalThis.fetch, origin = globalThis.location?.origin, endpoint = ONBOARDING_ENDPOINT } = {}) {
   const payload = serializeOnboarding(entries, contract);
   let empresa = '';
-  for (const [chave, valor] of entries) if (chave === 'empresa') empresa = String(valor ?? '');
+  for (const [chave, valor] of entries) if (chave === 'notas') empresa = String(valor ?? '');
   const url = new URL(endpoint, origin);
   if (url.origin !== origin) throw new Error('O destino de envio precisa de pertencer a este website.');
   const response = await fetchImpl(url.href, {

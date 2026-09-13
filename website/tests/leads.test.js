@@ -23,8 +23,33 @@ test('HTTP 200 só por si não confirma receção',async()=>{
 });
 test('envio futuro requer confirmação explícita do endpoint',async()=>{
  const result=await submitLead(lead,endpoint,{origin,fetchImpl:async(url,options)=>{
-  assert.equal(url,'https://example.com/pedidos');assert.equal(options.method,'POST');assert.equal(JSON.parse(options.body).name,'Teste');assert.equal(options.credentials,'same-origin');return {ok:true,json:async()=>({accepted:true})};
- }});assert.equal(result.kind,'accepted');
+  assert.equal(url,'https://example.com/pedidos');assert.equal(options.method,'POST');assert.equal(JSON.parse(options.body).name,'Teste');assert.equal(options.credentials,'same-origin');return {ok:true,json:async()=>({accepted:true,id:'lead-1'})};
+ }});assert.equal(result.kind,'accepted');assert.equal(result.id,'lead-1');
+});
+test('a resposta de spam (202 accepted sem id) nunca é sucesso',async()=>{
+ // O servidor descarta honeypots preenchidos com 202 {accepted:true} sem
+ // persistir nada — o recibo genuíno traz sempre o id da linha criada.
+ for(const receipt of [{accepted:true},{accepted:true,id:''},{accepted:true,id:42}]){
+  await assert.rejects(()=>submitLead(lead,endpoint,{origin,fetchImpl:async()=>({ok:true,status:202,json:async()=>receipt})}),/confirmar a receção/);
+ }
+});
+test('falha de rede é erro, nunca sucesso',async()=>{
+ await assert.rejects(()=>submitLead(lead,endpoint,{origin,fetchImpl:async()=>{throw new TypeError('Failed to fetch')}}));
+});
+test('o honeypot lê-se de `notas` mas viaja na chave `empresa` do contrato',async()=>{
+ // O input escondido já não se chama `empresa` (o autofill preenchia-o como
+ // organização); o nome no payload é que é o contrato com o servidor e não
+ // muda. Uma entrada legada `empresa` é ignorada.
+ await submitLead({...lead,notas:'',empresa:'legado'},endpoint,{origin,fetchImpl:async(url,options)=>{
+  const body=JSON.parse(options.body);
+  assert.equal(body.empresa,'','o valor legado não passa');
+  assert.ok(!('notas' in body),'o nome interno não sai no payload');
+  return {ok:true,json:async()=>({accepted:true,id:'lead-2'})};
+ }});
+ await submitLead({...lead,notas:'Valor da armadilha'},endpoint,{origin,fetchImpl:async(url,options)=>{
+  assert.equal(JSON.parse(options.body).empresa,'Valor da armadilha','o valor do honeypot viaja na chave empresa');
+  return {ok:true,json:async()=>({accepted:true,id:'lead-3'})};
+ }});
 });
 
 // ── Fase 2 ────────────────────────────────────────────────────────────────
@@ -57,7 +82,7 @@ test('a qualificação viaja no corpo do envio, quando houver destino',async()=>
   const body=JSON.parse(options.body);
   assert.equal(body.name,'Teste');
   assert.deepEqual(body.qualificacao,{Pergunta:'Resposta'});
-  return {ok:true,json:async()=>({accepted:true})};
+  return {ok:true,json:async()=>({accepted:true,id:'lead-q'})};
  }});
 });
 

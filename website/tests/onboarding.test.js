@@ -221,13 +221,16 @@ test('a ajuda do contacto liga-se ao campo por aria-describedby', () => {
 
 test('nenhum input do dialog escapa ao contrato de onboarding', () => {
   // A mesma invariante do formulário de leads: um input novo sem declaração no
-  // contrato faz este teste falhar. A única exceção declarada é `empresa`, o
+  // contrato faz este teste falhar. A única exceção declarada é `notas`, o
   // honeypot anti-spam: nunca é resposta, nunca entra no payload (o serializer
-  // só lê onb.*) e o servidor recusa-o preenchido.
-  const nomes = [...new Set([...renderOnboardingDialog().matchAll(/name="([^"]+)"/g)].map(m => m[1]))];
+  // só lê onb.*) e o servidor recusa-o preenchido. O nome é propositadamente
+  // neutro — `empresa` era interpretado pelo autofill como organização.
+  const html = renderOnboardingDialog();
+  const nomes = [...new Set([...html.matchAll(/name="([^"]+)"/g)].map(m => m[1]))];
   assert.ok(nomes.length, 'o dialog devia ter campos');
+  assert.ok(!nomes.includes('empresa'), 'o honeypot já não usa o nome empresa');
   for (const nome of nomes) {
-    if (nome === 'empresa') continue;
+    if (nome === 'notas') continue;
     assert.ok(byKey(nome), nome + ' não existe no contrato de onboarding');
   }
 });

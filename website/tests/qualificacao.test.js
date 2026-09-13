@@ -104,11 +104,15 @@ test('nenhum input do formulário escapa às duas categorias', () => {
   // A invariante que fecha a porta a uma terceira lista de campos: o que o
   // markup pré-renderizado recolhe são campos de contacto, e o que os passos
   // recolhem vem todo do contrato. Um input novo em qualquer dos dois lados sem
-  // declaração faz este teste falhar. A única exceção declarada é `empresa`, o
+  // declaração faz este teste falhar. A única exceção declarada é `notas`, o
   // honeypot anti-spam: escondido, nunca persistido, e o servidor recusa-o
-  // preenchido.
+  // preenchido. O nome é propositadamente neutro — `empresa` era interpretado
+  // pelo autofill como organização e preenchia a armadilha.
   const nomes = html => [...new Set([...html.matchAll(/name="([^"]+)"/g)].map(m => m[1]))].sort();
-  assert.deepEqual(nomes(renderLeadDialog()), [...Object.keys(CONTACT_FIELDS), 'empresa'].sort());
+  assert.deepEqual(nomes(renderLeadDialog()), [...Object.keys(CONTACT_FIELDS), 'notas'].sort());
+  const html = renderLeadDialog();
+  assert.ok(!html.includes('name="empresa"'), 'o honeypot já não usa o nome empresa');
+  assert.ok(!html.includes('id="lead-empresa"'), 'o honeypot já não usa o id lead-empresa');
   for (const nome of nomes(renderStep(siteFields(contract)))) {
     assert.ok(byKey(nome), nome + ' nao existe no contrato');
   }

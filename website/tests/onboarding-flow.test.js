@@ -299,7 +299,7 @@ const entradasProva = [
   ['onb.nome_loja', 'Loja Prova'],
   ['onb.website', 'https://loja.example'],
   ['onb.idiomas', 'PT'],
-  ['empresa', ''],
+  ['notas', ''],
 ];
 
 test('sucesso real: confirmação só depois do 2xx com accepted do servidor', async () => {

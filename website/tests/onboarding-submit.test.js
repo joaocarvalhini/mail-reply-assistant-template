@@ -8,7 +8,7 @@ const entradas = [
   ['onb.nome_loja', 'Loja Prova'],
   ['onb.idiomas', 'PT'],
   ['onb.idiomas', 'EN'],
-  ['empresa', ''],
+  ['notas', ''],
 ];
 
 test('o payload enviado é o canónico: contrato + respostas + honeypot', async () => {
@@ -72,4 +72,21 @@ test('falha de rede é erro, nunca sucesso', async () => {
     origin,
     fetchImpl: async () => { throw new TypeError('Failed to fetch'); },
   }));
+});
+
+test('o honeypot lê-se de `notas` mas viaja na chave `empresa` do contrato', async () => {
+  // O input escondido já não se chama `empresa` (o autofill preenchia-o como
+  // organização); o nome no payload é que é o contrato com o servidor e não
+  // muda. Uma entrada legada `empresa` é ignorada.
+  const comHoneypot = [...entradas.filter(([chave]) => chave !== 'notas'), ['notas', 'Valor da armadilha'], ['empresa', 'legado']];
+  await submitOnboarding(comHoneypot, onboardingContract, {
+    origin,
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.empresa, 'Valor da armadilha', 'o valor do honeypot viaja na chave empresa');
+      assert.ok(!('notas' in body), 'o nome interno não sai no payload');
+      assert.ok(!('empresa' in body.respostas), 'a entrada legada não entra nas respostas');
+      return { ok: true, json: async () => ({ accepted: true, id: 'onb-2' }) };
+    },
+  });
 });

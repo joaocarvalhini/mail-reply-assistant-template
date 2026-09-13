@@ -59,12 +59,19 @@ export async function submitLead(data,config,{fetchImpl=globalThis.fetch,origin=
  const url=new URL(config.endpoint,origin);
  if(url.origin!==origin)throw new Error('O destino de envio precisa de pertencer a este website.');
  const body=extra.length?{...lead,qualificacao:Object.fromEntries(extra)}:{...lead};
- // Honeypot: o campo `empresa` existe escondido no HTML e tem de ir vazio. O
- // servidor finge o sucesso e não guarda nada quando vem preenchido.
- body.empresa=String(data.empresa??'');
+ // Honeypot: o campo escondido chama-se `notas` no HTML — um nome neutro,
+ // fora do vocabulário do autofill (`empresa` era preenchido como
+ // organização). O contrato com o servidor continua a chamar-lhe `empresa` e
+ // tem de ir vazio: o servidor finge o sucesso e não guarda nada quando vem
+ // preenchido.
+ body.empresa=String(data.notas??'');
  const response=await fetchImpl(url.href,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'same-origin',signal:AbortSignal.timeout(15000)});
  if(!response.ok)throw new Error('O pedido não foi aceite. Tente novamente mais tarde.');
  const receipt=await response.json();
- if(receipt.accepted!==true)throw new Error('Não foi possível confirmar a receção do pedido.');
- return {kind:'accepted'};
+ // Sucesso exige o recibo completo — accepted:true E o `id` da linha criada:
+ // o servidor responde 202 accepted:true SEM id quando o honeypot vem
+ // preenchido (descarte silencioso de spam), e aceitar isso anunciava um
+ // pedido que não persistiu nada.
+ if(receipt.accepted!==true||typeof receipt.id!=='string'||!receipt.id)throw new Error('Não foi possível confirmar a receção do pedido.');
+ return {kind:'accepted',id:receipt.id};
 }
