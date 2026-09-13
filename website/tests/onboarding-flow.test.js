@@ -341,6 +341,38 @@ test('200 sem accepted não é sucesso', async () => {
   } finally { env.restore(); }
 });
 
+test('a resposta de spam (202 accepted sem id) mostra erro, nunca sucesso', async () => {
+  // O servidor descarta honeypots preenchidos com 202 {accepted:true} sem
+  // persistir nada; sem o id do recibo, a UI não pode anunciar sucesso.
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async () => ({ ok: true, status: 202, json: async () => ({ accepted: true }) }),
+  });
+  try {
+    await env.enviar.click();
+    assert.notEqual(env.envioStatus.textContent, onboardingConfig.fim.enviado);
+    assert.equal(env.enviar.hidden, false, 'o CTA não dá lugar a uma confirmação falsa');
+    assert.equal(env.enviar.disabled, false, 'o envio fica recuperável');
+    assert.equal(env.form.resetCalls, 0, 'as respostas não são apagadas');
+  } finally { env.restore(); }
+});
+
+test('4xx e 5xx mostram erro, nunca sucesso', async () => {
+  for (const status of [400, 403, 500, 503]) {
+    const env = mountFake({
+      formEntries: () => entradasProva,
+      fetchImpl: async () => ({ ok: false, status, json: async () => ({ accepted: false, erro: 'x' }) }),
+    });
+    try {
+      await env.enviar.click();
+      assert.notEqual(env.envioStatus.textContent, onboardingConfig.fim.enviado, `HTTP ${status}`);
+      assert.equal(env.enviar.hidden, false, `HTTP ${status}`);
+      assert.equal(env.enviar.disabled, false, `HTTP ${status}: o envio fica recuperável`);
+      assert.equal(env.form.resetCalls, 0, `HTTP ${status}: as respostas não são apagadas`);
+    } finally { env.restore(); }
+  }
+});
+
 test('falha de rede: erro recuperável e as respostas não são apagadas', async () => {
   const env = mountFake({
     formEntries: () => entradasProva,
@@ -366,7 +398,7 @@ test('cliques repetidos durante o envio não duplicam o pedido', async () => {
     const segundo = env.enviar.click();
     assert.equal(conta, 1, 'o segundo clique foi ignorado');
     assert.equal(env.envioStatus.textContent, onboardingConfig.fim.enviando);
-    buscar({ ok: true, json: async () => ({ accepted: true }) });
+    buscar({ ok: true, json: async () => ({ accepted: true, id: 'onb-1' }) });
     await primeiro;
     await segundo;
     assert.equal(env.envioStatus.textContent, onboardingConfig.fim.enviado);
@@ -376,7 +408,7 @@ test('cliques repetidos durante o envio não duplicam o pedido', async () => {
 test('fechar depois de enviado repõe o passo final para a próxima sessão', async () => {
   const env = mountFake({
     formEntries: () => entradasProva,
-    fetchImpl: async () => ({ ok: true, json: async () => ({ accepted: true }) }),
+    fetchImpl: async () => ({ ok: true, json: async () => ({ accepted: true, id: 'onb-1' }) }),
   });
   try {
     await env.enviar.click();

@@ -58,6 +58,11 @@ export function onboardingFileText(entries, contract) {
 // mesmo do download — mais o honeypot `empresa`, que tem de ir vazio. Nada no
 // erro apaga o que está no formulário: quem chama mostra a mensagem e deixa
 // as respostas intactas para nova tentativa.
+//
+// Sucesso exige o recibo completo — accepted:true E o `id` da linha criada.
+// O servidor responde 202 com accepted:true e SEM id quando o honeypot vem
+// preenchido (descarte silencioso de spam): sem esta verificação, a UI
+// anunciava sucesso de um envio que não persistiu nada.
 export const ONBOARDING_ENDPOINT = '/api/onboarding';
 
 export async function submitOnboarding(entries, contract, { fetchImpl = globalThis.fetch, origin = globalThis.location?.origin, endpoint = ONBOARDING_ENDPOINT } = {}) {
@@ -75,8 +80,9 @@ export async function submitOnboarding(entries, contract, { fetchImpl = globalTh
   });
   if (!response.ok) throw new Error('O envio não foi aceite. As respostas continuam nesta página.');
   const receipt = await response.json();
-  if (receipt.accepted !== true) throw new Error('Não foi possível confirmar a receção das respostas.');
-  return { kind: 'accepted' };
+  if (receipt.accepted !== true || typeof receipt.id !== 'string' || !receipt.id)
+    throw new Error('Não foi possível confirmar a receção das respostas.');
+  return { kind: 'accepted', id: receipt.id };
 }
 
 // Condições de visibilidade, alinhadas com o padrão da qualificação
