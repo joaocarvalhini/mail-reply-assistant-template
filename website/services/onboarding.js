@@ -1,6 +1,8 @@
 // Lógica do contrato de onboarding, sem DOM. O contrato vive em
 // content/onboarding.js; este módulo só valida a versão e dá acesso aos blocos,
 // para que o dialog e os testes partilhem a mesma leitura.
+import { analisarRespostas, camposDoContrato } from './validar-respostas.js';
+
 export const CONTRACT_VERSION = 2;
 
 // Uma versão desconhecida não rende bloco nenhum: mostrar uma forma que este
@@ -67,6 +69,29 @@ export function onboardingFileText(entries, contract) {
 // anunciava sucesso de um envio que não persistiu nada.
 export const ONBOARDING_ENDPOINT = '/api/onboarding';
 
+// Erro de campo devolvido pela API: um 400 de validação cujo corpo traz a
+// chave onb.* em `campo` (functions/_lib/http.js). Só é construído quando a
+// chave existe no contrato — qualquer outra resposta continua a dar o erro
+// genérico.
+export class ErroCampoOnboarding extends Error {
+  constructor(mensagem, campo) {
+    super(mensagem);
+    this.name = 'ErroCampoOnboarding';
+    this.campo = campo;
+  }
+}
+
+// Validação local, antes do POST: as mesmas regras do servidor
+// (services/validar-respostas.js, importado também pela Function), mais os
+// obrigatórios — o servidor não os recusa (regista omissões, como o
+// importador Python), mas o formulário sim, porque é aqui que o utilizador
+// ainda os pode corrigir. Devolve a lista de erros por campo
+// ({chave, regra, mensagem}); vazia = pode enviar.
+export function validateOnboardingEntries(entries, contract) {
+  const { respostas } = serializeOnboarding(entries, contract);
+  return analisarRespostas(respostas, contract, { exigirObrigatorios: true }).erros;
+}
+
 export async function submitOnboarding(entries, contract, { fetchImpl = globalThis.fetch, origin = globalThis.location?.origin, endpoint = ONBOARDING_ENDPOINT } = {}) {
   const payload = serializeOnboarding(entries, contract);
   let empresa = '';
@@ -80,7 +105,20 @@ export async function submitOnboarding(entries, contract, { fetchImpl = globalTh
     credentials: 'same-origin',
     signal: AbortSignal.timeout(15000),
   });
-  if (!response.ok) throw new Error('O envio não foi aceite. As respostas continuam nesta página.');
+  if (!response.ok) {
+    // Um 400 de validação pode trazer o campo em falta; só se a chave for do
+    // contrato é que ancora no formulário — tudo o resto é o erro genérico.
+    if (response.status === 400 && typeof response.json === 'function') {
+      let corpo = null;
+      try { corpo = await response.json(); } catch { corpo = null; }
+      const campo = corpo && typeof corpo.campo === 'string' ? corpo.campo : '';
+      if (campo && camposDoContrato(contract).some(c => c.chave === campo)) {
+        const mensagem = typeof corpo.erro === 'string' && corpo.erro.trim() ? corpo.erro : 'Verifique esta resposta.';
+        throw new ErroCampoOnboarding(mensagem, campo);
+      }
+    }
+    throw new Error('O envio não foi aceite. As respostas continuam nesta página.');
+  }
   const receipt = await response.json();
   if (receipt.accepted !== true || typeof receipt.id !== 'string' || !receipt.id)
     throw new Error('Não foi possível confirmar a receção das respostas.');

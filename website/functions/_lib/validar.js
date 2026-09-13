@@ -9,11 +9,16 @@
 // Nada daqui regista payloads: as mensagens de erro nunca incluem valores do
 // corpo do pedido.
 import contratoOnboarding from '../../content/onboarding.json' with { type: 'json' };
+import { analisarRespostas } from '../../services/validar-respostas.js';
 
 export class ErroValidacao extends Error {
-  constructor(mensagem) {
+  constructor(mensagem, campo = null) {
     super(mensagem);
     this.name = 'ErroValidacao';
+    // Só erros de campo (regras objetivas do contrato) trazem `campo`: é o
+    // que permite ao browser ancorar o 400 no campo certo. Erros de envelope
+    // (versão do contrato, chaves desconhecidas) ficam sem ele.
+    this.campo = campo;
   }
 }
 
@@ -74,82 +79,19 @@ export function validarLead(body) {
 
 // ── Onboarding ──────────────────────────────────────────────────────────────
 //
-// O espelho de validar_respostas (admissao/onboarding.py): chaves fora do
-// contrato — é aí que morre um segredo escrito à mão, como ANTHROPIC_API_KEY
-// —, tipos errados, escolhas fora das opções e respostas com a condição
-// fechada recusam o pedido inteiro. Respostas vazias são retiradas, tal como
-// o Python faz. O resultado é exatamente `{contrato, respostas}` — o payload
-// que criar_loja.py --importar lê.
+// As regras por campo vivem em services/validar-respostas.js, partilhadas com
+// o browser — é o mesmo módulo que valida antes do POST, para que frontend e
+// backend nunca divirjam. Aqui ficam só as verificações de envelope: chaves
+// fora do contrato — é aí que morre um segredo escrito à mão, como
+// ANTHROPIC_API_KEY — e a versão do contrato. Um erro de campo recusa o
+// pedido inteiro e viaja com a chave em `campo`, para o browser o mostrar
+// junto ao campo; a mensagem é a do módulo partilhado, já segura para o
+// utilizador. Respostas vazias são retiradas, tal como o Python faz. O
+// resultado é exatamente `{contrato, respostas}` — o payload que
+// criar_loja.py --importar lê.
 
-const CAMPOS = contratoOnboarding.blocos.flatMap(bloco => bloco.campos ?? []);
-const POR_CHAVE = new Map(CAMPOS.map(campo => [campo.chave, campo]));
-const MAX_POR_TIPO = { texto: 200, texto_longo: 2000, email: 254, url: 200 };
-
-function escolha(valor, campo) {
-  if (typeof valor !== 'string') throw new ErroValidacao(`${campo.chave}: tipo inválido.`);
-  const alvo = valor.trim().toLowerCase();
-  for (const opcao of campo.escolhas ?? []) {
-    if (opcao.trim().toLowerCase() === alvo) return opcao;
-  }
-  throw new ErroValidacao(`${campo.chave}: valor fora das opções.`);
-}
-
-function numero(valor, campo) {
-  if (typeof valor === 'boolean') throw new ErroValidacao(`${campo.chave}: esperava um número.`);
-  let n;
-  if (typeof valor === 'number') n = valor;
-  else if (typeof valor === 'string') {
-    n = Number(valor.trim().replace(',', '.').replace('€', ''));
-    if (!Number.isFinite(n)) throw new ErroValidacao(`${campo.chave}: esperava um número.`);
-  } else throw new ErroValidacao(`${campo.chave}: esperava um número.`);
-  if (campo.inteiro && n !== Math.trunc(n))
-    throw new ErroValidacao(`${campo.chave}: esperava um inteiro.`);
-  return n;
-}
-
-function texto(valor, campo, max) {
-  if (typeof valor !== 'string') throw new ErroValidacao(`${campo.chave}: esperava texto.`);
-  const limpo = valor.trim();
-  if (limpo.length > max) throw new ErroValidacao(`${campo.chave}: excede o tamanho permitido.`);
-  return limpo;
-}
-
-function validarValor(chave, campo, valor) {
-  switch (campo.tipo) {
-    case 'multipla':
-      if (!Array.isArray(valor)) throw new ErroValidacao(`${chave}: esperava uma lista.`);
-      return valor.map(item => escolha(item, campo));
-    case 'escolha':
-      return escolha(valor, campo);
-    case 'numero':
-      return numero(valor, campo);
-    case 'texto':
-    case 'texto_longo':
-      return texto(valor, campo, MAX_POR_TIPO[campo.tipo]);
-    case 'email': {
-      const limpo = texto(valor, campo, MAX_POR_TIPO.email).toLowerCase();
-      if (!limpo.includes('@') || !limpo.includes('.'))
-        throw new ErroValidacao(`${chave}: não parece um email.`);
-      return limpo;
-    }
-    case 'url': {
-      const limpo = texto(valor, campo, MAX_POR_TIPO.url);
-      if (!/^https?:\/\//i.test(limpo)) throw new ErroValidacao(`${chave}: não parece um endereço.`);
-      return limpo;
-    }
-    default:
-      throw new ErroValidacao(`${chave}: tipo desconhecido.`);
-  }
-}
-
-// O mesmo teste de _condicao_ativa no Python e de matchesCondition no site.
-function condicaoAtiva(condicao, respostas) {
-  const atual = respostas[condicao.campo];
-  if (atual === undefined || atual === null) return false;
-  const esperado = String(condicao.igual ?? '').trim().toLowerCase();
-  const valores = Array.isArray(atual) ? atual : [atual];
-  return valores.some(v => String(v).trim().toLowerCase() === esperado);
-}
+const POR_CHAVE = new Map(
+  contratoOnboarding.blocos.flatMap(bloco => bloco.campos ?? []).map(campo => [campo.chave, campo]));
 
 export function validarOnboarding(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body))
@@ -164,17 +106,8 @@ export function validarOnboarding(body) {
   if (Object.keys(respostas).some(chave => !POR_CHAVE.has(chave)))
     throw new ErroValidacao('As respostas trazem campos fora do contrato.');
 
-  const limpas = {};
-  for (const [chave, valor] of Object.entries(respostas)) {
-    if (valor === null || valor === undefined) continue;
-    if (typeof valor === 'string' && !valor.trim()) continue;
-    if (Array.isArray(valor) && !valor.length) continue;
-    limpas[chave] = validarValor(chave, POR_CHAVE.get(chave), valor);
-  }
-  for (const campo of CAMPOS) {
-    if (campo.condicao && campo.chave in limpas && !condicaoAtiva(campo.condicao, limpas))
-      throw new ErroValidacao(`${campo.chave}: resposta com a pergunta fechada.`);
-  }
+  const { limpas, erros } = analisarRespostas(respostas, contratoOnboarding);
+  if (erros.length) throw new ErroValidacao(erros[0].mensagem, erros[0].chave);
 
   return {
     payload: { contrato: contratoOnboarding.contrato, respostas: limpas },

@@ -29,6 +29,7 @@ export const onboardingConfig = {
     enviando: 'A enviar as respostas…',
     enviado: 'Respostas recebidas. A equipa dá seguimento por email.',
     erro: 'Não foi possível enviar. As respostas continuam nesta página — tente novamente, ou descarregue o JSON e envie-o à equipa.',
+    erroValidacao: 'Corrija os campos assinalados antes de enviar.',
     download: 'Descarregar respostas (JSON)',
   },
 };

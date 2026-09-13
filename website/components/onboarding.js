@@ -50,7 +50,10 @@ export function renderField(field) {
   const label = isGroup
     ? `<span class="field-label" id="${id}-label">${text}</span>`
     : `<label class="field-label" for="${id}">${text}</label>`;
-  return `<div class="field" data-campo="${e(field.chave)}"${field.condicao ? ' hidden' : ''}>${label}${hint}${control(field, id)}</div>`;
+  // O slot de erro é preenchido pelo formulário (components/onboarding-form.js)
+  // quando a validação — local ou o 400 da API — marca este campo.
+  const erro = `<p class="field-error" id="${id}-error" role="alert" hidden></p>`;
+  return `<div class="field" data-campo="${e(field.chave)}"${field.condicao ? ' hidden' : ''}>${label}${hint}${control(field, id)}${erro}</div>`;
 }
 
 export function renderBlock(bloco) { return bloco.campos.map(renderField).join(''); }
