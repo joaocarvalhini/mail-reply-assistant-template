@@ -209,7 +209,12 @@ def _numero(valor: object, campo: dict) -> int | float:
     if isinstance(valor, bool):
         raise ErroOnboarding(f"{campo['chave']}: esperava um número, veio {valor!r}")
     if isinstance(valor, (int, float)):
-        numero = float(valor)
+        # Um int Python arbitrariamente grande (ex.: JSON com literal inteiro de
+        # centenas de dígitos) faz float() lançar OverflowError, não ValueError.
+        try:
+            numero = float(valor)
+        except OverflowError:
+            raise ErroOnboarding(f"{campo['chave']}: esperava um número, veio {valor!r}") from None
     elif isinstance(valor, str):
         limpo = valor.strip()
         limpo = re.sub(r"^€\s*", "", limpo)

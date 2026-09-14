@@ -185,6 +185,18 @@ class ValidacaoDoPayload(unittest.TestCase):
             with self.assertRaises(onboarding.ErroOnboarding, msg=f"valor={mau!r}"):
                 onboarding.validar_respostas(respostas, CONTRATO)
 
+    def test_numero_int_gigante_nao_crasha(self) -> None:
+        # Um JSON artesanal pode trazer um int Python arbitrariamente grande;
+        # float(10**400) lançava OverflowError fora do ErroOnboarding.
+        respostas = respostas_completas()
+        respostas["onb.pol_devolucao_dias"] = 10 ** 400
+        with self.assertRaises(onboarding.ErroOnboarding):
+            onboarding.validar_respostas(respostas, CONTRATO)
+        # Números normais continuam aceites.
+        respostas = respostas_completas()
+        limpas = onboarding.validar_respostas(respostas, CONTRATO)
+        self.assertEqual(limpas["onb.pol_devolucao_dias"], 30)
+
     def test_numero_representacoes_fora_do_formulario_recusadas(self) -> None:
         # O float() sozinho aceitaria "1e5", "1_000" e "+5"; "1€0" passava pelo
         # replace cego de "€". Nada disto é uma resposta do formulário, e o JS
