@@ -14,8 +14,8 @@ function mountFake(deps = {}) {
   const focused = []; // chaves dos campos focados, por ordem
 
   // Um .field por campo do contrato: suporta o que a marcação de erros toca
-  // (data-invalid, aria-invalid, .field-error, focus) e o que os campos
-  // condicionais precisam (hidden, input com required/disabled).
+  // (data-invalid, aria-invalid, aria-describedby, .field-error, focus) e o
+  // que os campos condicionais precisam (hidden, input com required/disabled).
   const fieldNodes = {};
   const makeFieldNode = chave => {
     const input = {
@@ -26,11 +26,13 @@ function mountFake(deps = {}) {
       disabled: false,
       attrs: {},
       setAttribute(a, v) { this.attrs[a] = v; },
+      getAttribute(a) { return a in this.attrs ? this.attrs[a] : null; },
       removeAttribute(a) { delete this.attrs[a]; },
       focus() { focused.push(chave); },
       reportValidity() { return !(this.required && String(this.value).trim() === ''); },
     };
-    const erro = { textContent: '', hidden: true };
+    // O id é o do markup real (components/onboarding.js, renderField).
+    const erro = { id: `${chave.replace(/[^a-z0-9]+/gi, '-')}-error`, textContent: '', hidden: true };
     const node = {
       hidden: true,
       input,
@@ -494,6 +496,52 @@ test('editar o campo limpa o erro assinalado', async () => {
     assert.ok(!('data-invalid' in node.attrs), 'a marca desaparece ao editar');
     assert.equal(node.erro.hidden, true);
     assert.equal(node.erro.textContent, '');
+  } finally { env.restore(); }
+});
+
+test('o erro fica associado ao campo via aria-describedby, preservando o hint', async () => {
+  const env = mountFake({
+    formEntries: () => comResposta('onb.esc_email', 'gsdfgds'),
+    fetchImpl: async () => { throw new Error('não pode haver fetch'); },
+  });
+  try {
+    const node = env.fieldNodes['onb.esc_email'];
+    // O hint já referenciado pelo controlo (components/onboarding.js, ajuda).
+    node.input.setAttribute('aria-describedby', 'onb-esc-email-hint');
+    await env.enviar.click();
+    assert.equal(node.input.attrs['aria-describedby'], 'onb-esc-email-hint onb-esc-email-error',
+      'o erro junta-se ao hint, sem o substituir');
+    for (const cb of env.form.listeners.input ?? []) cb({ target: { closest: () => node } });
+    assert.equal(node.input.attrs['aria-describedby'], 'onb-esc-email-hint',
+      'ao limpar sai só a referência ao erro; o hint fica');
+  } finally { env.restore(); }
+});
+
+test('sem hint prévio, limpar o erro remove o aria-describedby por completo', async () => {
+  const env = mountFake({
+    formEntries: () => comResposta('onb.esc_email', 'gsdfgds'),
+    fetchImpl: async () => { throw new Error('não pode haver fetch'); },
+  });
+  try {
+    const node = env.fieldNodes['onb.esc_email'];
+    await env.enviar.click();
+    assert.equal(node.input.attrs['aria-describedby'], 'onb-esc-email-error');
+    for (const cb of env.form.listeners.input ?? []) cb({ target: { closest: () => node } });
+    assert.ok(!('aria-describedby' in node.input.attrs), 'não sobra um aria-describedby vazio');
+  } finally { env.restore(); }
+});
+
+test('fechar o dialog remove também a associação aria-describedby do erro', async () => {
+  const env = mountFake({
+    formEntries: () => comResposta('onb.esc_email', 'gsdfgds'),
+    fetchImpl: async () => { throw new Error('não pode haver fetch'); },
+  });
+  try {
+    const node = env.fieldNodes['onb.esc_email'];
+    await env.enviar.click();
+    assert.ok('aria-describedby' in node.input.attrs);
+    for (const cb of env.dialog.listeners.close ?? []) cb();
+    assert.ok(!('aria-describedby' in node.input.attrs), 'o reset não deixa referências ao erro');
   } finally { env.restore(); }
 });
 

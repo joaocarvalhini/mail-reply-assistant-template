@@ -175,6 +175,36 @@ class ValidacaoDoPayload(unittest.TestCase):
         self.assertNotIn("onb.voz_saudacao", limpas)
         self.assertNotIn("onb.font_url_faq", limpas)
 
+    def test_numero_nao_finito_e_erro_de_validacao_nunca_crash(self) -> None:
+        # "inf"/"nan" passavam pelo float() e o int() seguinte explodia com
+        # OverflowError/ValueError fora do ErroOnboarding.
+        for mau in ("inf", "-inf", "Infinity", "nan", "NaN",
+                    float("inf"), float("-inf"), float("nan")):
+            respostas = respostas_completas()
+            respostas["onb.pol_devolucao_dias"] = mau
+            with self.assertRaises(onboarding.ErroOnboarding, msg=f"valor={mau!r}"):
+                onboarding.validar_respostas(respostas, CONTRATO)
+
+    def test_numero_representacoes_fora_do_formulario_recusadas(self) -> None:
+        # O float() sozinho aceitaria "1e5", "1_000" e "+5"; "1€0" passava pelo
+        # replace cego de "€". Nada disto é uma resposta do formulário, e o JS
+        # (services/validar-respostas.js) recusa exatamente os mesmos casos.
+        for mau in ("€", "€ €", "0x10", "1e5", "1_000", "1€0", "+5"):
+            respostas = respostas_completas()
+            respostas["onb.pol_devolucao_dias"] = mau
+            with self.assertRaises(onboarding.ErroOnboarding, msg=mau):
+                onboarding.validar_respostas(respostas, CONTRATO)
+
+    def test_numero_formatos_do_formulario_aceites(self) -> None:
+        for bom, esperado in (("30", 30), ("30,5", 30.5), ("30.5", 30.5),
+                              ("€30", 30), ("30 €", 30), ("€ 30,5 €", 30.5),
+                              ("-5", -5), ("30.", 30), (".5", 0.5),
+                              (42, 42), (7.5, 7.5)):
+            respostas = respostas_completas()
+            respostas["onb.esc_limiar_eur"] = bom
+            limpas = onboarding.validar_respostas(respostas, CONTRATO)
+            self.assertEqual(limpas["onb.esc_limiar_eur"], esperado, repr(bom))
+
 
 class Mapeamento(unittest.TestCase):
     def setUp(self) -> None:

@@ -95,11 +95,25 @@ export function mountOnboarding({ fetchImpl, formEntries } = {}) {
   const blockIndexOf = chave =>
     contractBlocks(onboardingContract).findIndex(bloco => bloco.campos.some(campo => campo.chave === chave));
   const fieldNode = chave => form.querySelector(`.field[data-campo="${chave}"]`);
+  // O elemento que anuncia o erro: nos grupos (radio/checkbox) é o contentor
+  // — é aí que o hint já vive (components/onboarding.js) —; nos restantes
+  // campos é o próprio controlo, que também carrega o hint quando existe.
+  const alvoDescricao = node =>
+    node.querySelector('.field-choices') ?? node.querySelector('input,select,textarea');
   function clearFieldError(node) {
     node.removeAttribute('data-invalid');
     node.querySelector('input,select,textarea')?.removeAttribute('aria-invalid');
     const erro = node.querySelector('.field-error');
-    if (erro) { erro.textContent = ''; erro.hidden = true; }
+    if (!erro) return;
+    erro.textContent = '';
+    erro.hidden = true;
+    // Sai só a referência ao erro; um hint já referenciado mantém-se.
+    const alvo = alvoDescricao(node);
+    if (alvo && erro.id) {
+      const refs = (alvo.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(id => id && id !== erro.id);
+      if (refs.length) alvo.setAttribute('aria-describedby', refs.join(' '));
+      else alvo.removeAttribute('aria-describedby');
+    }
   }
   function clearFieldErrors() {
     form.querySelectorAll('.field[data-invalid]').forEach(clearFieldError);
@@ -110,7 +124,15 @@ export function mountOnboarding({ fetchImpl, formEntries } = {}) {
     node.setAttribute('data-invalid', '');
     node.querySelector('input,select,textarea')?.setAttribute('aria-invalid', 'true');
     const erro = node.querySelector('.field-error');
-    if (erro) { erro.textContent = mensagem; erro.hidden = false; }
+    if (!erro) return;
+    erro.textContent = mensagem;
+    erro.hidden = false;
+    // Associa o erro ao controlo/grupo sem pisar referências existentes.
+    const alvo = alvoDescricao(node);
+    if (alvo && erro.id) {
+      const refs = (alvo.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+      if (!refs.includes(erro.id)) alvo.setAttribute('aria-describedby', [...refs, erro.id].join(' '));
+    }
   }
   function showFieldErrors(erros) {
     clearFieldErrors();

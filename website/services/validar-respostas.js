@@ -19,6 +19,7 @@ const MENSAGENS = {
   opcoes: () => 'Escolha uma das opções apresentadas.',
   numero: () => 'Introduza um número.',
   inteiro: () => 'Introduza um número inteiro.',
+  tipo: () => 'O valor deste campo tem de ser texto.',
   tamanho: (campo, limite) => `A resposta excede o tamanho permitido (máximo de ${limite} caracteres).`,
   email: () => 'Introduza um endereço de email válido.',
   url: () => 'Introduza um endereço válido, por exemplo https://exemplo.pt.',
@@ -42,8 +43,8 @@ export function condicaoAtiva(condicao, respostas) {
 }
 
 // Cada validador devolve { valor } (canonizado, tal como o servidor guarda)
-// ou { erro }. As regras são exatamente as do espelho que a Function corria
-// inline — mover, não reescrever.
+// ou { erro }. As regras nasceram do espelho que a Function corria inline e
+// mantêm-se alinhadas com o importador Python (admissao/onboarding.py).
 function escolha(valor, campo) {
   if (typeof valor !== 'string') return { erro: falha(campo.chave, 'opcoes', campo) };
   const alvo = valor.trim().toLowerCase();
@@ -53,20 +54,28 @@ function escolha(valor, campo) {
   return { erro: falha(campo.chave, 'opcoes', campo) };
 }
 
+// A gramática partilhada com admissao/onboarding.py (_numero): um número como
+// uma pessoa o escreve no formulário — € opcional antes ou depois, vírgula ou
+// ponto decimal. Number() sozinho aceitaria "€"→0, "0x10"→16, "1e5" e
+// Infinity; nada disso é uma resposta do formulário.
+const NUMERO_FORMATO = /^-?([0-9]+([.,][0-9]*)?|[.,][0-9]+)$/;
+
 function numero(valor, campo) {
   let n;
   if (typeof valor === 'boolean') return { erro: falha(campo.chave, 'numero', campo) };
   if (typeof valor === 'number') n = valor;
   else if (typeof valor === 'string') {
-    n = Number(valor.trim().replace(',', '.').replace('€', ''));
-    if (!Number.isFinite(n)) return { erro: falha(campo.chave, 'numero', campo) };
+    const limpo = valor.trim().replace(/^€\s*/, '').replace(/\s*€$/, '');
+    if (!NUMERO_FORMATO.test(limpo)) return { erro: falha(campo.chave, 'numero', campo) };
+    n = Number(limpo.replace(',', '.'));
   } else return { erro: falha(campo.chave, 'numero', campo) };
+  if (!Number.isFinite(n)) return { erro: falha(campo.chave, 'numero', campo) };
   if (campo.inteiro && n !== Math.trunc(n)) return { erro: falha(campo.chave, 'inteiro', campo) };
   return { valor: n };
 }
 
 function texto(valor, campo, max) {
-  if (typeof valor !== 'string') return { erro: falha(campo.chave, 'tamanho', campo, max) };
+  if (typeof valor !== 'string') return { erro: falha(campo.chave, 'tipo', campo) };
   const limpo = valor.trim();
   if (limpo.length > max) return { erro: falha(campo.chave, 'tamanho', campo, max) };
   return { valor: limpo };

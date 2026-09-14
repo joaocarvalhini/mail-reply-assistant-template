@@ -33,6 +33,7 @@ preenchido. Correr duas vezes o mesmo ficheiro não muda byte nenhum.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -194,6 +195,14 @@ def campos_do(contrato: dict) -> list[dict]:
     return [campo for bloco in contrato["blocos"] for campo in bloco.get("campos", [])]
 
 
+# A gramática partilhada com services/validar-respostas.js: um número como uma
+# pessoa o escreve no formulário — € opcional antes ou depois, vírgula ou ponto
+# decimal. float()/Number() sozinhos aceitariam "0x10", "1e5", "inf" e "nan";
+# nada disso é uma resposta do formulário, e "inf"/"nan" faziam o int() abaixo
+# explodir com OverflowError/ValueError fora do ErroOnboarding.
+_NUMERO_FORMATO = re.compile(r"-?[0-9]+([.,][0-9]*)?|-?[.,][0-9]+")
+
+
 def _numero(valor: object, campo: dict) -> int | float:
     """O formulário entrega números como texto (FormData); um JSON escrito à
     mão pode trazer o número já tipado. Ambos servem; o resto é recusado."""
@@ -202,12 +211,16 @@ def _numero(valor: object, campo: dict) -> int | float:
     if isinstance(valor, (int, float)):
         numero = float(valor)
     elif isinstance(valor, str):
-        try:
-            numero = float(valor.strip().replace(",", ".").replace("€", ""))
-        except ValueError:
+        limpo = valor.strip()
+        limpo = re.sub(r"^€\s*", "", limpo)
+        limpo = re.sub(r"\s*€$", "", limpo)
+        if not _NUMERO_FORMATO.fullmatch(limpo):
             raise ErroOnboarding(
-                f"{campo['chave']}: esperava um número, veio «{valor}»") from None
+                f"{campo['chave']}: esperava um número, veio «{valor}»")
+        numero = float(limpo.replace(",", "."))
     else:
+        raise ErroOnboarding(f"{campo['chave']}: esperava um número, veio {valor!r}")
+    if not math.isfinite(numero):
         raise ErroOnboarding(f"{campo['chave']}: esperava um número, veio {valor!r}")
     if campo.get("inteiro") and numero != int(numero):
         raise ErroOnboarding(f"{campo['chave']}: esperava um inteiro, veio {numero}")

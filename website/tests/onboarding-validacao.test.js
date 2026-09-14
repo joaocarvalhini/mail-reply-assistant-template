@@ -70,6 +70,40 @@ test('número inválido e inteiro com decimais são bloqueados', () => {
   assert.deepEqual(validateOnboardingEntries(comResposta('onb.esc_limiar_eur', '199,90 €'), onboardingContract), []);
 });
 
+test('número: representações que não são do formulário são recusadas', () => {
+  // Number() sozinho aceitaria cada um destes ("€"→0, "0x10"→16, Infinity);
+  // o Python recusa-os todos e o JS fica alinhado.
+  for (const mau of ['€', '€ €', '0x10', 'NaN', 'nan', 'Infinity', 'inf', '-inf', '1e5', '1_000', '1€0', '+5']) {
+    const erro = erroDe(validateOnboardingEntries(comResposta('onb.pol_devolucao_dias', mau), onboardingContract), 'onb.pol_devolucao_dias');
+    assert.equal(erro?.regra, 'numero', mau);
+    assert.equal(erro?.mensagem, 'Introduza um número.', mau);
+  }
+  // Os formatos que uma pessoa realmente escreve continuam válidos.
+  for (const bom of ['30', '30,5', '30.5', '€30', '30 €', '€ 30,5 €', '-5', '30.', '.5'])
+    assert.deepEqual(validateOnboardingEntries(comResposta('onb.esc_limiar_eur', bom), onboardingContract), [], bom);
+});
+
+test('número tipado não-finito é recusado também no modo do servidor', () => {
+  // Um payload artesanal não passa pelo JSON, mas analisarRespostas é também
+  // chamada com valores já tipados — NaN/Infinity não podem canonizar.
+  for (const mau of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const { erros } = analisarRespostas({ 'onb.pol_devolucao_dias': mau }, onboardingContract);
+    assert.equal(erros[0]?.regra, 'numero', String(mau));
+  }
+});
+
+test('tipo errado num campo de texto é erro de tipo, não de tamanho', () => {
+  // Payload artesanal: antes caía na mensagem "excede o tamanho permitido".
+  const { erros } = analisarRespostas(
+    { 'onb.nome_loja': 42, 'onb.esc_email': ['a@b.c'], 'onb.font_url_faq': { url: 'x' } },
+    onboardingContract);
+  assert.equal(erros.length, 3);
+  for (const erro of erros) {
+    assert.equal(erro.regra, 'tipo', erro.chave);
+    assert.equal(erro.mensagem, 'O valor deste campo tem de ser texto.', erro.chave);
+  }
+});
+
 test('campo obrigatório vazio ou ausente é bloqueado', () => {
   for (const entradas of [comResposta('onb.nome_loja', ''), comResposta('onb.nome_loja', '   '), comResposta('onb.nome_loja', undefined)]) {
     const erro = erroDe(validateOnboardingEntries(entradas, onboardingContract), 'onb.nome_loja');
