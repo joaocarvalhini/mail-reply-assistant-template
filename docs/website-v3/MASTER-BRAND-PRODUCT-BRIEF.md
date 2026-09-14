@@ -58,7 +58,7 @@ Ideia de mensagem a preservar (sem obrigar a uso literal): **"A resposta demora 
 
 O custo do suporte inclui interromper outro trabalho, procurar informação, recordar regras, verificar exceções e decidir — não apenas escrever.
 
-Quando o suporte fica para trás, o risco é comercial: pior experiência do cliente, perda de confiança, oportunidades de venda perdidas, menor retenção, avaliações negativas. **Comunicamos estes riscos qualitativamente. Não inventamos percentagens nem estatísticas que não existam.**
+Quando o suporte fica para trás, o risco é comercial: pode aumentar o risco de perda de confiança, oportunidades de venda perdidas, clientes que não regressam ou avaliações negativas. **Comunicamos estas consequências como risco/potencial, nunca como causalidade medida ou resultado garantido. Não inventamos percentagens nem estatísticas que não existam.**
 
 O problema não é "responder emails demora tempo". É: **prestar um bom atendimento exige contexto, consistência e atenção — e esse trabalho cresce juntamente com a loja.**
 
@@ -151,7 +151,14 @@ Formulações proibidas: "elimina erros", "garante respostas corretas", "nunca f
 - learning loop que proponha alterações para aprovação humana;
 - onboarding self-service.
 
-O Website V3 pode ser concebido de forma a não bloquear estas evoluções (em particular: a marca não deve precisar de reposicionamento quando Gmail chegar). Não as pode prometer.
+**VISION / ROADMAP — NÃO IMPLEMENTADO / NÃO PROMETER.** Os itens seguintes não foram encontrados como capacidades implementadas no repositório. Foram aprovados pelo dono do produto como visão estratégica/roadmap — não são FACTO técnico do repositório e não entram na secção "Podemos dizer agora":
+
+- **Replay / Simulation:** testar alterações sobre emails históricos antes de colocá-las em produção;
+- **Confidence + Escalation:** explorar mecanismos para reconhecer casos duvidosos/estranhos e encaminhá-los para uma pessoa, sem apresentar hoje um "confidence score" como capacidade;
+- **Audit trail / diffs:** histórico pesquisável das alterações relevantes, decisões e diferenças;
+- **Runtime Context Optimization / Selective KB Loading:** reduzir custo/tokens carregando apenas o contexto necessário para cada caso (por exemplo KB seletiva por categoria, histórico seletivo da thread, dados mínimos da plataforma e caching apropriado).
+
+O Website V3 pode ser concebido de forma a não bloquear estas evoluções — incluindo os itens de visão acima (em particular: a marca não deve precisar de reposicionamento quando Gmail chegar). Não as pode prometer.
 
 ---
 
@@ -162,7 +169,9 @@ O Website V3 pode ser concebido de forma a não bloquear estas evoluções (em p
 - **137 de 182 rascunhos analisados foram enviados sem alterações (~75%).** Medido a 03/09/2026 sobre casos comparáveis.
 - **94% das escalações analisadas chegaram à equipa com uma resposta já preparada.** Medido a 01/09/2026 sobre 216 escalações.
 
-Contexto obrigatório sempre que estas métricas aparecem: **resultados iniciais, de uma única loja real** (tripat3s, em produção desde 26/08/2026), num período específico; **não são garantia de desempenho noutras lojas.**
+Contexto obrigatório sempre que estas métricas aparecem em comunicação pública: **resultados iniciais, de uma única loja real de e-commerce**, num período específico de medição (manter período/data e dimensão/amostra quando relevantes); **não são garantia de desempenho noutras lojas.**
+
+**DECISÃO — anonimato por defeito.** Não assumimos autorização para identificar o cliente em comunicação pública. Por defeito usa-se "uma loja real de e-commerce" ou equivalente. O nome da loja só pode ser publicado com autorização explícita do cliente. Internamente, a proveniência (tripat3s, em produção desde 26/08/2026) continua clara nas fontes e na documentação técnica.
 
 Reservados à documentação técnica/case study (não usar como claims de homepage): 91% recall, 91% precision, "0 clientes perdidos" — são métricas de um banco de ensaio sintético (23 casos delicados), não de produção.
 
@@ -346,7 +355,7 @@ Escala 1–5 por critério. **1 = fraco/incompatível** (falha o critério ou co
 
 ### B. Precisa de contexto / ressalva
 
-- "137 de 182 (~75%)" e "94%" — só com: resultados iniciais, uma loja real, período de medição, sem garantia de replicação.
+- "137 de 182 (~75%)" e "94%" — só com: resultados iniciais, uma loja real de e-commerce (anónima por defeito; nome só com autorização explícita do cliente), período de medição, sem garantia de replicação.
 - "Poupa tempo" — qualitativo; estimativas de horas são ilustrativas, nunca medidas por cliente.
 - "Seguro" / "controlado" — explicar com controlos concretos (rascunhos, ensaio, escalação, permissões), não como adjectivo vazio.
 - "A equipa mantém o controlo" — verdadeiro hoje; formular como princípio de produto, não como garantia arquitetural eterna.
