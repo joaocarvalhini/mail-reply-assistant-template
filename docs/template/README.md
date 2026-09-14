@@ -36,18 +36,28 @@ Ao pedir as permissões no Azure, peça **`Mail.ReadWrite` e mais nada**.
 
 ## As camadas
 
-Os imports apontam sempre para baixo. Um teste (`Camadas`) percorre os
-ficheiros com `ast` e falha se alguma seta apontar ao contrário.
+Os imports entre camadas apontam para baixo. O teste `Camadas` verifica com
+`ast` os pacotes `nucleo/`, `correio/`, `comercio/` e `admissao/`;
+`ia/` ainda não está incluído nessa verificação. A tabela descreve a
+organização do código, não uma garantia de cobertura integral por esse teste.
 
 | Camada | Pasta | O que é |
 |---|---|---|
-| 0 | `nucleo/protocolos.py` | Os contratos: `Correio` e `Comercio`. Não importa nada |
+| 0 | `nucleo/protocolos.py` | Os contratos: `Correio`, `Comercio` e `Modelo`. Não importa nada do projeto |
 | 1 | `nucleo/{texto,http,taxonomia,esquemas,custo}.py` | Folhas. Não importam nada do projeto |
-| 2 | `nucleo/{config,triagem,prompt,registo,anexos,modelo}.py` | O motor. Não conhece nem o Outlook nem a Shopify |
-| 3 | `correio/`, `comercio/` | Os adaptadores e os seus dublês. Irmãos: nenhum importa o outro |
-| 4 | `passagem.py` | A raiz de composição. O único que precisa dos dois |
+| 2 | `nucleo/{config,triagem,prompt,registo,anexos,modelo}.py` | O motor. Usa os contratos, sem conhecer os fornecedores |
+| 3 | `correio/`, `comercio/`, `ia/` | Adaptadores, fábricas e dublês. Irmãos: nenhum importa o outro |
+| 4 | `passagem.py` | A raiz de composição: reúne correio, comércio e IA |
 | 5 | `assistente.py` | A fachada. ~200 linhas de reexport |
 | 3 | `admissao/` | A admissão de uma loja. Importa o `nucleo` e nada mais; **nunca o `assistente`**, porque corre antes de haver `.env` |
+
+`nucleo/modelo.py` prepara o pedido e valida a decisão; `ia/` trata a API do
+fornecedor. O contrato `Modelo` expõe `modelo`, `responder()` e
+`contar_tokens()`. `ia.criar(cfg)` seleciona por `FORNECEDOR_IA`: `anthropic`
+é o adaptador real, `falso` é um dublê de ensaio. `responder()` devolve texto
+e uso normalizado, com contadores de entrada, saída, escrita e leitura de
+cache separados. As assinaturas completas vivem em
+[`nucleo/protocolos.py`](../../nucleo/protocolos.py).
 
 Nenhum módulo de `nucleo/` conhece uma loja. `ConfiguracaoDaLoja` percorre
 todas as lojas de `lojas/` e falha se o nome comercial de alguma aparecer
@@ -129,8 +139,8 @@ meio, custa os emails que chegaram na janela da mudança.
 
 ## O prompt
 
-O que vai para o modelo é **um único bloco** com `cache_control`, de ~29 mil
-tokens, montado assim:
+O prompt de sistema é montado assim; a representação de cache pertence ao
+adaptador de IA. O tamanho depende da voz, exemplos e conhecimento da loja:
 
 ```
 _NUCLEO (nucleo/prompt.py, genérico)
@@ -188,7 +198,7 @@ prova, e é exatamente aí que um engano mostra a encomenda de outra pessoa.
 ## Testes
 
 ```bash
-python -m unittest test_assistente               # 372, sem rede, sem credenciais
+python -m unittest test_assistente               # sem rede nem credenciais; total no resultado
 LOJA_DIR=lojas/exemplo python eval.py --triagem  # a triagem determinística, grátis
 ```
 

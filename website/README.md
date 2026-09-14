@@ -202,13 +202,15 @@ O teste cobre 320, 375, 390, 768, 1024, 1440 e 1920 px; estados do workflow; edi
 
 `hero-entry.cjs` verifica os primeiros frames, o estado anterior ao carregamento dos módulos, a entrada e o refresh com cache. Guarda poses intermédias e capturas em `qa/hero-entry/final/`, incluindo 1536 × 736 px com DPR 1,25, correspondente à escala da captura fornecida. Verifica que o SVG não aparece antes do 3D, que a carta percorre posições intermédias e que falhas, carregamento bloqueado, mobile e movimento reduzido conservam uma apresentação utilizável.
 
-`performance.cjs` mede frames, long tasks, recursos e contadores WebGL em 1440, 1920 e 390 px. Distingue callbacks do browser dos desenhos WebGL. Nesta ronda, o carregamento local sem compressão foi cerca de 1,02 MB em desktop e 285 KB em mobile; JavaScript correspondeu a 789 KB / 54 KB. O PDF só é descarregado quando aberto.
+`performance.cjs` mede frames, long tasks, recursos e contadores WebGL em 1440, 1920 e 390 px. Distingue callbacks do browser dos desenhos WebGL. Os números deste parágrafo e do seguinte pertencem à ronda de 08/09/2026, registada em [ART_DIRECTION.md](ART_DIRECTION.md); não foram medidos novamente nesta reconciliação documental. Nessa ronda, o carregamento local sem compressão foi cerca de 1,02 MB em desktop e 285 KB em mobile; JavaScript correspondeu a 789 KB / 54 KB. O PDF só é descarregado quando aberto.
 
-As amostras de 1440 px e mobile tiveram p95 de 7 ms entre callbacks. Uma amostra de 1920 px registou p95 de 28 ms e duas pausas superiores a 50 ms; a repetição isolada de cinco segundos regressou a 7 ms e cerca de 60 desenhos WebGL/s. A inicialização mais longa foi 1,14 s. Isto é evidência local variável, não uma garantia de FPS ou de desempenho em redes móveis. O SVG permanece disponível durante a inicialização.
+As amostras de 1440 px e mobile tiveram p95 de 7 ms entre callbacks. Uma amostra de 1920 px registou p95 de 28 ms e duas pausas superiores a 50 ms; a repetição isolada de cinco segundos regressou a 7 ms e cerca de 60 desenhos WebGL/s. A inicialização mais longa foi 1,14 s. Isto é evidência local variável, não uma garantia de FPS ou de desempenho em redes móveis. Para a apresentação atual durante a inicialização, ver a descrição do arranque desktop acima.
 
 Limites da validação: Chromium/Chrome local, sem ensaio em dispositivos físicos, Safari ou Firefox. Não equivale a certificação de acessibilidade nem a medição de desempenho em redes móveis. Os testes de browser correm contra o build estático, sem as Functions do intake.
 
-## Ficheiros da auditoria e refinamento atual
+## Registo histórico da auditoria e refinamento de 08/09/2026
+
+A lista e as pastas abaixo pertencem àquela ronda, anterior ao intake por API e D1. Não são um inventário do checkout atual nem evidência de validação repetida. As pastas de QA são locais e podem não estar disponíveis.
 
 Criado: `components/message.js`.
 

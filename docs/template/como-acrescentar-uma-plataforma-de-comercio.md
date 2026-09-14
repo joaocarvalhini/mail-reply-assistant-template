@@ -12,7 +12,8 @@ tags:
 > **Pergunta que este documento responde:** o que é preciso escrever para isto
 > funcionar com WooCommerce, ou PrestaShop, em vez da Shopify?
 
-Hoje só existe o adaptador da Shopify, e `PLATAFORMA=shopify` é a omissão.
+O adaptador real disponível é o da Shopify, e `PLATAFORMA=shopify` é a omissão.
+`falsa` é um dublê de ensaio, não uma integração com outra plataforma.
 **Isso é uma decisão, não uma omissão**,
 pela mesma razão que só existe um adaptador de correio: escrever um adaptador
 sem uma loja de cada plataforma para o validar produz código que ninguém
@@ -26,13 +27,24 @@ documento.
 
 ```python
 class Comercio(Protocol):
-    por_numero(numero) · por_email(email)
-    encomenda(numero, email_remetente) · data_entrega(order_id, fulfillment_id)
-    _obter_token()
+    base: str
+
+    def por_numero(self, numero: str) -> list[dict]: ...
+    def por_email(self, email: str) -> list[dict]: ...
+    def encomenda(self, numero: str, email_remetente: str) -> dict | None: ...
+    def data_entrega(self, order_id: int, fulfillment_id: int) -> str | None: ...
+    def _obter_token(self) -> str: ...
+    def link_admin(self, encomenda: dict | None) -> str: ...
 ```
 
-Cinco métodos, e é tudo. É deliberadamente pequeno: o trabalho de decisão está
-todo em código genérico, por cima destas chamadas.
+Resumo do contrato em [`nucleo/protocolos.py`](../../nucleo/protocolos.py):
+seis métodos e o atributo `base`. O trabalho de decisão está em código
+genérico, por cima destas chamadas.
+
+`link_admin()` constrói o endereço da encomenda no painel da plataforma;
+devolve `""` quando não há encomenda ou painel. O link vai para o registo
+local consultado pelo dossiê, nunca para o rascunho do cliente. O formato
+pertence ao adaptador, para outra plataforma não produzir links da Shopify.
 
 **Não existe nenhuma operação de escrita.** Nem cancelar, nem alterar, nem
 reembolsar. A app da Shopify declara `read_orders` e mais nada; esses pedidos

@@ -1,6 +1,8 @@
 # Revisão e implementação do website — 08/09/2026
 
-Registo factual da implementação inicial. A auditoria visual e interativa posterior, a direção atual e a correção de refresh de 9 setembro estão em [ART_DIRECTION.md](ART_DIRECTION.md). A evidência do redesenho está em `qa/browser-round-3/final/`; a da correção de refresh está em `qa/refresh-fix/`.
+Registo histórico da implementação de 08/09/2026. A auditoria visual posterior e a correção de refresh de 09/09/2026 estão em [ART_DIRECTION.md](ART_DIRECTION.md), também como histórico. Para o estado atual, consultar [README.md](README.md), configuração, implementação e testes.
+
+As afirmações abaixo sobre formulário local, ausência de receção online, publicação, capturas e verificações pertencem àquelas rondas. O checkout passou a incluir intake por API e D1; este registo não comprova o estado de um deployment. A evidência então indicada estava em `qa/browser-round-3/final/` e `qa/refresh-fix/`, pastas ignoradas pelo Git, sem garantia de disponibilidade neste checkout.
 
 O âmbito desta entrega é o website comercial da worktree2. A leitura da automação serviu para confirmar afirmações públicas; não substitui uma revisão de segurança completa do backend ou uma comparação integral com outra worktree. Não foram executados processamento de emails, bots, migrações ou deploy.
 

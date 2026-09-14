@@ -1,0 +1,31 @@
+# Iniciativas aprovadas
+
+Só entram iniciativas com aprovação humana explícita recuperável.
+
+## Project Memory / Obsidian
+
+**Aprovação:** a iniciativa Project Memory / Obsidian e a inclusão de Work Logs
+como subcomponente foram explicitamente aprovadas pelo utilizador na conversa
+de 14/09/2026. Este é um registo factual dessa aprovação, sem citação literal;
+não há uma referência durável à mensagem original no repositório. Não se
+atribui autoria nem data à auditoria anterior mencionada pelo utilizador.
+
+Objetivos aprovados:
+
+- Memória partilhada entre Claude Code, Kimi Code e Codex.
+- Reduzir reconstrução de contexto e consumo desnecessário de tokens.
+- Recuperação seletiva, com um núcleo pequeno e documentação por tarefa.
+- Markdown + Git independentes de Obsidian; Obsidian como interface humana opcional.
+- Work Logs como subcomponente da iniciativa: histórico Nível 3, criado apenas
+  quando existir contexto útil que Git e documentos canónicos não preservem bem.
+- Piloto nos três agentes, numa fase posterior.
+- Automação factual futura apenas após validação.
+
+**Âmbito inicial aprovado em 14/09/2026:** Fase 0, reconciliação de divergências
+documentais confirmadas; Fase 1, núcleo e governação.
+Piloto, automação, hooks, CI e integrações avançadas não integram essa fundação.
+Não há datas ou prioridades adicionais aprovadas neste registo.
+
+As decisões já aceites continuam em [decisoes/](../decisoes/); não são
+automaticamente novas iniciativas. Roadmaps de lojas, propostas antigas e
+backlog disperso não conferem aprovação para inclusão aqui.

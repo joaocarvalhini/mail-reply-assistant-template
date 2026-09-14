@@ -1,5 +1,12 @@
 # Auditoria visual e interativa — 8 setembro 2026
 
+> Registo histórico das rondas de 08–09/09/2026. Contagens de testes, medições,
+> capturas, formulário local e ausência de publicação referem-se a essas rondas.
+> O intake por API e D1 foi acrescentado posteriormente. Consultar
+> [README.md](README.md), configuração, implementação e testes para o estado
+> atual; este registo não atesta o deployment. As pastas `qa/` citadas são
+> evidência local ignorada pelo Git e podem não existir neste checkout.
+
 Esta ronda começou no Chrome real, antes da leitura da implementação visual. Foram aplicadas as quatro skills locais: `premium-web-art-director`, `motion-interaction-director`, `premium-r3f-3d` e `browser-visual-qa`. A stack existente é HTML/CSS/ES modules e Three.js; não se introduziu React ou um novo framework.
 
 ## Evidência inicial

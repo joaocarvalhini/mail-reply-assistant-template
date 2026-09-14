@@ -516,7 +516,7 @@ assistente de responder duas vezes ao mesmo email.
 ## Testes e avaliação
 
 ```bash
-python -m unittest test_assistente          # 781 testes, sem rede nem credenciais
+python -m unittest test_assistente          # sem rede nem credenciais; total no resultado
 python eval.py --triagem                    # regras determinísticas, grátis
 python eval.py --casos <LOJA_DIR>/subset.json   # um subconjunto, mais barato
 python eval.py                              # todos os casos da loja, contra o modelo real
@@ -811,6 +811,13 @@ escolher uma das duas versões, email a email, sem nada o assinalar.
 
 ## Custos
 
+Os valores e comparações até «Manter a cache quente» pertencem à primeira
+instalação, com medições de agosto de 2026, preservadas na
+[auditoria de custo](docs/case-study/tripat3s/06-engineering/cost-optimization.md).
+Não são preços atuais nem uma previsão para outra loja. O prefixo, a amostra
+de avaliação e o regime de cache descritos são os dessa instalação à época;
+a configuração e o adaptador atuais determinam o regime usado hoje.
+
 Para 30 emails/dia, com a triagem a descartar a parte automática antes de custar
 alguma coisa:
 
@@ -911,8 +918,9 @@ conversa. Acima de 60% editado, o rascunho é ruído e vale a pena desligar.
 - **Só lê encomendas dos últimos 60 dias.** A integração com a Shopify responde a
   "onde está a minha encomenda?" com estado de pagamento, expedição, rastreio e
   data de entrega — mas o scope `read_orders` só alcança 60 dias para trás.
-  Medido a 14/08/2026 sobre emails reais: das 10 encomendas mencionadas por
-  clientes, 9 estavam dentro da janela. O limite morde em cerca de 1 em 10 casos.
+  Na primeira instalação, a amostra de 14/08/2026 continha 10 encomendas
+  mencionadas por clientes, 9 dentro da janela. Esse resultado histórico
+  não estima a frequência noutras lojas ou períodos.
   Ver `<LOJA_DIR>/shopify-app/shopify.app.toml` para o que seria preciso para o alargar.
 - **Não sabe o stock.** Falta o scope `read_products`, por isso qualquer pergunta
   sobre disponibilidade ou reposição escala.

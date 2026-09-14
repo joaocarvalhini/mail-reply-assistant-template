@@ -9,12 +9,13 @@ tags:
 
 # Documentação
 
-Duas áreas, com estatutos diferentes. A distinção importa: uma diz-lhe o que
-fazer, a outra conta o que aconteceu uma vez.
+Áreas com estatutos diferentes: documentação atual, decisões, memória de
+desenvolvimento e histórico de uma instalação.
 
 | Área | O que é | Usar para |
 |---|---|---|
-| [`template/`](template/README.md) | A documentação do produto | **Tudo.** Perceber a arquitetura, criar uma loja nova, trocar de fornecedor de correio ou de plataforma de comércio |
+| [`template/`](template/README.md) | A documentação do produto | Perceber a arquitetura, criar uma loja nova, trocar de fornecedor de correio ou de plataforma de comércio |
+| [`project-memory/`](project-memory/README.md) | Memória do desenvolvimento | Recuperar contexto seletivamente; política comum em [`AGENTS.md`](../AGENTS.md) |
 | [`decisoes/`](decisoes/) | As decisões que não se leem no código | Perceber porque é que uma coisa está como está, e quando a rever |
 | [`case-study/tripat3s/`](case-study/tripat3s/README.md) | A auditoria da primeira instalação, congelada | Perceber *porquê* — custos medidos, métricas reais, decisões e o que se perdeu com cada uma |
 
@@ -29,8 +30,9 @@ fazer, a outra conta o que aconteceu uma vez.
 | preparar a chamada com um lojista novo | [`template/guiao-de-onboarding.md`](template/guiao-de-onboarding.md) |
 | usar Gmail ou IMAP em vez do Outlook | [`template/como-acrescentar-um-fornecedor.md`](template/como-acrescentar-um-fornecedor.md) |
 | usar WooCommerce em vez da Shopify | [`template/como-acrescentar-uma-plataforma-de-comercio.md`](template/como-acrescentar-uma-plataforma-de-comercio.md) |
-| saber quanto isto custa a correr, com números reais | [`case-study/tripat3s/06-engineering/cost-optimization.md`](case-study/tripat3s/06-engineering/cost-optimization.md) |
-| saber o que o sistema **não** faz | [`case-study/tripat3s/06-engineering/limitations.md`](case-study/tripat3s/06-engineering/limitations.md) |
+| consultar custos medidos na primeira instalação, à data da auditoria | [`case-study/tripat3s/06-engineering/cost-optimization.md`](case-study/tripat3s/06-engineering/cost-optimization.md) |
+| verificar limitações atuais do assistente | [Âmbito do manual](../README.md#âmbito--o-que-este-assistente-não-faz), confrontado com código, configuração e testes atuais |
+| trabalhar no website e no intake | [`website/README.md`](../website/README.md), implementação e testes respetivos |
 
 ## Sobre o case study
 

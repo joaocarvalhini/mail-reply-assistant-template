@@ -194,6 +194,10 @@ depressa — o nome da função é a âncora fiável.
 
 ## Relação com o PDF
 
+> A comparação abaixo descreve a organização documental à data da auditoria,
+> antes de este case study ser congelado. «Viva», «evolui» e «atualizada» são
+> descrições desse período; não instruem a atualizar este arquivo com o template.
+
 Existem duas versões desta documentação, com objetivos diferentes:
 
 | | `entregas/documentacao-tecnica.pdf` | `docs/` (esta KB) |

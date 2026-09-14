@@ -1,0 +1,25 @@
+# Project Memory
+
+Mail Reply Assistant: lê emails de lojas online, tria e prepara rascunhos
+para revisão humana; não envia. Esta memória partilha contexto de desenvolvimento
+entre Claude/Kimi/Codex para reduzir reconstrução e tokens. `lojas/<loja>/knowledge/`
+contém conhecimento de atendimento da loja, não memória do produto.
+
+Markdown + Git bastam; Obsidian é visualização humana opcional. Autoridade e
+governação: [AGENTS.md](../../AGENTS.md). Este mapa completa o Nível 1.
+No Nível 2, escolher só a entrada relevante:
+
+| Tarefa | Recuperar |
+|---|---|
+| Motor/triagem | [Arquitetura](../template/README.md), módulo e testes |
+| Onboarding/loja | [Admissão](../template/admissao-de-uma-loja.md) |
+| Email/comércio/IA | [Protocolos](../../nucleo/protocolos.py), fábrica e adaptador em `correio/`, `comercio/`, `ia/` na raiz |
+| Website | [Guia](../../website/README.md), implementação e testes |
+| Deploy/frota | [Operação](../template/como-acrescentar-uma-loja.md), decisão relevante |
+| Prioridades | [ROADMAP.md](ROADMAP.md) |
+| Decisão | [Decisões](../decisoes/) |
+| Regressão | Código/testes atuais; lessons existentes ou histórico só se necessário |
+| Trabalho anterior | Pesquisa dirigida em `work-logs/`, quando existir |
+
+Nível 3: Work Logs, case studies, auditorias/propostas antigas, decisões
+substituídas e Git; nunca por defeito. Histórico não prova estado atual.
