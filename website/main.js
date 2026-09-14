@@ -18,15 +18,16 @@ window.addEventListener('scroll',updateHeader,{passive:true});
 window.addEventListener('pageshow',updateHeader);
 updateHeader();
 const figure=document.querySelector('#hero-visual'),host=document.querySelector('#hero-webgl');
-const heroStage=document.querySelector('.hero-stage'),workflow=document.querySelector('.workflow');
+const heroStage=document.querySelector('.hero-stage');
 const desktop=matchMedia('(min-width: 900px)'),reduced=matchMedia('(prefers-reduced-motion: reduce)');
 let scene=null,loading=false,failed=document.documentElement.dataset.heroPresentation==='fallback',pageActive=true,loadFrame=0,generation=0;
 function canLoadHero(){return pageActive&&!document.hidden&&desktop.matches&&!reduced.matches}
 function inHeroJourney(){
  const headerHeight=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-h'));
- // The paper remains visible after its original figure leaves the viewport.
- // Check the whole journey when scroll is restored, including after pageshow.
- return heroStage.getBoundingClientRect().top<innerHeight+100&&workflow.getBoundingClientRect().top>headerHeight+1;
+ // The paper's journey is confined to the hero: it dissolves as the hero
+ // leaves the viewport. Check that window when scroll is restored, including
+ // after pageshow.
+ return heroStage.getBoundingClientRect().top<innerHeight+100&&heroStage.getBoundingClientRect().bottom>headerHeight+1;
 }
 function requestHero(){
  if(scene||loading||failed||loadFrame||!canLoadHero())return;

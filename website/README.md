@@ -28,7 +28,9 @@ O build não publica o site e não configura alojamento.
 
 Um pedido atravessa o processo: envelope, mensagem, contexto, rascunho e revisão humana. A paleta usa obsidiana `#090e13`, superfícies `#121d25` / `#1e303c`, azul glacial `#8bddf2`, papel marfim e acento humano `#edb08a`. Manrope nos títulos; Arial no corpo.
 
-O Hero tem uma headline curta e um envelope com dobras curvas, relevos e reflexos. O texto é HTML projetado sobre o papel 3D, partilhando a composição do workflow. No primeiro scroll, o papel sai do envelope e alinha com a mensagem HTML; as dobras mantêm-se opacas. A entrega não usa uma rotação de perfil.
+O Hero tem uma headline curta e um envelope com dobras curvas, relevos e reflexos. O texto é HTML projetado sobre o papel 3D, partilhando a composição do workflow. No primeiro scroll, o papel começa a sair do envelope e desvanece dentro do hero; as dobras mantêm-se opacas. O workflow retoma a mesma mensagem conceptual.
+
+A camada WebGL e a projeção HTML têm clipping nativo ao território do hero. Em cada frame, a saída usa os limites projetados dos objetos visíveis e a posição real da secção seguinte: o fade percorre 160 px de aproximação e termina com 24 px de margem, antes da subida adicional de saída. O scroll inverso usa a mesma geometria. Em desktops até 830 px de altura, a cena usa escala 0,82 e offset vertical de −28 px, conservando espaço para os controlos Email / Rascunho.
 
 O workflow usa um índice horizontal e uma única mensagem central. Mensagens secundárias desviam-se; histórico, políticas e encomenda convergem; o processamento atua sobre o papel; o rascunho estabiliza. A revisão desloca a mensagem e introduz uma área quente de intervenção explícita. Mobile tem etapas manuais, fontes compactas e revisão abaixo do papel.
 
@@ -40,8 +42,8 @@ A screenshot fornecida e o [Dopamine Studio](https://www.dopaminestudio.io/) ori
 
 | Onde | Responsabilidade |
 | --- | --- |
-| `content/product.js` | Hero, factos, etapas, exemplos, integrações, FAQ, hipótese de retorno e caminho do PDF |
-| `content/commercial.js` | Modelo comercial e texto das fases de implementação/operação |
+| `content/product.js` | Hero, para quem é, problema, controlo humano, resultados iniciais, implementação, exemplos, integrações, segurança, FAQ, hipótese de retorno e caminho do PDF |
+| `content/commercial.js` | Modelo comercial (implementação, mensalidade, utilização), texto das fases e clientes fundadores |
 | `content/pricing.js` | Visibilidade dos preços e lista de kits |
 | `content/lead.js` | Modo e textos do pedido de avaliação |
 | `components/page.js` | Composição e ordem da página |
@@ -71,6 +73,8 @@ Ficheiros existentes alterados: `index.html`, `styles.css`, `app.js`, `.gitignor
 ## Modelo comercial e futuros kits
 
 A configuração atual é `confirmed: false`, `model: null` e `pricing.enabled: false`. Não publica preços, subscrições ou uma escolha entre modelos internos.
+
+A homepage apresenta publicamente a *forma* do modelo — implementação única, mensalidade recorrente e possível componente variável de utilização da IA — com os valores sempre remetidos para a proposta. Os resultados iniciais publicados (137 de 182 rascunhos enviados sem alteração; 94% das escalações com resposta preparada) são de uma única loja real, datados de agosto/setembro de 2026, e aparecem sempre com essa ressalva.
 
 Depois de decidir os termos, selecionar em `commercial.model` um destes valores e definir `confirmed: true`:
 
@@ -187,6 +191,7 @@ Com o build gerado e o servidor a correr, disponibilizar Playwright e Chromium n
 
 ```sh
 node tests/browser.cjs
+node tests/hero-boundary.cjs
 node tests/hero-entry.cjs
 node tests/refresh.cjs
 node tests/performance.cjs
@@ -196,7 +201,9 @@ node tests/performance.cjs
 
 `MRA_SITE_URL` permite mudar o endereço (por defeito `http://127.0.0.1:4173/dist/`). `MRA_PLAYWRIGHT_PATH` e `MRA_BROWSER_PATH` são alternativas opcionais para instalações já existentes; nenhum caminho de uma máquina está codificado no teste. Uma instalação local de `playwright` e respetivo Chromium dispensa ambas.
 
-O teste cobre 320, 375, 390, 768, 1024, 1440 e 1920 px; estados do workflow; edição e confirmação; cenário sem dados; calculadora; download; teclado; movimento ambiente e pausas; entrega do papel; ausência de pedidos externos; movimento reduzido; perda real do contexto WebGL; falha do módulo; HTML sem JS e PDF. Guarda capturas e relatório em `qa/art-final/`, ignorado pelo Git. Aguarda as entradas finitas antes das capturas, sem desligar a animação ambiente. Os testes unitários não leem capturas ou ficheiros privados da instalação.
+O teste cobre 320×780, 375×812, 390×844, 768×1024, 1024×900, 1366×768, 1440×1000, 1536×736 e 1920×1080; estados do workflow; edição e confirmação; cenário sem dados; calculadora; download; teclado; âncoras; abertura de `#onboarding`; movimento ambiente e pausas; entrega conceptual do papel; ausência de pedidos externos; movimento reduzido; perda real do contexto WebGL; falha do módulo; HTML sem JS e PDF. O lead usa mocks 202/500: os 500 esperados são identificados pelo pedido exato e os erros HTTP inesperados continuam a falhar. Pedidos a APIs sem mock são bloqueados. Guarda capturas e relatório em `qa/art-final/`, ignorado pelo Git. Aguarda as entradas finitas antes das capturas, sem desligar a animação ambiente. Os testes unitários não leem capturas ou ficheiros privados da instalação.
+
+`hero-boundary.cjs` cobre os cinco desktops acima, com passos de 8 px em ambos os sentidos até ao fim do hero e os pontos exatos 451, 523 e 584 px. Compara o alpha real do framebuffer WebGL e a projeção HTML com o limite da secção seguinte, verifica fade gradual e reversível, espaço para os controlos, CTA, refresh, saltos de scroll e movimento reduzido. Guarda capturas intermédias e todas as amostras em `qa/hero-boundary/`. O movimento ambiente continua ativo durante as duas passagens.
 
 `refresh.cjs` reproduz atualizações no topo e a meio da transição, com carregamento normal e JavaScript atrasado. Verifica posição e dimensão do papel, uma única cena 3D, chegada ao workflow, regresso ao topo, alterações de viewport e movimento reduzido. Inclui 1024, 1440 e 1920 px em desktop, 768, 390 e 375 px em modo manual, e guarda a evidência em `qa/refresh-fix/final/`. Aguarda a restauração nativa do scroll, que pode terminar depois do evento `load`.
 

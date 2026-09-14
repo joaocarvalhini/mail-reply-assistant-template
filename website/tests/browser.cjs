@@ -3,14 +3,30 @@ const {chromium}=require(process.env.MRA_PLAYWRIGHT_PATH||'playwright');
 const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');
 const base=process.env.MRA_SITE_URL||'http://127.0.0.1:4173/dist/';
 const output=process.env.MRA_QA_OUTPUT?path.resolve(process.env.MRA_QA_OUTPUT):path.resolve(__dirname,'../qa/art-final');fs.mkdirSync(output,{recursive:true});
-const report={viewports:[],checks:[],errors:[],externalRequests:[]};
+const report={viewports:[],checks:[],errors:[],externalRequests:[],expectedHttpErrors:[]};
 (async()=>{
  const browser=process.env.MRA_CDP_URL?await chromium.connectOverCDP(process.env.MRA_CDP_URL):await chromium.launch({headless:true,...(process.env.MRA_BROWSER_PATH?{executablePath:process.env.MRA_BROWSER_PATH}:{})});
  const context=await browser.newContext({deviceScaleFactor:1});
  const page=await context.newPage();
+ const expectedFailures=new WeakSet(),httpConsoleErrors=[];
+ const leadUrl=new URL('/api/lead',base).href;
+ // Any API request that is not handled by an explicit page mock must fail QA.
+ await context.route('**/api/**',route=>{report.errors.push('Unmocked API request: '+route.request().url());return route.abort()});
  const requests=[];page.on('request',r=>{requests.push(r.url());if(new URL(r.url()).origin!==new URL(base).origin&&!r.url().startsWith('blob:'))report.externalRequests.push(r.url())});
  page.on('pageerror',e=>report.errors.push(e.message));
- page.on('console',m=>{if(m.type()==='error')report.errors.push(m.text())});
+ page.on('response',response=>{
+  if(response.status()<400)return;
+  const request=response.request();
+  if(expectedFailures.has(request)&&request.method()==='POST'&&response.url()===leadUrl&&response.status()===500){
+   report.expectedHttpErrors.push({url:response.url(),status:500});
+  }else report.errors.push(`Unexpected HTTP ${response.status()}: ${response.url()}`);
+ });
+ page.on('console',m=>{
+  if(m.type()!=='error')return;
+  const resource=m.text().match(/^Failed to load resource: the server responded with a status of (\d+) \(.+\)$/);
+  if(resource)httpConsoleErrors.push({url:m.location().url,status:Number(resource[1]),text:m.text()});
+  else report.errors.push(m.text());
+ });
  async function capture(name){
   await page.waitForTimeout(100);
   await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.playState==='running'&&a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))));
@@ -19,7 +35,7 @@ const report={viewports:[],checks:[],errors:[],externalRequests:[]};
  async function noOverflow(){const dimensions=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth}));assert.ok(dimensions.scroll<=dimensions.width,JSON.stringify(dimensions))}
  async function stage(n){await page.locator(`button[data-step="${n}"]`).click();await page.waitForFunction(step=>document.querySelector('#workflow-scene').dataset.step===String(step),n);await page.waitForTimeout(1100)}
  try{
-  for(const [width,height] of [[320,780],[375,812],[390,844],[768,1024],[1024,900],[1440,1000],[1920,1080]]){
+  for(const [width,height] of [[320,780],[375,812],[390,844],[768,1024],[1024,900],[1366,768],[1440,1000],[1536,736],[1920,1080]]){
    const start=requests.length;await page.setViewportSize({width,height});await page.goto(base);await page.evaluate(()=>document.fonts.ready);
    if(width>=900)await page.waitForFunction(()=>document.querySelector('#hero-visual').classList.contains('webgl-ready'));
    // Wait for the finite entrance masks, without stopping ambient motion for screenshots.
@@ -45,14 +61,39 @@ const report={viewports:[],checks:[],errors:[],externalRequests:[]};
    await page.locator('#input-emails').fill('100');await page.locator('#input-days').fill('31');await page.locator('#input-minutes').fill('10');
    assert.equal(await page.locator('#roi-hours').textContent(),'516,7');await noOverflow();await page.locator('.roi').scrollIntoViewIfNeeded();await capture('roi-max-'+width);
    await page.locator('#reset-roi').click();assert.equal(await page.locator('#roi-hours').textContent(),'22');assert.match(await page.locator('#roi-total').textContent(),/descontando a revisão/);
-   await page.locator('.header-cta').click();await page.locator('#lead-name').fill('Teste');await page.locator('#lead-email').fill('teste@example.com');await page.locator('#lead-store').fill('Loja fictícia');
+   await page.locator('.header-cta').click();await page.locator('#lead-name').fill('Teste');await page.locator('#lead-email').fill('teste@example.com');await page.locator('#lead-website').fill('https://loja-ficticia.example.pt');
    await noOverflow();await capture('lead-'+width);
    for(let n=0;n<10;n++){await page.keyboard.press('Tab');assert.ok(await page.evaluate(()=>document.querySelector('#lead-dialog').contains(document.activeElement)),'Dialog traps keyboard focus')}
-   const downloadEvent=page.waitForEvent('download');await page.locator('#lead-submit').click();const download=await downloadEvent;
-   const downloaded=fs.readFileSync(await download.path(),'utf8');assert.match(downloaded,/Este pedido não foi enviado/);
-   assert.match(await page.locator('#lead-status').innerText(),/não foi enviado/);await page.keyboard.press('Escape');
+   // The lead form posts to /api/lead; the endpoint is mocked, no backend needed.
+   await page.route('**/api/lead',route=>route.fulfill({status:202,contentType:'application/json',body:JSON.stringify({accepted:true,id:'pedido-teste'})}));
+   await page.locator('#lead-submit').click();
+   await page.waitForFunction(()=>document.querySelector('#lead-status').textContent.includes('Pedido recebido'));
+   assert.equal(await page.locator('#lead-name').inputValue(),'','Accepted lead clears the form');
+   // A failed submit reports the error and keeps whatever was typed.
+   await page.unroute('**/api/lead');await page.route('**/api/lead',route=>{
+    expectedFailures.add(route.request());
+    return route.fulfill({status:500,contentType:'application/json',body:'{}'});
+   });
+   await page.locator('#lead-name').fill('Teste');await page.locator('#lead-email').fill('teste@example.com');await page.locator('#lead-website').fill('https://loja-ficticia.example.pt');
+   await page.locator('#lead-submit').click();
+   await page.waitForFunction(()=>document.querySelector('#lead-status').textContent.includes('não foi aceite'));
+   assert.equal(await page.locator('#lead-name').inputValue(),'Teste','Failed submit keeps the typed data');
+   assert.equal(await page.locator('#lead-email').inputValue(),'teste@example.com');
+   assert.equal(await page.locator('#lead-website').inputValue(),'https://loja-ficticia.example.pt');
+   await page.unroute('**/api/lead');await page.keyboard.press('Escape');
    await page.locator('.header-cta').click();assert.equal(await page.locator('#lead-name').inputValue(),'');await page.keyboard.press('Escape');
-   report.viewports.push({width,height,hero:initialHero,overflow:false,review:true,missingData:true,roi:true,leadDownload:true});
+   await page.locator('.hero-actions a[href="#como-funciona"]').click();await page.waitForTimeout(1000);
+   assert.equal(new URL(page.url()).hash,'#como-funciona');
+   if(width>=900)for(const id of ['controlo-humano','resultados','implementacao','faq']){
+    await page.locator(`.site-header nav a[href="#${id}"]`).click();await page.waitForTimeout(900);
+    assert.equal(new URL(page.url()).hash,'#'+id);
+    const bounds=await page.locator('#'+id).boundingBox();assert.ok(bounds.y>=0&&bounds.y<height,'Anchor target is in view: '+id);
+   }
+   await page.goto(base+'#onboarding');await page.locator('#onboarding-dialog').waitFor({state:'visible'});
+   assert.equal(await page.locator('#onboarding-form .lead-step:visible').count(),1);
+   await noOverflow();await capture('onboarding-'+width);await page.keyboard.press('Escape');
+   assert.equal(await page.locator('#onboarding-dialog').evaluate(el=>el.open),false);
+   report.viewports.push({width,height,hero:initialHero,overflow:false,review:true,missingData:true,roi:true,leadEndpoint:true,anchors:true,onboarding:true});
    console.log('Verified '+width+'px');
   }
   // Scroll itself must reach every stage in both directions without granting approval.
@@ -84,8 +125,17 @@ const report={viewports:[],checks:[],errors:[],externalRequests:[]};
   await lost.evaluate(()=>document.querySelector('#hero-webgl canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
   await lost.waitForFunction(()=>document.querySelector('#hero-visual').dataset.renderer==='fallback');assert.equal(await lost.locator('#hero-webgl canvas').count(),0);await lost.locator('[data-hero-state="draft"]').click();assert.equal(await lost.locator('#hero-visual').getAttribute('data-mode'),'draft');await lost.close();report.checks.push('Actual WebGL context loss disposes renderer and retains SVG');
   const fallback=await context.newPage();await fallback.setViewportSize({width:1440,height:1000});await fallback.route('**/vendor/three*',route=>route.abort());await fallback.goto(base);await fallback.waitForTimeout(600);assert.equal(await fallback.locator('#hero-visual').getAttribute('data-renderer'),'fallback');await fallback.locator('[data-hero-state="draft"]').click();assert.equal(await fallback.locator('#hero-visual').getAttribute('data-mode'),'draft');await fallback.screenshot({path:path.join(output,'fallback-desktop.png')});await fallback.close();report.checks.push('Unavailable WebGL dependency retains interactive SVG');
-  const nojs=await browser.newContext({javaScriptEnabled:false});const staticPage=await nojs.newPage();await staticPage.goto(base);assert.match(await staticPage.locator('#hero-title').textContent(),/Do email/);assert.equal(await staticPage.locator('#faq details').count(),7);await nojs.close();report.checks.push('Build has readable prerendered HTML without JS');
+  const nojs=await browser.newContext({javaScriptEnabled:false});const staticPage=await nojs.newPage();await staticPage.goto(base);assert.match(await staticPage.locator('#hero-title').textContent(),/O trabalho/);assert.equal(await staticPage.locator('#faq details').count(),7);await nojs.close();report.checks.push('Build has readable prerendered HTML without JS');
   const response=await page.request.get(new URL('assets/documents/mail-reply-assistant.pdf',base).href);assert.equal(response.status(),200);assert.equal((await response.body()).subarray(0,5).toString(),'%PDF-');report.checks.push('PDF served as PDF');
+  // Correlate Chromium's duplicate console messages one-for-one with the exact
+  // mocked requests observed above. Unexpected HTTP errors always fail, even
+  // another 500 at /api/lead; unrelated console errors are never filtered.
+  const unmatchedExpected=[...report.expectedHttpErrors];
+  for(const error of httpConsoleErrors){
+   const index=unmatchedExpected.findIndex(expected=>expected.url===error.url&&expected.status===error.status);
+   if(index<0)report.errors.push(error.text+' at '+error.url);else unmatchedExpected.splice(index,1);
+  }
+  assert.equal(report.expectedHttpErrors.length,report.viewports.length,'One deliberate 500 per viewport');
   assert.equal(report.errors.length,0,JSON.stringify(report.errors));assert.equal(report.externalRequests.length,0,JSON.stringify(report.externalRequests));
   report.passed=true;console.log(JSON.stringify(report));
  }finally{fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(report,null,2));await context.close();await browser.close()}
