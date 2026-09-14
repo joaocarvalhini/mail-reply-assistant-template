@@ -86,7 +86,9 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
     const r=placeholder.getBoundingClientRect(),header=parseFloat(css.getPropertyValue('--header-h'));
     const pin=sticky.getBoundingClientRect(),stageRect=workflow.querySelector('.workflow-scene').getBoundingClientRect();
     const size=Math.min(innerWidth*.7,840),pw=paperElement.offsetWidth,ph=paperElement.offsetHeight;
-    layout={size,left:r.left,top:r.top+scrollY,width:r.width,height:r.height,start:stage.offsetTop,end:workflow.getBoundingClientRect().top+scrollY-header,targetX:stageRect.left+stageRect.width*.5,targetY:header+stageRect.top-pin.top+stageRect.height*.5,targetWidth:pw,targetHeight:ph};
+    // The journey stays inside the hero: it completes when the hero stage's
+    // bottom edge reaches the header, never crossing the sections in between.
+    layout={size,left:r.left,top:r.top+scrollY,width:r.width,height:r.height,start:stage.offsetTop,end:stage.offsetTop+stage.offsetHeight-header,targetX:stageRect.left+stageRect.width*.5,targetY:header+stageRect.top-pin.top+stageRect.height*.5,targetWidth:pw,targetHeight:ph};
     host.style.width=size+'px';host.style.height=size+'px';host.style.overflow='hidden';renderer.setSize(size,size,false);
     surface.style.setProperty('--projection-width',pw+'px');surface.style.setProperty('--projection-height',ph+'px');request();
   }
@@ -107,9 +109,12 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
     const dt=last?Math.min(50,now-last):16.7;last=now;elapsed+=dt/1000;
     const distance=scrollY-layout.start,range=Math.max(1,layout.end-layout.start);
     // Browser scroll positions round to device pixels. Finish the handover at
-    // the same pixel as the sticky section, including fractional layout sizes.
+    // the same pixel as the hero's last row, including fractional layout sizes.
     const progress=distance>=range-1?1:clamp(distance/range),transfer=ease(progress);
     const handoff=progress>=1||workflow.classList.contains('is-manual')&&progress>.98;
+    // The paper leaves with the hero: it dissolves over the last stretch of
+    // the hero scroll and is gone before the next section takes the viewport.
+    const exit=1-ease(clamp((progress-.55)/.3));
     workflow.style.setProperty('--arrival',handoff?'1':'0');figure.style.setProperty('--depart',String(transfer));
     const visible=!handoff&&scrollY+innerHeight>layout.top-100;
     host.style.visibility=visible?'visible':'hidden';
@@ -120,12 +125,13 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
     entryTime=entryAtTop?Math.min(900,entryTime+(announced?dt:0)):900;
     const entry=clamp(entryTime/900),entryOffset=Math.pow(1-entry,3)*(1-transfer);
     figure.dataset.entry=entry<1?'entering':'settled';
-    host.style.opacity=String(ease(clamp(entryTime/220)));
+    host.style.opacity=String(ease(clamp(entryTime/220))*exit);
     pointerX+=(targetX-pointerX)*.055;pointerY+=(targetY-pointerY)*.055;
     const originY=layout.top+layout.height/2+24-Math.min(scrollY,layout.start);
     const x=(layout.left+layout.width*.49)*(1-transfer)+layout.targetX*transfer;
     const destinationY=layout.targetY+Math.max(0,layout.end-scrollY)*ease(clamp((progress-.65)/.35));
-    const y=originY*(1-transfer)+destinationY*transfer+Math.sin(transfer*Math.PI)*14;
+    // A small rise as it dissolves reads as the paper continuing ahead, not popping.
+    const y=originY*(1-transfer)+destinationY*transfer+Math.sin(transfer*Math.PI)*14-(1-exit)*60;
     host.style.transform=`translate3d(${x-layout.size/2+48*entryOffset}px,${y-layout.size/2+90*entryOffset}px,0)`;
     const width=Math.min(layout.width*.68,465)*(1-transfer)+layout.targetWidth*transfer;
     const fov=layout.size/(2*Math.tan(35*Math.PI/360));

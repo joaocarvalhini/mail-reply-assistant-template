@@ -45,14 +45,23 @@ const report={viewports:[],checks:[],errors:[],externalRequests:[]};
    await page.locator('#input-emails').fill('100');await page.locator('#input-days').fill('31');await page.locator('#input-minutes').fill('10');
    assert.equal(await page.locator('#roi-hours').textContent(),'516,7');await noOverflow();await page.locator('.roi').scrollIntoViewIfNeeded();await capture('roi-max-'+width);
    await page.locator('#reset-roi').click();assert.equal(await page.locator('#roi-hours').textContent(),'22');assert.match(await page.locator('#roi-total').textContent(),/descontando a revisão/);
-   await page.locator('.header-cta').click();await page.locator('#lead-name').fill('Teste');await page.locator('#lead-email').fill('teste@example.com');await page.locator('#lead-store').fill('Loja fictícia');
+   await page.locator('.header-cta').click();await page.locator('#lead-name').fill('Teste');await page.locator('#lead-email').fill('teste@example.com');await page.locator('#lead-website').fill('https://loja-ficticia.example.pt');
    await noOverflow();await capture('lead-'+width);
    for(let n=0;n<10;n++){await page.keyboard.press('Tab');assert.ok(await page.evaluate(()=>document.querySelector('#lead-dialog').contains(document.activeElement)),'Dialog traps keyboard focus')}
-   const downloadEvent=page.waitForEvent('download');await page.locator('#lead-submit').click();const download=await downloadEvent;
-   const downloaded=fs.readFileSync(await download.path(),'utf8');assert.match(downloaded,/Este pedido não foi enviado/);
-   assert.match(await page.locator('#lead-status').innerText(),/não foi enviado/);await page.keyboard.press('Escape');
+   // The lead form posts to /api/lead; the endpoint is mocked, no backend needed.
+   await page.route('**/api/lead',route=>route.fulfill({status:202,contentType:'application/json',body:JSON.stringify({accepted:true,id:'pedido-teste'})}));
+   await page.locator('#lead-submit').click();
+   await page.waitForFunction(()=>document.querySelector('#lead-status').textContent.includes('Pedido recebido'));
+   assert.equal(await page.locator('#lead-name').inputValue(),'','Accepted lead clears the form');
+   // A failed submit reports the error and keeps whatever was typed.
+   await page.unroute('**/api/lead');await page.route('**/api/lead',route=>route.fulfill({status:500,contentType:'application/json',body:'{}'}));
+   await page.locator('#lead-name').fill('Teste');await page.locator('#lead-email').fill('teste@example.com');await page.locator('#lead-website').fill('https://loja-ficticia.example.pt');
+   await page.locator('#lead-submit').click();
+   await page.waitForFunction(()=>document.querySelector('#lead-status').textContent.includes('não foi aceite'));
+   assert.equal(await page.locator('#lead-name').inputValue(),'Teste','Failed submit keeps the typed data');
+   await page.unroute('**/api/lead');await page.keyboard.press('Escape');
    await page.locator('.header-cta').click();assert.equal(await page.locator('#lead-name').inputValue(),'');await page.keyboard.press('Escape');
-   report.viewports.push({width,height,hero:initialHero,overflow:false,review:true,missingData:true,roi:true,leadDownload:true});
+   report.viewports.push({width,height,hero:initialHero,overflow:false,review:true,missingData:true,roi:true,leadEndpoint:true});
    console.log('Verified '+width+'px');
   }
   // Scroll itself must reach every stage in both directions without granting approval.

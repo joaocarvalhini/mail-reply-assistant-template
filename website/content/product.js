@@ -4,7 +4,7 @@ export const product = {
   hero: {
     label: 'ATENDIMENTO POR EMAIL · LOJAS ONLINE',
     title: ['O trabalho', 'já está feito', 'quando abre', 'a caixa.'],
-    description: 'Triagem de todos os emails, com o contexto reunido. O que é seguro responder vem preparado; o que precisa de uma pessoa chega contextualizado. O envio é sempre da equipa.',
+    description: 'Triagem de todos os emails, com o contexto reunido. O que é seguro responder vem preparado; o que precisa de uma pessoa chega contextualizado.',
     primary: 'Pedir avaliação da minha loja', secondary: 'Ver como funciona',
   },
   audience: {
@@ -17,7 +17,7 @@ export const product = {
       ['Shopify', 'Permite consultar dados da encomenda. Sem Shopify, responde ao que as regras cobrem e encaminha mais casos para a equipa.'],
       ['Português de Portugal', 'Atendimento neste idioma, com políticas definidas — escritas ou consistentes.'],
     ],
-    note: 'É a compatibilidade da implementação atual, não o limite do produto. Outras plataformas exigem avaliação técnica antes de prazo ou preço.',
+    note: 'É a compatibilidade da implementação atual, não o limite do produto.',
   },
   problem: {
     eyebrow: 'O PROBLEMA',
@@ -28,11 +28,11 @@ export const product = {
       ['Encaminhar um caso a mais', 'Custa tempo à equipa. Chato, mas seguro.'],
       ['Deixar um email por tratar', 'Pode custar um cliente e uma venda — e não deixa rasto.'],
     ],
-    outro: 'É por isto que o assistente tria primeiro e prepara depois: na dúvida, o caso vai para uma pessoa.',
+    outro: 'É por isto que o assistente tria primeiro e prepara depois: o que exige julgamento segue para uma pessoa.',
   },
   control: {
     eyebrow: 'CONTROLO HUMANO',
-    title: 'O que não sabe, não inventa:\nprepara.',
+    title: 'Na dúvida, prepara\no caso para a equipa.',
     intro: 'Cada email tem um de três caminhos: resposta preparada, caso encaminhado para uma pessoa, ou ruído ignorado.',
     blocks: [
       ['PREPARA', 'O que prepara sozinho', 'Afasta newsletters e automáticos antes de qualquer análise. Reúne o histórico, as políticas da loja e a encomenda, e prepara a resposta ao que as regras cobrem.'],
@@ -65,7 +65,7 @@ export const product = {
     trial: {
       name: 'MODO DE ENSAIO',
       title: 'Vêem o que ele teria feito, antes de ele fazer seja o que for.',
-      text: 'Em modo de ensaio, o assistente lê a caixa real e prepara rascunhos que ninguém envia, durante o tempo que for preciso. A entrada em produção é uma decisão da equipa, depois de validação humana.',
+      text: 'O ensaio dura o tempo que for preciso. A entrada em produção é uma decisão da equipa, depois de validar os resultados.',
     },
   },
   demo: {
@@ -96,7 +96,6 @@ export const product = {
     eyebrow: 'SEGURANÇA E DADOS',
     title: 'Um teto de risco,\npor desenho.',
     points: [
-      'A equipa mantém o controlo do envio; na implementação atual, a aplicação não tem permissão técnica para enviar email.',
       'Shopify apenas em leitura: consulta encomendas, nunca as altera.',
       'Modo de ensaio antes de qualquer entrada em produção.',
       'Regras e políticas específicas de cada loja, confirmadas por pessoas.',
@@ -108,10 +107,10 @@ export const product = {
 };
 
 export const faq = [
-  ['A automação envia emails sozinha?', 'Não. Prepara rascunhos para a equipa verificar, editar e enviar na caixa de email. Também não executa reembolsos, cancelamentos ou alterações de encomendas. As sugestões podem conter erros.'],
-  ['Pode consultar encomendas? Funciona com qualquer email?', 'A consulta de encomendas Shopify e a ligação Microsoft 365 / Outlook estão implementadas. Os dados da encomenda só são usados quando a integração e as condições de acesso o permitem. Outros fornecedores de email e plataformas dependem de avaliação de compatibilidade e podem exigir desenvolvimento e orçamento adicionais.'],
+  ['A automação envia emails sozinha?', 'Não. Prepara rascunhos para a equipa verificar, editar e enviar na caixa de email. Também não executa reembolsos, cancelamentos ou alterações de encomendas.'],
+  ['Pode consultar encomendas? Funciona com qualquer email?', 'A consulta de encomendas Shopify e a ligação Microsoft 365 / Outlook estão implementadas. Os dados da encomenda só são usados quando a integração e as condições de acesso o permitem. Outros fornecedores e plataformas são avaliados caso a caso.'],
   ['O que recebo na implementação?', 'A automação configurada para a loja: caixa de email acordada, políticas, assinatura, instruções de escrita, integrações previstas e testes representativos. A proposta discrimina o âmbito, as instruções de utilização e o acompanhamento. O trabalho inclui permissões, leitura de conversas, configuração e estado por loja, falhas, duplicados e situações de intervenção humana.'],
-  ['Existem custos recorrentes?', 'A operação pode envolver consumo da API, infraestrutura e acompanhamento. O consumo da IA é variável. A periodicidade, a forma de cobrança e quem paga a API são definidos na proposta.'],
+  ['Existem custos recorrentes?', 'Sim. Existe um trabalho inicial de implementação e configuração, e uma mensalidade recorrente de operação e acompanhamento. Os valores são definidos na proposta, depois da avaliação da loja. Poderá existir ainda uma componente variável associada à utilização da IA — ainda não fechada — estimada com emails representativos.'],
   ['Como funciona a manutenção?', 'Mudanças nas plataformas, integrações ou regras da loja podem exigir ajustes. Operação e acompanhamento são definidos de acordo com a solução contratada. O trabalho inicial cobre a implementação acordada; alterações de âmbito não ficam automaticamente incluídas.'],
   ['A IA aprende automaticamente com as minhas alterações?', 'Não atualiza regras automaticamente. Existem ferramentas para comparar rascunhos com respostas enviadas, agrupar alterações e preparar perguntas para o lojista. As regras precisam de confirmação e atualização humana da base de conhecimento. O acompanhamento aplicável é definido na proposta.'],
   ['Como são tratados os dados?', 'O contexto necessário à análise é processado por um fornecedor externo de IA. Os acessos e o tratamento dos dados são definidos na implementação. As interfaces e a encomenda apresentadas neste website são exemplos fictícios do processo, não uma interface adicional incluída no produto.'],
