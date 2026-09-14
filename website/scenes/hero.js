@@ -7,12 +7,16 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
   await document.fonts.ready;
   const css=getComputedStyle(document.documentElement),color=name=>css.getPropertyValue(name).trim();
   const originalParent=host.parentNode,placeholder=document.querySelector('#hero-object'),stage=document.querySelector('.hero-stage');
+  const nextSection=stage.nextElementSibling;
   const workflow=document.querySelector('.workflow'),paperElement=document.querySelector('#message-object'),sticky=document.querySelector('.workflow-sticky');
   const renderer=new T.WebGLRenderer({alpha:true,antialias:true,powerPreference:'low-power'});
   let dpr=Math.min(devicePixelRatio,1.5);
   renderer.setPixelRatio(dpr);renderer.setClearColor(0,0);renderer.outputColorSpace=T.SRGBColorSpace;
   renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.03;
-  host.classList.add('is-portal');document.body.append(host);host.append(renderer.domElement);
+  // Native clipping follows document scroll even before the next JS frame.
+  // Only this layer is clipped; the hero's atmosphere and layout are untouched.
+  const territory=document.createElement('div');territory.className='hero-scene-clip';stage.append(territory);
+  host.classList.add('is-portal');territory.append(host);host.append(renderer.domElement);
   const surface=document.createElement('div');surface.className='message-object hero-paper-projection';surface.innerHTML=messageSurface();
   surface.querySelectorAll('[id]').forEach(el=>{el.dataset.surfaceId=el.id;el.removeAttribute('id')});
   surface.setAttribute('aria-hidden','true');surface.inert=true;host.append(surface);
@@ -82,15 +86,32 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
   const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v)),ease=v=>v*v*(3-2*v);
   const corners=[new T.Vector3(-2,1.75,.055),new T.Vector3(2,1.75,.055),new T.Vector3(2,-1.75,.055),new T.Vector3(-2,-1.75,.055)];
   const projected=corners.map(()=>new T.Vector3());
+  const boundPoint=new T.Vector3();
   function measure(){
     const r=placeholder.getBoundingClientRect(),header=parseFloat(css.getPropertyValue('--header-h'));
+    const visualStyle=getComputedStyle(figure);
     const pin=sticky.getBoundingClientRect(),stageRect=workflow.querySelector('.workflow-scene').getBoundingClientRect();
     const size=Math.min(innerWidth*.7,840),pw=paperElement.offsetWidth,ph=paperElement.offsetHeight;
-    // The journey stays inside the hero: it completes when the hero stage's
-    // bottom edge reaches the header, never crossing the sections in between.
-    layout={size,left:r.left,top:r.top+scrollY,width:r.width,height:r.height,start:stage.offsetTop,end:stage.offsetTop+stage.offsetHeight-header,targetX:stageRect.left+stageRect.width*.5,targetY:header+stageRect.top-pin.top+stageRect.height*.5,targetWidth:pw,targetHeight:ph};
+    // This range drives the conceptual handoff, not the scene's safe lifetime.
+    layout={size,left:r.left,top:r.top+scrollY,width:r.width,height:r.height,scale:parseFloat(visualStyle.getPropertyValue('--hero-scene-scale'))||1,offsetY:parseFloat(visualStyle.getPropertyValue('--hero-scene-offset-y'))||0,start:stage.offsetTop,end:stage.offsetTop+stage.offsetHeight-header,targetX:stageRect.left+stageRect.width*.5,targetY:header+stageRect.top-pin.top+stageRect.height*.5,targetWidth:pw,targetHeight:ph};
     host.style.width=size+'px';host.style.height=size+'px';host.style.overflow='hidden';renderer.setSize(size,size,false);
     surface.style.setProperty('--projection-width',pw+'px');surface.style.setProperty('--projection-height',ph+'px');request();
+  }
+  function sceneBottom(hostTop){
+    // Project conservative bounds of every visible mesh, including the carrier
+    // as it drops. The host also clips to its canvas, so nothing paints below it.
+    root.updateWorldMatrix(true,true);
+    let bottom=-Infinity;
+    root.traverseVisible(object=>{
+      const geometry=object.geometry;if(!geometry)return;
+      if(!geometry.boundingBox)geometry.computeBoundingBox();
+      const {min,max}=geometry.boundingBox;
+      for(const x of [min.x,max.x])for(const y of [min.y,max.y])for(const z of [min.z,max.z]){
+        boundPoint.set(x,y,z).applyMatrix4(object.matrixWorld).project(camera);
+        bottom=Math.max(bottom,(1-boundPoint.y)*layout.size/2);
+      }
+    });
+    return hostTop+Math.min(layout.size,bottom);
   }
   // Perspective homography: map the four real 3D paper corners to an HTML plane.
   function projectSurface(){
@@ -112,9 +133,6 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
     // the same pixel as the hero's last row, including fractional layout sizes.
     const progress=distance>=range-1?1:clamp(distance/range),transfer=ease(progress);
     const handoff=progress>=1||workflow.classList.contains('is-manual')&&progress>.98;
-    // The paper leaves with the hero: it dissolves over the last stretch of
-    // the hero scroll and is gone before the next section takes the viewport.
-    const exit=1-ease(clamp((progress-.55)/.3));
     workflow.style.setProperty('--arrival',handoff?'1':'0');figure.style.setProperty('--depart',String(transfer));
     const visible=!handoff&&scrollY+innerHeight>layout.top-100;
     host.style.visibility=visible?'visible':'hidden';
@@ -125,15 +143,13 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
     entryTime=entryAtTop?Math.min(900,entryTime+(announced?dt:0)):900;
     const entry=clamp(entryTime/900),entryOffset=Math.pow(1-entry,3)*(1-transfer);
     figure.dataset.entry=entry<1?'entering':'settled';
-    host.style.opacity=String(ease(clamp(entryTime/220))*exit);
     pointerX+=(targetX-pointerX)*.055;pointerY+=(targetY-pointerY)*.055;
-    const originY=layout.top+layout.height/2+24-Math.min(scrollY,layout.start);
+    const originY=layout.top+layout.height/2+24+layout.offsetY-Math.min(scrollY,layout.start);
     const x=(layout.left+layout.width*.49)*(1-transfer)+layout.targetX*transfer;
     const destinationY=layout.targetY+Math.max(0,layout.end-scrollY)*ease(clamp((progress-.65)/.35));
-    // A small rise as it dissolves reads as the paper continuing ahead, not popping.
-    const y=originY*(1-transfer)+destinationY*transfer+Math.sin(transfer*Math.PI)*14-(1-exit)*60;
-    host.style.transform=`translate3d(${x-layout.size/2+48*entryOffset}px,${y-layout.size/2+90*entryOffset}px,0)`;
-    const width=Math.min(layout.width*.68,465)*(1-transfer)+layout.targetWidth*transfer;
+    const y=originY*(1-transfer)+destinationY*transfer+Math.sin(transfer*Math.PI)*14;
+    const hostTop=y-layout.size/2+90*entryOffset;
+    const width=Math.min(layout.width*.68,465)*layout.scale*(1-transfer)+layout.targetWidth*transfer;
     const fov=layout.size/(2*Math.tan(35*Math.PI/360));
     const scale=width*10/((4.5*(1-transfer)+4*transfer)*fov+width*.055);
     root.scale.setScalar(scale*(1-.06*entryOffset));
@@ -141,6 +157,14 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
     letter.position.set(0,(layout.width<600?1.1:.88)*(1-transfer),.06);root.position.y=Math.sin(elapsed*.65)*.025*(1-transfer)+pointerY*.025*(1-transfer);
     carrier.position.y=-.65-5.2*ease(clamp(transfer/.8));carrier.scale.setScalar(1-transfer*.3);carrier.visible=transfer<.85;
     flap.rotation.x=Math.PI;flap.position.z=-.2;
+    // Finish 24 px before the *geometry* can reach the next section's territory.
+    // Read both boundaries live: section padding, viewport height and the size
+    // of the hero alone cannot establish when a fixed scene would overlap.
+    const boundary=Math.min(stage.getBoundingClientRect().bottom,nextSection.getBoundingClientRect().top);
+    const exit=ease(clamp((boundary-sceneBottom(hostTop)-24)/160));
+    host.style.opacity=String(ease(clamp(entryTime/220))*exit);
+    // Compute safety before this extra rise, keeping the bound conservative.
+    host.style.transform=`translate3d(${x-layout.size/2+48*entryOffset}px,${hostTop-(1-exit)*60}px,0)`;
     // Solid folds move out of the way; no transparent overlapping triangles.
     const foldY=carrier.position.y+1.3*carrier.scale.y;
     const foldMid=carrier.position.y-.04*carrier.scale.y;
@@ -167,7 +191,7 @@ export async function mountHero(host, figure, {onReady=()=>{}}={}) {
     if(disposed)return;disposed=true;cancelAnimationFrame(raf);observer.disconnect();
     figure.removeEventListener('pointermove',pointer);figure.removeEventListener('pointerleave',leave);window.removeEventListener('scroll',request);window.removeEventListener('resize',measure);document.removeEventListener('visibilitychange',visibility);renderer.domElement.removeEventListener('webglcontextlost',contextLost);
     geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());environment.dispose();renderer.dispose();renderer.domElement.remove();surface.remove();
-    originalParent.append(host);host.removeAttribute('style');host.classList.remove('is-portal');figure.classList.remove('webgl-ready');delete figure.dataset.entry;workflow.style.removeProperty('--arrival');figure.style.removeProperty('--depart');
+    originalParent.append(host);territory.remove();host.removeAttribute('style');host.classList.remove('is-portal');figure.classList.remove('webgl-ready');delete figure.dataset.entry;workflow.style.removeProperty('--arrival');figure.style.removeProperty('--depart');
   }
   measure();figure.dataset.renderer='webgl';request();
   return{setMode(next){mode=next;request()},dispose};
