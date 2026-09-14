@@ -26,6 +26,12 @@ documentais confirmadas; Fase 1, núcleo e governação.
 Piloto, automação, hooks, CI e integrações avançadas não integram essa fundação.
 Não há datas ou prioridades adicionais aprovadas neste registo.
 
+**Estado:** o piloto de descoberta e recuperação em Claude, Kimi e Codex foi
+concluído com PASS em 14/09/2026; registo em
+[work-logs/2026-09-14-project-memory-pilot.md](work-logs/2026-09-14-project-memory-pilot.md).
+É um facto de execução: não altera o âmbito aprovado nem acrescenta iniciativas,
+prioridades ou datas.
+
 As decisões já aceites continuam em [decisoes/](../decisoes/); não são
 automaticamente novas iniciativas. Roadmaps de lojas, propostas antigas e
 backlog disperso não conferem aprovação para inclusão aqui.
