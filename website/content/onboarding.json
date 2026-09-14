@@ -315,7 +315,7 @@
         {
           "chave": "onb.pol_reembolso",
           "tipo": "texto",
-          "pergunta": "Prazo e meio de reembolso",
+          "pergunta": "Prazo e método de reembolso",
           "obrigatorio": false,
           "escolhas": [],
           "ajuda": "Ex.: \"5 dias úteis, pelo mesmo método de pagamento\".",

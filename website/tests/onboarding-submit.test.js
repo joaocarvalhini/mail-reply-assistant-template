@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { submitOnboarding, ONBOARDING_ENDPOINT, contractBlocks } from '../services/onboarding.js';
+import { submitOnboarding, ONBOARDING_ENDPOINT, contractBlocks, ErroCampoOnboarding } from '../services/onboarding.js';
 import { onboardingContract } from '../content/onboarding.js';
 
 const origin = 'https://site.example';
@@ -72,6 +72,40 @@ test('falha de rede é erro, nunca sucesso', async () => {
     origin,
     fetchImpl: async () => { throw new TypeError('Failed to fetch'); },
   }));
+});
+
+test('400 estruturado com campo conhecido produz ErroCampoOnboarding', async () => {
+  const erro = await submitOnboarding(entradas, onboardingContract, {
+    origin,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({ accepted: false, erro: 'Introduza um endereço de email válido.', campo: 'onb.esc_email' }),
+    }),
+  }).then(() => null, falha => falha);
+  assert.ok(erro instanceof ErroCampoOnboarding);
+  assert.equal(erro.campo, 'onb.esc_email');
+  assert.equal(erro.message, 'Introduza um endereço de email válido.');
+});
+
+test('400 sem campo reconhecido fica na mensagem genérica', async () => {
+  for (const corpo of [
+    { accepted: false, erro: 'A versão do formulário não é compatível.' },   // erro de envelope, sem campo
+    { accepted: false, erro: 'x', campo: 'onb.nao_existe' },                 // chave fora do contrato
+    { accepted: false, erro: 'x', campo: 42 },                               // campo mal formado
+  ]) {
+    const erro = await submitOnboarding(entradas, onboardingContract, {
+      origin,
+      fetchImpl: async () => ({ ok: false, status: 400, json: async () => corpo }),
+    }).then(() => null, falha => falha);
+    assert.ok(!(erro instanceof ErroCampoOnboarding), JSON.stringify(corpo));
+    assert.equal(erro.message, 'O envio não foi aceite. As respostas continuam nesta página.');
+  }
+  // 400 cujo corpo não é JSON lê-se da mesma forma.
+  await assert.rejects(() => submitOnboarding(entradas, onboardingContract, {
+    origin,
+    fetchImpl: async () => ({ ok: false, status: 400, json: async () => { throw new Error('HTML'); } }),
+  }), /O envio não foi aceite/);
 });
 
 test('o honeypot lê-se de `notas` mas viaja na chave `empresa` do contrato', async () => {

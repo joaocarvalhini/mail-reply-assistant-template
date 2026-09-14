@@ -1,5 +1,5 @@
 import { onboardingConfig, onboardingContract } from '../content/onboarding.js';
-import { contractBlocks, matchesCondition, ONBOARDING_FILE, onboardingFileText, submitOnboarding } from '../services/onboarding.js';
+import { contractBlocks, matchesCondition, ONBOARDING_FILE, onboardingFileText, submitOnboarding, validateOnboardingEntries } from '../services/onboarding.js';
 import { mountDialogControls } from './dialog-controls.js';
 
 // Onboarding pós-venda. Abre por deep-link (#onboarding) — o cliente recebe o
@@ -86,6 +86,46 @@ export function mountOnboarding({ fetchImpl, formEntries } = {}) {
   form.addEventListener('change', syncConditionals);
   syncConditionals();
 
+  // Erros por campo. A validação local corre antes do POST com as mesmas
+  // regras do servidor (validateOnboardingEntries) e um 400 estruturado da
+  // API ancora no campo certo; nos dois casos o formulário navega para o
+  // bloco do primeiro erro e foca o campo. Editar o campo limpa o erro. As
+  // respostas nunca são apagadas — o reset continua a ser só o fecho do
+  // dialog.
+  const blockIndexOf = chave =>
+    contractBlocks(onboardingContract).findIndex(bloco => bloco.campos.some(campo => campo.chave === chave));
+  const fieldNode = chave => form.querySelector(`.field[data-campo="${chave}"]`);
+  function clearFieldError(node) {
+    node.removeAttribute('data-invalid');
+    node.querySelector('input,select,textarea')?.removeAttribute('aria-invalid');
+    const erro = node.querySelector('.field-error');
+    if (erro) { erro.textContent = ''; erro.hidden = true; }
+  }
+  function clearFieldErrors() {
+    form.querySelectorAll('.field[data-invalid]').forEach(clearFieldError);
+  }
+  function showFieldError(chave, mensagem) {
+    const node = fieldNode(chave);
+    if (!node) return;
+    node.setAttribute('data-invalid', '');
+    node.querySelector('input,select,textarea')?.setAttribute('aria-invalid', 'true');
+    const erro = node.querySelector('.field-error');
+    if (erro) { erro.textContent = mensagem; erro.hidden = false; }
+  }
+  function showFieldErrors(erros) {
+    clearFieldErrors();
+    for (const { chave, mensagem } of erros) showFieldError(chave, mensagem);
+    const indice = blockIndexOf(erros[0].chave);
+    if (indice >= 0 && indice !== current) show(indice, { focus: false });
+    fieldNode(erros[0].chave)?.querySelector('input,select,textarea')?.focus();
+  }
+  const clearOnEdit = event => {
+    const node = event.target.closest?.('.field[data-invalid]');
+    if (node) clearFieldError(node);
+  };
+  form.addEventListener('input', clearOnEdit);
+  form.addEventListener('change', clearOnEdit);
+
   // Envio: o destino principal das respostas. O botão fica inativo durante o
   // pedido (um clique nunca duplica o envio) e a confirmação só aparece depois
   // de o servidor confirmar a receção. O download mantém-se como cópia de
@@ -95,6 +135,13 @@ export function mountOnboarding({ fetchImpl, formEntries } = {}) {
   let recebido = false;
   enviar.addEventListener('click', async () => {
     if (enviar.disabled || recebido) return;
+    // Erro local previsível: nem há POST — o campo fica marcado e focado.
+    const invalidos = validateOnboardingEntries(entries(), onboardingContract);
+    if (invalidos.length) {
+      showFieldErrors(invalidos);
+      envioStatus.textContent = onboardingConfig.fim.erroValidacao;
+      return;
+    }
     enviar.disabled = true;
     envioStatus.textContent = onboardingConfig.fim.enviando;
     try {
@@ -103,7 +150,15 @@ export function mountOnboarding({ fetchImpl, formEntries } = {}) {
       enviar.hidden = true;
       envioStatus.textContent = onboardingConfig.fim.enviado;
     } catch (error) {
-      envioStatus.textContent = error.message || onboardingConfig.fim.erro;
+      // A API recusou um campo conhecido: mostra-o junto ao campo. Qualquer
+      // outro erro (rede, 5xx, 400 sem campo reconhecido) fica na mensagem
+      // genérica — sem internals técnicos na UI.
+      if (error?.name === 'ErroCampoOnboarding' && blockIndexOf(error.campo) >= 0) {
+        showFieldErrors([{ chave: error.campo, mensagem: error.message }]);
+        envioStatus.textContent = onboardingConfig.fim.erroValidacao;
+      } else {
+        envioStatus.textContent = onboardingConfig.fim.erro;
+      }
       enviar.disabled = false;
     }
   });
@@ -118,6 +173,7 @@ export function mountOnboarding({ fetchImpl, formEntries } = {}) {
     enviar.hidden = false;
     enviar.disabled = false;
     envioStatus.textContent = '';
+    clearFieldErrors();
     show(0, { focus: false });
   });
 

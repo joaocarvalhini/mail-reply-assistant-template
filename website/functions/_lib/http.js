@@ -55,10 +55,16 @@ export async function lerJson(request, limite) {
 }
 
 // Tradução de erros para respostas sem internals: ErroHttp e ErroValidacao
-// trazem mensagens seguras; qualquer outra falha vira um 500 genérico.
+// trazem mensagens seguras; qualquer outra falha vira um 500 genérico. Um
+// ErroValidacao de campo (regras objetivas do contrato) inclui a chave em
+// `campo`, para o browser ancorar o erro no campo certo — a chave onb.* já é
+// pública (é o name do input no HTML), não é um interno.
 export function responderErro(falha) {
   const estado = falha?.estado;
   if (typeof estado === 'number') return erro(estado, falha.message);
-  if (falha?.name === 'ErroValidacao') return erro(400, falha.message);
+  if (falha?.name === 'ErroValidacao') {
+    const campo = typeof falha.campo === 'string' && falha.campo ? { campo: falha.campo } : {};
+    return json({ accepted: false, erro: falha.message, ...campo }, { estado: 400 });
+  }
   return erro(500, 'Não foi possível concluir o pedido.');
 }

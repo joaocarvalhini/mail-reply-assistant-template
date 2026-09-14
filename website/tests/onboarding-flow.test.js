@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { onboardingContract, onboardingConfig } from '../content/onboarding.js';
 import { contractBlocks } from '../services/onboarding.js';
 import { mountOnboarding } from '../components/onboarding-form.js';
+import { RESPOSTAS_COMPLETAS } from './fake-d1.js';
 
 // Fake-DOM mínimo: implementa só o que mountOnboarding toca. Se um dia
 // precisar de mais do que isto, o fluxo passa para um script de browser
@@ -10,22 +11,46 @@ import { mountOnboarding } from '../components/onboarding-form.js';
 function mountFake(deps = {}) {
   const total = contractBlocks(onboardingContract).length;
   const validity = new Map(); // índice do bloco -> false = obrigatório por preencher
-  const wrappers = {}; // chave condicional -> { hidden, input, querySelectorAll }
+  const focused = []; // chaves dos campos focados, por ordem
 
-  const conditionalInput = chave => ({
-    name: chave,
-    type: 'text',
-    value: '',
-    required: false,
-    disabled: false,
-    reportValidity() { return !(this.required && String(this.value).trim() === ''); },
-  });
-  const wrapper = chave => {
-    const input = conditionalInput(chave);
-    const node = { hidden: true, input, querySelectorAll: () => [input] };
-    wrappers[chave] = node;
+  // Um .field por campo do contrato: suporta o que a marcação de erros toca
+  // (data-invalid, aria-invalid, .field-error, focus) e o que os campos
+  // condicionais precisam (hidden, input com required/disabled).
+  const fieldNodes = {};
+  const makeFieldNode = chave => {
+    const input = {
+      name: chave,
+      type: 'text',
+      value: '',
+      required: false,
+      disabled: false,
+      attrs: {},
+      setAttribute(a, v) { this.attrs[a] = v; },
+      removeAttribute(a) { delete this.attrs[a]; },
+      focus() { focused.push(chave); },
+      reportValidity() { return !(this.required && String(this.value).trim() === ''); },
+    };
+    const erro = { textContent: '', hidden: true };
+    const node = {
+      hidden: true,
+      input,
+      erro,
+      attrs: {},
+      setAttribute(a, v) { this.attrs[a] = v; },
+      removeAttribute(a) { delete this.attrs[a]; },
+      querySelector(sel) {
+        if (sel === '.field-error') return erro;
+        if (sel === 'input,select,textarea') return input;
+        return null;
+      },
+      querySelectorAll: sel => (sel === 'input,select,textarea' ? [input] : []),
+    };
+    fieldNodes[chave] = node;
     return node;
   };
+  for (const bloco of contractBlocks(onboardingContract))
+    for (const campo of bloco.campos) makeFieldNode(campo.chave);
+  const wrappers = fieldNodes; // nome antigo, usado pelos testes de condicionais
 
   const sections = Array.from({ length: total + 1 }, (_, i) => {
     const generic = { required: true, reportValidity: () => validity.get(i) !== false };
@@ -43,8 +68,8 @@ function mountFake(deps = {}) {
       );
     }
     const conditionalWrappers = [];
-    if (i === 0) conditionalWrappers.push(wrapper('onb.idiomas_outro'));
-    if (i === 1) conditionalWrappers.push(wrapper('onb.fornecedor_email_outro'), wrapper('onb.plataforma_outra'), wrapper('onb.shopify_dominio'));
+    if (i === 0) conditionalWrappers.push(fieldNodes['onb.idiomas_outro']);
+    if (i === 1) conditionalWrappers.push(fieldNodes['onb.fornecedor_email_outro'], fieldNodes['onb.plataforma_outra'], fieldNodes['onb.shopify_dominio']);
     return {
       hidden: true,
       boxes,
@@ -73,6 +98,7 @@ function mountFake(deps = {}) {
     reset() { this.resetCalls++; },
     querySelectorAll(sel) {
       if (sel === '.lead-step') return sections;
+      if (sel === '.field[data-invalid]') return Object.values(fieldNodes).filter(node => 'data-invalid' in node.attrs);
       if (sel.startsWith('[name="')) {
         const name = sel.slice(7, -2);
         return sections.flatMap(section => [...section.controls, ...section.boxes].filter(el => el.name === name));
@@ -83,7 +109,7 @@ function mountFake(deps = {}) {
       const nav = { '[data-nav="back"]': back, '[data-nav="next"]': next, '#onboarding-progress': progress, '[data-onboarding-download]': download, '[data-onboarding-submit]': enviar, '#onboarding-submit-status': envioStatus }[sel];
       if (nav) return nav;
       const campo = sel.match(/^\.field\[data-campo="(.+)"\]$/);
-      if (campo) return wrappers[campo[1]] ?? null;
+      if (campo) return fieldNodes[campo[1]] ?? null;
       return null;
     },
   };
@@ -120,13 +146,15 @@ function mountFake(deps = {}) {
     dialog,
     validity,
     wrappers,
+    fieldNodes,
+    focused,
     enviar,
     envioStatus,
     visible: () => sections.findIndex(section => !section.hidden),
     // Marca um idioma (PT) e dispara o change que limpa a validação do grupo.
     checkIdioma() {
       sections[0].boxes[0].checked = true;
-      for (const cb of form.listeners.change ?? []) cb({ target: { closest: () => sections[0].group } });
+      for (const cb of form.listeners.change ?? []) cb({ target: { closest: sel => (sel === '[data-required-group]' ? sections[0].group : null) } });
     },
     // Muda o valor de um gate e dispara o change que reavalia as condições.
     setGate(name, value) {
@@ -283,7 +311,7 @@ test('idiomas com Outro exige especificação; sem Outro não', () => {
     const env2 = env.sections[0];
     env2.boxes[0].checked = true; // PT
     env2.boxes[1].checked = true; // Outro
-    for (const cb of env.form.listeners.change ?? []) cb({ target: { closest: () => env2.group } });
+    for (const cb of env.form.listeners.change ?? []) cb({ target: { closest: sel => (sel === '[data-required-group]' ? env2.group : null) } });
     assert.equal(wrapper.hidden, false, 'Outro marcado revela o campo');
     env.next.click();
     assert.equal(env.visible(), 0, 'Outro sem especificar não avança');
@@ -295,10 +323,12 @@ test('idiomas com Outro exige especificação; sem Outro não', () => {
 
 // ── Envio das respostas (passo final) ───────────────────────────────────────
 
+// As entradas completas e válidas, tal como o FormData as entrega (o fixture é
+// o mesmo que a API aceita). A validação local corre antes do POST: testes de
+// envio precisam de entradas que a passem.
 const entradasProva = [
-  ['onb.nome_loja', 'Loja Prova'],
-  ['onb.website', 'https://loja.example'],
-  ['onb.idiomas', 'PT'],
+  ...Object.entries(RESPOSTAS_COMPLETAS).flatMap(([chave, valor]) =>
+    Array.isArray(valor) ? valor.map(item => [chave, item]) : [[chave, valor]]),
   ['notas', ''],
 ];
 
@@ -319,11 +349,7 @@ test('sucesso real: confirmação só depois do 2xx com accepted do servidor', a
     assert.equal(pedidos[0].url, 'https://site.example/api/onboarding');
     const body = JSON.parse(pedidos[0].options.body);
     assert.equal(body.contrato, 2);
-    assert.deepEqual(body.respostas, {
-      'onb.nome_loja': 'Loja Prova',
-      'onb.website': 'https://loja.example',
-      'onb.idiomas': ['PT'],
-    });
+    assert.deepEqual(body.respostas, RESPOSTAS_COMPLETAS);
     assert.equal(body.empresa, '', 'o honeypot viaja vazio');
   } finally { env.restore(); }
 });
@@ -373,14 +399,14 @@ test('4xx e 5xx mostram erro, nunca sucesso', async () => {
   }
 });
 
-test('falha de rede: erro recuperável e as respostas não são apagadas', async () => {
+test('falha de rede: erro genérico recuperável e as respostas não são apagadas', async () => {
   const env = mountFake({
     formEntries: () => entradasProva,
     fetchImpl: async () => { throw new Error('rede em baixo'); },
   });
   try {
     await env.enviar.click();
-    assert.equal(env.envioStatus.textContent, 'rede em baixo');
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.erro, 'mensagens técnicas nunca chegam à UI');
     assert.equal(env.enviar.disabled, false, 'pode tentar de novo');
     assert.equal(env.form.resetCalls, 0, 'nada foi limpo');
   } finally { env.restore(); }
@@ -417,5 +443,157 @@ test('fechar depois de enviado repõe o passo final para a próxima sessão', as
     assert.equal(env.enviar.hidden, false);
     assert.equal(env.enviar.disabled, false);
     assert.equal(env.envioStatus.textContent, '');
+  } finally { env.restore(); }
+});
+
+// ── Erros de validação por campo ────────────────────────────────────────────
+//
+// A causa da falha observada em produção: um valor inválido (ex. esc_email =
+// "gsdfgds") ia ao servidor e o 400 voltava sem indicação do campo. Agora a
+// validação local bloqueia antes do fetch e um 400 estruturado ancora no
+// campo — sempre com as respostas intactas.
+
+const comResposta = (chave, valor) => {
+  const base = entradasProva.filter(([k]) => k !== chave);
+  if (valor !== undefined) base.push(...(Array.isArray(valor) ? valor.map(v => [chave, v]) : [[chave, valor]]));
+  return base;
+};
+
+test('esc_email inválido é bloqueado antes do fetch, com o campo marcado e focado', async () => {
+  let pedidos = 0;
+  const env = mountFake({
+    formEntries: () => comResposta('onb.esc_email', 'gsdfgds'),
+    fetchImpl: async () => { pedidos++; throw new Error('a validação local falhou: não pode haver fetch'); },
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(pedidos, 0, 'nenhum pedido saiu');
+    const node = env.fieldNodes['onb.esc_email'];
+    assert.ok('data-invalid' in node.attrs, 'o campo fica marcado');
+    assert.equal(node.input.attrs['aria-invalid'], 'true');
+    assert.equal(node.erro.hidden, false);
+    assert.equal(node.erro.textContent, 'Introduza um endereço de email válido.');
+    assert.deepEqual(env.focused, ['onb.esc_email'], 'o primeiro erro recebe o foco');
+    assert.equal(env.visible(), 3, 'o formulário leva o utilizador ao bloco do campo (escalamento)');
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.erroValidacao);
+    assert.equal(env.enviar.disabled, false, 'o envio fica disponível depois de corrigir');
+    assert.equal(env.form.resetCalls, 0, 'as respostas não são apagadas');
+  } finally { env.restore(); }
+});
+
+test('editar o campo limpa o erro assinalado', async () => {
+  const env = mountFake({
+    formEntries: () => comResposta('onb.esc_email', 'gsdfgds'),
+    fetchImpl: async () => { throw new Error('não pode haver fetch'); },
+  });
+  try {
+    await env.enviar.click();
+    const node = env.fieldNodes['onb.esc_email'];
+    assert.ok('data-invalid' in node.attrs);
+    for (const cb of env.form.listeners.input ?? []) cb({ target: { closest: () => node } });
+    assert.ok(!('data-invalid' in node.attrs), 'a marca desaparece ao editar');
+    assert.equal(node.erro.hidden, true);
+    assert.equal(node.erro.textContent, '');
+  } finally { env.restore(); }
+});
+
+test('campo obrigatório vazio é bloqueado antes do fetch e leva ao bloco certo', async () => {
+  let pedidos = 0;
+  const env = mountFake({
+    formEntries: () => comResposta('onb.nome_loja', ''),
+    fetchImpl: async () => { pedidos++; throw new Error('não pode haver fetch'); },
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(pedidos, 0);
+    assert.equal(env.fieldNodes['onb.nome_loja'].erro.textContent, 'Preencha este campo.');
+    assert.deepEqual(env.focused, ['onb.nome_loja']);
+    assert.equal(env.visible(), 0, 'o primeiro bloco é mostrado');
+    assert.equal(env.form.resetCalls, 0);
+  } finally { env.restore(); }
+});
+
+test('campos opcionais vazios continuam válidos: o envio acontece', async () => {
+  let pedidos = 0;
+  const env = mountFake({
+    formEntries: () => comResposta('onb.esc_email', ''),
+    fetchImpl: async () => { pedidos++; return { ok: true, json: async () => ({ accepted: true, id: 'onb-1' }) }; },
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(pedidos, 1, 'o opcional vazio não bloqueou o envio');
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.enviado);
+  } finally { env.restore(); }
+});
+
+test('400 estruturado da API é mostrado no campo correto, com as respostas intactas', async () => {
+  let pedidos = 0;
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async () => {
+      pedidos++;
+      return { ok: false, status: 400, json: async () => ({ accepted: false, erro: 'Introduza um endereço de email válido.', campo: 'onb.esc_email' }) };
+    },
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(pedidos, 1, 'a validação local passou; o pedido saiu');
+    const node = env.fieldNodes['onb.esc_email'];
+    assert.ok('data-invalid' in node.attrs);
+    assert.equal(node.erro.textContent, 'Introduza um endereço de email válido.');
+    assert.deepEqual(env.focused, ['onb.esc_email']);
+    assert.equal(env.visible(), 3);
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.erroValidacao);
+    assert.equal(env.enviar.disabled, false, 'dá para corrigir e tentar de novo');
+    assert.equal(env.form.resetCalls, 0, 'as respostas não são apagadas');
+  } finally { env.restore(); }
+});
+
+test('400 sem campo reconhecido fica na mensagem genérica, sem marcar campos', async () => {
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({ accepted: false, erro: 'A versão do formulário não é compatível.' }) }),
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.erro);
+    assert.ok(!Object.values(env.fieldNodes).some(node => 'data-invalid' in node.attrs), 'nenhum campo fica marcado');
+    assert.equal(env.enviar.disabled, false);
+    assert.equal(env.form.resetCalls, 0);
+  } finally { env.restore(); }
+});
+
+test('5xx mantém os dados e permite retry até ao sucesso', async () => {
+  let tentativas = 0;
+  const env = mountFake({
+    formEntries: () => entradasProva,
+    fetchImpl: async () => {
+      tentativas++;
+      if (tentativas === 1) return { ok: false, status: 503, json: async () => ({ accepted: false }) };
+      return { ok: true, json: async () => ({ accepted: true, id: 'onb-2' }) };
+    },
+  });
+  try {
+    await env.enviar.click();
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.erro);
+    assert.equal(env.enviar.disabled, false, 'o CTA volta a estar ativo');
+    assert.equal(env.form.resetCalls, 0, 'as respostas continuam preenchidas');
+    await env.enviar.click();
+    assert.equal(tentativas, 2, 'o retry enviou de novo');
+    assert.equal(env.envioStatus.textContent, onboardingConfig.fim.enviado);
+  } finally { env.restore(); }
+});
+
+test('fechar o dialog limpa também os erros de campo', async () => {
+  const env = mountFake({
+    formEntries: () => comResposta('onb.esc_email', 'gsdfgds'),
+    fetchImpl: async () => { throw new Error('não pode haver fetch'); },
+  });
+  try {
+    await env.enviar.click();
+    assert.ok('data-invalid' in env.fieldNodes['onb.esc_email'].attrs);
+    for (const cb of env.dialog.listeners.close ?? []) cb();
+    assert.ok(!('data-invalid' in env.fieldNodes['onb.esc_email'].attrs));
+    assert.equal(env.form.resetCalls, 1);
   } finally { env.restore(); }
 });

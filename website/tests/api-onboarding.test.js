@@ -88,6 +88,35 @@ test('respostas vazias são retiradas, como no importador Python', async () => {
     assert.ok(!(chave in payload.respostas), chave);
 });
 
+test('o 400 de validação de campo é estruturado: campo + mensagem segura', async () => {
+  const { response, DB } = await submeter({
+    contrato: 2,
+    respostas: { ...RESPOSTAS_COMPLETAS, 'onb.esc_email': 'gsdfgds' },
+  });
+  assert.equal(response.status, 400);
+  const corpo = await response.json();
+  assert.equal(corpo.accepted, false);
+  assert.equal(corpo.campo, 'onb.esc_email', 'o frontend consegue ancorar o erro no campo');
+  assert.equal(corpo.erro, 'Introduza um endereço de email válido.');
+  assert.ok(!corpo.erro.includes('onb.'), 'a mensagem não mostra a chave interna');
+  assert.ok(!corpo.erro.includes('gsdfgds'), 'a mensagem não devolve o valor submetido');
+  assert.deepEqual(Object.keys(corpo).sort(), ['accepted', 'campo', 'erro'], 'sem internals extra');
+  assert.equal(DB.tabelas.onboardings.length, 0);
+});
+
+test('erros de envelope (versão, chaves desconhecidas) não trazem campo', async () => {
+  for (const body of [
+    { ...valido(), contrato: 1 },
+    { ...valido(), respostas: { ...RESPOSTAS_COMPLETAS, 'onb.password': 'segredo' } },
+  ]) {
+    const { response } = await submeter(body);
+    assert.equal(response.status, 400);
+    const corpo = await response.json();
+    assert.ok(!('campo' in corpo), JSON.stringify(corpo));
+    assert.ok(typeof corpo.erro === 'string' && corpo.erro.length > 0);
+  }
+});
+
 test('payload excessivo dá 413', async () => {
   const { response, DB } = await submeter({
     contrato: 2,

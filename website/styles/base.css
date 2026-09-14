@@ -41,6 +41,12 @@ dialog{position:fixed;border:1px solid #485466;background:var(--surface);color:v
 .field{display:flex;flex-direction:column;gap:8px;margin-top:18px}
 .field-label{font:500 11px var(--font);color:var(--ink)}
 .field-hint{font:10px/1.6 var(--body);color:var(--muted);margin:0}
+/* Erro por campo (validação local ou 400 estruturado da API): borda e rótulo
+   assinalados, mensagem curta por baixo do controlo. */
+.field-error{font:10px/1.6 var(--body);color:var(--erro);margin:0}
+.field[data-invalid] .field-label{color:var(--erro)}
+.field[data-invalid] input:not([type="checkbox"]):not([type="radio"]),.field[data-invalid] textarea,.field[data-invalid] select{border-color:var(--erro)}
+.field[data-invalid] .choice input{border-color:var(--erro)}
 dialog select{width:100%;background:#0f141b;border:1px solid #465264;border-radius:3px;color:var(--ink);padding:12px;font:13px/1.7 var(--body);min-width:0;min-height:44px}
 .field-choices{display:flex;flex-direction:column;gap:2px}
 .choice{display:flex;flex-direction:row;align-items:center;gap:12px;min-height:44px;margin:0;font:13px/1.6 var(--body);cursor:pointer}
