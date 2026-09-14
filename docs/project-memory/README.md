@@ -20,6 +20,8 @@ No Nível 2, escolher só a entrada relevante:
 | Decisão | [Decisões](../decisoes/) |
 | Regressão | Código/testes atuais; lessons existentes ou histórico só se necessário |
 | Trabalho anterior | Pesquisa dirigida em `work-logs/`, quando existir |
+| Ideia anterior / brainstorming | Pesquisa dirigida em `inbox/`, quando existir; candidatos não aprovados |
 
-Nível 3: Work Logs, case studies, auditorias/propostas antigas, decisões
+`inbox/` é uma zona não canónica de Nível 3, nunca carregada por defeito.
+Nível 3 inclui também Work Logs, case studies, auditorias/propostas antigas, decisões
 substituídas e Git; nunca por defeito. Histórico não prova estado atual.

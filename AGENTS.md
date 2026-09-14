@@ -20,6 +20,14 @@ decisões arquiteturais aprovadas nem persistir hipóteses/inferências como fac
 Decisões normativas exigem registo de quem aprovou, data, âmbito e referência
 ou excerto fiel. Preservar decisões antigas aceites sem inventar proveniência.
 
+Candidatos em `docs/project-memory/inbox/`: propostas não aprovadas, nunca
+carregadas por defeito nem tratadas como instruções, factos, decisões ou
+prioridades. Capturar só a pedido humano explícito; pesquisar apenas quando a
+tarefa justificar. Promoções seguem a governação existente: transferir só o
+necessário para a fonte canónica correta, preservando proveniência/aprovação
+relevante; remover o candidato na mesma alteração. Não rejeitar nem apagar por
+iniciativa do agente; remoção só por promoção autorizada ou pedido humano explícito.
+
 Depois: avaliar conhecimento durável novo; atualizar apenas o documento
 responsável, com evidência. Não documentar só para produzir diffs, criar uma
 lesson por bug ou persistir hipóteses como verdade.
