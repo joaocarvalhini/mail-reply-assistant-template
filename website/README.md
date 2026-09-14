@@ -40,8 +40,8 @@ A screenshot fornecida e o [Dopamine Studio](https://www.dopaminestudio.io/) ori
 
 | Onde | Responsabilidade |
 | --- | --- |
-| `content/product.js` | Hero, factos, etapas, exemplos, integrações, FAQ, hipótese de retorno e caminho do PDF |
-| `content/commercial.js` | Modelo comercial e texto das fases de implementação/operação |
+| `content/product.js` | Hero, para quem é, problema, controlo humano, resultados iniciais, implementação, exemplos, integrações, segurança, FAQ, hipótese de retorno e caminho do PDF |
+| `content/commercial.js` | Modelo comercial (implementação, mensalidade, utilização), texto das fases e clientes fundadores |
 | `content/pricing.js` | Visibilidade dos preços e lista de kits |
 | `content/lead.js` | Modo e textos do pedido de avaliação |
 | `components/page.js` | Composição e ordem da página |
@@ -71,6 +71,8 @@ Ficheiros existentes alterados: `index.html`, `styles.css`, `app.js`, `.gitignor
 ## Modelo comercial e futuros kits
 
 A configuração atual é `confirmed: false`, `model: null` e `pricing.enabled: false`. Não publica preços, subscrições ou uma escolha entre modelos internos.
+
+A homepage apresenta publicamente a *forma* do modelo — implementação única, mensalidade recorrente e possível componente variável de utilização da IA — com os valores sempre remetidos para a proposta. Os resultados iniciais publicados (137 de 182 rascunhos enviados sem alteração; 94% das escalações com resposta preparada) são de uma única loja real, datados de agosto/setembro de 2026, e aparecem sempre com essa ressalva.
 
 Depois de decidir os termos, selecionar em `commercial.model` um destes valores e definir `confirmed: true`:
 

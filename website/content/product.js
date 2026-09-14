@@ -3,9 +3,70 @@ export const product = {
   name: 'Mail Reply Assistant',
   hero: {
     label: 'ATENDIMENTO POR EMAIL · LOJAS ONLINE',
-    title: ['Do email', 'ao rascunho.'],
-    description: 'Lê novas mensagens, reúne o contexto e as políticas da loja. Prepara rascunhos para a equipa rever e enviar.',
-    primary: 'Ver como funciona', secondary: 'Pedir avaliação',
+    title: ['O trabalho', 'já está feito', 'quando abre', 'a caixa.'],
+    description: 'Triagem de todos os emails, com o contexto reunido. O que é seguro responder vem preparado; o que precisa de uma pessoa chega contextualizado. O envio é sempre da equipa.',
+    primary: 'Pedir avaliação da minha loja', secondary: 'Ver como funciona',
+  },
+  audience: {
+    eyebrow: 'PARA QUEM É',
+    title: 'Feito para\num caso concreto.',
+    intro: 'Automação de apoio ao atendimento por email para lojas e-commerce. Neste momento, o melhor encaixe comprovado é:',
+    fits: [
+      ['Loja online, equipa pequena', 'Atendimento por email, com a equipa a responder dentro da própria caixa.'],
+      ['Microsoft 365 / Outlook', 'A caixa de apoio vive aqui; o trabalho preparado aparece onde a equipa já trabalha.'],
+      ['Shopify', 'Permite consultar dados da encomenda. Sem Shopify, responde ao que as regras cobrem e encaminha mais casos para a equipa.'],
+      ['Português de Portugal', 'Atendimento neste idioma, com políticas definidas — escritas ou consistentes.'],
+    ],
+    note: 'É a compatibilidade da implementação atual, não o limite do produto. Outras plataformas exigem avaliação técnica antes de prazo ou preço.',
+  },
+  problem: {
+    eyebrow: 'O PROBLEMA',
+    title: 'Repetitivo na forma.\nVariável no contexto.',
+    intro: 'As perguntas caem sempre nos mesmos temas, mas cada uma exige ir buscar dados diferentes: a encomenda, a política aplicável, o que já foi prometido. E nem todos os erros custam o mesmo.',
+    costs: [
+      ['Responder algo incorreto', 'Pode criar uma obrigação com o cliente.'],
+      ['Encaminhar um caso a mais', 'Custa tempo à equipa. Chato, mas seguro.'],
+      ['Deixar um email por tratar', 'Pode custar um cliente e uma venda — e não deixa rasto.'],
+    ],
+    outro: 'É por isto que o assistente tria primeiro e prepara depois: na dúvida, o caso vai para uma pessoa.',
+  },
+  control: {
+    eyebrow: 'CONTROLO HUMANO',
+    title: 'O que não sabe, não inventa:\nprepara.',
+    intro: 'Cada email tem um de três caminhos: resposta preparada, caso encaminhado para uma pessoa, ou ruído ignorado.',
+    blocks: [
+      ['PREPARA', 'O que prepara sozinho', 'Afasta newsletters e automáticos antes de qualquer análise. Reúne o histórico, as políticas da loja e a encomenda, e prepara a resposta ao que as regras cobrem.'],
+      ['NUNCA DECIDE', 'O que fica sempre com uma pessoa', 'Reembolsos, cancelamentos, alterações de encomenda e tudo o que exija julgamento humano — mesmo quando chega em forma de pergunta.'],
+      ['ENCAMINHA', 'Como chega o caso à pessoa', 'Contextualizado, com o histórico reunido e, na maioria das escalações analisadas, com uma resposta já preparada para o cliente não ficar à espera.'],
+    ],
+    note: 'Na implementação atual, a aplicação não tem permissão técnica para enviar email. A equipa mantém o controlo do envio — sempre.',
+  },
+  proof: {
+    eyebrow: 'RESULTADOS INICIAIS',
+    title: 'Uma loja real,\nem produção.',
+    metrics: [
+      ['137 de 182', 'rascunhos analisados foram enviados pela equipa sem qualquer alteração (~75%).'],
+      ['94%', 'das escalações analisadas chegaram à equipa com uma resposta já preparada.'],
+    ],
+    context: 'Resultados iniciais de uma única loja real, em produção desde o final de agosto de 2026, com medições de 1 e 3 de setembro de 2026. São uma amostra inicial, não uma garantia de desempenho noutras lojas.',
+  },
+  implementation: {
+    eyebrow: 'IMPLEMENTAÇÃO',
+    title: 'Não é ligar um chatbot.\nÉ preparar a vossa operação.',
+    intro: 'Cada implementação é específica para a operação da loja: a caixa real, as regras e as políticas confirmadas antes de qualquer entrada em produção.',
+    steps: [
+      ['Avaliação inicial', 'Perceber se a operação encaixa, antes de se falar de condições.'],
+      ['Análise da caixa', 'Ler emails reais já resolvidos, para perceber a operação como ela é.'],
+      ['Regras confirmadas', 'Políticas e regras revistas e confirmadas com a equipa.'],
+      ['Configuração', 'Regras, tom, assinatura e integrações da loja.'],
+      ['Modo de ensaio', 'Lê a caixa real e prepara rascunhos que ninguém envia.'],
+      ['Produção', 'Só depois de a equipa validar os resultados do ensaio.'],
+    ],
+    trial: {
+      name: 'MODO DE ENSAIO',
+      title: 'Vêem o que ele teria feito, antes de ele fazer seja o que for.',
+      text: 'Em modo de ensaio, o assistente lê a caixa real e prepara rascunhos que ninguém envia, durante o tempo que for preciso. A entrada em produção é uma decisão da equipa, depois de validação humana.',
+    },
   },
   demo: {
     notice: 'Visualização conceptual · dados fictícios',
@@ -26,12 +87,22 @@ export const product = {
   ],
   integrations: [
     { name: 'Microsoft 365 / Outlook', purpose: 'Caixa de email', icon: 'mail' },
-    { name: 'Shopify', purpose: 'Consulta de encomendas', icon: 'order' },
+    { name: 'Shopify', purpose: 'Consulta de encomendas, apenas em leitura', icon: 'order' },
   ],
   integrationNote: 'Integrações atualmente implementadas. Outras plataformas são avaliadas caso a caso e podem exigir desenvolvimento e orçamento adicionais.',
-  implementation: ['Análise', 'Configuração', 'Integrações', 'Adaptação', 'Testes', 'Entrega'],
   roi: { emails: 20, days: 22, minutes: 3, disclaimer: 'Exemplo ilustrativo. Não é um resultado medido nem uma garantia.' },
   pdf: 'assets/documents/mail-reply-assistant.pdf',
+  security: {
+    eyebrow: 'SEGURANÇA E DADOS',
+    title: 'Um teto de risco,\npor desenho.',
+    points: [
+      'A equipa mantém o controlo do envio; na implementação atual, a aplicação não tem permissão técnica para enviar email.',
+      'Shopify apenas em leitura: consulta encomendas, nunca as altera.',
+      'Modo de ensaio antes de qualquer entrada em produção.',
+      'Regras e políticas específicas de cada loja, confirmadas por pessoas.',
+      'Configuração, estado e acessos isolados por loja.',
+    ],
+  },
   limits: 'Sem envio autónomo, reembolsos, cancelamentos ou alterações de encomendas. As sugestões podem conter erros e precisam de revisão.',
   dataNotice: 'O contexto necessário é processado por um fornecedor externo de IA. Acessos e tratamento dos dados são definidos na implementação.',
 };

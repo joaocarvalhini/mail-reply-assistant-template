@@ -75,7 +75,7 @@ function observeFrames(){
   report.cases.push({name:'stalled-renderer-keeps-interactive-fallback'});await stalled.close();
   // The bootstrap also recovers if the application module never starts.
   const missing=await context.newPage();await missing.route('**/main.js',route=>route.abort());await missing.goto(base);await missing.waitForFunction(()=>document.documentElement.dataset.heroPresentation==='fallback',null,{timeout:7000});
-  assert.equal(await missing.locator('.hero-fallback').evaluate(el=>getComputedStyle(el).visibility),'visible');assert.match(await missing.locator('#hero-title').innerText(),/Do email/);report.cases.push({name:'missing-main-keeps-static-content'});await missing.close();
+  assert.equal(await missing.locator('.hero-fallback').evaluate(el=>getComputedStyle(el).visibility),'visible');assert.match(await missing.locator('#hero-title').innerText(),/O trabalho/);report.cases.push({name:'missing-main-keeps-static-content'});await missing.close();
   for(const [width,height,reducedMotion] of [[768,1024,'no-preference'],[390,844,'no-preference'],[375,812,'no-preference'],[1440,1000,'reduce']]){
    const page=await context.newPage();await page.setViewportSize({width,height});await page.emulateMedia({reducedMotion});await page.goto(base);
    assert.notEqual(await page.locator('html').getAttribute('data-hero-presentation'),'pending');assert.equal(await page.locator('.hero-fallback').evaluate(el=>getComputedStyle(el).visibility),'visible');assert.equal(await page.locator('#hero-webgl canvas').count(),0);
