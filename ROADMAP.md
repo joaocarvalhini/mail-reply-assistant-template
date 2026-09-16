@@ -295,6 +295,56 @@ O segundo cliente é uma das validações mais importantes antes de acelerar aqu
 
 ---
 
+## 4.5 Knowledge Discovery / Automated KB Setup V1
+
+**Estado: 🟡 APROVADA — M0 (governance/decision record) e M1 (fundação de
+candidatos + persistência + revisão) concluídas; M2 não iniciada**
+
+Objetivo: reduzir o trabalho manual da admissão usando extração automática
+assistida para gerar **candidatos a conhecimento**, sem nunca ativar
+conhecimento descoberto sem revisão e aprovação humana.
+
+Decisão aprovada pelo responsável do projeto em 2026-09-16, registada em
+[`docs/decisoes/2026-09-16-knowledge-discovery-v1.md`](decisoes/2026-09-16-knowledge-discovery-v1.md).
+
+### Arquitetura aprovada (Opção A)
+
+Camada paralela de **Knowledge Candidates** → revisão humana → materialização
+na KB Markdown atual (`lojas/<nome>/knowledge/*.md`). O formato runtime da KB,
+o prompt e a cache permanecem inalterados nesta V1. O desenho é
+provider-agnostic: depende do protocolo genérico `Modelo`, não de Anthropic,
+OpenAI ou outro fornecedor específico.
+
+### V1 beta
+
+- [x] M1 — fundação de candidatos: `descoberta/` (domínio, persistência em
+      `estado/<loja>/descoberta.db`, revisão humana via
+      `criar_loja.py --candidatos/--rever`). Sem rede, sem modelo, sem escrita
+      na KB ativa, sem aprovação em massa.
+- [ ] Descoberta a partir do website da loja, gerando candidatos com
+      proveniência/evidência.
+- [ ] Descoberta a partir de emails históricos — apenas **opt-in** por loja.
+- [ ] Revisão humana de candidatos antes de qualquer materialização
+      (human-in-the-loop obrigatório).
+- [ ] Readiness por categoria: candidatos alimentam a leitura de prontidão,
+      nunca a KB ativa diretamente.
+- [ ] Replay hooks: candidatos aprovados podem ser ensaiados sobre emails
+      históricos antes da materialização.
+
+### Explicitamente diferido / fora de âmbito nesta V1
+
+- [ ] Self-learning.
+- [ ] Publicação automática na KB.
+- [ ] Alteração autónoma da KB.
+- [ ] Aprendizagem automática a partir de respostas históricas.
+- [ ] Aprovação automática de políticas.
+- [ ] Migração da KB atual para um formato estruturado.
+
+Lojas atuais não precisam de migração; a loja em produção não é migrada nem
+alterada por esta decisão.
+
+---
+
 # Fase 5 — Public Hardening
 
 **Estado: ⏭ PENDENTE / antes de promoção ampla**

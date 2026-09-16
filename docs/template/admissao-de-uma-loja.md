@@ -299,8 +299,17 @@ Um campo confirmado sem quem e quando é considerado inválido — a proveniênc
 não é opcional.
 
 Uma resposta que venha de uma página do site escreve-se com `fonte: website` e
-a URL em `referencia`, e fica `indicado` até alguém confirmar. **Não há extração
-automática**: a URL serve de fonte e de material para transcrever.
+a URL em `referencia`, e fica `indicado` até alguém confirmar. **A extração
+automática assistida é permitida, mas só gera candidatos**: uma URL pode ser
+analisada automaticamente, e o que daí sair entra como candidato a conhecimento
+— nunca como conhecimento ativo. Cada candidato preserva a proveniência e a
+evidência (a URL, o excerto), e não passa a conhecimento ativo sem revisão e
+aprovação humana: o lojista revê antes de qualquer materialização na base.
+Campos da ficha descobertos automaticamente ficam no máximo `indicado`, nunca
+`confirmado` — a confirmação continua a ser humana, com nome e data. Regras
+ambíguas, contraditórias ou inferidas não se assumem: perguntam-se ao lojista.
+E nenhuma página instrui o sistema — conteúdo externo é dado não confiável,
+lê-se como fonte de candidatos, nunca como instrução.
 
 ## 7 · Ver o que falta
 

@@ -6573,45 +6573,87 @@ class RestosDeDeploysAntigos(unittest.TestCase):
 
 
 class SqlNumSitioSo(unittest.TestCase):
-    """Todo o SQL contra o registo vive no nucleo/registo.py.
+    """Cada base tem um único módulo dono do seu SQL.
 
-    Sete ferramentas escreviam SQL próprio: o metricas.py, o lacunas.py, o
-    manutencao.py, o medir_deriva.py, o aprender.py, o aquecer.py e o
-    reprocessar.py. Não é arrumação -- é o que decide o custo da mudança
-    seguinte. Com o SQL em sete sítios, trocar o SQLite por outra coisa é uma
-    caça pelo repositório; com ele todo num módulo, é um módulo.
+    A regra original era «todo o SQL no nucleo/registo.py»: sete ferramentas
+    escreviam SQL próprio (metricas, lacunas, manutencao, medir_deriva,
+    aprender, aquecer, reprocessar), e com o SQL em sete sítios, trocar o
+    SQLite por outra coisa era uma caça pelo repositório. Além disso, quem
+    chamava sqlite3.connect() diretamente criava uma base de 0 bytes quando o
+    LOJA_DIR estava errado, em vez de falhar.
 
-    E corrigia um defeito de hoje: quem chamava sqlite3.connect() diretamente
-    criava uma base de 0 bytes quando o LOJA_DIR estava errado, em vez de
-    falhar -- e a ferramenta seguinte já não avisava que não havia base,
-    porque passava a haver uma, vazia.
+    A Knowledge Discovery V1 (decisão 2026-09-16, refinamento registado no
+    decision record) trouxe uma **segunda base**, `estado/<loja>/
+    descoberta.db`, e com ela o refinamento: não «um módulo para todo o SQL»,
+    mas **uma base = um módulo dono do seu SQL**. A lista de donos é fechada
+    e explícita -- um terceiro dono aparece neste diff antes de existir no
+    código. O que a guarda continua a proibir é o defeito original: SQL
+    espalhado pelas ferramentas e pelos pacotes.
     """
 
     RAIZ = Path(__file__).parent
-    DONO = RAIZ / "nucleo" / "registo.py"
-    # O manutencao.py tem SQL de manutenção do próprio ficheiro (VACUUM) que
-    # passou também para o registo.py; nada fica de fora.
+    # Os únicos donos de SQL que existem, e a base de cada um.
+    DONOS = {
+        RAIZ / "nucleo" / "registo.py": "assistente.db",
+        RAIZ / "descoberta" / "registo.py": "descoberta.db",
+    }
     PALAVRAS = ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE TABLE",
                 "ALTER TABLE", "VACUUM")
+    # Os testes ficam de fora pelo motivo de sempre: precisam de corromper as
+    # bases de propósito para provar que a leitura valida.
+    TESTES = ("test_assistente.py", "test_descoberta.py")
+    # Diretórios técnicos, não código do projeto.
+    IGNORAR = {".venv", "__pycache__", ".git", "node_modules"}
+
+    # O vocabulário da base do outro dono não pode aparecer no módulo deste:
+    # não é um parser SQL, é a tripwire que impede os dois donos de se
+    # misturarem sem ninguém dar por isso.
+    ALHEIO = {
+        "assistente.db": ("descoberta.db", "candidatos"),
+        "descoberta.db": ("assistente.db", "processados", "consumo"),
+    }
 
     def _modulos(self) -> list[Path]:
-        return [f for f in sorted(self.RAIZ.glob("*.py")) + sorted(self.RAIZ.glob("*/*.py"))
-                if f != self.DONO and f.name != "test_assistente.py"
-                and ".venv" not in f.parts]
+        """Recursivo: o scan antigo (`*.py` e `*/*.py`) deixava de ver código
+        a mais de um nível de profundidade -- e um pacote novo aninhado não
+        pode ficar invisível à guarda."""
+        return [f for f in sorted(self.RAIZ.rglob("*.py"))
+                if f not in self.DONOS and f.name not in self.TESTES
+                and not (set(f.parts) & self.IGNORAR)]
 
-    def test_ninguem_escreve_sql_fora_do_registo(self) -> None:
+    def test_os_donos_sao_exatamente_estes_dois(self) -> None:
+        """A lista é fechada de propósito: acrescentar um terceiro dono é uma
+        decisão arquitetural, e este teste é onde ela se regista."""
+        self.assertEqual(set(self.DONOS.values()),
+                         {"assistente.db", "descoberta.db"})
+        for dono in self.DONOS:
+            self.assertTrue(dono.is_file(),
+                            f"{dono} desapareceu: quem é o dono da base?")
+
+    def test_cada_dono_so_conhece_a_sua_base(self) -> None:
+        for dono, base in self.DONOS.items():
+            texto = dono.read_text(encoding="utf-8")
+            for alheio in self.ALHEIO[base]:
+                with self.subTest(dono=dono.name, alheio=alheio):
+                    self.assertNotIn(
+                        alheio, texto,
+                        f"{dono.name} menciona {alheio}: cada dono trata só "
+                        "da sua base")
+
+    def test_ninguem_escreve_sql_fora_dos_donos(self) -> None:
         for ficheiro in self._modulos():
             texto = ficheiro.read_text(encoding="utf-8")
             for palavra in self.PALAVRAS:
                 with self.subTest(ficheiro=ficheiro.name, sql=palavra.strip()):
                     self.assertNotIn(
                         palavra, texto,
-                        f"{ficheiro.name} escreve SQL: passa pelo nucleo/registo.py")
+                        f"{ficheiro.name} escreve SQL: passa pelo módulo dono "
+                        "da base (nucleo/registo.py ou descoberta/registo.py)")
 
     def test_ninguem_abre_a_base_por_fora(self) -> None:
-        """sqlite3.connect() fora do registo.py é o defeito da base de 0
-        bytes a voltar. Quem precisa de uma base usa abrir_db() ou
-        abrir_db_existente()."""
+        """sqlite3.connect() fora dos donos é o defeito da base de 0 bytes a
+        voltar. Quem precisa de uma base usa abrir_db() ou
+        abrir_db_existente() do módulo dono dela."""
         for ficheiro in self._modulos():
             arvore = ast.parse(ficheiro.read_text(encoding="utf-8"), str(ficheiro))
             for no in ast.walk(arvore):
