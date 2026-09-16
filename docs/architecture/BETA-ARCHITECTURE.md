@@ -295,8 +295,21 @@ dashboard propõe  →  control plane grava revisão desired (N)
   se já não for a atual, é rejeitada com conflito — dois separadores abertos não
   se sobrepõem em silêncio;
 - o comando carrega `desired_revision`;
-- o runtime **recusa** um comando cuja `desired_revision` seja menor ou igual à
-  `effective_revision` que já aplicou — é um comando repetido ou fora de ordem;
+- o runtime compara `desired_revision` com a `effective_revision` que já aplicou e
+  resolve sempre por uma destas tres saidas, sem ambiguidade:
+
+| Comparação | Resultado | Comportamento |
+|---|---|---|
+| `desired_revision < effective_revision` | `STALE` | recusa. É um comando antigo ou fora de ordem; não aplica nada. |
+| `desired_revision == effective_revision` | `ALREADY_APPLIED` | **sucesso idempotente / no-op**. Não volta a aplicar; reporta a `effective_revision` e os hashes/estado efetivo atuais. |
+| `desired_revision > effective_revision` | aplicar | segue o pipeline autorizado normalmente. |
+
+- o `id` do comando continua a ser a proteção **primária** contra reexecução. A
+  revisão é proteção **adicional** contra ordem incorreta, retries, intents
+  antigos e resultados perdidos;
+- por isso um resultado HTTP perdido depois de a configuração já ter sido
+  aplicada não pode transformar-se em erro visível ao lojista: a reentrega cai em
+  `ALREADY_APPLIED` e devolve o estado efetivo real;
 - o runtime reporta `effective_revision` e os sha256 dos ficheiros gerados, que o
   `admissao/gerar.py` já calcula e guarda na ficha;
 - estado visível no dashboard:
@@ -499,7 +512,8 @@ Três notas para evitar leituras erradas:
 **Regras:**
 
 - **Idempotentes.** O runtime guarda os ids já executados. Reentregar um comando
-  devolve o resultado anterior; não executa outra vez.
+  devolve o resultado anterior; não executa outra vez. Reentrega nunca produz
+  erro por já ter sido aplicada.
 - **Bounded.** Todo o comando tem um limite de trabalho e de tempo. Um `replay`
   sobre «tudo» é um comando com âmbito explícito, não um convite.
 - **Auditáveis.** Emissão e resultado entram no `audit_log`.
@@ -511,7 +525,9 @@ Três notas para evitar leituras erradas:
   configuração expirado não pode reaparecer meses depois e aplicar uma intenção
   antiga — a guarda da `desired_revision` é a segunda rede.
 - **Duplicados.** Mesmo `id` → nunca duas execuções. Comandos de configuração
-  também são protegidos pela ordem das revisões.
+  também são protegidos pela ordem das revisões, com a semântica de 3.10:
+  `<` → `STALE` (recusa), `==` → `ALREADY_APPLIED` (no-op bem sucedido, reporta o
+  estado efetivo), `>` → aplica.
 
 ---
 
@@ -662,22 +678,36 @@ Orientadas a resultado visível. O **caminho crítico** está assinalado com �
 
 | # | Macro | Resultado visível | Depende de | Workstream | Blocker real | Não entra |
 |---|---|---|---|---|---|---|
-| **M0** | **Foundation** 🔴 | Contrato escrito e testável: schema da APP D1, `identity()`, esqueleto Worker + Vite, projeção de `campos.py` com teste de paridade | — | A + B | decidir o domínio `app.<dominio>` | UI real, sync real |
-| **M1** | **First visible dashboard** 🔴 | Login por Access, lista de lojas, visão geral de uma loja com dados ainda semeados à mão | M0 | A | conta Cloudflare com Access | comandos, escrita |
+| **M0** | **Foundation** 🔴 | Contrato escrito e testável: schema da APP D1, `identity()`, esqueleto Worker + Vite, projeção de `campos.py` com teste de paridade | — | A + B | — (constrói-se e testa-se local: Worker local, APP D1 de desenvolvimento, React/Vite) | UI real, sync real |
+| **M1** | **First visible dashboard** 🔴 | Login por Access, lista de lojas, visão geral de uma loja com dados ainda semeados à mão | M0 | A | conta Cloudflare com Access **e** o hostname `app.<dominio>` decidido e configurado no Access | comandos, escrita |
 | **M2** | **Runtime sync** 🔴 | `sincronizar.py` a correr por timer; a visão geral mostra estado **real**; `pausar`/`retomar` dão a volta completa | M1 | B | token de agente por loja | configuração, candidatos |
 | **M3** | **Teach / knowledge** 🔴 | O lojista altera configuração no dashboard e vê **Pendente → Aplicada**; conhecimento atual em leitura | M2, M0 | A + B | — | edição livre da KB |
 | **M4** | **Discovery** 🔴 | Candidatos reais visíveis; aprovar/editar/rejeitar/perguntar com confirmação do runtime | M2, **merge de `feat/knowledge-discovery-v1`** | C + A | merge por fazer | materialização automática |
-| **M5** | **Replay** | «X de Y casos passariam a ser tratados corretamente», a partir do dashboard | M2 | B + A | — | UI analítica |
-| **M6** | **Learning loop** | Divergência detetada → pergunta ao lojista → candidato proposto | M4, M5 | B + C | — | aprovação automática |
+| **M5** | **Replay** 🔴 | «X de Y casos passariam a ser tratados corretamente», a partir do dashboard | M2 | B + A | — | UI analítica |
+| **M6** | **Learning loop** 🔴 | Divergência detetada → pergunta ao lojista → candidato proposto | M4, M5 | B + C | — | aprovação automática |
 | **M7** | **Stats / activation** 🔴 | Estatísticas mínimas; pedido de ativação e mudança de regime pelo dashboard | M2 | A + B | — | billing, alertas |
 | **M8** | **Hardening** 🔴 | Testes de isolamento a passar; rate limiting; auditoria revista; Public Hardening da Fase 5 | M3, M4, M7 | E | — | pentest externo |
-| **M9** | **Invited beta** 🔴 | Lojistas reais a usar o dashboard | M8 | todos | segundo cliente real | self-service |
+| **M9** | **Invited beta** 🔴 | Lojistas reais a usar o dashboard | M8, **M5**, **M6** | todos | segundo cliente real | self-service |
 
-**Caminho crítico:** M0 → M1 → M2 → M3 → M4 → M7 → M8 → M9.
+**Caminho crítico:** M0 → M1 → M2 → M3 → M4 → M7 → M8 → M9, com **M5 e M6 no
+caminho crítico** por M9 depender deles.
 
-M5 e M6 são valor alto e não estão no caminho crítico: se atrasarem, a beta
-convidada arranca à mesma. M4 tem um blocker administrativo, não técnico — a
-branch está pronta e por integrar.
+M5 e M6 **não são opcionais**. A secção 1 e o Dashboard V1 exigem que a beta
+convidada consiga percorrer `draft → alteração humana → razão → candidate →
+replay → melhoria`; sem replay e sem learning loop essa validação não acontece e
+a beta não tem o que provar. M9 depende da **conclusão funcional mínima** de M5 e
+M6 — resultado de replay visível no dashboard e divergência a gerar candidato —
+não da versão completa de cada um.
+
+Isto **não serializa** trabalho independente: M5 arranca assim que M2 fechar e
+M6 assim que M4 e M5 fecharem, ambos em paralelo com M3, M7 e M8. Só a abertura
+da beta espera por eles.
+
+M4 tem um blocker administrativo, não técnico — a branch está pronta e por integrar.
+
+O hostname `app.<dominio>` e a configuração real do Cloudflare Access são
+necessários para deploy e login reais (M1), não para a Foundation: M0 constrói-se
+e testa-se localmente.
 
 Website V3 corre em paralelo do princípio ao fim e não bloqueia nenhuma macro.
 

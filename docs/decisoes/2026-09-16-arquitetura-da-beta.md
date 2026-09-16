@@ -48,7 +48,10 @@ Este registo não o duplica: nomeia as decisões congeladas e aponta para lá.
 9. **`admissao/campos.py` continua a definição única dos campos.** O dashboard
    consome uma projeção gerada, sob teste de paridade obrigatório.
 10. **Desired vs effective configuration** explicitamente separadas, com revisões
-    monotónicas para impedir stale writes. `ficha.json` não passa para D1.
+    monotónicas para impedir stale writes, e com semântica idempotente: revisão
+    menor é `STALE` e recusada, revisão igual é `ALREADY_APPLIED` — no-op bem
+    sucedido que reporta o estado efetivo — e só revisão maior aplica.
+    `ficha.json` não passa para D1.
 11. **`estado/<loja>/descoberta.db` é a source of truth dos Knowledge Candidates.**
     A APP D1 é projeção e superfície de controlo. Resolve a ambiguidade que a
     review anterior deixou em aberto.
@@ -71,6 +74,9 @@ Este registo não o duplica: nomeia as decisões congeladas e aponta para lá.
 
 - A prioridade do roadmap passa a ser o **Beta Vertical Slice**. O `ROADMAP.md`
   aponta para a arquitetura canónica.
+- **Replay e learning loop são must-have da beta convidada**, não extras: a
+  abertura da beta (M9) depende da conclusão funcional mínima de ambos, embora
+  possam correr em paralelo com as restantes macros.
 - A decisão de [alojamento híbrido](2026-09-10-alojamento-hibrido.md) mantém-se
   em vigor, sem alteração.
 - A decisão de
