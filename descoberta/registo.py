@@ -25,16 +25,21 @@ rever um -- abre a base para escrita. As ferramentas de leitura abrem-na em
 
 Esquema
 -------
-Versão 1, guardada em `meta.esquema`. Uma base mais velha é migrada aqui
-(`_MIGRACOES`, vazia na V1: a criação é a migração zero); uma mais nova do que
-o código é recusada, porque lê-la às cegas podia deitar fora colunas que
-alguém mais novo escreveu.
+Versão 2, guardada em `meta.esquema`: a 1 era a criação original, a 2
+acrescenta os CHECKs de vocabulário/autoria e o registo da dona em
+`meta.loja`. Uma base mais velha é migrada aqui (`_MIGRACOES`: passos entre
+versões já existentes, cada um tudo-ou-nada dentro de uma transação); uma
+mais nova do que o código é recusada, porque lê-la às cegas podia deitar
+fora colunas que alguém mais novo escreveu. Um ficheiro sem schema nenhum é
+tratado como base nova; um ficheiro com uma estrutura que não é a nossa não
+é tocado -- podia estar a cobrir dados de alguém.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from descoberta.candidatos import (
@@ -46,12 +51,13 @@ from descoberta.candidatos import (
 )
 from nucleo.config import confirmar_nome_utilizavel, pasta_de_estado
 
-SCHEMA_VERSAO = 1
+SCHEMA_VERSAO = 2
 
-# O SQL da criação não é a migração 1: é o estado ao qual a versão 1
-# corresponde. As migrações futuras são passos entre versões já existentes,
-# e entram aqui como {versao_alvo: sql}.
-_MIGRACOES: dict[int, str] = {}
+# As migrações são passos entre versões já existentes, {versao_alvo: função}.
+# Cada função corre dentro da transação aberta pelo abrir_db: ou a base chega
+# inteira à versão alvo, ou o rollback a deixa byte a byte como estava. O SQL
+# da criação não é uma migração: é o estado ao qual a versão atual corresponde.
+_MIGRACOES: dict[int, Callable[[sqlite3.Connection], None]] = {}
 
 # As duas CHECK são a regra «nenhuma decisão humana sem autoria» ao nível do
 # SQLite: o Python valida antes (mensagens de domínio), mas uma escrita à mão
@@ -59,9 +65,11 @@ _MIGRACOES: dict[int, str] = {}
 # revisto sem quem e sem quando. As listas repetem as de candidatos.py de
 # propósito -- o vocabulário muda por decisão, não por acidente, e o diff de
 # uma mudança tem de tocar nos dois sítios.
-_CRIACAO = """
-CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
-CREATE TABLE IF NOT EXISTS candidatos (
+#
+# O corpo da tabela vive separado do CREATE porque o SQLite não deixa
+# acrescentar CHECKs por ALTER: a migração 1 → 2 recria a tabela com este
+# mesmo texto, e ter uma só fonte impede que criar e migrar divirjam.
+_TABELA_CANDIDATOS = """
     id                 TEXT PRIMARY KEY,
     dedupe_key         TEXT NOT NULL UNIQUE,
     loja               TEXT NOT NULL,
@@ -89,7 +97,11 @@ CREATE TABLE IF NOT EXISTS candidatos (
     nota_revisao       TEXT NOT NULL DEFAULT '',
     materializado_em   TEXT NOT NULL DEFAULT '',
     CHECK (estado = 'a_rever' OR (revisto_por <> '' AND revisto_em <> ''))
-);
+"""
+
+_CRIACAO = f"""
+CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
+CREATE TABLE IF NOT EXISTS candidatos ({_TABELA_CANDIDATOS});
 CREATE INDEX IF NOT EXISTS candidatos_estado ON candidatos (estado);
 """
 
@@ -106,7 +118,9 @@ _COLUNAS = (
 
 
 class ErroEsquema(RuntimeError):
-    """A base é mais nova do que este código sabe ler. Não se toca nela."""
+    """A base não é abrível por este código: mais nova do que ele sabe ler,
+    estrutura que não é a desta base, ou ficheiro que nem SQLite é. Não se
+    toca nela -- a alternativa era criar por cima de dados de alguém."""
 
 
 def caminho_da_loja(nome: str, criar: bool = True) -> Path:
@@ -141,21 +155,68 @@ def _inspecionar_existente(caminho: Path) -> tuple[int, str]:
     copiada para a pasta de outra loja -- sai da tentativa de abertura byte a
     byte igual ao que estava, em vez de ser alterada pelo código antigo antes
     de ser recusada.
+
+    Três saídas, pela estrutura e não pelo tamanho do ficheiro:
+
+    - sem tabelas nenhumas (ficheiro de 0 bytes, ou um SQLite válido sem
+      schema) → ``(0, "")``: é uma base vazia, trata-se como nova e cria-se
+      o schema atual -- nunca se exige uma «migração 0 → 1» que não existe;
+    - exatamente o nosso schema (meta + candidatos) → a versão registada e a
+      dona, e o abrir_db decide (migra, aceita ou recusa);
+    - outra coisa qualquer -- tabelas que não são as nossas, meta sem versão
+      de esquema, um ficheiro que nem SQLite é → ErroEsquema: tratar isso
+      como base nova era criar por cima de dados que podem ser de alguém.
     """
     ro = sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
     try:
-        tem_meta = ro.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
-        ).fetchone()
-        if not tem_meta:  # um ficheiro vazio ou estranho trata-se como novo
+        try:
+            tabelas = {l[0] for l in ro.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        except sqlite3.DatabaseError:
+            raise ErroEsquema(
+                f"A base {caminho} não é um SQLite legível. Não se cria por "
+                "cima de um ficheiro que pode ter dados: se for mesmo para "
+                "recomeçar, afaste-o à mão."
+            ) from None
+        if not tabelas:
             return 0, ""
-        return _versao_do_esquema(ro), _valor_meta(ro, "loja")
+        if tabelas != {"meta", "candidatos"}:
+            raise ErroEsquema(
+                f"A base {caminho} tem uma estrutura que este código não "
+                f"conhece ({', '.join(sorted(tabelas))}). Não a trata como "
+                "nova: podia estar a cobrir dados."
+            )
+        versao = _versao_do_esquema(ro)
+        if versao < 1:
+            raise ErroEsquema(
+                f"A base {caminho} tem meta mas não regista a versão do "
+                "esquema: estrutura desconhecida, não se toca nela."
+            )
+        return versao, _valor_meta(ro, "loja")
     finally:
         ro.close()
 
 
+def _gravar_meta(con: sqlite3.Connection, dona: str) -> None:
+    """Versão do esquema e loja dona, na meta. Na migração corre dentro da
+    transação do rebuild: o meta.esquema só avança quando o schema novo está
+    completo, e é o commit daqui que fecha a transação."""
+    con.execute(
+        "INSERT INTO meta (chave, valor) VALUES ('esquema', ?) "
+        "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+        (str(SCHEMA_VERSAO),),
+    )
+    con.execute(
+        "INSERT INTO meta (chave, valor) VALUES ('loja', ?) "
+        "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+        (dona,),
+    )
+    con.commit()
+
+
 def abrir_db(caminho: Path) -> sqlite3.Connection:
-    """Abre para escrever: cria se não existir, migra se for mais velha.
+    """Abre para escrever: cria se não existir ou estiver vazia, migra se for
+    mais velha.
 
     `estado/<loja>/` pode ainda não existir e o sqlite3.connect() não cria a
     pasta -- a mesma nota do abrir_db() do núcleo.
@@ -164,13 +225,20 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
     primeiro o pré-exame read-only (versão, dona, degraus de migração), só
     depois a criação/migração. A dona é o nome da pasta de estado --
     `estado/<loja>/descoberta.db` -- e fica registada em `meta.loja`.
+
+    A migração é tudo-ou-nada: os degraus e a atualização da meta correm numa
+    só transação, e qualquer falha faz rollback -- a base fica byte a byte
+    como estava, na versão em que estava, em vez de meio migrada.
     """
     dona = caminho.parent.name
     caminho.parent.mkdir(parents=True, exist_ok=True)
-    existia = caminho.is_file()
     versao = 0
-    if existia:
+    registada = ""
+    if caminho.is_file():
         versao, registada = _inspecionar_existente(caminho)
+    # versao 0 = ficheiro inexistente ou sem schema utilizável: cria-se como
+    # base nova, sem passar pelo mecanismo de migrações.
+    if versao:
         if versao > SCHEMA_VERSAO:
             raise ErroEsquema(
                 f"A base {caminho} é da versão {versao} do esquema e este "
@@ -192,21 +260,19 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
                 "fingir que já está na versão final. Nada foi escrito."
             )
     con = sqlite3.connect(caminho)
-    if existia:
-        for alvo in range(versao + 1, SCHEMA_VERSAO + 1):
-            con.executescript(_MIGRACOES[alvo])  # presença garantida acima
-    con.executescript(_CRIACAO)
-    con.execute(
-        "INSERT INTO meta (chave, valor) VALUES ('esquema', ?) "
-        "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
-        (str(SCHEMA_VERSAO),),
-    )
-    con.execute(
-        "INSERT INTO meta (chave, valor) VALUES ('loja', ?) "
-        "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
-        (dona,),
-    )
-    con.commit()
+    if versao and versao < SCHEMA_VERSAO:
+        try:
+            con.execute("BEGIN")
+            for alvo in range(versao + 1, SCHEMA_VERSAO + 1):
+                _MIGRACOES[alvo](con)  # presença garantida acima
+            _gravar_meta(con, dona)
+        except BaseException:
+            con.rollback()
+            con.close()
+            raise
+    else:
+        con.executescript(_CRIACAO)
+        _gravar_meta(con, dona)
     return con
 
 
@@ -279,6 +345,43 @@ def _confirmar_dona(con: sqlite3.Connection, c: Candidato) -> None:
         )
 
 
+def _migrar_1_para_2(con: sqlite3.Connection) -> None:
+    """A versão 2 é a 1 mais os dois CHECKs (vocabulário de estados; estado
+    revisto exige autoria) e a dona em meta.loja. O SQLite não deixa
+    acrescentar CHECKs por ALTER, por isso a tabela é recriada: renomear a
+    v1, criar a v2 com o mesmo texto da criação, copiar, largar a v1,
+    reconstruir o índice. O meta.esquema avança depois, na mesma transação
+    (é o abrir_db que a abre e a fecha).
+
+    Nada se reescreve: a cópia é coluna a coluna sobre as mesmas colunas, e
+    ids, dedupe_keys, estados e autoria passam intactos. Mas nada se copia à
+    cega: cada linha v1 passa antes pela validação de domínio e pelos
+    invariantes que a v2 impõe. Uma linha que os viole aborta a migração
+    inteira -- o rollback do abrir_db deixa a base v1 como estava -- em vez
+    de a silenciar ou de a copiar para um schema que a recusaria a meio.
+    """
+    colunas = ", ".join(_COLUNAS)
+    linhas = con.execute(f"SELECT {colunas} FROM candidatos").fetchall()
+    for linha in linhas:
+        c = _de_linha(linha)  # vocabulário, força e dedupe coerentes
+        if c.estado != ESTADO_INICIAL and not (c.revisto_por and c.revisto_em):
+            raise ErroEsquema(
+                f"a migração 1 → 2 abortou: o candidato {c.id} está "
+                f"'{c.estado}' sem autoria (revisto_por/revisto_em), o que a "
+                "versão 2 não admite. A base ficou como estava."
+            )
+    con.execute("ALTER TABLE candidatos RENAME TO candidatos_v1")
+    con.execute(f"CREATE TABLE candidatos ({_TABELA_CANDIDATOS})")
+    con.execute(
+        f"INSERT INTO candidatos ({colunas}) SELECT {colunas} FROM candidatos_v1"
+    )
+    con.execute("DROP TABLE candidatos_v1")
+    con.execute("CREATE INDEX candidatos_estado ON candidatos (estado)")
+
+
+_MIGRACOES[2] = _migrar_1_para_2
+
+
 def inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
     """Grava o candidato. Devolve (candidato, criado).
 
@@ -289,8 +392,23 @@ def inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
 
     O isolamento por loja impõe-se aqui e não na CLI: um candidato cuja loja
     não é a dona desta base é recusado, venha ele de onde vier.
+
+    E inserir é só para candidatos **novos**: `a_rever`, sem autoria, sem
+    revisão e sem edição pré-aplicadas. Um candidato já decidido não entra
+    por aqui -- nasce `a_rever` e é decidido pelo fluxo de revisão. A regra
+    vive neste limite e não no validar() de propósito: a leitura tem de
+    continuar a reconstruir da base linhas já revistas.
     """
     validar(c)
+    if (c.estado != ESTADO_INICIAL or c.revisto_por or c.revisto_em
+            or c.nota_revisao or c.materializado_em
+            or c.afirmacao_original not in ("", c.afirmacao)):
+        raise ErroCandidato(
+            f"inserir() é só para candidatos novos ('{ESTADO_INICIAL}', sem "
+            "autoria nem revisão pré-preenchidas). Um candidato revisto não "
+            "se insere já decidido: nasce a_rever e passa pelo fluxo de "
+            "revisão."
+        )
     dona = _dona(con)
     if dona and c.loja != dona:
         raise ErroCandidato(

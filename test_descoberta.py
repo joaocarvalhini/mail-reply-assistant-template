@@ -469,13 +469,14 @@ class Persistencia(Base):
         con = registo.abrir_db(caminho)
         con.close()
         antes = caminho.read_bytes()
-        with patch.object(registo, "SCHEMA_VERSAO", 2):
+        # Simula código que conhece uma versão 3 sem ter o degrau 2 → 3.
+        with patch.object(registo, "SCHEMA_VERSAO", 3):
             with self.assertRaises(ErroEsquema):
                 registo.abrir_db(caminho)
         self.assertEqual(caminho.read_bytes(), antes)
         ro = registo.abrir_db_para_leitura(caminho)
         self.addCleanup(ro.close)
-        self.assertEqual(registo._versao_do_esquema(ro), 1)
+        self.assertEqual(registo._versao_do_esquema(ro), 2)
 
     def test_linha_com_tipo_invalido_na_base_falha_em_claro(self) -> None:
         """A leitura revalida o domínio: uma linha corrompida à mão não entra
@@ -504,6 +505,280 @@ class Persistencia(Base):
         con.commit()
         with self.assertRaises(ErroCandidato):
             registo.obter(con, c.id)
+
+
+class BaseVaziaOuEstranha(Base):
+    """Um ficheiro sem schema utilizável é uma base nova, não uma «versão 0»
+    a precisar de uma migração que não existe. Mas essa graça tem limite:
+    uma estrutura que não é a nossa -- ou um ficheiro que nem SQLite é --
+    falha em claro, porque criar por cima podia cobrir dados de alguém."""
+
+    def test_ficheiro_de_zero_bytes_abre_como_base_nova(self) -> None:
+        caminho = registo.caminho_da_loja("loja-a")
+        caminho.write_bytes(b"")
+        con = registo.abrir_db(caminho)  # sem o falso «migração 0→1 em falta»
+        self.addCleanup(con.close)
+        self.assertEqual(registo._versao_do_esquema(con), registo.SCHEMA_VERSAO)
+        self.assertEqual(registo._valor_meta(con, "loja"), "loja-a")
+        _, criado = registo.inserir(con, self.novo())
+        self.assertTrue(criado)
+
+    def test_sqlite_valido_sem_tabelas_abre_como_base_nova(self) -> None:
+        caminho = registo.caminho_da_loja("loja-a")
+        con = sqlite3.connect(caminho)
+        con.execute("CREATE TABLE temporaria (x)")
+        con.execute("DROP TABLE temporaria")
+        con.commit()
+        con.execute("VACUUM")
+        con.close()
+        self.assertGreater(caminho.stat().st_size, 0)  # SQLite válido, vazio
+        con = registo.abrir_db(caminho)
+        self.addCleanup(con.close)
+        self.assertEqual(registo._versao_do_esquema(con), registo.SCHEMA_VERSAO)
+
+    def test_estrutura_desconhecida_nao_e_tratada_como_base_nova(self) -> None:
+        caminho = registo.caminho_da_loja("loja-a")
+        con = sqlite3.connect(caminho)
+        con.execute("CREATE TABLE outra_coisa (dados TEXT)")
+        con.execute("INSERT INTO outra_coisa VALUES ('não é nosso')")
+        con.commit()
+        con.close()
+        antes = caminho.read_bytes()
+        with self.assertRaises(ErroEsquema) as ctx:
+            registo.abrir_db(caminho)
+        self.assertNotIn("migração", str(ctx.exception))  # não é o erro falso
+        self.assertEqual(caminho.read_bytes(), antes)  # e não lhe tocou
+
+    def test_ficheiro_que_nem_sqlite_e_falha_em_claro_sem_lhe_tocar(
+            self) -> None:
+        caminho = registo.caminho_da_loja("loja-a")
+        caminho.write_bytes(b"isto nao e uma base sqlite" * 100)
+        antes = caminho.read_bytes()
+        with self.assertRaises(ErroEsquema):
+            registo.abrir_db(caminho)
+        self.assertEqual(caminho.read_bytes(), antes)
+
+    def test_meta_sem_versao_de_esquema_e_estrutura_desconhecida(self) -> None:
+        caminho = registo.caminho_da_loja("loja-a")
+        con = sqlite3.connect(caminho)
+        con.execute("CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT)")
+        con.execute("CREATE TABLE candidatos (id TEXT)")
+        con.commit()
+        con.close()
+        with self.assertRaises(ErroEsquema):
+            registo.abrir_db(caminho)
+
+
+# O schema exato do commit 882df47 (a versão 1 real): as mesmas colunas pela
+# mesma ordem, sem os CHECKs, sem meta.loja. Não se falsifica com o CREATE
+# atual -- o teste da migração tem de partir da v1 verdadeira.
+_SQL_V1 = """
+CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);
+CREATE TABLE candidatos (
+    id                 TEXT PRIMARY KEY,
+    dedupe_key         TEXT NOT NULL UNIQUE,
+    loja               TEXT NOT NULL,
+    tipo               TEXT NOT NULL,
+    categoria          TEXT NOT NULL DEFAULT '',
+    topico             TEXT NOT NULL DEFAULT '',
+    afirmacao          TEXT NOT NULL,
+    afirmacao_original TEXT NOT NULL DEFAULT '',
+    orientacao_cliente TEXT NOT NULL DEFAULT '',
+    condicoes          TEXT NOT NULL DEFAULT '',
+    excecoes           TEXT NOT NULL DEFAULT '',
+    fonte_url          TEXT NOT NULL DEFAULT '',
+    fonte_excerto      TEXT NOT NULL DEFAULT '',
+    fonte_hash         TEXT NOT NULL DEFAULT '',
+    fonte_tipo         TEXT NOT NULL DEFAULT '',
+    forca_evidencia    TEXT NOT NULL DEFAULT '',
+    sinais_evidencia   TEXT NOT NULL DEFAULT '[]',
+    estado             TEXT NOT NULL,
+    conflito_com       TEXT NOT NULL DEFAULT '',
+    campo_ficha        TEXT NOT NULL DEFAULT '',
+    criado_em          TEXT NOT NULL,
+    revisto_em         TEXT NOT NULL DEFAULT '',
+    revisto_por        TEXT NOT NULL DEFAULT '',
+    nota_revisao       TEXT NOT NULL DEFAULT '',
+    materializado_em   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX candidatos_estado ON candidatos (estado);
+"""
+
+
+class Migracao1Para2(Base):
+    """Uma base v1 (criada por 882df47, sem CHECKs nem meta.loja) aberta por
+    este código é migrada para a versão 2: dados intactos, constraints novas
+    a valer de facto, meta coerente. E a migração é tudo-ou-nada: uma linha
+    que viole um invariante v2 aborta tudo e deixa a base v1 como estava."""
+
+    def _gravar_v1(self, *candidatos: Candidato, loja: str = "loja-a") -> Path:
+        """Uma base v1 real, escrita por SQL direto sobre o schema de 882df47
+        -- a v1 não tinha os CHECKs, por isso aceita o que a v2 recusa."""
+        caminho = registo.caminho_da_loja(loja)
+        con = sqlite3.connect(caminho)
+        con.executescript(_SQL_V1)
+        con.execute("INSERT INTO meta (chave, valor) VALUES ('esquema', '1')")
+        colunas = ", ".join(registo._COLUNAS)
+        for c in candidatos:
+            con.execute(
+                f"INSERT INTO candidatos ({colunas}) VALUES ("
+                + ", ".join("?" for _ in registo._COLUNAS) + ")",
+                tuple(getattr(c, col) if col != "sinais_evidencia"
+                      else registo._sinais_para_json(c.sinais_evidencia)
+                      for col in registo._COLUNAS),
+            )
+        con.commit()
+        con.close()
+        return caminho
+
+    def _aprovado_na_v1(self) -> Candidato:
+        """Um candidato revisto gravado pela v1: autoria presente, mas sem
+        nenhum CHECK a impô-la -- era o Python que garantia."""
+        c = self.novo(topico="trocas", afirmacao="As trocas são aceites.")
+        c.estado = "aprovado"
+        c.revisto_por = "Ana"
+        c.revisto_em = "2026-09-16T10:00:00Z"
+        c.nota_revisao = "confirmado com a loja"
+        return c
+
+    def test_migracao_preserva_dados_e_marca_a_versao_2(self) -> None:
+        a_rever = self.novo(sinais_evidencia=("explicita_na_fonte",
+                                              "excerto_direto"))
+        revisto = self._aprovado_na_v1()
+        caminho = self._gravar_v1(a_rever, revisto)
+        con = registo.abrir_db(caminho)
+        self.addCleanup(con.close)
+        self.assertEqual(registo._versao_do_esquema(con), 2)
+        self.assertEqual(registo._valor_meta(con, "loja"), "loja-a")
+        lidos = {c.id: c for c in registo.listar(con)}
+        self.assertEqual(set(lidos), {a_rever.id, revisto.id})
+        novo_lido = lidos[a_rever.id]
+        self.assertEqual(novo_lido.dedupe_key, a_rever.dedupe_key)
+        self.assertEqual(novo_lido.estado, "a_rever")
+        self.assertEqual(novo_lido.forca_evidencia, "moderada")
+        self.assertEqual(novo_lido.sinais_evidencia,
+                         ("excerto_direto", "explicita_na_fonte"))
+        self.assertEqual(novo_lido.revisto_por, "")
+        revisto_lido = lidos[revisto.id]
+        self.assertEqual(revisto_lido.dedupe_key, revisto.dedupe_key)
+        self.assertEqual(revisto_lido.estado, "aprovado")  # não ressuscita
+        self.assertEqual(revisto_lido.revisto_por, "Ana")  # não reescreve
+        self.assertEqual(revisto_lido.revisto_em, "2026-09-16T10:00:00Z")
+        self.assertEqual(revisto_lido.nota_revisao, "confirmado com a loja")
+
+    def test_os_checks_passam_a_existir_de_facto(self) -> None:
+        caminho = self._gravar_v1(self.novo())
+        con = registo.abrir_db(caminho)
+        self.addCleanup(con.close)
+        schema = con.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'candidatos'"
+        ).fetchone()[0]
+        self.assertIn("CHECK", schema)
+        (c,) = registo.listar(con)
+        with self.assertRaises(sqlite3.IntegrityError):
+            con.execute("UPDATE candidatos SET estado = 'publicado' "
+                        "WHERE id = ?", (c.id,))
+        con.rollback()
+        with self.assertRaises(sqlite3.IntegrityError):
+            con.execute("UPDATE candidatos SET estado = 'aprovado' "
+                        "WHERE id = ?", (c.id,))  # revisto sem autoria
+        con.rollback()
+
+    def test_reabrir_uma_v2_e_idempotente(self) -> None:
+        original = self.novo()
+        caminho = self._gravar_v1(original)
+        registo.abrir_db(caminho).close()
+        for _ in range(2):
+            con = registo.abrir_db(caminho)
+            self.assertEqual(registo._versao_do_esquema(con), 2)
+            lido = registo.obter(con, original.id)
+            self.assertEqual(lido.dedupe_key, original.dedupe_key)
+            con.close()
+
+    def test_linha_incompativel_aborta_e_a_base_fica_intacta(self) -> None:
+        """A v1 deixava gravar (por SQL à mão) um revisto sem autoria; a v2
+        não admite essa linha. A migração aborta inteira: nada de meio
+        migrado, nada de linhas silenciadas."""
+        bom = self.novo()
+        mau = self.novo(topico="trocas", afirmacao="As trocas são aceites.")
+        mau.estado = "aprovado"  # sem revisto_por nem revisto_em
+        caminho = self._gravar_v1(bom, mau)
+        antes = caminho.read_bytes()
+        with self.assertRaises(ErroEsquema) as ctx:
+            registo.abrir_db(caminho)
+        self.assertIn(mau.id, str(ctx.exception))
+        self.assertEqual(caminho.read_bytes(), antes)  # rollback integral
+        ro = registo.abrir_db_para_leitura(caminho)
+        self.addCleanup(ro.close)
+        self.assertEqual(registo._versao_do_esquema(ro), 1)  # continua v1
+        schema = ro.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'candidatos'"
+        ).fetchone()[0]
+        self.assertNotIn("CHECK", schema)  # e com o schema antigo
+        self.assertEqual(
+            ro.execute("SELECT COUNT(*) FROM candidatos").fetchone()[0], 2)
+
+    def test_linha_com_dominio_invalido_na_v1_aborta_a_migracao(self) -> None:
+        """Força incoerente com os sinais: inválida em qualquer versão, e a
+        migração não a copia para o schema novo como se fosse válida."""
+        c = self.novo()
+        c.forca_evidencia = "forte"  # sem sinais que a deem
+        caminho = self._gravar_v1(c)
+        antes = caminho.read_bytes()
+        with self.assertRaises((ErroEsquema, ErroCandidato)):
+            registo.abrir_db(caminho)
+        self.assertEqual(caminho.read_bytes(), antes)
+
+
+class CandidatoNovoNaInsercao(Base):
+    """O boundary que a M2 vai usar: inserir() é só para candidatos novos.
+    `a_rever`, sem autoria, sem revisão, sem edição pré-aplicadas -- um
+    candidato já decidido não entra por aqui, passa pelo fluxo de revisão.
+    A regra não vive no validar(): a leitura continua a reconstruir da base
+    linhas já revistas."""
+
+    def test_inserir_recusa_candidato_ja_aprovado(self) -> None:
+        con = self.abrir()
+        c = self.novo()
+        c.estado = "aprovado"
+        c.revisto_por = "Ana"
+        c.revisto_em = "2026-09-16T10:00:00Z"
+        with self.assertRaises(ErroCandidato):
+            registo.inserir(con, c)
+        self.assertEqual(registo.listar(con), [])
+
+    def test_inserir_recusa_revisao_preenchida_mesmo_a_rever(self) -> None:
+        for campo, valor in (("revisto_por", "Ana"),
+                             ("revisto_em", "2026-09-16T10:00:00Z"),
+                             ("nota_revisao", "visto de passagem"),
+                             ("materializado_em", "2026-09-16T10:00:00Z")):
+            with self.subTest(campo=campo):
+                c = self.novo()
+                setattr(c, campo, valor)
+                with self.assertRaises(ErroCandidato):
+                    registo.inserir(self.abrir(), c)
+
+    def test_inserir_recusa_candidato_ja_editado(self) -> None:
+        """afirmacao_original diferente da afirmação é marca de uma edição já
+        aplicada -- e edição é uma decisão, não nasce no insert."""
+        c = self.novo()
+        c.afirmacao_original = "O texto original, antes da edição."
+        c.dedupe_key = candidatos.chave_dedupe(c.loja, c.tipo, c.topico,
+                                               c.afirmacao_original)
+        with self.assertRaises(ErroCandidato):
+            registo.inserir(self.abrir(), c)
+
+    def test_candidato_novo_entra_e_a_leitura_de_revistos_nao_parte(
+            self) -> None:
+        con = self.abrir()
+        c, criado = registo.inserir(con, self.novo())
+        self.assertTrue(criado)
+        revisao.aprovar(con, c.id, por="Ana")
+        lido = registo.obter(con, c.id)  # validar() genérico continua a ler
+        self.assertEqual(lido.estado, "aprovado")
+        self.assertEqual(lido.revisto_por, "Ana")
+        self.assertEqual([x.id for x in registo.listar(con, "aprovado")],
+                         [c.id])
 
 
 class RevisaoHumana(Base):
