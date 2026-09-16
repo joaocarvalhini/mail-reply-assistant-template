@@ -3,7 +3,7 @@ type: roadmap
 project: Mail Reply Assistant
 status: active
 updated: 2026-09-16
-current_stage: "Go-to-Market e validação comercial"
+current_stage: "Beta Vertical Slice — arquitetura congelada, execução a começar"
 tags:
   - mail-reply-assistant
   - roadmap
@@ -32,6 +32,8 @@ tags:
 > Estamos agora dentro da macrofase **Go-to-Market / Validação Comercial**.
 >
 > O Website V3 fechou a Fase 1 — Creative Exploration + Creative Direction (commit `8aa8175`): a decisão criativa é **Personalização Operacional**. A próxima frente do website é a Fase 2 — Protótipo de Direção, ainda não iniciada.
+>
+> A **arquitetura da beta** está congelada desde 2026-09-16. A fonte de verdade é [`docs/architecture/BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md), com registo em [`docs/decisoes/2026-09-16-arquitetura-da-beta.md`](docs/decisoes/2026-09-16-arquitetura-da-beta.md). É esse documento que manda em qualquer tarefa de dashboard, control plane, runtime sync, knowledge, replay ou learning loop.
 >
 > O próximo grande teste do produto não é apenas técnico: é conseguir levar um **segundo cliente real** do início ao fim e medir quanto do processo é verdadeiramente repetível.
 
@@ -427,6 +429,8 @@ Só otimizar depois de medir e preservar qualidade.
 
 **Estado: 🔵 FUTURO**
 
+> O **control plane da beta** não é esta fase: está aprovado, delimitado e descrito em [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md). O que fica aqui é a maturidade de plataforma para lá da beta — billing, planos, admin, observabilidade completa.
+
 Objetivo: passar de várias instalações/configurações geridas tecnicamente para uma plataforma cada vez mais operacional e escalável.
 
 ### Evoluções possíveis
@@ -501,11 +505,16 @@ Não carregar todos os Work Logs por defeito.
 # Agora / Próximo / Depois
 
 > [!danger] AGORA
-> **Go-to-Market / validação comercial**
+> **Beta Vertical Slice** — ver [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md), secção 12.
 >
-> Website V3: Fase 1 fechada — a próxima ação é a Fase 2, Protótipo de Direção, para validar visualmente a identidade. A produção real da primeira loja continua a alimentar aprendizagem do produto.
+> Foundation → First visible dashboard → Runtime sync: login, lista de lojas e uma visão geral com estado real vindo do runtime, mais um comando que dê a volta completa. É a prova de que o contrato control plane ↔ runtime funciona.
+>
+> Em paralelo, sem bloquear: Website V3 Fase 2 — Protótipo de Direção. A produção real da primeira loja continua a alimentar aprendizagem do produto.
 
 > [!warning] PRÓXIMOS GRANDES GATES
+> **0. Beta Vertical Slice**
+> Provar o contrato control plane ↔ runtime de ponta a ponta antes de construir superfícies de dashboard por cima dele.
+>
 > **1. Protótipo de Direção do Website V3**
 > Validar visualmente a direção com um protótipo limitado (Header, Hero, primeira transição, início da Signature Experience).
 >
