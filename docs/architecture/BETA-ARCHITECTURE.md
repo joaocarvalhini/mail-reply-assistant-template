@@ -184,8 +184,13 @@ divergência.
 **Vocabulário de comandos** (fechado; os nomes finais podem ajustar-se na
 implementação, o padrão não):
 
-`descobrir` · `materializar` · `replay` · `verificar` · `pausar` · `retomar` ·
-`aplicar_configuracao` · `decidir_candidato` · `pedir_ativacao`
+`descobrir` · `materializar_proposta` · `replay` · `publicar` · `verificar` ·
+`pausar` · `retomar` · `aplicar_configuracao` · `decidir_candidato` ·
+`pedir_ativacao`
+
+`materializar_proposta` e `publicar` são comandos **distintos**, pela razão de
+3.12: o primeiro produz a working copy que o `replay` consome, o segundo escreve
+na KB ativa e só é emitido por ato humano depois de o gate passar.
 
 Enquanto uma tabela de comandos em D1 chegar, não entram Cloudflare Queues,
 Redis nem Durable Objects.
@@ -355,14 +360,30 @@ limita-se a mostrá-lo.
 
 A KB ativa continua em `lojas/<loja>/knowledge/*.md`, em Git, com commit humano.
 
-**Não existe crawler → produção.** O caminho é:
+**Não existe crawler → produção.** O fluxo único e congelado é:
 
 ```
-fonte → candidato → revisão → aprovação → materialização → replay/gates → conhecimento ativo
+fonte → candidato → revisão/aprovação humana
+      → materialização PROPOSTA (working copy, não ativa)
+      → replay e gates sobre a proposta
+      → se passar: publicação / materialização EFETIVA, por commit humano
+      → conhecimento ativo
 ```
 
-A materialização (`PLANNED`) continua sujeita a commit humano, como qualquer
-alteração à `knowledge/`.
+Dois conceitos distintos, e o documento nunca os confunde:
+
+| | O que é | Onde vive | Efeito |
+|---|---|---|---|
+| **Proposed materialization** | render temporário do candidato aprovado, usado como entrada do replay | working copy / representação não ativa, fora da `knowledge/` publicada | **nenhum**. Nunca está ativa, nunca afeta drafts reais |
+| **Publication / active materialization** | escrita final em `lojas/<loja>/knowledge/*.md` + commit humano | Git, KB ativa | passa a conhecimento ativo |
+
+**Nenhum replay precisa de alterar primeiro a KB ativa.** O replay corre sempre
+contra a materialização proposta; só depois de os gates passarem é que existe
+publicação, e a publicação continua a exigir commit humano (`PLANNED`), como
+qualquer alteração à `knowledge/`.
+
+Aprovar um candidato **não** publica. Aprovar produz a proposta; publicar é um
+segundo ato humano, depois do replay.
 
 ### 3.13 Segredos
 
@@ -458,7 +479,7 @@ Onde há duas cópias, só uma manda. Esta tabela é o árbitro.
 | Desired configuration | APP D1, revisões | — | dashboard (lojista) | vai por comando |
 | Effective configuration | `estado/<loja>/ficha.json` | APP D1 `effective_config` | pipeline de `admissao/` | `POST` do agente |
 | Generated store config | `lojas/<loja>/` (`loja.toml`, `knowledge/`, `prompt/`) | hashes na APP D1 | `admissao/gerar.py` + commit humano | só hashes |
-| KB ativa | `lojas/<loja>/knowledge/*.md` (Git) | índice read-only na APP D1 | commit humano / materialização | `POST` do agente |
+| KB ativa | `lojas/<loja>/knowledge/*.md` (Git) | índice read-only na APP D1 | publicação por commit humano, depois do gate (3.12) | `POST` do agente |
 | Knowledge Candidates | `estado/<loja>/descoberta.db` | APP D1 `knowledge_candidates` | `descoberta/registo.py` | projeção sobe; decisões descem por comando |
 | Secrets | `.env` do host (`ENV_FILE`) | **nenhuma** | humano / operação | nunca sincroniza valores |
 | Integration status | runtime (`verificar.py`) | APP D1 `integration_status` | runtime | `POST` do agente, só estado |
@@ -511,9 +532,42 @@ Três notas para evitar leituras erradas:
 
 **Regras:**
 
-- **Idempotentes.** O runtime guarda os ids já executados. Reentregar um comando
-  devolve o resultado anterior; não executa outra vez. Reentrega nunca produz
-  erro por já ter sido aplicada.
+- **Idempotentes.** Reentregar um comando devolve o resultado anterior; não
+  executa outra vez. Reentrega nunca produz erro por já ter sido aplicada.
+  Guardar só os ids não chega para isso — é preciso guardar o **resultado**.
+  Congela-se por isso um **execution ledger** local no runtime, uma linha por
+  `command_id`, com no mínimo:
+
+| Campo | Notas |
+|---|---|
+| `command_id` | chave primária do ledger |
+| `status` | `running` \| `succeeded` \| `failed` |
+| `finished_at` | |
+| `result_summary` e/ou `result_ref` | suficiente para **reenviar** o resultado sem reexecutar |
+
+  Sem PII e sem segredos — o ledger guarda o mínimo necessário para reenviar,
+  não o material de trabalho.
+
+  Semântica:
+
+```
+command_id nunca visto
+  → executar
+  → persistir o resultado no ledger local ANTES de confirmar ao control plane
+  → POST do resultado
+
+mesmo command_id outra vez
+  → NÃO executar
+  → reenviar o resultado já persistido
+```
+
+  A ordem «persistir antes de confirmar» é o que cobre o caso em que a execução
+  terminou mas o POST do resultado se perdeu: na reentrega o comando já está no
+  ledger, não volta a correr, e o resultado real é reenviado.
+
+  A **APP D1 continua source of truth** da existência e do estado do comando. O
+  ledger local é apenas mecanismo de execução e idempotência do runtime, não uma
+  segunda autoridade sobre comandos.
 - **Bounded.** Todo o comando tem um limite de trabalho e de tempo. Um `replay`
   sobre «tudo» é um comando com âmbito explícito, não um convite.
 - **Auditáveis.** Emissão e resultado entram no `audit_log`.
@@ -584,19 +638,24 @@ draft preparado
   → pergunta "porque alteraste?"        (aprender.py --perguntar)
   → explicação do lojista
   → Knowledge Candidate tipado          (descoberta/)
-  → revisão humana                      (dashboard)
-  → replay / teste                      (reprocessar.py, eval.py)
-  → materialização                      (commit humano)
-  → melhoria
+  → revisão / aprovação humana          (dashboard)
+  → materialização PROPOSTA             (working copy, não ativa — 3.12)
+  → replay e gates sobre a proposta     (reprocessar.py, eval.py)
+  → publicação, se passar               (commit humano)
+  → melhoria confirmada
 ```
+
+A ordem é a de 3.12 e não se inverte: aprovação produz proposta, o replay corre
+sobre a proposta, e só um gate verde abre a publicação.
 
 Reutiliza-se o que existe. Não se escreve um segundo motor de aprendizagem.
 
 **A beta pode automatizar:** deteção, agrupamento, proposta de candidato, execução
 de replay, checks.
 
-**A beta não automatiza:** aprovar política, publicar conhecimento arriscado,
-alterar limiares críticos, aplicar texto livre diretamente à KB. Todos exigem
+**A beta não automatiza:** aprovar política, **publicar** conhecimento — nenhuma
+publicação é automática, mesmo com gate verde —, alterar limiares críticos,
+aplicar texto livre diretamente à KB. Todos exigem
 decisão humana registada.
 
 ---
@@ -615,8 +674,12 @@ O que temos de conseguir mostrar:
 - a APP D1 recebe o resumo: contagens, deltas, o que melhorou e o que piorou;
 - corpos históricos não sobem ao control plane.
 
-Replay é um **gate** antes de materializar conhecimento que altere comportamento,
+Replay é um **gate** antes de **publicar** conhecimento que altere comportamento,
 não um relatório para arquivar.
+
+O replay corre sempre sobre a **materialização proposta** (3.12) — working copy,
+nunca ativa. Não altera a KB ativa, não afeta drafts reais e não requer publicação
+prévia. Gate verde autoriza a publicação; não a executa.
 
 ---
 
@@ -648,7 +711,7 @@ Doze superfícies, não doze páginas. O agrupamento proposto é o da coluna «E
 | 6 | Knowledge Candidates | Loja · Conhecimento | Antes da beta |
 | 7 | Conhecimento atual | Loja · Conhecimento | Antes da beta |
 | 8 | Casos / correções | Loja · Casos | Antes da beta |
-| 9 | Replay / resultados | Loja · Casos | Antes da beta |
+| 9 | Replay / resultados sobre a proposta, e publicação humana | Loja · Casos | Antes da beta |
 | 11 | Automação / ativação | Loja · Visão geral | Antes da beta |
 | 12 | Estatísticas mínimas | Loja · Visão geral | Antes da beta |
 
@@ -662,8 +725,8 @@ contrato da secção 3.3 funciona. Sem isto, tudo o resto é desenho.
 
 Configuração com desired/effective visível · integrações com estado · ensinar ·
 candidatos com decisão · conhecimento atual em leitura · casos e correções ·
-replay com resumo · ativação pedida pelo dashboard · estatísticas mínimas ·
-auditoria a gravar.
+replay com resumo sobre a materialização proposta · publicação humana depois do
+gate · ativação pedida pelo dashboard · estatísticas mínimas · auditoria a gravar.
 
 **AFTER BETA**
 
@@ -684,7 +747,7 @@ Orientadas a resultado visível. O **caminho crítico** está assinalado com �
 | **M3** | **Teach / knowledge** 🔴 | O lojista altera configuração no dashboard e vê **Pendente → Aplicada**; conhecimento atual em leitura | M2, M0 | A + B | — | edição livre da KB |
 | **M4** | **Discovery** 🔴 | Candidatos reais visíveis; aprovar/editar/rejeitar/perguntar com confirmação do runtime | M2, **merge de `feat/knowledge-discovery-v1`** | C + A | merge por fazer | materialização automática |
 | **M5** | **Replay** 🔴 | «X de Y casos passariam a ser tratados corretamente», a partir do dashboard | M2 | B + A | — | UI analítica |
-| **M6** | **Learning loop** 🔴 | Divergência detetada → pergunta ao lojista → candidato proposto | M4, M5 | B + C | — | aprovação automática |
+| **M6** | **Learning loop** 🔴 | **Ciclo mínimo completo demonstrável:** correção humana → explicação → candidato → aprovação → materialização proposta → replay → publicação humana se passar → melhoria confirmada | M4, M5, M3 | B + C | — | aprovação ou publicação automática |
 | **M7** | **Stats / activation** 🔴 | Estatísticas mínimas; pedido de ativação e mudança de regime pelo dashboard | M2 | A + B | — | billing, alertas |
 | **M8** | **Hardening** 🔴 | Testes de isolamento a passar; rate limiting; auditoria revista; Public Hardening da Fase 5 | M3, M4, M7 | E | — | pentest externo |
 | **M9** | **Invited beta** 🔴 | Lojistas reais a usar o dashboard | M8, **M5**, **M6** | todos | segundo cliente real | self-service |
@@ -693,15 +756,18 @@ Orientadas a resultado visível. O **caminho crítico** está assinalado com �
 caminho crítico** por M9 depender deles.
 
 M5 e M6 **não são opcionais**. A secção 1 e o Dashboard V1 exigem que a beta
-convidada consiga percorrer `draft → alteração humana → razão → candidate →
-replay → melhoria`; sem replay e sem learning loop essa validação não acontece e
-a beta não tem o que provar. M9 depende da **conclusão funcional mínima** de M5 e
-M6 — resultado de replay visível no dashboard e divergência a gerar candidato —
-não da versão completa de cada um.
+convidada consiga percorrer o ciclo inteiro — `correção humana → explicação →
+candidato → aprovação → materialização proposta → replay → publicação humana →
+melhoria confirmada` (3.12, 8, 9). Sem replay e sem learning loop essa validação
+não acontece e a beta não tem o que provar. M9 depende da **conclusão funcional
+mínima** de M5 e M6 — replay a correr sobre uma proposta e a fechar o ciclo até à
+publicação humana — não da versão completa de cada um. A publicação continua a
+ser um ato humano: M6 fecha o ciclo, não o automatiza.
 
 Isto **não serializa** trabalho independente: M5 arranca assim que M2 fechar e
-M6 assim que M4 e M5 fecharem, ambos em paralelo com M3, M7 e M8. Só a abertura
-da beta espera por eles.
+M6 assim que M3, M4 e M5 fecharem, ambos em paralelo com M7 e M8. Só a abertura
+da beta espera por eles. M6 depende também de M3 porque o ciclo termina numa
+publicação confirmada e visível no dashboard.
 
 M4 tem um blocker administrativo, não técnico — a branch está pronta e por integrar.
 
