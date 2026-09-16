@@ -1,0 +1,154 @@
+# Website V3 — Protótipo de Direção
+
+**Estado:** implementação experimental da Fase 2, para revisão humana; não aprova
+um Brand System nem a homepage final.
+
+**Âmbito autorizado:** pedido do utilizador nesta sessão, de 16/09/2026:
+«Implementa a Fase 2 — Protótipo de Direção do Website V3». O pedido delimita
+Header, Hero, primeira transição, início da Signature Experience, desktop,
+mobile e reduced-motion. A intenção normativa mantém-se no
+[Master Brief](MASTER-BRAND-PRODUCT-BRIEF.md) e na
+[Creative Direction](CREATIVE-DIRECTION.md).
+
+## Abrir e reproduzir
+
+Na raiz do repositório, servir apenas a pasta pública:
+
+```sh
+python -m http.server 4173 --bind 127.0.0.1 --directory website
+```
+
+Comandos dentro de `website/`:
+
+```sh
+npm test
+npm run build
+node tests/direction-browser.cjs
+```
+
+No PowerShell com scripts desativados, usar `npm.cmd`. Abrir
+`http://127.0.0.1:4173/dist/v3.html`. A versão fonte está em `/v3.html`;
+o build acrescenta pré-renderização. `index.html` continua a homepage existente.
+O protótipo tem `noindex, nofollow` e termina depois de estabelecer a demonstração.
+
+O teste usa Playwright instalado no ambiente de desenvolvimento, sem dependência
+nova do produto. Aceita `MRA_PLAYWRIGHT_PATH`, `MRA_BROWSER_PATH`, `MRA_CDP_URL`,
+`MRA_DIRECTION_URL` e `MRA_QA_OUTPUT`. O browser usa mocks para submissões: não
+envia leads reais. O servidor estático não executa Functions/D1.
+
+## Opções de execução em teste
+
+Estas escolhas são propostas materializadas, não decisões finais de marca:
+
+- **Composição:** headline transversal, seguida de pedido → caso em preparação
+  → trabalho entregue. A operação governa a composição, sem objeto lateral
+  independente da explicação do produto.
+- **Material:** papel claro, superfícies minerais, grafite e terracota como único
+  acento funcional. Manrope local para estrutura e Georgia para correspondência
+  e ênfase humana. Paleta, fontes e proporções continuam experimentais.
+- **Header:** nome tipográfico e um delimitador provisório, uma ligação à
+  demonstração e «Avaliar a minha loja». Não constitui proposta de logo final.
+- **Envelope:** geometria procedural nova sobre Three.js local; carta revela
+  preparação, com entrada finita e extração curta ligada ao scroll. Não atravessa
+  secções nem copy. A informação essencial também existe em HTML.
+- **Transição:** percurso curto de email a resposta, sem secção sticky longa.
+- **Personalização:** a entrada fica constante; Loja A tem 30 dias e portes pela
+  loja; Loja B tem 14 dias e portes pelo cliente; Loja C exige decisão humana
+  para o artigo personalizado. Mudam regras, contexto, excerto e próximo passo.
+  Todas as regras são explicitamente fictícias.
+- **Controlo:** A/B entregam um rascunho para revisão; C entrega contexto e uma
+  resposta de retenção, deixando a devolução por decidir. Não há envio autónomo.
+- **Mobile:** ordem vertical pedido → envelope → preparação, regras compactas
+  sobre o documento de resposta e seleção por toque. Não descarrega Three.js
+  abaixo de 900 px. Não depende de hover, arrasto ou scroll horizontal.
+- **Reduced-motion:** envelope HTML/CSS estático, sem Three.js, e mudança imediata
+  de operação com todo o conteúdo disponível. Falha do 3D mantém o mesmo fallback.
+- **Conversão:** reutiliza `renderLeadDialog()` e `mountLeadForm()`; mesmo contrato
+  de qualificação e endpoint. A única alteração ao build é incluir e pré-renderizar
+  o protótipo. Nenhuma alteração às Functions, D1, onboarding ou contratos API.
+
+## Verificação executada — 16/09/2026
+
+Na retoma após o limite de utilização, o relatório mais recente em
+`qa/v3-direction/report.json` continha apenas quatro viewports e não tinha
+`passed: true`. A repetição reproduziu uma falha de espaçamento a 768 px:
+o envelope HTML/CSS ficava a cerca de 1,7 px da legenda. A única correção visual
+da retoma subiu esse envelope 12 px no intervalo de 481–800 px, preservando a
+composição. As verificações abaixo foram repetidas sobre o build corrigido;
+a evidência final está em `qa/v3-direction-final/` e `qa/v3-regression-final/`.
+
+- `npm.cmd test`: **157/157 testes passaram**.
+- `npm.cmd run build`: passou, com as duas entradas pré-renderizadas e lista
+  explícita de assets. QA, documentação e perfis de browser ficam fora do build.
+- `node tests/direction-browser.cjs`: browser real Chrome/Chromium headless,
+  com screenshots e asserções em **1920×1080, 1440×900, 1440×650, 1024×900,
+  768×1024, 390×844, 375×812 e 320×780**.
+- Verificados: CTA visível no primeiro viewport; scroll; ausência de overflow;
+  três lojas e entrada constante; teclado e foco; formulário existente; entrada,
+  poses intermédias, scroll inverso e paragem do envelope; resize desktop/mobile;
+  reduced-motion inicial e ativado durante a sessão; falha do módulo; perda real
+  do contexto WebGL; HTML do build sem JavaScript.
+- Inspeção complementar de hover, foco e navegação nas oito dimensões;
+  os limites de 481 e 800 px confirmaram também o afastamento da legenda
+  após a correção em tablet. Script e resultado locais em
+  `qa/v3-direction-final/interaction-review.cjs` e `interaction-review.json`.
+- `node tests/browser.cjs`: harness existente passou nos seus nove viewports,
+  incluindo workflow, revisão, cenário sem dados, calculadora, âncoras,
+  avaliação com mocks 202/500, abertura de onboarding, PDF e fallbacks.
+- Ambas as rondas de browser terminaram sem erros inesperados nem pedidos
+  externos. A inspeção visual levou a corrigir espaços nas quebras mobile,
+  ícones do formulário, iluminação/sombra e distância da legenda ao envelope.
+- Contadores WebGL do protótipo: **222 triângulos, 9 draw calls por desenho** nas
+  amostras desktop, DPR medido 1 e limitado a 1,5. Entrada limitada a 60 desenhos/s;
+  não há renderização contínua em repouso. O teste verifica a paragem. Estes
+  contadores não incluem uma medição de GPU num dispositivo físico.
+- Recursos medidos no browser local, sem compressão: cerca de **994 kB em
+  desktop** (789 kB de JavaScript) e **266 kB abaixo de 900 px** (62 kB de
+  JavaScript). Não é uma medição de velocidade em rede móvel.
+
+## Evidência visual local
+
+Screenshots e relatórios são artefactos locais, ignorados pelo Git:
+
+- `website/qa/v3-direction-final/report.json`: ronda final completa, com
+  `passed: true`, oito viewports e contadores. Os nomes abaixo referem-se a
+  esta pasta; `website/qa/v3-direction/` conserva a evidência anterior.
+- `hero-1440x900.png`, `hero-1440x650.png`, `hero-390x844.png`: primeiro viewport.
+- `full-1440x900.png`, `full-390x844.png`: composição completa do recorte.
+- `transition-*.png`, `signature-*.png`, `store-a-*.png`, `store-b-*.png`,
+  `store-c-*.png`: narrativa e diferenças operacionais.
+- `entry-*.png`, `scroll-*.png`, `store-change-middle.png`, `motion-frames.json`:
+  entrada e estados intermédios reais.
+- `reduced-*.png`, `module-fallback.png`, `context-loss.png`, `no-javascript.png`:
+  alternativas ao movimento e ao WebGL.
+- `keyboard-*.png`, `evaluation-*.png`, `touch-decision.png`: foco, formulário
+  existente e seleção por toque.
+- `hover-*.png`, `focus-*.png`, `boundary-481.png`, `boundary-800.png`:
+  inspeção complementar e limites do ajuste em tablet.
+- `website/qa/v3-regression-final/report.json`: regressão da homepage atual,
+  com `passed: true` nos nove viewports do harness existente.
+
+## Autocrítica e decisões que ficam abertas
+
+**Avaliação do agente, não aprovação humana:** a mesma ideia-mãe explica Hero,
+transição e demonstração. O envelope transporta um caso; a seleção muda o trabalho
+preparado, incluindo a passagem para decisão humana. O tratamento editorial é
+coerente entre secções, e mobile reorganiza o conteúdo. A hipótese de distinção
+visual é agora reviewável no browser; ainda não foi validada com lojistas.
+
+Pontos para revisão humana:
+
+- A combinação de serif editorial, papel e regras consegue ser suficientemente
+  própria e memorável? A clareza foi privilegiada; a assinatura ainda pode pedir
+  mais caráter no Brand System.
+- A escala do envelope e a intensidade contida do movimento são as certas?
+  A microtipografia na carta é secundária à explicação HTML, sobretudo em mobile.
+- O Hero explica o benefício em dez segundos? Não houve teste com visitantes.
+- Headline, copy final, fontes, paleta, logo/favicon, navegação e arquitetura de
+  páginas continuam abertos. Não foram antecipadas secções futuras.
+
+**Limites:** QA em Chrome/Chromium local, com viewports emulados. Não houve teste
+em dispositivos físicos, Safari ou Firefox, nem medição em rede móvel. Sem JS,
+o build mostra o primeiro exemplo; trocar de loja e abrir a avaliação requer JS.
+O intake foi verificado com mocks no browser e pelos testes existentes, sem
+submissões reais nem integração D1 local nesta fase.

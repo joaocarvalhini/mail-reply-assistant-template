@@ -1,5 +1,27 @@
 # Mail Reply Assistant — website comercial
 
+## Protótipo de Direção V3 — Fase 2
+
+O protótipo visual está em **`v3.html`** (`/dist/v3.html` no build), separado da
+homepage atual. Inclui apenas Header, Hero, primeira transição e demonstração
+«A mesma pergunta. Três operações diferentes». A direção aprovada é
+Personalização Operacional; a execução visual continua experimental, por rever
+por uma pessoa. A descrição do V2 nas secções seguintes refere-se a `index.html`.
+
+Código em `direction/`, com HTML pré-renderizado pelo build existente. Reutiliza
+Three.js local e o formulário/controlador de avaliação existentes. Os exemplos
+das três lojas são fictícios. Não muda Pages Functions, D1, onboarding ou APIs.
+
+QA do protótipo: `node tests/direction-browser.cjs`, com as mesmas variáveis
+`MRA_PLAYWRIGHT_PATH` / `MRA_BROWSER_PATH` / `MRA_CDP_URL` do harness existente.
+`MRA_DIRECTION_URL` permite mudar o URL do protótipo; `MRA_QA_OUTPUT` escolhe a
+pasta de evidência. Por defeito usa `/dist/v3.html` e `qa/v3-direction/`.
+
+Âmbito, opções experimentais, validação e limites:
+[DIRECTION-PROTOTYPE.md](../docs/website-v3/DIRECTION-PROTOTYPE.md).
+
+## Website atual (V2)
+
 Website independente em HTML, CSS e módulos JavaScript. O redesenho mantém a stack existente e acrescenta uma cena Three.js. A automação Python, as bases de dados e o deploy do produto não são utilizados pelo website.
 
 ## Executar e gerar
