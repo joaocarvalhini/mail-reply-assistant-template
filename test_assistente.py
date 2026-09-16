@@ -6594,9 +6594,20 @@ class SqlNumSitioSo(unittest.TestCase):
     PALAVRAS = ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE TABLE",
                 "ALTER TABLE", "VACUUM")
 
+    # A Knowledge Discovery V1 (M1, decisão 2026-09-16) trouxe uma **segunda
+    # base**, `estado/<loja>/descoberta.db`, com o seu módulo dono --
+    # descoberta/registo.py. A regra é a mesma, por base: todo o SQL contra a
+    # descoberta vive nesse módulo, como todo o SQL contra o registo vive no
+    # núcleo. O que a guarda continua a proibir é o defeito original: SQL
+    # espalhado pelas ferramentas. O test_descoberta.py fica de fora pelo
+    # mesmo motivo que o test_assistente.py sempre ficou: é teste, e precisa
+    # de corromper a base de propósito para provar que a leitura valida.
+    DONO_DESCOBERTA = RAIZ / "descoberta" / "registo.py"
+
     def _modulos(self) -> list[Path]:
         return [f for f in sorted(self.RAIZ.glob("*.py")) + sorted(self.RAIZ.glob("*/*.py"))
-                if f != self.DONO and f.name != "test_assistente.py"
+                if f != self.DONO and f != self.DONO_DESCOBERTA
+                and f.name not in ("test_assistente.py", "test_descoberta.py")
                 and ".venv" not in f.parts]
 
     def test_ninguem_escreve_sql_fora_do_registo(self) -> None:

@@ -295,7 +295,8 @@ O segundo cliente é uma das validações mais importantes antes de acelerar aqu
 
 ## 4.5 Knowledge Discovery / Automated KB Setup V1
 
-**Estado: 🟡 APROVADA — M0 (governance/decision record) concluída; implementação técnica não iniciada**
+**Estado: 🟡 APROVADA — M0 (governance/decision record) e M1 (fundação de
+candidatos + persistência + revisão) concluídas; M2 não iniciada**
 
 Objetivo: reduzir o trabalho manual da admissão usando extração automática
 assistida para gerar **candidatos a conhecimento**, sem nunca ativar
@@ -314,6 +315,10 @@ OpenAI ou outro fornecedor específico.
 
 ### V1 beta
 
+- [x] M1 — fundação de candidatos: `descoberta/` (domínio, persistência em
+      `estado/<loja>/descoberta.db`, revisão humana via
+      `criar_loja.py --candidatos/--rever`). Sem rede, sem modelo, sem escrita
+      na KB ativa, sem aprovação em massa.
 - [ ] Descoberta a partir do website da loja, gerando candidatos com
       proveniência/evidência.
 - [ ] Descoberta a partir de emails históricos — apenas **opt-in** por loja.
