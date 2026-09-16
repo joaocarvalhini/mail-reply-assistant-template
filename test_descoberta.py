@@ -11,7 +11,9 @@ para lá: nada aqui toca em estado/ nem em lojas/ do repositório.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
+import shutil
 import sqlite3
 import unittest
 from pathlib import Path
@@ -142,6 +144,15 @@ class ForcaDeEvidencia(Base):
             "historico_observado"))
         self.assertEqual(c.forca_evidencia, "fraca")
 
+    def test_fonte_alterada_nunca_e_forte(self) -> None:
+        """A fonte deixou de ser a fonte que foi lida: o excerto já não se
+        confirma onde se leu. Regra determinística: fonte_alterada limita a
+        moderada, como conflito e inferência."""
+        c = self.novo(sinais_evidencia=(
+            "explicita_na_fonte", "excerto_direto", "fonte_primaria",
+            "fonte_alterada"))
+        self.assertEqual(c.forca_evidencia, "moderada")
+
     def test_sem_sinais_e_fraca(self) -> None:
         self.assertEqual(self.novo().forca_evidencia, "fraca")
 
@@ -155,6 +166,45 @@ class ForcaDeEvidencia(Base):
             "explicita_na_fonte", "excerto_direto", "fonte_primaria"))
         self.assertEqual(c.forca_evidencia, "forte")
         self.assertEqual(c.estado, "a_rever")
+
+
+class CamposDerivadosNaoSeDeclaram(Base):
+    """A força e a dedupe_key derivam dos campos canónicos: o limite de
+    escrita recalcula-as e recusa divergências. Quem as escreve à mão está a
+    mentir sobre a evidência, ou a tentar fugir à idempotência."""
+
+    def test_forca_forte_forjada_sobre_sinais_fracos_e_recusada(self) -> None:
+        c = self.novo(sinais_evidencia=("historico_observado",))
+        self.assertEqual(c.forca_evidencia, "fraca")
+        c.forca_evidencia = "forte"
+        with self.assertRaises(ErroCandidato):
+            registo.inserir(self.abrir(), c)
+
+    def test_dedupe_key_com_formato_valido_mas_semantica_errada_e_recusada(
+            self) -> None:
+        c = self.novo()
+        c.dedupe_key = hashlib.sha256(b"outra coisa qualquer").hexdigest()
+        with self.assertRaises(ErroCandidato):
+            registo.inserir(self.abrir(), c)
+
+    def test_candidato_editado_revalida_contra_a_afirmacao_original(
+            self) -> None:
+        """A chave fica com o texto que originou o candidato: depois de uma
+        edição, a leitura (que revalida) continua a aceitá-lo, e a chave não
+        bate com a afirmação revista."""
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        revisao.editar(con, c.id, texto="Até 14 dias, sem custos.", por="Ana")
+        lido = registo.obter(con, c.id)
+        self.assertEqual(lido.estado, "editado")
+        self.assertEqual(
+            lido.dedupe_key,
+            candidatos.chave_dedupe(lido.loja, lido.tipo, lido.topico,
+                                    lido.afirmacao_original))
+        self.assertNotEqual(
+            lido.dedupe_key,
+            candidatos.chave_dedupe(lido.loja, lido.tipo, lido.topico,
+                                    lido.afirmacao))
 
 
 class Dedupe(Base):
@@ -208,6 +258,46 @@ class Dedupe(Base):
         self.assertEqual(existente.estado, "editado")
         self.assertEqual(existente.afirmacao, "Até 14 dias, sem custos.")
 
+    def test_mesma_politica_e_mesmas_condicoes_faz_dedupe(self) -> None:
+        a = self.novo(tipo="POLICY", condicoes="só com talão de compra",
+                      excecoes="exceto artigos personalizados")
+        b = self.novo(tipo="POLICY", condicoes="  SÓ com talao de compra ",
+                      excecoes="exceto artigos personalizados")
+        self.assertEqual(a.dedupe_key, b.dedupe_key)
+
+    def test_mesma_afirmacao_com_condicoes_diferentes_sao_dois_candidatos(
+            self) -> None:
+        """«Trocas aceites» e «trocas aceites, só em saldos» não são a mesma
+        política: o segundo não pode desaparecer em silêncio."""
+        con = self.abrir()
+        a, _ = registo.inserir(con, self.novo(tipo="POLICY",
+                                              condicoes="em qualquer altura"))
+        b, criado = registo.inserir(con, self.novo(tipo="POLICY",
+                                                   condicoes="só em saldos"))
+        self.assertTrue(criado)
+        self.assertNotEqual(a.id, b.id)
+        self.assertEqual(len(registo.listar(con)), 2)
+
+    def test_mesma_afirmacao_com_excecoes_diferentes_sao_dois_candidatos(
+            self) -> None:
+        con = self.abrir()
+        a, _ = registo.inserir(con, self.novo(tipo="POLICY"))
+        b, criado = registo.inserir(
+            con, self.novo(tipo="POLICY",
+                           excecoes="exceto artigos personalizados"))
+        self.assertTrue(criado)
+        self.assertNotEqual(a.id, b.id)
+        self.assertEqual(len(registo.listar(con)), 2)
+
+    def test_orientacao_ao_cliente_nao_entra_na_chave(self) -> None:
+        """Decisão documentada: a orientação ao cliente é a formulação da
+        mesma afirmação para fora, não conhecimento distinto. Entrar na chave
+        tornava a dedupe instável (uma reformulação de tom criava duplicado)
+        sem separar nada que a revisão humana precisasse de separar."""
+        a = self.novo(orientacao_cliente="Diz ao cliente que tem 30 dias.")
+        b = self.novo(orientacao_cliente="Informa que o prazo é de 30 dias.")
+        self.assertEqual(a.dedupe_key, b.dedupe_key)
+
 
 class IsolamentoPorLoja(Base):
     def test_cada_loja_tem_a_sua_base(self) -> None:
@@ -234,6 +324,64 @@ class IsolamentoPorLoja(Base):
         outra_raiz.mkdir(parents=True)
         with self.assertRaises(SystemExit):
             nucleo.config.pasta_de_estado(outra_raiz)
+
+    def test_candidato_de_outra_loja_e_recusado_nesta_base(self) -> None:
+        """O invariante central: a base da loja A não aceita um candidato que
+        diz ser da loja B, venha ele de onde vier -- não depende da CLI."""
+        con = self.abrir("loja-a")
+        with self.assertRaises(ErroCandidato):
+            registo.inserir(con, self.novo("loja-b"))
+        self.assertEqual(registo.listar(con), [])
+
+    def test_base_copiada_para_a_pasta_de_outra_loja_nao_abre(self) -> None:
+        """A dona fica registada em meta.loja: uma base copiada à mão para a
+        pasta errada falha em claro na abertura, em vez de se ler como se
+        fosse daqui."""
+        origem = registo.caminho_da_loja("loja-a")
+        con = registo.abrir_db(origem)
+        registo.inserir(con, self.novo("loja-a"))
+        con.close()
+        destino = registo.caminho_da_loja("loja-b", criar=False)
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(origem, destino)
+        with self.assertRaises(ErroCandidato):
+            registo.abrir_db(destino)
+
+    def test_linha_de_outra_loja_na_base_e_detetada_na_leitura(self) -> None:
+        """Corrupção manual: uma linha que diz ser de outra loja não se
+        devolve como se estivesse tudo bem."""
+        con = self.abrir("loja-a")
+        c, _ = registo.inserir(con, self.novo("loja-a"))
+        con.execute("UPDATE candidatos SET loja = 'loja-b' WHERE id = ?",
+                    (c.id,))
+        con.commit()
+        with self.assertRaises(ErroCandidato):
+            registo.listar(con)
+        with self.assertRaises(ErroCandidato):
+            registo.obter(con, c.id)
+
+    def test_duas_lojas_legitimas_continuam_isoladas_depois_das_guardas(
+            self) -> None:
+        """As guardas não podem atrapalhar o caso normal: cada loja escreve e
+        lê a sua base, e nenhuma vê a da outra."""
+        con_a, con_b = self.abrir("loja-a"), self.abrir("loja-b")
+        a, criado_a = registo.inserir(con_a, self.novo("loja-a"))
+        b, criado_b = registo.inserir(con_b, self.novo("loja-b"))
+        self.assertTrue(criado_a)
+        self.assertTrue(criado_b)
+        self.assertEqual([c.id for c in registo.listar(con_a)], [a.id])
+        self.assertEqual([c.id for c in registo.listar(con_b)], [b.id])
+        revisao.aprovar(con_b, b.id, por="Ana")
+        self.assertEqual(registo.obter(con_b, b.id).estado, "aprovado")
+        self.assertEqual(registo.obter(con_a, a.id).estado, "a_rever")
+
+    def test_nome_de_loja_nao_escapa_a_pasta_de_estado(self) -> None:
+        """`..` e afins não chegam a compor caminho nenhum: o nome passa pelo
+        mínimo do núcleo, como qualquer outra entrada."""
+        for nome in ("..", ".", "a/b", "a\\b", ""):
+            with self.subTest(nome=nome):
+                with self.assertRaises(SystemExit):
+                    registo.caminho_da_loja(nome, criar=False)
 
 
 class Persistencia(Base):
@@ -294,6 +442,59 @@ class Persistencia(Base):
         con.close()
         with self.assertRaises(ErroEsquema):
             registo.abrir_db(caminho)
+
+    def test_base_mais_nova_sai_intacta_da_tentativa_de_abertura(self) -> None:
+        """A versão lê-se antes de criar o que quer que seja: uma base do
+        futuro não pode ser alterada pelo código antigo antes da recusa."""
+        caminho = registo.caminho_da_loja("loja-a")
+        con = registo.abrir_db(caminho)
+        registo.inserir(con, self.novo())
+        con.execute("UPDATE meta SET valor = '99' WHERE chave = 'esquema'")
+        con.commit()
+        con.close()
+        antes = caminho.read_bytes()
+        with self.assertRaises(ErroEsquema):
+            registo.abrir_db(caminho)
+        self.assertEqual(caminho.read_bytes(), antes)
+        ro = registo.abrir_db_para_leitura(caminho)
+        self.addCleanup(ro.close)
+        tabelas = {l[0] for l in ro.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual(tabelas, {"meta", "candidatos"})
+
+    def test_degrau_de_migracao_em_falta_e_recusado_sem_escrever(self) -> None:
+        """Se a base precisa de uma migração que não está em _MIGRACOES, não
+        se escreve a versão final por cima: falha, e a base fica como estava."""
+        caminho = registo.caminho_da_loja("loja-a")
+        con = registo.abrir_db(caminho)
+        con.close()
+        antes = caminho.read_bytes()
+        with patch.object(registo, "SCHEMA_VERSAO", 2):
+            with self.assertRaises(ErroEsquema):
+                registo.abrir_db(caminho)
+        self.assertEqual(caminho.read_bytes(), antes)
+        ro = registo.abrir_db_para_leitura(caminho)
+        self.addCleanup(ro.close)
+        self.assertEqual(registo._versao_do_esquema(ro), 1)
+
+    def test_linha_com_tipo_invalido_na_base_falha_em_claro(self) -> None:
+        """A leitura revalida o domínio: uma linha corrompida à mão não entra
+        no domínio como se fosse válida."""
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        con.execute("UPDATE candidatos SET tipo = 'TONE' WHERE id = ?", (c.id,))
+        con.commit()
+        with self.assertRaises(ErroCandidato):
+            registo.obter(con, c.id)
+
+    def test_linha_com_forca_incoerente_na_base_falha_em_claro(self) -> None:
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())  # sem sinais: fraca
+        con.execute("UPDATE candidatos SET forca_evidencia = 'forte' "
+                    "WHERE id = ?", (c.id,))
+        con.commit()
+        with self.assertRaises(ErroCandidato):
+            registo.listar(con)
 
     def test_json_estragado_na_base_nao_entra_no_dominio(self) -> None:
         con = self.abrir()
@@ -376,6 +577,109 @@ class RevisaoHumana(Base):
             with self.subTest(acao=acao.__name__):
                 with self.assertRaises(ErroCandidato):
                     acao(con, c.id, por="Outra pessoa")
+
+
+class DecisaoNaPersistencia(Base):
+    """«Nenhuma decisão humana sem autoria» não pode existir só em
+    revisao.py: quem chama o registo diretamente -- ou escreve SQL à mão --
+    encontra a mesma regra no limite de escrita e no SQLite."""
+
+    def test_gravar_decisao_recusa_estado_invalido(self) -> None:
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        for estado in ("publicado", "a_rever", ""):
+            with self.subTest(estado=estado):
+                with self.assertRaises(ErroCandidato):
+                    registo.gravar_decisao(con, c.id, estado, "Ana",
+                                           "2026-09-16T10:00:00Z", "")
+        self.assertEqual(registo.obter(con, c.id).estado, "a_rever")
+
+    def test_gravar_decisao_recusa_decisao_anonima(self) -> None:
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        with self.assertRaises(ErroCandidato):
+            registo.gravar_decisao(con, c.id, "aprovado", "  ",
+                                   "2026-09-16T10:00:00Z", "")
+        with self.assertRaises(ErroCandidato):
+            registo.gravar_decisao(con, c.id, "aprovado", "Ana", "", "")
+        self.assertEqual(registo.obter(con, c.id).estado, "a_rever")
+
+    def test_gravar_edicao_recusa_edicao_anonima(self) -> None:
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        with self.assertRaises(ErroCandidato):
+            registo.gravar_edicao(con, c.id, "Outro texto.", " ",
+                                  "2026-09-16T10:00:00Z", "")
+        with self.assertRaises(ErroCandidato):
+            registo.gravar_edicao(con, c.id, "Outro texto.", "Ana", "", "")
+        self.assertEqual(registo.obter(con, c.id).estado, "a_rever")
+
+    def test_sqlite_recusa_estado_fora_do_vocabulario(self) -> None:
+        """O CHECK é a mesma regra ao nível do SQLite: nem uma escrita à mão
+        grava um estado que o vocabulário não conhece."""
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        with self.assertRaises(sqlite3.IntegrityError):
+            con.execute("UPDATE candidatos SET estado = 'publicado' "
+                        "WHERE id = ?", (c.id,))
+        con.rollback()
+
+    def test_sqlite_recusa_estado_revisto_sem_autoria(self) -> None:
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        with self.assertRaises(sqlite3.IntegrityError):
+            con.execute("UPDATE candidatos SET estado = 'aprovado' "
+                        "WHERE id = ?", (c.id,))
+        con.rollback()
+
+    def test_decisao_concorrente_nao_sobrescreve_a_autoria(self) -> None:
+        """Duas conexões leem `a_rever`; a segunda decisão encontra zero
+        linhas no UPDATE condicional e falha, em vez de apagar a autoria da
+        primeira."""
+        caminho = registo.caminho_da_loja("loja-a")
+        con1 = registo.abrir_db(caminho)
+        self.addCleanup(con1.close)
+        c, _ = registo.inserir(con1, self.novo())
+        con2 = registo.abrir_db(caminho)
+        self.addCleanup(con2.close)
+        self.assertEqual(registo.obter(con1, c.id).estado, "a_rever")
+        self.assertEqual(registo.obter(con2, c.id).estado, "a_rever")
+        revisao.aprovar(con1, c.id, por="Ana")
+        with self.assertRaises(ErroCandidato):
+            registo.gravar_decisao(con2, c.id, "rejeitado", "Bruno",
+                                   "2026-09-16T11:00:00Z", "")
+        lido = registo.obter(con2, c.id)
+        self.assertEqual(lido.estado, "aprovado")
+        self.assertEqual(lido.revisto_por, "Ana")
+
+    def test_edicao_concorrente_nao_sobrescreve_a_autoria(self) -> None:
+        caminho = registo.caminho_da_loja("loja-a")
+        con1 = registo.abrir_db(caminho)
+        self.addCleanup(con1.close)
+        c, _ = registo.inserir(con1, self.novo())
+        con2 = registo.abrir_db(caminho)
+        self.addCleanup(con2.close)
+        revisao.aprovar(con1, c.id, por="Ana")
+        with self.assertRaises(ErroCandidato):
+            registo.gravar_edicao(con2, c.id, "Texto do Bruno.", "Bruno",
+                                  "2026-09-16T11:00:00Z", "")
+        lido = registo.obter(con2, c.id)
+        self.assertEqual(lido.afirmacao, c.afirmacao)
+        self.assertEqual(lido.revisto_por, "Ana")
+
+
+class ErrosDeDominioNaEscrita(Base):
+    def test_colisao_de_id_e_erro_de_dominio_nao_sqlite(self) -> None:
+        """Um id duplicado com outro conteúdo não vaza IntegrityError: o
+        contrato do pacote é ErroCandidato."""
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        outro = self.novo(id=c.id,
+                          afirmacao="Outra afirmação, outro conhecimento.")
+        self.assertNotEqual(outro.dedupe_key, c.dedupe_key)
+        with self.assertRaises(ErroCandidato):
+            registo.inserir(con, outro)
+        self.assertEqual(len(registo.listar(con)), 1)
 
 
 class SemAprovacaoEmMassa(Base):
@@ -473,6 +777,66 @@ class CLI(Base):
         self.assertEqual(codigo, 1)
         self.assertIn("Recusado", texto)
 
+    def test_rever_sem_acao_mostra_o_candidato_inteiro(self) -> None:
+        """A listagem corta a afirmação para dar overview; a decisão tem de
+        poder ver tudo antes: afirmação completa, condições, exceções, fonte,
+        sinais e força."""
+        con = self.abrir()
+        afirmacao = ("As devoluções são aceites até 30 dias após a compra, "
+                     "contados da data de entrega, em todo o catálogo, "
+                     "incluindo artigos em promoção.")
+        self.assertGreater(len(afirmacao), 110)  # cortada na listagem
+        c, _ = registo.inserir(con, self.novo(
+            afirmacao=afirmacao, tipo="POLICY", categoria="loja",
+            topico="devolucoes",
+            orientacao_cliente="Diz ao cliente que tem 30 dias para devolver.",
+            condicoes="só com talão de compra",
+            excecoes="exceto artigos personalizados",
+            fonte_url="https://loja.example/devolucoes",
+            fonte_excerto="Aceitamos devoluções até 30 dias após a compra.",
+            fonte_tipo="pagina_politicas",
+            sinais_evidencia=("explicita_na_fonte", "excerto_direto"),
+            conflito_com="kc_" + "d" * 32))
+        con.close()
+        codigo, texto = self._correr(["--rever", c.id, "--loja", "loja-a"])
+        self.assertEqual(codigo, 0)
+        self.assertIn(afirmacao, texto)  # completa, sem corte
+        self.assertNotIn("...", texto)
+        for parte in (c.id, "loja-a", "POLICY", "loja", "devolucoes",
+                      c.orientacao_cliente, c.condicoes, c.excecoes,
+                      c.fonte_url, c.fonte_excerto, c.fonte_tipo,
+                      "explicita_na_fonte", "excerto_direto", "moderada",
+                      c.conflito_com, "a_rever", "--por"):
+            with self.subTest(parte=parte):
+                self.assertIn(parte, texto)
+
+    def test_rever_sem_acao_e_so_leitura(self) -> None:
+        """Inspecionar não cria a base que inspeciona, nem a muda."""
+        codigo, _ = self._correr(
+            ["--rever", "kc_" + "f" * 32, "--loja", "loja-a"])
+        self.assertEqual(codigo, 1)
+        self.assertFalse(
+            registo.caminho_da_loja("loja-a", criar=False).is_file())
+
+    def test_detalhe_depois_de_edicao_mostra_o_original(self) -> None:
+        con = self.abrir()
+        c, _ = registo.inserir(con, self.novo())
+        revisao.editar(con, c.id, texto="Até 14 dias, sem custos.", por="Ana")
+        con.close()
+        codigo, texto = self._correr(["--rever", c.id, "--loja", "loja-a"])
+        self.assertEqual(codigo, 0)
+        self.assertIn("editado", texto)
+        self.assertIn("Até 14 dias, sem custos.", texto)
+        self.assertIn("As devoluções são aceites até 30 dias.", texto)
+        self.assertIn("Ana", texto)
+
+    def test_detalhe_de_inexistente_diz_que_nao_existe(self) -> None:
+        self.abrir().close()
+        codigo, texto = self._correr(
+            ["--rever", "kc_" + "f" * 32, "--loja", "loja-a"])
+        self.assertEqual(codigo, 1)
+        self.assertIn("não existe", texto)
+
 
 class SemRedeSemModelo(Base):
     """A M1 é domínio + persistência + revisão: corre com a internet desligada
@@ -484,10 +848,17 @@ class SemRedeSemModelo(Base):
     # E nenhum import pode ser de rede.
     IMPORTS_DE_REDE = ("httpx", "requests", "urllib", "socket", "aiohttp")
 
+    def _ficheiros_python(self, pasta: Path) -> list[Path]:
+        """Recursivo de propósito: uma macro posterior pode criar subpacotes,
+        e um glob("*.py") deixava de os ver. Só o __pycache__ fica de fora --
+        é artefacto de execução, não código."""
+        return [f for f in sorted(pasta.rglob("*.py"))
+                if "__pycache__" not in f.parts]
+
     def test_o_pacote_nao_importa_rede_nem_modelo(self) -> None:
         import re as _re
         pasta = Path(__file__).parent / "descoberta"
-        for ficheiro in pasta.glob("*.py"):
+        for ficheiro in self._ficheiros_python(pasta):
             with self.subTest(ficheiro=ficheiro.name):
                 texto = ficheiro.read_text(encoding="utf-8")
                 for nome in self.FORNECEDORES:
@@ -498,6 +869,22 @@ class SemRedeSemModelo(Base):
                         for modulo in self.IMPORTS_DE_REDE:
                             self.assertNotIn(modulo, linha,
                                              f"{linha} em {ficheiro.name}")
+
+    def test_o_scan_e_recursivo(self) -> None:
+        """A guarda tem de apanhar um ficheiro aninhado num subpacote, e de
+        ignorar o __pycache__."""
+        with TemporaryDirectory() as tmp:
+            pasta = Path(tmp)
+            (pasta / "plano").mkdir()
+            (pasta / "__pycache__").mkdir()
+            (pasta / "ok.py").write_text("import json\n", encoding="utf-8")
+            (pasta / "plano" / "motor.py").write_text("import socket\n",
+                                                      encoding="utf-8")
+            (pasta / "__pycache__" / "lixo.py").write_text(
+                "import socket\n", encoding="utf-8")
+            vistos = {f.relative_to(pasta).as_posix()
+                      for f in self._ficheiros_python(pasta)}
+            self.assertEqual(vistos, {"ok.py", "plano/motor.py"})
 
     def test_os_modulos_importam_sem_credenciais(self) -> None:
         """Num processo limpo, com um ambiente sem chaves nenhumas."""

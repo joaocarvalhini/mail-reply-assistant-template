@@ -48,6 +48,34 @@ tags:
   migrada nem alterada por esta decisão.
 - A descoberta a partir de emails históricos é **opt-in por loja**.
 
+## Refinamento arquitetural: uma base = um módulo dono do seu SQL
+
+**Data:** 2026-09-16
+**Aprovado por:** responsável do projeto, em 2026-09-16 (instrução de correção
+da M1, após revisão independente da fundação)
+**Âmbito:** organização do acesso a SQLite neste repositório
+
+**Decisão.** A regra anterior — «todo o SQL vive em `nucleo/registo.py`» — é
+refinada para: **cada base de dados tem um único módulo dono do seu SQL.**
+
+**Motivo.** A V1 introduziu uma segunda base (`estado/<loja>/descoberta.db`).
+Forçar o SQL dela em `nucleo/registo.py` misturava dois domínios independentes
+no mesmo módulo e fazia o núcleo do assistente conhecer o vocabulário da
+descoberta; duplicar a regra original («um módulo para todo o SQL») deixou de
+fazer sentido no momento em que passou a haver duas bases com donos naturais
+distintos.
+
+**Consequências.**
+
+- `assistente.db` continua a pertencer a `nucleo/registo.py`;
+- `descoberta.db` pertence a `descoberta/registo.py`;
+- isto **não** autoriza SQL espalhado por ferramentas ou pacotes: o defeito
+  original (SQL em sete sítios) continua proibido, e a guarda
+  `SqlNumSitioSo` em `test_assistente.py` impõe a lista fechada de donos —
+  hoje exatamente dois;
+- um terceiro dono (uma base nova) exige alterar essa lista, visível em diff,
+  e decisão explícita.
+
 ## Revisitar quando
 
 - A V1 beta tiver produzido candidatos reais suficientes para medir precisão e

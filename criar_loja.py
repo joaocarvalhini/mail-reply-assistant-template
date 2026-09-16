@@ -17,6 +17,7 @@
     python criar_loja.py --custo      --loja <nome>  o custo mensal estimado
     python criar_loja.py --ficha-publica --loja <nome>   a parte versionável da ficha
     python criar_loja.py --candidatos --loja <nome>      os candidatos a conhecimento
+    python criar_loja.py --rever <id> --loja <nome>      o candidato inteiro, antes de decidir
     python criar_loja.py --rever <id> --loja <nome> --acao aprovar --por <quem>
 
 Porque existe
@@ -503,8 +504,78 @@ def _candidatos(nome: str) -> int:
     return 0
 
 
+def _detalhe_candidato(caminho: Path, id: str, nome: str) -> int:
+    """O candidato inteiro, read-only. A listagem corta a afirmação para dar
+    overview; decidir sem ver a afirmação completa, as condições, a fonte e os
+    sinais não é revisão -- por isso o detalhe existe e não escreve nada."""
+    if not caminho.is_file():
+        print(f"Não há base de candidatos em {caminho}.")
+        return 1
+    con = registo_d.abrir_db_para_leitura(caminho)
+    try:
+        c = registo_d.obter(con, id)
+    finally:
+        con.close()
+    if c is None:
+        print(f"O candidato {id} não existe nesta loja.")
+        print(f"A lista: python criar_loja.py --candidatos --loja {nome}")
+        return 1
+    print()
+    print(f"Candidato {c.id} — loja {c.loja} — estado: {c.estado}")
+    print()
+    print(f"  tipo:        {c.tipo}")
+    if c.categoria:
+        print(f"  categoria:   {c.categoria}")
+    if c.topico:
+        print(f"  tópico:      {c.topico}")
+    print()
+    print(f"  afirmação:   {c.afirmacao}")
+    if c.afirmacao_original and c.afirmacao_original != c.afirmacao:
+        print(f"  original:    {c.afirmacao_original}")
+    if c.orientacao_cliente:
+        print()
+        print(f"  ao cliente:  {c.orientacao_cliente}")
+    if c.condicoes:
+        print(f"  condições:   {c.condicoes}")
+    if c.excecoes:
+        print(f"  exceções:    {c.excecoes}")
+    if c.fonte_url or c.fonte_excerto or c.fonte_tipo:
+        print()
+        if c.fonte_tipo:
+            print(f"  fonte ({c.fonte_tipo}):")
+        else:
+            print("  fonte:")
+        if c.fonte_url:
+            print(f"    url:     {c.fonte_url}")
+        if c.fonte_excerto:
+            print(f"    excerto: {c.fonte_excerto}")
+    print()
+    print(f"  evidência:   {c.forca_evidencia}"
+          + (f" ({', '.join(c.sinais_evidencia)})" if c.sinais_evidencia
+             else " (sem sinais)"))
+    if c.conflito_com:
+        print(f"  em conflito com: {c.conflito_com}")
+    if c.campo_ficha:
+        print(f"  campo da ficha:  {c.campo_ficha}")
+    print(f"  criado em:   {c.criado_em}")
+    if c.estado != "a_rever":
+        print(f"  revisto por: {c.revisto_por} em {c.revisto_em}")
+        if c.nota_revisao:
+            print(f"  nota:        {c.nota_revisao}")
+    else:
+        print()
+        print("Decidir (um de cada vez, com o teu nome):")
+        print(f"  python criar_loja.py --rever {c.id} --loja {nome} "
+              "--acao aprovar|editar|rejeitar|perguntar --por <quem>")
+    return 0
+
+
 def _rever(args, nome: str) -> int:
-    """Uma decisão humana sobre um candidato. Um de cada vez, com nome."""
+    """--rever <id> sem --acao mostra o candidato inteiro (read-only); com
+    --acao é uma decisão humana sobre ele. Um de cada vez, com nome."""
+    caminho = registo_d.caminho_da_loja(nome, criar=False)
+    if not args.acao:
+        return _detalhe_candidato(caminho, args.rever, nome)
     if not args.por:
         print("Falta --por: rever sem dizer quem reviu não é revisão.")
         return 2
@@ -515,7 +586,6 @@ def _rever(args, nome: str) -> int:
     if args.acao == "editar" and not args.texto.strip():
         print("Editar sem --texto não é edição.")
         return 2
-    caminho = registo_d.caminho_da_loja(nome, criar=False)
     if not caminho.is_file():
         print(f"Não há base de candidatos em {caminho}: nada a rever.")
         return 1
@@ -777,8 +847,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--candidatos", action="store_true",
                    help="os candidatos a conhecimento da loja (read-only)")
     p.add_argument("--rever", default="", metavar="ID",
-                   help="revê um candidato: --acao aprovar|editar|rejeitar|perguntar "
-                        "--por <quem> [--nota …] [--texto …]")
+                   help="sem --acao, mostra o candidato inteiro (read-only); "
+                        "com --acao aprovar|editar|rejeitar|perguntar e --por "
+                        "<quem>, decide [--nota …] [--texto …]")
     p.add_argument("--acao", default="",
                    help="no --rever, a decisão: aprovar, editar, rejeitar, perguntar")
     p.add_argument("--texto", default="",

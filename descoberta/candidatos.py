@@ -21,11 +21,21 @@ identidades se entrarem por caminhos diferentes.
 
 A `dedupe_key` não é identidade. Serve só para idempotência: reinserir o
 mesmo candidato na mesma loja devolve o que já lá está em vez de criar outro.
-Deriva de (loja, tipo, tópico, afirmação) normalizados -- sem datas, sem
-fonte, sem nada volátil -- e **não muda quando a afirmação é editada**: a
-chave continua a apontar para o texto que originou o candidato, e é isso que
-impede a redescoberta do mesmo trecho de criar um duplicado de algo que já
-foi revisto. As consequências, deliberadas na V1:
+Deriva de (loja, tipo, tópico, afirmação, condições, exceções) normalizados
+-- sem datas, sem fonte, sem nada volátil -- e **não muda quando a afirmação
+é editada**: a chave continua a apontar para o texto que originou o
+candidato, e é isso que impede a redescoberta do mesmo trecho de criar um
+duplicado de algo que já foi revisto.
+
+Condições e exceções entram na chave porque duas políticas com a mesma frase
+e condições diferentes **são conhecimento diferente** («trocas aceites» e
+«trocas aceites, exceto em saldos» não podem colidir e o segundo desaparecer
+em silêncio). A `orientacao_cliente` fica de fora de propósito: é a
+formulação para o cliente da mesma afirmação, e incluí-la tornava a dedupe
+instável (uma reformulação de tom criava duplicado) sem distinguir
+conhecimento nenhum.
+
+As consequências, deliberadas na V1:
 
 - a mesma dedupe_key reaparece → o candidato existente é devolvido, inalterado;
 - a fonte muda → a fonte não entra na chave; a reinserção é ignorada;
@@ -114,14 +124,18 @@ def _normalizar(texto: str) -> str:
     return re.sub(r"\s+", " ", sem_acentos)
 
 
-def chave_dedupe(loja: str, tipo: str, topico: str, afirmacao: str) -> str:
+def chave_dedupe(loja: str, tipo: str, topico: str, afirmacao: str,
+                 condicoes: str = "", excecoes: str = "") -> str:
     """A chave de idempotência. Não é identidade: ver o docstring do módulo.
 
     A loja entra na chave apesar de cada loja ter a sua própria base: se um
     dia duas bases forem lidas juntas (exportação, frota), a chave continua a
-    não colidir entre lojas.
+    não colidir entre lojas. Condições e exceções entram porque distinguem
+    conhecimento; a orientação ao cliente não entra, porque é formulação e
+    não conteúdo -- ver o docstring do módulo.
     """
-    corpo = "\x1f".join((loja, tipo, _normalizar(topico), _normalizar(afirmacao)))
+    corpo = "\x1f".join((loja, tipo, _normalizar(topico), _normalizar(afirmacao),
+                         _normalizar(condicoes), _normalizar(excecoes)))
     return hashlib.sha256(corpo.encode("utf-8")).hexdigest()
 
 
@@ -130,9 +144,10 @@ def forca_de(sinais: Iterable[str]) -> str:
 
     As regras são as da decisão, e são propositalmente duras nos dois lados:
     evidência observada em emails históricos é sempre fraca (foi vista, não foi
-    confirmada), e nada com conflito ou inferência é forte -- mesmo que esteja
-    explícito na fonte, porque estar escrito numa página não resolve a
-    contradição com outra.
+    confirmada), e nada com conflito, inferência ou fonte alterada é forte --
+    mesmo que esteja explícito na fonte, porque estar escrito numa página não
+    resolve a contradição com outra, e uma fonte alterada já não é a fonte que
+    foi lida: o excerto não se pode confirmar onde se leu.
     """
     lidos = set(sinais)
     desconhecidos = lidos - set(SINAIS)
@@ -143,7 +158,7 @@ def forca_de(sinais: Iterable[str]) -> str:
         )
     if "historico_observado" in lidos:
         return "fraca"
-    if lidos & {"conflito", "inferencia"}:
+    if lidos & {"conflito", "inferencia", "fonte_alterada"}:
         return "moderada"
     if {"explicita_na_fonte", "excerto_direto", "fonte_primaria"} <= lidos:
         return "forte"
@@ -196,7 +211,8 @@ def validar(c: Candidato) -> None:
 
     Não é um framework de validação: é a lista curta do que tornaria a base
     mentirosa -- vocabulário fora das listas, afirmação vazia, id fora de
-    forma, ou um candidato que se declara em conflito consigo próprio.
+    forma, campos derivados (força, dedupe_key) que não batem com os campos
+    canónicos, ou um candidato que se declara em conflito consigo próprio.
     """
     if not _ID.fullmatch(c.id):
         raise ErroCandidato(
@@ -225,7 +241,27 @@ def validar(c: Candidato) -> None:
             f"força de evidência desconhecida: {c.forca_evidencia!r}. "
             f"Válidas: {', '.join(FORCAS)}."
         )
-    forca_de(c.sinais_evidencia)  # recusa sinais fora da lista
+    # Os campos derivados não se aceitam, verificam-se: a força é a que os
+    # sinais dão, e a dedupe_key é a dos campos canónicos. Quem os escreve à
+    # mão está a mentir sobre a evidência ou a tentar fugir à idempotência.
+    esperada = forca_de(c.sinais_evidencia)  # também recusa sinais fora da lista
+    if c.forca_evidencia != esperada:
+        raise ErroCandidato(
+            f"força '{c.forca_evidencia}' não corresponde aos sinais "
+            f"{sorted(c.sinais_evidencia)} (dão '{esperada}'). A força não se "
+            "declara, deriva-se."
+        )
+    # Candidatos editados: a chave foi calculada sobre a afirmação que originou
+    # o candidato, não sobre o texto revisto -- é essa a regra da dedupe.
+    original = c.afirmacao_original or c.afirmacao
+    chave = chave_dedupe(c.loja, c.tipo, c.topico, original,
+                         c.condicoes, c.excecoes)
+    if c.dedupe_key != chave:
+        raise ErroCandidato(
+            "dedupe_key não corresponde aos campos canónicos (loja, tipo, "
+            "tópico, afirmação original, condições, exceções). A chave não se "
+            "declara, deriva-se."
+        )
     if c.conflito_com and c.conflito_com == c.id:
         raise ErroCandidato("um candidato não pode estar em conflito consigo próprio.")
 
@@ -245,7 +281,8 @@ def novo(*, loja: str, tipo: str, afirmacao: str, topico: str = "",
     """
     c = Candidato(
         id=id or novo_id(),
-        dedupe_key=chave_dedupe(loja, tipo, topico, afirmacao),
+        dedupe_key=chave_dedupe(loja, tipo, topico, afirmacao,
+                                condicoes, excecoes),
         loja=loja,
         tipo=tipo,
         afirmacao=afirmacao,
