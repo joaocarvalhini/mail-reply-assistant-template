@@ -16,6 +16,11 @@ tags:
 **Aprovado por:** responsável do projeto, em 2026-09-16
 **Âmbito:** arquitetura do produto até à beta convidada
 
+> **Parcialmente superseded/emendada em 2026-09-17** por
+> [`2026-09-17-beta-self-service-first.md`](2026-09-17-beta-self-service-first.md):
+> supersede os pontos 12 e 14 e emenda os pontos 6, 7, 8 e 11. O resto desta
+> decisão mantém-se em vigor tal como foi aprovado.
+
 ## Decisão
 
 A arquitetura necessária até à beta está aprovada e congelada. A fase de
