@@ -16,6 +16,15 @@
 
 import { ErroHttp } from './http.js';
 
+// Um token opaco de 256 bits, gerado com CSPRNG e nunca derivado de um id.
+// Serve os tokens de agente que o control plane emite no provisionamento: o
+// valor em claro sai uma única vez, no payload do job, e na base fica o hash.
+export function gerarTokenOpaco() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 export async function hashDeToken(token) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');

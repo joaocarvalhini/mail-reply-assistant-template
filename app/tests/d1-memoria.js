@@ -1,7 +1,11 @@
-// Adaptador de testes: uma APP D1 em memória sobre node:sqlite, com a
-// interface do binding D1 (prepare/bind/run/first/all). As migrations, o
-// ledger e os testes de isolamento correm assim contra SQL real, em vez de
-// um falso por tabela que só conhece as queries de hoje.
+// Adaptador de testes: uma D1 em memória sobre node:sqlite, com a interface
+// do binding D1 (prepare/bind/run/first/all). As migrations, o ledger e os
+// testes de isolamento correm assim contra SQL real, em vez de um falso por
+// tabela que só conhece as queries de hoje.
+//
+// Duas bases, como em produção (§3.8): a APP D1 das migrations de app/, e a
+// INTAKE D1 das migrations do website — o control plane lê lá o onboarding
+// que o convite carrega, e o schema é o mesmo ficheiro que o website aplica.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -9,15 +13,20 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const RAIZ_APP = dirname(dirname(fileURLToPath(import.meta.url)));
+const RAIZ_WEBSITE = join(dirname(RAIZ_APP), 'website');
 
-export function ficheirosMigracao() {
-  const pasta = join(RAIZ_APP, 'migrations');
+function migracoesDe(raiz) {
+  const pasta = join(raiz, 'migrations');
   return readdirSync(pasta).filter((f) => f.endsWith('.sql')).sort()
     .map((f) => join(pasta, f));
 }
 
-export function aplicarMigracoes(sqlite) {
-  for (const ficheiro of ficheirosMigracao()) {
+export function ficheirosMigracao() {
+  return migracoesDe(RAIZ_APP);
+}
+
+export function aplicarMigracoes(sqlite, ficheiros = ficheirosMigracao()) {
+  for (const ficheiro of ficheiros) {
     const sql = readFileSync(ficheiro, 'utf8');
     // Comentários `--` fora antes de cortar por ';': há prosa com pontos e
     // vírgulas nos cabeçalhos. O SQL das migrations não usa '--' nem ';'
@@ -38,6 +47,19 @@ export function d1Memoria({ migrar = true } = {}) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON');
   if (migrar) aplicarMigracoes(sqlite);
+  return adaptar(sqlite);
+}
+
+// A INTAKE D1 do website, com o schema real de website/migrations. É só de
+// leitura para o control plane; os testes escrevem nela para montar o
+// onboarding que o convite carrega.
+export function d1IntakeMemoria() {
+  const sqlite = new DatabaseSync(':memory:');
+  aplicarMigracoes(sqlite, migracoesDe(RAIZ_WEBSITE));
+  return adaptar(sqlite);
+}
+
+function adaptar(sqlite) {
   return {
     sqlite,
     prepare(sql) {

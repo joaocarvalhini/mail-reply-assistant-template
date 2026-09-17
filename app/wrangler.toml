@@ -1,12 +1,28 @@
 # APP — control plane (dashboard + plano de agente)
-# Workers com Static Assets (BETA-ARCHITECTURE.md §3.6). M0 entrega só a
-# fundação: schema da APP D1, identity(), auth do plano de agente, cifra,
-# claims, ledger e contratos. O Worker de entrada e o frontend React chegam
-# em M1; por isso `main` e `assets` ficam comentados até lá.
+# Workers com Static Assets (BETA-ARCHITECTURE.md §3.6). M1 acrescenta o Worker
+# de entrada do plano da app e o frontend (React + TS + Vite, §3.5), que vive em
+# `ui/` com o seu próprio package.json e compila para `dist/`.
+#
+# O Worker fica em JS como o resto de `src/`: a app não tem dependências e os
+# testes correm-no direto em `node --test`. O stack congelado de §3.5 é o do
+# dashboard, e é esse que `ui/` usa.
 name = "mail-reply-assistant-app"
 compatibility_date = "2025-01-01"
-# main = "src/worker.ts"              # M1
-# assets = { directory = "dist" }     # M1 (frontend React + TS + Vite)
+main = "src/worker.js"
+
+# `run_worker_first` para /api/*: sem isso o fallback de SPA respondia index.html
+# a uma rota de API que não existisse, em vez do 404 do Worker.
+[assets]
+directory = "dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+# O team domain da organização Zero Trust e o AUD tag da aplicação Access à
+# frente de app.<dominio> (§3.7). Não são segredos — são identificadores — mas
+# são por preencher até E3 estar configurado.
+[vars]
+ACCESS_TEAM_DOMAIN = "placeholder-team-domain"
+ACCESS_AUD = "placeholder-aud-tag"
 
 # APP D1 — domínio autenticado e multi-tenant, separado da INTAKE D1 do
 # website (§3.8). Criar com `npx wrangler d1 create mail-reply-assistant-app`
@@ -16,6 +32,15 @@ binding = "APP_DB"
 database_name = "mail-reply-assistant-app"
 database_id = "placeholder-criar-com-wrangler-d1-create"
 migrations_dir = "migrations"
+
+# INTAKE D1 — a base do website, em LEITURA. As duas bases continuam separadas
+# e a INTAKE não é migrada (§3.8): o convite carrega o `onboarding_id` e o passo
+# 1 do wizard chega pré-preenchido com as respostas que o lojista já deu. O
+# control plane só lê `onboardings`; quem escreve é o website.
+[[d1_databases]]
+binding = "INTAKE_DB"
+database_name = "mail-reply-assistant-intake"
+database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 
 # Dois hostnames, duas fronteiras (§3.7):
 #   app.<dominio>     — atrás de Cloudflare Access (Everyone + OTP); browser.

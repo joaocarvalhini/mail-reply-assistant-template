@@ -1,0 +1,198 @@
+// O Worker de entrada do plano da app — `app.<dominio>` (BETA-ARCHITECTURE.md
+// §3.6, §3.7, §6).
+//
+// M1 entrega o vertical slice do Account + Store Setup e mais nada:
+//
+//   POST /api/claim                       convite → store + membership owner
+//   GET  /api/lojas                       as lojas do utilizador (só as dele)
+//   GET  /api/lojas/:id/wizard/loja       passo 1, derivado, pré-preenchido
+//   POST /api/lojas/:id/wizard/loja       desired revisão N+1 (+ provisioning)
+//
+// Regras que não se contornam aqui:
+//
+//   - a identidade vem SÓ do JWT do Access, por `identity()`. Sem JWT válido é
+//     401 e não há segundo caminho de autenticação;
+//   - um `store_id` do browser nunca autoriza: toda a rota de loja passa por
+//     `exigirMembership()`, que devolve 404 a quem não tem membership — 403
+//     confirmaria que a loja existe;
+//   - o browser não decide conclusão de passo, revisão atual nem criação de
+//     provisioning job. Decide-se tudo deste lado.
+//
+// O token do claim vai no CORPO, nunca no caminho: um `/claim/<token>` chega
+// a logs de servidor, a histórico de browser e a Referer. O link do email abre
+// a SPA, que o envia por POST.
+
+import { erro, json, responderErro, ErroHttp } from './http.js';
+import { identity, espelharPerfil } from './identity.js';
+import { exigirMembership, lojasDoUtilizador } from './autorizacao.js';
+import { consumirClaim } from './claims.js';
+import { trocarClaimPorLoja } from './loja.js';
+import { lerOnboarding, nomeDaLoja, preencherDeOnboarding } from './onboarding.js';
+import { estadoDoPasso1, validarPayload } from './wizard.js';
+import { gravarRevisao, revisaoAtual } from './desired.js';
+import { criarJobDeProvisionamento, jobDeProvisionamento } from './provisioning.js';
+
+const LIMITE_CORPO = 512 * 1024; // a desired config de uma loja cabe aqui com folga
+
+async function lerJson(request) {
+  const tamanho = Number(request.headers.get('Content-Length') ?? 0);
+  if (tamanho > LIMITE_CORPO) throw new ErroHttp(413, 'Pedido demasiado grande.');
+  try {
+    return await request.json();
+  } catch {
+    throw new ErroHttp(400, 'Corpo do pedido inválido.');
+  }
+}
+
+// `buscarJwks` é a única costura injetável: em produção o identity() vai ao
+// endpoint de certs do team domain; nos testes recebe o JWKS do Access falso.
+// Fora daqui nada nesta app sabe que o Cloudflare Access existe.
+let buscarJwksDoWorker = null;
+
+function configAccess(env) {
+  const { ACCESS_TEAM_DOMAIN: teamDomain, ACCESS_AUD: audience } = env;
+  // Falta de configuração é falha nossa, não do pedido: sai como 500 genérico,
+  // sem dizer ao browser o que falta.
+  if (!teamDomain || !audience) throw new Error('Access por configurar.');
+  return buscarJwksDoWorker
+    ? { teamDomain, audience, buscar: buscarJwksDoWorker }
+    : { teamDomain, audience };
+}
+
+// Toda a rota autenticada começa aqui: JWT do Access → identidade → espelho de
+// perfil (§4). O espelho é idempotente e corre a cada pedido.
+async function autenticar(request, env) {
+  const identidade = await identity(request, configAccess(env));
+  await espelharPerfil(env.APP_DB, identidade);
+  return identidade;
+}
+
+// POST /api/claim — a troca do convite. O claim é one-time e atómico; a loja
+// nasce do mesmo consumo (§7.1).
+async function postClaim(request, env) {
+  const identidade = await autenticar(request, env);
+  const { token } = await lerJson(request);
+  if (typeof token !== 'string' || !token.trim()) {
+    throw new ErroHttp(400, 'Convite em falta.');
+  }
+  const resultado = await consumirClaim(env.APP_DB, token.trim(), { identidade });
+
+  // O nome da loja é a resposta do onboarding que o convite carrega. Resolvê-lo
+  // depois do consumo é deliberado: se a INTAKE não responder, o convite fica
+  // consumido mas sem loja, e a reapresentação do mesmo link (replay da mesma
+  // identidade) retoma a criação em vez de queimar o convite.
+  const onboarding = await lerOnboarding(env.INTAKE_DB, resultado.claim.onboarding_id);
+  const troca = await trocarClaimPorLoja(env.APP_DB, {
+    resultadoClaim: resultado, identidade, nome: nomeDaLoja(onboarding),
+  });
+  return json({
+    estado: resultado.estado === 'replay' ? 'replay' : troca.estado,
+    loja: troca.loja,
+  });
+}
+
+// GET /api/lojas — só as lojas do utilizador. Quem não tem nenhuma recebe uma
+// lista vazia: não vê ids alheios nem confirma que existem.
+async function getLojas(request, env) {
+  const identidade = await autenticar(request, env);
+  return json({ lojas: await lojasDoUtilizador(env.APP_DB, identidade.id) });
+}
+
+// A loja de uma rota, resolvida SEMPRE por membership.
+async function lojaAutorizada(request, env, storeId) {
+  const identidade = await autenticar(request, env);
+  await exigirMembership(env.APP_DB, identidade.id, storeId);
+  const loja = await env.APP_DB.prepare(
+    'SELECT id, slug, nome, estado, desired_revision, effective_revision FROM stores WHERE id = ?',
+  ).bind(storeId).first();
+  if (!loja) throw new ErroHttp(404, 'Loja não encontrada.');
+  return { identidade, loja };
+}
+
+// O claim que deu origem à loja — é dele que vem o onboarding a pré-preencher.
+async function onboardingDaLoja(env, storeId) {
+  const claim = await env.APP_DB.prepare(
+    'SELECT onboarding_id FROM claims WHERE store_id = ?',
+  ).bind(storeId).first();
+  return lerOnboarding(env.INTAKE_DB, claim?.onboarding_id);
+}
+
+// GET /api/lojas/:id/wizard/loja — o passo 1.
+//
+// Sem revisão nenhuma, o passo nasce pré-preenchido com as respostas do
+// onboarding; com revisão, mostra o que está gravado. Em ambos os casos o
+// estado do passo é DERIVADO — nunca uma flag lida da base.
+async function getWizardLoja(request, env, storeId) {
+  const { loja } = await lojaAutorizada(request, env, storeId);
+  const revisao = await revisaoAtual(env.APP_DB, storeId);
+  let payload = revisao?.payload ?? null;
+  let porResponder = [];
+  if (!payload) {
+    const preenchimento = preencherDeOnboarding(await onboardingDaLoja(env, storeId));
+    payload = { campos: preenchimento.campos };
+    porResponder = preenchimento.por_responder;
+  }
+  return json({
+    loja,
+    revisao_atual: revisao?.revision ?? 0,
+    passo: estadoDoPasso1(payload),
+    por_responder: porResponder,
+    provisionamento: await jobDeProvisionamento(env.APP_DB, storeId),
+  });
+}
+
+// POST /api/lojas/:id/wizard/loja — grava a revisão seguinte e, quando o passo
+// fecha, agenda o provisionamento. O browser manda a revisão que estava a
+// editar; se já não for a atual, é conflito (§3.10).
+async function postWizardLoja(request, env, storeId) {
+  const { identidade, loja } = await lojaAutorizada(request, env, storeId);
+  const corpo = await lerJson(request);
+  const payload = validarPayload(corpo);
+  const base = corpo.base_revision;
+  if (!Number.isSafeInteger(base) || base < 0) {
+    throw new ErroHttp(400, 'Revisão base em falta.');
+  }
+  const { revision } = await gravarRevisao(env.APP_DB, {
+    storeId, baseRevision: base, payload, ator: identidade.id,
+  });
+
+  const passo = estadoDoPasso1(payload);
+  let provisionamento = await jobDeProvisionamento(env.APP_DB, storeId);
+  if (passo.completo && !provisionamento) {
+    const criacao = await criarJobDeProvisionamento(env.APP_DB, {
+      loja, desiredRevision: revision, ator: identidade.id,
+    });
+    provisionamento = criacao.job;
+  }
+  return json({ revisao_atual: revision, passo, provisionamento });
+}
+
+const ROTA_WIZARD = /^\/api\/lojas\/([^/]+)\/wizard\/loja$/;
+
+export function criarWorker({ buscarJwks } = {}) {
+  buscarJwksDoWorker = buscarJwks ?? null;
+  return worker;
+}
+
+const worker = {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    const metodo = request.method;
+    try {
+      if (pathname === '/api/claim' && metodo === 'POST') return await postClaim(request, env);
+      if (pathname === '/api/lojas' && metodo === 'GET') return await getLojas(request, env);
+      const wizard = ROTA_WIZARD.exec(pathname);
+      if (wizard) {
+        const storeId = decodeURIComponent(wizard[1]);
+        if (metodo === 'GET') return await getWizardLoja(request, env, storeId);
+        if (metodo === 'POST') return await postWizardLoja(request, env, storeId);
+        return erro(405, 'Método não permitido.');
+      }
+      return erro(404, 'Não encontrado.');
+    } catch (falha) {
+      return responderErro(falha);
+    }
+  },
+};
+
+export default worker;

@@ -1,0 +1,33 @@
+{
+  "porque": "O slug da loja é validado no control plane (JS) e outra vez no host (Python), por decisão de BETA-ARCHITECTURE.md §7.2. São duas implementações da mesma regra: nucleo/config.py (SLUG_TECNICO, pasta_a_partir_do_nome) e app/src/loja.js. Esta tabela é lida pelos testes dos dois lados — app/tests/loja.test.js e test_projecao_app.py — para elas não poderem divergir em silêncio.",
+  "derivacao": [
+    { "nome": "Loja Nova", "slug": "loja-nova", "valido": true },
+    { "nome": "Cerâmica do Norte", "slug": "ceramica-do-norte", "valido": true },
+    { "nome": "São João & Filhos", "slug": "sao-joao-filhos", "valido": true },
+    { "nome": "  Espaços   Múltiplos  ", "slug": "espacos-multiplos", "valido": true },
+    { "nome": "Ana's Shop", "slug": "ana-s-shop", "valido": true },
+    { "nome": "ABC", "slug": "abc", "valido": true },
+    { "nome": "loja-2", "slug": "loja-2", "valido": true },
+    { "nome": "123", "slug": "123", "valido": true },
+    { "nome": "Über Alles", "slug": "uber-alles", "valido": true },
+    { "nome": "A", "slug": "a", "valido": false },
+    { "nome": "!!!", "slug": "", "valido": false },
+    { "nome": "   ", "slug": "", "valido": false },
+    { "nome": "Loja Com Um Nome Comercial Muitíssimo Comprido", "slug": "loja-com-um-nome-comercial-muitissimo-comprido", "valido": false }
+  ],
+  "validacao": [
+    { "slug": "ceramica-do-norte", "valido": true },
+    { "slug": "loja.prova", "valido": true },
+    { "slug": "loja_prova", "valido": true },
+    { "slug": "ab", "valido": true },
+    { "slug": "a", "valido": false },
+    { "slug": "", "valido": false },
+    { "slug": "-loja", "valido": false },
+    { "slug": "loja-", "valido": false },
+    { "slug": "Loja", "valido": false },
+    { "slug": "loja nova", "valido": false },
+    { "slug": "loja/nova", "valido": false },
+    { "slug": "..", "valido": false },
+    { "slug": "loja-com-um-nome-tecnico-demasiado-comprido", "valido": false }
+  ]
+}
