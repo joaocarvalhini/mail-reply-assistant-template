@@ -54,3 +54,15 @@ jobs:
         env:
           LOJA_DIR: lojas/prova
         run: python eval.py --triagem
+
+      # Os testes M0 da app (Workers + APP D1): node --test contra uma D1 em
+      # memória (node:sqlite) com as migrations reais aplicadas. Sem npm
+      # install — a app não tem dependências — e sem rede. node:sqlite pede
+      # Node >= 22.13 (a app declara >= 22 em app/package.json).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Testes da app (M0)
+        working-directory: app
+        run: npm test

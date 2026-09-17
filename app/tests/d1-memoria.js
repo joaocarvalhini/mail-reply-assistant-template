@@ -59,5 +59,20 @@ export function d1Memoria({ migrar = true } = {}) {
         },
       };
     },
+    // Como a D1: tudo-ou-nada. Se uma statement falha, as anteriores do
+    // mesmo batch fazem rollback — é isso que torna SETTLE + RELEASE
+    // atómicos na liquidação.
+    async batch(statements) {
+      sqlite.exec('BEGIN');
+      const resultados = [];
+      try {
+        for (const statement of statements) resultados.push(await statement.run());
+        sqlite.exec('COMMIT');
+        return resultados;
+      } catch (erro) {
+        sqlite.exec('ROLLBACK');
+        throw erro;
+      }
+    },
   };
 }

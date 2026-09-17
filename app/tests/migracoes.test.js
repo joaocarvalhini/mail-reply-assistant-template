@@ -33,16 +33,32 @@ test('usage_ledger é por loja com seq monotónica e vocabulário fechado', asyn
   const db = d1Memoria();
   await criarLoja(db, { id: 'loja-a', slug: 'loja-a', nome: 'Loja A' });
   await db.prepare(
-    `INSERT INTO usage_ledger (store_id, seq, tipo, montante, ator, em)
-     VALUES ('loja-a', 1, 'CREDIT', 10, 'operador', ?)`,
+    `INSERT INTO usage_ledger (store_id, seq, tipo, montante_micros, moeda_comercial, ator, em)
+     VALUES ('loja-a', 1, 'CREDIT', 10000000, 'USD', 'operador', ?)`,
   ).bind(AGORA.toISOString()).run();
   // tipo fora do vocabulário é recusado pela CHECK constraint
   await assert.rejects(
     db.prepare(
-      `INSERT INTO usage_ledger (store_id, seq, tipo, montante, ator, em)
-       VALUES ('loja-a', 2, 'SAQUE', 1, 'operador', ?)`,
+      `INSERT INTO usage_ledger (store_id, seq, tipo, montante_micros, moeda_comercial, ator, em)
+       VALUES ('loja-a', 2, 'SAQUE', 1000000, 'USD', 'operador', ?)`,
     ).bind(AGORA.toISOString()).run(),
   );
+});
+
+test('uma lease tem uma só RESERVE, um só SETTLE e um só RELEASE', async () => {
+  const db = d1Memoria();
+  await criarLoja(db, { id: 'loja-a', slug: 'loja-a', nome: 'Loja A' });
+  let seq = 0;
+  const inserir = (tipo) => db.prepare(
+    `INSERT INTO usage_ledger (store_id, seq, tipo, montante_micros, moeda_comercial, lease_seq, ator, em)
+     VALUES ('loja-a', ?, ?, 1000000, 'USD', 7, 'cp', ?)`,
+  ).bind(++seq, tipo, AGORA.toISOString()).run();
+  for (const tipo of ['RESERVE', 'SETTLE', 'RELEASE']) {
+    await inserir(tipo);
+    // O segundo evento do mesmo tipo para a mesma lease é recusado pelo
+    // índice único parcial — o backstop das corridas de emissão/liquidação.
+    await assert.rejects(inserir(tipo));
+  }
 });
 
 test('claims e tokens guardam hash, nunca o valor', async () => {

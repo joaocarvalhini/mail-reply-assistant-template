@@ -204,7 +204,20 @@ CREATE INDEX IF NOT EXISTS idx_audit_store ON audit_log(store_id, em);
 
 -- Crédito comercial de IA, append-only (§3.19). Nada de `saldo = 10`: o
 -- saldo reconstrói-se por soma sobre os eventos. `seq` é monotónico por loja.
--- Unidade: a mesma de nucleo/custo.py (dólares), com a moeda explícita.
+--
+-- Dinheiro é SEMPRE inteiro escalado (1 micro = 10^-6 da unidade monetária):
+-- 10.00 EUR → 10000000 micros. Nada de REAL — ponto flutuante acumula erro e
+-- recusava leases válidas (0.30 − 0.10 ≠ 0.20 em binário).
+--
+-- CUSTO DO FORNECEDOR ≠ CRÉDITO COMERCIAL, e as moedas podem divergir (o
+-- cliente paga em EUR, o provider cobra em USD). `montante_micros` e
+-- `custo_comercial_micros` são na moeda comercial da loja — é só sobre eles
+-- que o saldo opera; `custo_fornecedor_micros` é informativo, na moeda do
+-- fornecedor, e nunca entra na soma. Uma loja tem uma só moeda comercial:
+-- o lancar() recusa um evento noutra moeda (EUR + USD nunca são somados).
+-- Conversão/tarifa comercial é domínio futuro; na beta a tarifa é ~1:1 sem
+-- estar embutida na estrutura.
+--
 -- `lease_seq` liga RESERVE/SETTLE/RELEASE da mesma lease; `expira_em` nas
 -- RESERVE é a validade da lease (horas, não dias).
 CREATE TABLE IF NOT EXISTS usage_ledger (
@@ -212,12 +225,13 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
   seq INTEGER NOT NULL,
   tipo TEXT NOT NULL
     CHECK (tipo IN ('CREDIT', 'RESERVE', 'SETTLE', 'RELEASE', 'ADJUSTMENT')),
-  montante REAL NOT NULL,
-  moeda TEXT NOT NULL DEFAULT 'USD',
+  montante_micros INTEGER NOT NULL, -- moeda comercial da loja
+  moeda_comercial TEXT NOT NULL,
   lease_seq INTEGER,
   expira_em TEXT,
-  custo_fornecedor REAL,
-  custo_comercial REAL,
+  custo_fornecedor_micros INTEGER,  -- moeda do fornecedor; nunca entra no saldo
+  moeda_fornecedor TEXT,
+  custo_comercial_micros INTEGER,   -- moeda comercial da loja
   tarifa_id TEXT,                   -- beta: "beta-1-para-1"
   motivo TEXT,                      -- obrigatório em ADJUSTMENT
   ator TEXT NOT NULL,
@@ -225,3 +239,13 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
   PRIMARY KEY (store_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_lease ON usage_ledger(store_id, lease_seq);
+
+-- Backstops de concorrência: uma lease tem UMA reserva, UMA liquidação e UM
+-- release. Se duas emissões ou liquidações correrem em paralelo, a que perde
+-- falha por constraint em vez de duplicar lease_seq ou gravar dois SETTLE.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_lease_reserva
+  ON usage_ledger(store_id, lease_seq) WHERE tipo = 'RESERVE';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_lease_settle
+  ON usage_ledger(store_id, lease_seq) WHERE tipo = 'SETTLE';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_lease_release
+  ON usage_ledger(store_id, lease_seq) WHERE tipo = 'RELEASE';
