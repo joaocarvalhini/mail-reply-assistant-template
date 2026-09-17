@@ -918,6 +918,41 @@ Duas adições mínimas, e mais nada:
 **Autoridade única por coisa:** a medição é do runtime; o preço é do código; o
 crédito é da APP D1. Nenhum dos três recalcula o do outro.
 
+#### Atribuição de consumo por loja — billable por defeito
+
+Qualquer operação associada a uma loja que invoque um modelo de IA tem o
+respetivo consumo atribuído a essa loja e contabilizado no seu `usage_ledger`,
+salvo quando a operação estiver explicitamente marcada como **non-billable**.
+Não há chamadas de IA «de graça» por omissão: billable é o defeito, a exceção é
+explícita.
+
+Cobre, sem lista ser fechada:
+
+- geração de respostas a emails;
+- classificação/análise com IA;
+- criação ou edição de conhecimento a partir de texto livre do lojista;
+- interpretação de feedback/correções humanas;
+- geração de Knowledge Candidates;
+- replay/simulação que invoque modelos;
+- outras operações de Knowledge Operations / Knowledge Copilot que façam
+  chamadas a modelos.
+
+Três casos, três tratamentos distintos:
+
+| Caso | Efeito |
+|---|---|
+| Operação sem chamada a IA | Não consome crédito. A triagem determinística já é gratuita e assim continua |
+| Operação com chamada a IA **billable** | `RESERVE → chamada ao modelo → SETTLE` pelo consumo real, atribuído à loja |
+| Operação interna, de suporte ou diagnóstico, explicitamente **non-billable** | Mede-se o custo real na mesma (a tabela `consumo` não distingue), mas não se desconta do crédito da loja — a liquidação fica do lado da MRA |
+
+Em caso de falha ou cancelamento: `RESERVE → RELEASE`, pelo ledger já definido
+— sem semântica nova.
+
+O que o lojista vê não muda (vocabulário acima): **Utilização de IA · Crédito ·
+Utilizado · Restante**. Não é preciso expor tokens por chamada; o detalhe
+técnico (tokens, fornecedor, modelo, custo por chamada) fica registado com
+precisão em `consumo`, fora da vista principal.
+
 #### `usage_ledger` — append-only
 
 Nada de `saldo = 10`.
