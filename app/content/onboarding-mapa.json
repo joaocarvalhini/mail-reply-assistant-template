@@ -1,0 +1,254 @@
+{
+  "da_equipa": {
+    "corr.categoria_humano": "Precisa de humano",
+    "corr.categoria_rascunho": "IA-Rascunhado"
+  },
+  "entradas": {
+    "onb.caixa_apoio": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "qual.caixa_apoio"
+      ],
+      "nota": ""
+    },
+    "onb.contacto_email": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "neg.email_responsavel"
+      ],
+      "nota": ""
+    },
+    "onb.contacto_nome": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "neg.responsavel"
+      ],
+      "nota": ""
+    },
+    "onb.esc_email": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "esc.quem_recebe"
+      ],
+      "nota": ""
+    },
+    "onb.esc_limiar_eur": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "esc.limiar_urgencia_eur"
+      ],
+      "nota": ""
+    },
+    "onb.esc_nunca_prometer": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "proib.nunca_prometer"
+      ],
+      "nota": ""
+    },
+    "onb.esc_temas_extra": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "esc.temas_sempre_humano"
+      ],
+      "nota": ""
+    },
+    "onb.font_materiais": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "font.documentos"
+      ],
+      "nota": ""
+    },
+    "onb.font_url_faq": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "font.url_faq"
+      ],
+      "nota": ""
+    },
+    "onb.font_url_politicas": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "font.url_envio",
+        "font.url_devolucoes",
+        "font.url_termos"
+      ],
+      "nota": ""
+    },
+    "onb.fornecedor_email": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "qual.fornecedor_email"
+      ],
+      "nota": ""
+    },
+    "onb.fornecedor_email_outro": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "qual.outro_fornecedor"
+      ],
+      "nota": ""
+    },
+    "onb.idiomas": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "qual.idiomas"
+      ],
+      "nota": ""
+    },
+    "onb.idiomas_outro": {
+      "categoria": "transformado",
+      "consumido_por": "onb.idiomas",
+      "destinos": [
+        "qual.idiomas"
+      ],
+      "nota": ""
+    },
+    "onb.mercado": {
+      "categoria": "sem_destino",
+      "consumido_por": "",
+      "destinos": [],
+      "nota": "a tabela de admissão não regista mercado; fica neste relatório para a equipa, e não na ficha"
+    },
+    "onb.nome_loja": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "neg.nome_comercial",
+        "qual.nome_loja"
+      ],
+      "nota": ""
+    },
+    "onb.plataforma": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "qual.plataforma"
+      ],
+      "nota": ""
+    },
+    "onb.plataforma_outra": {
+      "categoria": "sem_destino",
+      "consumido_por": "",
+      "destinos": [],
+      "nota": "a tabela não tem campo para a plataforma em texto livre (qual.plataforma chega a «Outra»); a equipa regista-a na avaliação técnica"
+    },
+    "onb.pol_devolucao_dias": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "dev.prazo_dias"
+      ],
+      "nota": ""
+    },
+    "onb.pol_devolucao_portes": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "dev.portes_desistencia",
+        "dev.portes_danificado",
+        "dev.portes_artigo_errado",
+        "dev.portes_erro_loja"
+      ],
+      "nota": ""
+    },
+    "onb.pol_entrega": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "envio.prazo_continente"
+      ],
+      "nota": ""
+    },
+    "onb.pol_garantia": {
+      "categoria": "sem_destino",
+      "consumido_por": "",
+      "destinos": [],
+      "nota": "a garantia na ficha é tipada (gar.duracao_meses, gar.cobre, gar.como_acionar, ...); texto livre não se reparte por palpite — fica para a segunda volta"
+    },
+    "onb.pol_portes": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "envio.custo_portes"
+      ],
+      "nota": ""
+    },
+    "onb.pol_reembolso": {
+      "categoria": "sem_destino",
+      "consumido_por": "",
+      "destinos": [],
+      "nota": "o reembolso na ficha é tipado (reemb.prazo_dias_uteis, reemb.meio); texto livre não se reparte por palpite — fica para a segunda volta"
+    },
+    "onb.shopify_dominio": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "tec.shopify_dominio"
+      ],
+      "nota": ""
+    },
+    "onb.voz_assinatura": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "voz.assinatura"
+      ],
+      "nota": ""
+    },
+    "onb.voz_evitar": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "voz.proibidas"
+      ],
+      "nota": ""
+    },
+    "onb.voz_saudacao": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "voz.saudacao"
+      ],
+      "nota": ""
+    },
+    "onb.voz_tom": {
+      "categoria": "sem_destino",
+      "consumido_por": "",
+      "destinos": [],
+      "nota": "o tom interno são três eixos de 1 a 5 (voz.eixo_*); nenhuma correspondência de «Direto/Equilibrado/Caloroso» para números é segura — afina-se na revisão, com a equipa"
+    },
+    "onb.voz_tratamento": {
+      "categoria": "transformado",
+      "consumido_por": "",
+      "destinos": [
+        "voz.tratamento"
+      ],
+      "nota": ""
+    },
+    "onb.website": {
+      "categoria": "direto",
+      "consumido_por": "",
+      "destinos": [
+        "qual.website"
+      ],
+      "nota": ""
+    }
+  },
+  "nota_frequencia_urgente": "não vem do onboarding nem é inventado — calibra-se com o histórico e a operação da loja, ou por revisão humana",
+  "versao": "onboarding-mapa/1"
+}
