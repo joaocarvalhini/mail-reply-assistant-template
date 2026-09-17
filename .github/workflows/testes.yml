@@ -37,6 +37,13 @@ jobs:
       - name: Testes
         run: python -m unittest test_assistente
 
+      # A fronteira de rede da descoberta (KD-1) vive aqui: esquemas, portas,
+      # SSRF, redirects e limite de corpo. Etapa própria porque reprovar tem
+      # de ser inequívoco -- uma regressão numa validação de segurança não
+      # pode passar por não estar em suite nenhuma da CI.
+      - name: Testes da Knowledge Discovery
+        run: python -m unittest test_descoberta
+
       # Zero clientes perdidos é o requisito de primeira ordem do sistema, e
       # esta etapa reprova sozinha se algum caso que devia gerar rascunho ou
       # escalação for descartado na triagem.

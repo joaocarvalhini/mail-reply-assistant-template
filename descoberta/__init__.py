@@ -8,7 +8,11 @@ pacote nunca toca.
 - `candidatos` — o contrato: tipos, estados, dedupe, força de evidência.
 - `registo`    — a persistência SQLite por loja.
 - `revisao`    — as decisões humanas, sempre com quem e quando.
+- `web`        — a fronteira de rede, e a única: todo o HTTP da descoberta,
+                 `robots.txt` incluído, passa por `web.buscar()`.
 
-Sem rede, sem modelo de IA, sem fornecedores: na M1 este pacote é domínio,
-persistência e revisão, e mais nada.
+O domínio -- candidatos, registo, revisao -- continua sem rede e sem modelo
+de IA. O `web` é infraestrutura: importa o domínio, nunca o contrário, e a
+guarda `SemRedeSemModelo` em test_descoberta.py impõe que ele seja o único
+ficheiro do pacote a saber o que é um socket.
 """

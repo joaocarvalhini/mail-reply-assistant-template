@@ -1,4 +1,5 @@
-"""A fundação da Knowledge Discovery V1 (M1): candidatos, persistência, revisão.
+"""A Knowledge Discovery V1: candidatos, persistência, revisão e a fronteira
+de rede (KD-1).
 
 Corre da raiz do repositório, sem rede, sem credenciais, sem modelo:
 
@@ -6,6 +7,12 @@ Corre da raiz do repositório, sem rede, sem credenciais, sem modelo:
 
 Cada teste trabalha numa pasta descartável com o ESTADO do núcleo apontado
 para lá: nada aqui toca em estado/ nem em lojas/ do repositório.
+
+Os testes do `web` não abrem um único socket: injetam o transporte do httpx
+e a resposta do DNS. O que **nunca** se substitui é o julgamento -- o
+`publico()`, a validação de esquema, de credenciais e de redirects, e a
+verificação do par são sempre o código a sério. Um duplo que decidisse por
+eles estaria a provar-se a si próprio.
 """
 
 from __future__ import annotations
@@ -13,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import ipaddress
 import shutil
 import sqlite3
 import unittest
@@ -20,11 +28,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import httpx
+
 import criar_loja
 import nucleo.config
-from descoberta import candidatos, registo, revisao
+from descoberta import candidatos, registo, revisao, web
 from descoberta.candidatos import Candidato, ErroCandidato
 from descoberta.registo import ErroEsquema
+from descoberta.web import ErroWeb
 
 
 class Base(unittest.TestCase):
@@ -1114,14 +1125,28 @@ class CLI(Base):
 
 
 class SemRedeSemModelo(Base):
-    """A M1 é domínio + persistência + revisão: corre com a internet desligada
-    e sem chave nenhuma, e não pode ganhar dependências de fornecedores."""
+    """O domínio corre com a internet desligada e sem chave nenhuma, e não
+    pode ganhar dependências de fornecedores.
+
+    A M1 não tinha rede em lado nenhum. O KD-1 abriu **um** ficheiro à rede --
+    `descoberta/web.py`, a fronteira -- e esta guarda passou a impor as duas
+    metades disso: o domínio continua sem sockets, e a fronteira continua a
+    ser uma só. Um `import httpx` num `plano/motor.py` futuro falha aqui.
+    """
 
     # Nomes de fornecedores não podem aparecer em lado nenhum do pacote --
     # nem em código, nem em comentários: a decisão é provider-agnostic.
     FORNECEDORES = ("anthropic", "openai", "haiku", "gpt", "claude")
-    # E nenhum import pode ser de rede.
+    # E nenhum import pode ser de rede, tirando na fronteira.
     IMPORTS_DE_REDE = ("httpx", "requests", "urllib", "socket", "aiohttp")
+
+    # O único ficheiro do pacote autorizado a falar com a rede.
+    FRONTEIRA = "web.py"
+
+    # A segunda via de rede que o robots.txt traria se ninguém estivesse a
+    # olhar -- o RobotFileParser.read() abre um socket próprio, que não passa
+    # por validação de esquema, de credenciais nem de IP -- é proibida em
+    # test_nao_ha_segunda_via_de_rede_para_o_robots.
 
     def _ficheiros_python(self, pasta: Path) -> list[Path]:
         """Recursivo de propósito: uma macro posterior pode criar subpacotes,
@@ -1130,20 +1155,70 @@ class SemRedeSemModelo(Base):
         return [f for f in sorted(pasta.rglob("*.py"))
                 if "__pycache__" not in f.parts]
 
-    def test_o_pacote_nao_importa_rede_nem_modelo(self) -> None:
+    def _linhas_de_import(self, texto: str) -> list[str]:
         import re as _re
+        return [l for l in texto.splitlines() if _re.match(r"\s*(import|from)\s", l)]
+
+    def test_o_dominio_nao_importa_rede_nem_modelo(self) -> None:
         pasta = Path(__file__).parent / "descoberta"
+        vistos = 0
         for ficheiro in self._ficheiros_python(pasta):
             with self.subTest(ficheiro=ficheiro.name):
                 texto = ficheiro.read_text(encoding="utf-8")
                 for nome in self.FORNECEDORES:
                     self.assertNotIn(nome, texto.lower(),
                                      f"{nome} mencionado em {ficheiro.name}")
-                for linha in texto.splitlines():
-                    if _re.match(r"\s*(import|from)\s", linha):
-                        for modulo in self.IMPORTS_DE_REDE:
-                            self.assertNotIn(modulo, linha,
-                                             f"{linha} em {ficheiro.name}")
+                if ficheiro.name == self.FRONTEIRA:
+                    continue
+                vistos += 1
+                for linha in self._linhas_de_import(texto):
+                    for modulo in self.IMPORTS_DE_REDE:
+                        self.assertNotIn(modulo, linha,
+                                         f"{linha} em {ficheiro.name}")
+        # Se a fronteira fosse o único ficheiro do pacote, o ciclo acima não
+        # verificava nada e passava na mesma.
+        self.assertGreaterEqual(vistos, 3)
+
+    def test_so_a_fronteira_fala_com_a_rede(self) -> None:
+        """O complemento do teste acima: a fronteira existe, importa rede, e
+        é a única. Um segundo ficheiro com rede é um segundo sítio onde as
+        validações de SSRF podem faltar."""
+        pasta = Path(__file__).parent / "descoberta"
+        com_rede = set()
+        for ficheiro in self._ficheiros_python(pasta):
+            linhas = self._linhas_de_import(
+                ficheiro.read_text(encoding="utf-8"))
+            if any(m in l for l in linhas for m in self.IMPORTS_DE_REDE):
+                com_rede.add(ficheiro.name)
+        self.assertEqual(com_rede, {self.FRONTEIRA})
+
+    def test_nao_ha_segunda_via_de_rede_para_o_robots(self) -> None:
+        """`RobotFileParser.read()` e o `urlopen` estão proibidos no pacote
+        inteiro, fronteira incluída: o robots.txt desce pelo web.buscar()
+        como qualquer outra página, ou não desce.
+
+        A procura é na árvore e não no texto de propósito -- o web.py nomeia
+        estas funções na docstring precisamente para as proibir, e um grep
+        ingénuo transformava esse aviso em falha."""
+        import ast as _ast
+        pasta = Path(__file__).parent / "descoberta"
+        proibidos = {"urlopen", "RobotFileParser"}
+        modulos = {"urllib.request", "urllib.robotparser", "robotparser"}
+        for ficheiro in self._ficheiros_python(pasta):
+            with self.subTest(ficheiro=ficheiro.name):
+                arvore = _ast.parse(ficheiro.read_text(encoding="utf-8"))
+                for no in _ast.walk(arvore):
+                    if isinstance(no, _ast.Import):
+                        for alias in no.names:
+                            self.assertNotIn(alias.name, modulos, ficheiro.name)
+                    elif isinstance(no, _ast.ImportFrom):
+                        self.assertNotIn(no.module or "", modulos, ficheiro.name)
+                        for alias in no.names:
+                            self.assertNotIn(alias.name, proibidos, ficheiro.name)
+                    elif isinstance(no, _ast.Name):
+                        self.assertNotIn(no.id, proibidos, ficheiro.name)
+                    elif isinstance(no, _ast.Attribute):
+                        self.assertNotIn(no.attr, proibidos, ficheiro.name)
 
     def test_o_scan_e_recursivo(self) -> None:
         """A guarda tem de apanhar um ficheiro aninhado num subpacote, e de
@@ -1168,10 +1243,833 @@ class SemRedeSemModelo(Base):
         import sys
         resultado = subprocess.run(
             [sys.executable, "-c",
-             "import descoberta.candidatos, descoberta.registo, descoberta.revisao"],
+             "import descoberta.candidatos, descoberta.registo, "
+             "descoberta.revisao, descoberta.web"],
             env={"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
             capture_output=True, text=True)
         self.assertEqual(resultado.returncode, 0, resultado.stderr)
+
+
+# --------------------------------------------------------------------------
+# KD-1: a fronteira de rede (descoberta/web.py)
+# --------------------------------------------------------------------------
+
+# Um endereço público a sério, para o caso bom. Não se liga a ele: serve para
+# o DNS de mentira devolver alguma coisa que o publico() aprove.
+PAR_PUBLICO = "93.184.216.34"
+
+
+def resolve_para(*enderecos: str):
+    """Um DNS de mentira.
+
+    Substitui-se a **resposta** do DNS e mais nada: quem decide se esses
+    endereços prestam continua a ser o `web.publico()`, a sério, em todos os
+    testes que usam isto. Se o duplo decidisse, os testes de SSRF não
+    provavam nada.
+    """
+    return lambda host: list(enderecos)
+
+
+class FluxoFalso:
+    """Um socket de mentira que sabe dizer a que endereço ficou ligado.
+
+    Existe para que `_verificar_par()` corra **mesmo** nos testes de fetch: o
+    httpx.MockTransport não traz `network_stream`, e sem isto a verificação
+    do par era silenciosamente saltada em todos eles -- exatamente o duplo
+    que não se quer, o que faz a defesa parecer testada sem a exercer.
+    """
+
+    def __init__(self, par: str) -> None:
+        self.par = par
+
+    def get_extra_info(self, nome: str):
+        return (self.par, 443) if nome == "server_addr" else None
+
+
+class Servidor:
+    """Páginas guionadas por URL, e a memória do que foi pedido.
+
+    `paginas` mapeia URL -> (status, cabeçalhos, corpo) ou uma exceção do
+    httpx para levantar. O corpo pode ser bytes ou um gerador -- é assim que
+    se testa um corpo grande sem Content-Length.
+    """
+
+    def __init__(self, paginas: dict, par: str = PAR_PUBLICO) -> None:
+        self.paginas = paginas
+        self.par = par
+        self.pedidos: list[str] = []
+        self.cabecalhos: list[httpx.Headers] = []
+
+    def __call__(self, pedido: httpx.Request) -> httpx.Response:
+        url = str(pedido.url)
+        self.pedidos.append(url)
+        self.cabecalhos.append(pedido.headers)
+        pagina = self.paginas.get(url)
+        if pagina is None:
+            raise AssertionError(f"pedido inesperado a {url}")
+        if isinstance(pagina, BaseException):
+            raise pagina
+        estado, cabecalhos, corpo = pagina
+        return httpx.Response(
+            estado, headers=cabecalhos, content=corpo,
+            extensions={"network_stream": FluxoFalso(self.par)})
+
+    @property
+    def transporte(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self)
+
+
+HTML = {"content-type": "text/html; charset=utf-8"}
+
+
+def pagina(corpo: bytes = b"ola", estado: int = 200, cabecalhos=None):
+    return (estado, dict(cabecalhos if cabecalhos is not None else HTML), corpo)
+
+
+def redirect(para: str, estado: int = 302):
+    return (estado, {"location": para}, b"")
+
+
+class BaseWeb(unittest.TestCase):
+    """Sem pasta de estado: a fronteira de rede não escreve em lado nenhum."""
+
+    def buscar(self, url: str, servidor: Servidor, **extra):
+        argumentos = {"tipos": web.TIPOS_HTML,
+                      "resolver": resolve_para(PAR_PUBLICO),
+                      "transporte": servidor.transporte}
+        argumentos.update(extra)
+        return web.buscar(url, **argumentos)
+
+    def recusa(self, url: str, servidor: Servidor, **extra) -> ErroWeb:
+        with self.assertRaises(ErroWeb) as erro:
+            self.buscar(url, servidor, **extra)
+        return erro.exception
+
+
+class EsquemasECredenciais(BaseWeb):
+    """O primeiro filtro, e o mais barato: um URL que não presta não chega a
+    abrir socket nenhum."""
+
+    def setUp(self) -> None:
+        self.servidor = Servidor({})
+
+    def test_file_recusado(self) -> None:
+        erro = self.recusa("file:///etc/passwd", self.servidor)
+        self.assertEqual(erro.motivo, "esquema_nao_permitido")
+
+    def test_esquemas_desconhecidos_recusados(self) -> None:
+        for url in ("ftp://loja.pt/x", "data:text/html,<b>oi</b>",
+                    "javascript:alert(1)", "gopher://loja.pt/",
+                    "jar:https://loja.pt/!/x"):
+            with self.subTest(url=url):
+                erro = self.recusa(url, self.servidor)
+                self.assertEqual(erro.motivo, "esquema_nao_permitido")
+
+    def test_url_sem_esquema_recusado(self) -> None:
+        erro = self.recusa("loja.pt/politica", self.servidor)
+        self.assertEqual(erro.motivo, "esquema_nao_permitido")
+
+    def test_url_com_utilizador_e_palavra_passe_recusado(self) -> None:
+        erro = self.recusa("https://ana:segredo@loja.pt/", self.servidor)
+        self.assertEqual(erro.motivo, "credenciais_no_url")
+
+    def test_url_so_com_utilizador_recusado(self) -> None:
+        """Sem palavra-passe continua a ser uma credencial embutida."""
+        erro = self.recusa("https://ana@loja.pt/", self.servidor)
+        self.assertEqual(erro.motivo, "credenciais_no_url")
+
+    def test_url_vazio_ou_sem_host_recusado(self) -> None:
+        for url in ("", "   ", "https://", "https:///caminho"):
+            with self.subTest(url=url):
+                erro = self.recusa(url, self.servidor)
+                self.assertEqual(erro.motivo, "url_invalido")
+
+    def test_nenhum_url_recusado_chegou_a_pedir_nada(self) -> None:
+        """A recusa é antes do socket, não depois da resposta."""
+        for url in ("file:///etc/passwd", "https://ana:x@loja.pt/", "ftp://a/"):
+            with contextlib.suppress(ErroWeb):
+                self.buscar(url, self.servidor)
+        self.assertEqual(self.servidor.pedidos, [])
+
+    def test_esquema_em_maiusculas_e_normalizado(self) -> None:
+        servidor = Servidor({"https://loja.pt/x": pagina()})
+        r = self.buscar("HTTPS://loja.pt/x", servidor)
+        self.assertEqual(r.url_final, "https://loja.pt/x")
+
+
+class Portas(BaseWeb):
+    """Só as portas web. Não tapa o rebinding residual -- encolhe o que ele
+    alcança: um GET que escape à verificação do par só pode bater na 80 ou na
+    443, e um `http://interno:6379/` nem chega a ser construível."""
+
+    def setUp(self) -> None:
+        self.servidor = Servidor({})
+
+    def test_http_sem_porta_permitido(self) -> None:
+        servidor = Servidor({"http://loja.pt/p": pagina()})
+        self.assertEqual(self.buscar("http://loja.pt/p", servidor).estado, 200)
+
+    def test_https_sem_porta_permitido(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina()})
+        self.assertEqual(self.buscar("https://loja.pt/p", servidor).estado, 200)
+
+    def test_http_na_porta_80_permitido(self) -> None:
+        servidor = Servidor({"http://loja.pt/p": pagina()})
+        r = self.buscar("http://loja.pt:80/p", servidor)
+        self.assertEqual(r.estado, 200)
+
+    def test_https_na_porta_443_permitido(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina()})
+        r = self.buscar("https://loja.pt:443/p", servidor)
+        self.assertEqual(r.estado, 200)
+
+    def test_porta_explicita_diferente_recusada(self) -> None:
+        for url in ("https://loja.pt:8443/p", "http://loja.pt:8080/p",
+                    "http://loja.pt:6379/p", "https://loja.pt:9200/p",
+                    "http://loja.pt:22/p", "https://loja.pt:0/p"):
+            with self.subTest(url=url):
+                erro = self.recusa(url, self.servidor)
+                self.assertEqual(erro.motivo, "porta_nao_permitida")
+        self.assertEqual(self.servidor.pedidos, [])
+
+    def test_a_porta_do_outro_esquema_nao_serve(self) -> None:
+        """443 em http e 80 em https são portas explícitas diferentes da do
+        esquema, e não há aqui nenhuma esperteza a trocá-las."""
+        for url in ("http://loja.pt:443/p", "https://loja.pt:80/p"):
+            with self.subTest(url=url):
+                erro = self.recusa(url, self.servidor)
+                self.assertEqual(erro.motivo, "porta_nao_permitida")
+
+    def test_redirect_para_porta_nao_permitida_recusado(self) -> None:
+        servidor = Servidor(
+            {"https://loja.pt/a": redirect("https://loja.pt:8080/interno")})
+        erro = self.recusa("https://loja.pt/a", servidor)
+        self.assertEqual(erro.motivo, "redirect_inseguro")
+        self.assertEqual(erro.causa, "porta_nao_permitida")
+        self.assertEqual(servidor.pedidos, ["https://loja.pt/a"])
+
+    def test_redirect_que_troca_so_a_porta_e_recusado(self) -> None:
+        """O caso desagradável: mesmo host, mesmo esquema, só a porta muda.
+        Uma revalidação que só olhasse ao hostname deixava isto passar."""
+        servidor = Servidor(
+            {"https://loja.pt/a": redirect("https://loja.pt:6379/")})
+        erro = self.recusa("https://loja.pt/a", servidor)
+        self.assertEqual(erro.motivo, "redirect_inseguro")
+        self.assertEqual(erro.causa, "porta_nao_permitida")
+
+    def test_redirect_para_porta_permitida_passa(self) -> None:
+        servidor = Servidor({"https://loja.pt/a": redirect("https://loja.pt:443/b"),
+                             "https://loja.pt/b": pagina()})
+        r = self.buscar("https://loja.pt/a", servidor)
+        self.assertEqual(r.corpo, b"ola")
+
+    def test_a_politica_e_a_das_portas_web(self) -> None:
+        self.assertEqual(web.PORTAS, {"http": 80, "https": 443})
+        self.assertEqual(set(web.PORTAS), set(web.ESQUEMAS))
+
+    def test_validar_sozinho_tambem_impoe_a_porta(self) -> None:
+        """O KD-2 vai usar o validar() direto: a política tem de estar lá, e
+        não só no caminho do buscar()."""
+        with self.assertRaises(ErroWeb) as erro:
+            web.validar("https://loja.pt:8443/x", resolve_para(PAR_PUBLICO))
+        self.assertEqual(erro.exception.motivo, "porta_nao_permitida")
+
+
+class EnderecosPublicos(BaseWeb):
+    """O julgamento sobre endereços, testado direto: é esta função que todos
+    os outros testes de SSRF exercem por baixo."""
+
+    NAO_PUBLICOS = (
+        "127.0.0.1", "127.1.2.3",            # loopback
+        "10.0.0.1", "192.168.1.1", "172.16.0.1",   # RFC1918
+        "169.254.169.254",                   # link-local (o metadata de cloud)
+        "0.0.0.0",                           # unspecified
+        "224.0.0.1", "239.255.255.250",      # multicast
+        "240.0.0.1", "255.255.255.255",      # reservado / broadcast
+        "100.64.0.1",                        # CGNAT: nem privado nem reservado
+        "::1", "::", "fe80::1", "fc00::1", "ff02::1", "2001:db8::1",
+        "::ffff:127.0.0.1", "::ffff:10.0.0.1",   # IPv4 mapeado em IPv6
+        "2002:0a00:0001::1",                 # 6to4 com 10.0.0.1 lá dentro
+    )
+
+    PUBLICOS = ("93.184.216.34", "1.1.1.1", "8.8.8.8",
+                "2606:2800:220:1:248:1893:25c8:1946", "2a00:1450:4003:80c::200e")
+
+    def test_enderecos_internos_recusados(self) -> None:
+        for endereco in self.NAO_PUBLICOS:
+            with self.subTest(endereco=endereco):
+                self.assertFalse(web.publico(endereco))
+
+    def test_enderecos_publicos_aceites(self) -> None:
+        for endereco in self.PUBLICOS:
+            with self.subTest(endereco=endereco):
+                self.assertTrue(web.publico(endereco))
+
+    def test_multicast_nao_passa_pelo_is_global(self) -> None:
+        """224.0.0.1 é global para o ipaddress e multicast para nós: se a
+        implementação alguma vez ficar só com o is_global, este teste cai."""
+        self.assertTrue(ipaddress.ip_address("224.0.0.1").is_global)
+        self.assertFalse(web.publico("224.0.0.1"))
+
+    def test_cgnat_nao_passa_pela_lista_explicita(self) -> None:
+        """E o simétrico: 100.64.0.1 não é privado nem reservado, e só o
+        is_global o apanha. Nenhuma das duas metades chega sozinha."""
+        endereco = ipaddress.ip_address("100.64.0.1")
+        self.assertFalse(endereco.is_private)
+        self.assertFalse(endereco.is_reserved)
+        self.assertFalse(web.publico("100.64.0.1"))
+
+    def test_lixo_e_recusado(self) -> None:
+        for texto in ("", "loja.pt", "999.1.1.1", "nao-e-um-ip"):
+            with self.subTest(texto=texto):
+                self.assertFalse(web.publico(texto))
+
+
+class SsrfNoFetch(BaseWeb):
+    """Os mesmos endereços, agora pela porta da frente."""
+
+    def setUp(self) -> None:
+        self.servidor = Servidor({})
+
+    def test_localhost_recusado_com_o_dns_da_maquina(self) -> None:
+        """Sem resolver injetado: o getaddrinfo a sério resolve `localhost`
+        pelo ficheiro de hosts, sem tocar na rede, e o resultado cai na
+        regra dos endereços públicos.
+
+        Sem porta explícita de propósito: com uma, era a política de portas a
+        recusar e este teste deixava de provar nada sobre SSRF."""
+        erro = self.recusa("http://localhost/admin", self.servidor,
+                           resolver=web.resolver_dns)
+        self.assertEqual(erro.motivo, "destino_inseguro")
+        self.assertEqual(self.servidor.pedidos, [])
+
+    def test_ipv4_de_loopback_recusado(self) -> None:
+        erro = self.recusa("http://127.0.0.1/", self.servidor,
+                           resolver=web.resolver_dns)
+        self.assertEqual(erro.motivo, "destino_inseguro")
+
+    def test_ipv6_de_loopback_recusado(self) -> None:
+        erro = self.recusa("http://[::1]/", self.servidor,
+                           resolver=web.resolver_dns)
+        self.assertEqual(erro.motivo, "destino_inseguro")
+
+    def test_rfc1918_e_link_local_recusados(self) -> None:
+        for endereco in ("10.0.0.5", "192.168.1.1", "172.16.9.9",
+                         "169.254.169.254"):
+            with self.subTest(endereco=endereco):
+                erro = self.recusa(f"http://{endereco}/", self.servidor,
+                                   resolver=web.resolver_dns)
+                self.assertEqual(erro.motivo, "destino_inseguro")
+
+    def test_nome_que_resolve_para_endereco_interno_recusado(self) -> None:
+        """O caso que a validação de strings nunca apanharia: o nome é
+        perfeitamente público, a resposta do DNS é que não."""
+        erro = self.recusa("https://interno.loja.pt/", self.servidor,
+                           resolver=resolve_para("10.1.2.3"))
+        self.assertEqual(erro.motivo, "destino_inseguro")
+        self.assertIn("10.1.2.3", str(erro))
+        self.assertEqual(self.servidor.pedidos, [])
+
+    def test_um_endereco_mau_entre_varios_chumba_o_nome_todo(self) -> None:
+        """Política conservadora: com A e AAAA a apontar para sítios
+        diferentes, não se escolhe o bom -- recusa-se o nome."""
+        erro = self.recusa("https://loja.pt/", self.servidor,
+                           resolver=resolve_para(PAR_PUBLICO, "127.0.0.1"))
+        self.assertEqual(erro.motivo, "destino_inseguro")
+        self.assertEqual(self.servidor.pedidos, [])
+
+    def test_a_ordem_dos_enderecos_nao_muda_a_decisao(self) -> None:
+        erro = self.recusa("https://loja.pt/", self.servidor,
+                           resolver=resolve_para("::1", PAR_PUBLICO))
+        self.assertEqual(erro.motivo, "destino_inseguro")
+
+    def test_nome_que_nao_resolve_e_erro_de_rede(self) -> None:
+        erro = self.recusa("https://loja.pt/", self.servidor,
+                           resolver=resolve_para())
+        self.assertEqual(erro.motivo, "erro_de_rede")
+
+    def test_todos_publicos_passa(self) -> None:
+        servidor = Servidor({"https://loja.pt/x": pagina()})
+        r = self.buscar("https://loja.pt/x", servidor,
+                        resolver=resolve_para(PAR_PUBLICO, "1.1.1.1"))
+        self.assertEqual(r.estado, 200)
+
+
+class VerificacaoDoPar(BaseWeb):
+    """A defesa contra rebinding que existe de facto: o endereço a que a
+    ligação foi parar tem de ser um dos validados."""
+
+    def test_ligacao_a_endereco_nao_validado_e_abortada(self) -> None:
+        """O DNS disse um endereço público; o socket ficou ligado a um
+        interno. É este o desenho do rebinding, e é aqui que ele morre."""
+        servidor = Servidor({"https://loja.pt/x": pagina()}, par="10.0.0.7")
+        erro = self.recusa("https://loja.pt/x", servidor)
+        self.assertEqual(erro.motivo, "destino_inseguro")
+        self.assertIn("10.0.0.7", str(erro))
+
+    def test_o_corpo_de_uma_ligacao_trocada_nunca_e_lido(self) -> None:
+        lido = []
+
+        def corpo():
+            lido.append(True)
+            yield b"segredo interno"
+
+        servidor = Servidor({"https://loja.pt/x": (200, dict(HTML), corpo())},
+                            par="192.168.0.9")
+        self.recusa("https://loja.pt/x", servidor)
+        self.assertEqual(lido, [], "o corpo foi lido apesar do par errado")
+
+    def test_ligacao_ao_endereco_validado_passa(self) -> None:
+        servidor = Servidor({"https://loja.pt/x": pagina()}, par=PAR_PUBLICO)
+        self.assertEqual(self.buscar("https://loja.pt/x", servidor).estado, 200)
+
+    def test_ipv4_mapeado_no_socket_e_o_mesmo_endereco(self) -> None:
+        """O socket costuma dizer ::ffff:93.184.216.34 onde o getaddrinfo
+        disse 93.184.216.34. Sem normalizar, isto recusava ligações boas."""
+        servidor = Servidor({"https://loja.pt/x": pagina()},
+                            par="::ffff:93.184.216.34")
+        self.assertEqual(self.buscar("https://loja.pt/x", servidor).estado, 200)
+
+    def test_o_par_tambem_e_verificado_em_cada_salto(self) -> None:
+        servidor = Servidor(
+            {"https://loja.pt/a": redirect("https://loja.pt/b"),
+             "https://loja.pt/b": pagina()},
+            par="172.20.0.1")
+        erro = self.recusa("https://loja.pt/a", servidor)
+        self.assertEqual(erro.motivo, "destino_inseguro")
+
+    def test_transporte_sem_socket_nao_inventa_garantia(self) -> None:
+        """Documenta a limitação em vez de a esconder: um transporte que não
+        expõe o socket -- o MockTransport cru -- desliga a verificação do
+        par. É por isso que o Servidor destes testes expõe um."""
+        cru = httpx.MockTransport(
+            lambda pedido: httpx.Response(200, headers=dict(HTML), content=b"ok"))
+        r = web.buscar("https://loja.pt/x", tipos=web.TIPOS_HTML,
+                       resolver=resolve_para(PAR_PUBLICO), transporte=cru)
+        self.assertEqual(r.estado, 200)
+
+
+class Redirects(BaseWeb):
+    """Um `Location` é um URL que veio de fora: passa outra vez por tudo."""
+
+    def test_redirect_valido_segue_e_diz_a_url_final(self) -> None:
+        servidor = Servidor({
+            "https://loja.pt/a": redirect("https://loja.pt/b"),
+            "https://loja.pt/b": pagina(b"destino"),
+        })
+        r = self.buscar("https://loja.pt/a", servidor)
+        self.assertEqual(r.url_final, "https://loja.pt/b")
+        self.assertEqual(r.corpo, b"destino")
+        self.assertEqual(r.cadeia, ("https://loja.pt/a", "https://loja.pt/b"))
+        self.assertEqual(servidor.pedidos,
+                         ["https://loja.pt/a", "https://loja.pt/b"])
+
+    def test_location_relativo_resolve_contra_o_alvo(self) -> None:
+        servidor = Servidor({
+            "https://loja.pt/pasta/a": redirect("../b?x=1"),
+            "https://loja.pt/b?x=1": pagina(),
+        })
+        r = self.buscar("https://loja.pt/pasta/a", servidor)
+        self.assertEqual(r.url_final, "https://loja.pt/b?x=1")
+
+    def test_todos_os_codigos_de_redirect_sao_seguidos(self) -> None:
+        for codigo in web.REDIRECIONAMENTOS:
+            with self.subTest(codigo=codigo):
+                servidor = Servidor({
+                    "https://loja.pt/a": redirect("https://loja.pt/b", codigo),
+                    "https://loja.pt/b": pagina(),
+                })
+                r = self.buscar("https://loja.pt/a", servidor)
+                self.assertEqual(r.url_final, "https://loja.pt/b")
+
+    def test_redirect_para_localhost_recusado(self) -> None:
+        servidor = Servidor({"https://loja.pt/a": redirect("http://localhost/")})
+        erro = self.recusa("https://loja.pt/a", servidor,
+                           resolver=self._dns_misto())
+        self.assertEqual(erro.motivo, "redirect_inseguro")
+        self.assertEqual(erro.causa, "destino_inseguro")
+
+    def test_redirect_para_ip_privado_recusado(self) -> None:
+        servidor = Servidor({"https://loja.pt/a": redirect("http://10.0.0.1/")})
+        erro = self.recusa("https://loja.pt/a", servidor,
+                           resolver=self._dns_misto())
+        self.assertEqual(erro.motivo, "redirect_inseguro")
+        self.assertEqual(erro.causa, "destino_inseguro")
+
+    def test_redirect_para_metadata_de_cloud_recusado(self) -> None:
+        servidor = Servidor(
+            {"https://loja.pt/a": redirect("http://169.254.169.254/latest/meta-data/")})
+        erro = self.recusa("https://loja.pt/a", servidor,
+                           resolver=self._dns_misto())
+        self.assertEqual(erro.motivo, "redirect_inseguro")
+
+    def test_redirect_para_esquema_invalido_recusado(self) -> None:
+        for destino in ("file:///etc/passwd", "ftp://loja.pt/x",
+                        "gopher://loja.pt/1"):
+            with self.subTest(destino=destino):
+                servidor = Servidor({"https://loja.pt/a": redirect(destino)})
+                erro = self.recusa("https://loja.pt/a", servidor)
+                self.assertEqual(erro.motivo, "redirect_inseguro")
+                self.assertEqual(erro.causa, "esquema_nao_permitido")
+
+    def test_redirect_para_esquema_opaco_recusado(self) -> None:
+        """`data:` e `javascript:` não chegam à nossa validação de esquema: o
+        httpx analisa o Location por sua conta -- mesmo com os redirects
+        desligados, para preencher um next_request que ninguém usa -- e
+        rebenta primeiro com um InvalidURL, que nem sequer desce de
+        HTTPError. O destino é recusado na mesma e a falha continua a ser um
+        ErroWeb; o que muda é a `causa`, e é isso que este teste fixa."""
+        for destino in ("data:text/html,<b>oi</b>", "javascript:alert(1)"):
+            with self.subTest(destino=destino):
+                servidor = Servidor({"https://loja.pt/a": redirect(destino)})
+                erro = self.recusa("https://loja.pt/a", servidor)
+                self.assertEqual(erro.motivo, "redirect_inseguro")
+                self.assertEqual(erro.causa, "url_invalido")
+
+    def test_redirect_para_url_com_credenciais_recusado(self) -> None:
+        servidor = Servidor(
+            {"https://loja.pt/a": redirect("https://ana:x@loja.pt/b")})
+        erro = self.recusa("https://loja.pt/a", servidor)
+        self.assertEqual(erro.motivo, "redirect_inseguro")
+        self.assertEqual(erro.causa, "credenciais_no_url")
+
+    def test_redirect_sem_location_e_status_invalido(self) -> None:
+        servidor = Servidor({"https://loja.pt/a": (302, {}, b"")})
+        erro = self.recusa("https://loja.pt/a", servidor)
+        self.assertEqual(erro.motivo, "status_invalido")
+
+    def test_cinco_redirects_passam_e_seis_nao(self) -> None:
+        def cadeia(n: int) -> dict:
+            paginas = {f"https://loja.pt/{i}": redirect(f"https://loja.pt/{i + 1}")
+                       for i in range(n)}
+            paginas[f"https://loja.pt/{n}"] = pagina()
+            return paginas
+
+        r = self.buscar("https://loja.pt/0", Servidor(cadeia(5)))
+        self.assertEqual(r.url_final, "https://loja.pt/5")
+        self.assertEqual(len(r.cadeia), 6)
+
+        erro = self.recusa("https://loja.pt/0", Servidor(cadeia(6)))
+        self.assertEqual(erro.motivo, "redirects_a_mais")
+
+    def test_ciclo_de_redirects_para_nos_redirects_a_mais(self) -> None:
+        servidor = Servidor({
+            "https://loja.pt/a": redirect("https://loja.pt/b"),
+            "https://loja.pt/b": redirect("https://loja.pt/a"),
+        })
+        erro = self.recusa("https://loja.pt/a", servidor)
+        self.assertEqual(erro.motivo, "redirects_a_mais")
+
+    def test_cada_salto_e_revalidado_no_dns(self) -> None:
+        """A prova de que a revalidação não é só de strings: o resolver é
+        chamado uma vez por salto, com o host de cada um."""
+        consultados: list[str] = []
+
+        def resolver(host: str) -> list[str]:
+            consultados.append(host)
+            return [PAR_PUBLICO]
+
+        servidor = Servidor({
+            "https://a.pt/1": redirect("https://b.pt/2"),
+            "https://b.pt/2": redirect("https://c.pt/3"),
+            "https://c.pt/3": pagina(),
+        })
+        self.buscar("https://a.pt/1", servidor, resolver=resolver)
+        self.assertEqual(consultados, ["a.pt", "b.pt", "c.pt"])
+
+    def test_um_salto_mau_no_meio_para_a_cadeia(self) -> None:
+        """E o servidor nunca chega a ser pedido no destino mau."""
+        servidor = Servidor({
+            "https://loja.pt/1": redirect("https://loja.pt/2"),
+            "https://loja.pt/2": redirect("http://192.168.0.1/segredo"),
+        })
+        erro = self.recusa("https://loja.pt/1", servidor,
+                           resolver=self._dns_misto())
+        self.assertEqual(erro.motivo, "redirect_inseguro")
+        self.assertEqual(servidor.pedidos,
+                         ["https://loja.pt/1", "https://loja.pt/2"])
+
+    def test_nao_e_o_httpx_a_seguir_os_redirects(self) -> None:
+        """Se o cliente seguisse redirects sozinho, o salto do meio nunca
+        passava pela validação e o servidor via só o primeiro pedido."""
+        servidor = Servidor({"https://loja.pt/a": redirect("http://10.0.0.1/")})
+        with contextlib.suppress(ErroWeb):
+            self.buscar("https://loja.pt/a", servidor,
+                        resolver=self._dns_misto())
+        self.assertEqual(servidor.pedidos, ["https://loja.pt/a"])
+
+    def _dns_misto(self):
+        """Nomes públicos resolvem para um endereço público; endereços
+        literais resolvem para si próprios, como o getaddrinfo faz."""
+        def resolver(host: str) -> list[str]:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                return ["127.0.0.1"] if host == "localhost" else [PAR_PUBLICO]
+            return [host]
+        return resolver
+
+
+class RespostaEHash(BaseWeb):
+    def test_resposta_valida_com_hash_conhecido(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina(b"ola")})
+        r = self.buscar("https://loja.pt/p", servidor)
+        self.assertEqual(r.corpo, b"ola")
+        self.assertEqual(
+            r.sha256,
+            "55a9f4f8994b1bbf2058ea38c8efb6c459000814d5f39c087002571639e6230e")
+        self.assertEqual(r.sha256, hashlib.sha256(b"ola").hexdigest())
+        self.assertEqual(r.estado, 200)
+        self.assertEqual(r.tipo, "text/html")
+        self.assertEqual(r.codificacao, "utf-8")
+        self.assertTrue(r.obtido_em.endswith("Z"))
+
+    def test_o_hash_e_do_corpo_aceite_mesmo_em_pedacos(self) -> None:
+        """O corpo chega em três pedaços; o hash é do todo, não do último."""
+        servidor = Servidor(
+            {"https://loja.pt/p": (200, dict(HTML), iter([b"o", b"l", b"a"]))})
+        r = self.buscar("https://loja.pt/p", servidor)
+        self.assertEqual(r.corpo, b"ola")
+        self.assertEqual(r.sha256, hashlib.sha256(b"ola").hexdigest())
+
+    def test_corpo_vazio_tem_o_hash_do_vazio(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina(b"")})
+        r = self.buscar("https://loja.pt/p", servidor)
+        self.assertEqual(r.sha256, hashlib.sha256(b"").hexdigest())
+
+    def test_paginas_iguais_dao_o_mesmo_hash(self) -> None:
+        """É disto que a dedupe e o «não reprocessar o que não mudou» vão
+        viver: mesmo corpo, URLs diferentes, mesmo SHA-256."""
+        servidor = Servidor({"https://loja.pt/a": pagina(b"politica"),
+                             "https://loja.pt/b": pagina(b"politica")})
+        a = self.buscar("https://loja.pt/a", servidor)
+        b = self.buscar("https://loja.pt/b", servidor)
+        self.assertEqual(a.sha256, b.sha256)
+        self.assertNotEqual(a.url_final, b.url_final)
+
+    def test_status_inesperado_recusado(self) -> None:
+        for codigo in (201, 204, 400, 401, 403, 404, 418, 500, 502, 503):
+            with self.subTest(codigo=codigo):
+                servidor = Servidor(
+                    {"https://loja.pt/p": pagina(b"", codigo)})
+                erro = self.recusa("https://loja.pt/p", servidor)
+                self.assertEqual(erro.motivo, "status_invalido")
+                self.assertIn(str(codigo), str(erro))
+
+    def test_nao_ha_retentativa_num_503(self) -> None:
+        """Decisão da beta: quem decide voltar mais tarde é o orquestrador."""
+        servidor = Servidor({"https://loja.pt/p": pagina(b"", 503)})
+        self.recusa("https://loja.pt/p", servidor)
+        self.assertEqual(servidor.pedidos, ["https://loja.pt/p"])
+
+    def test_content_type_fora_dos_aceites_recusado(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina(
+            b"%PDF", cabecalhos={"content-type": "application/pdf"})})
+        erro = self.recusa("https://loja.pt/p", servidor)
+        self.assertEqual(erro.motivo, "tipo_invalido")
+
+    def test_os_tipos_aceites_sao_de_quem_chama(self) -> None:
+        """O mesmo fetcher serve HTML e robots.txt: o que muda é o argumento,
+        não o módulo."""
+        servidor = Servidor({"https://loja.pt/robots.txt": pagina(
+            b"User-agent: *", cabecalhos={"content-type": "text/plain"})})
+        erro = self.recusa("https://loja.pt/robots.txt", servidor)
+        self.assertEqual(erro.motivo, "tipo_invalido")
+        r = self.buscar("https://loja.pt/robots.txt", servidor,
+                        tipos=web.TIPOS_ROBOTS)
+        self.assertEqual(r.corpo, b"User-agent: *")
+
+    def test_content_type_sem_cabecalho_depende_do_caller(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina(b"x", cabecalhos={})})
+        erro = self.recusa("https://loja.pt/p", servidor)
+        self.assertEqual(erro.motivo, "tipo_invalido")
+        r = self.buscar("https://loja.pt/p", servidor, tipos=("text/html", ""))
+        self.assertEqual(r.tipo, "")
+
+    def test_content_type_e_normalizado(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina(
+            b"x", cabecalhos={"content-type": "  TEXT/HTML ; Charset=ISO-8859-1"})})
+        r = self.buscar("https://loja.pt/p", servidor)
+        self.assertEqual(r.tipo, "text/html")
+        self.assertEqual(r.codificacao, "iso-8859-1")
+
+
+class LimiteDoCorpo(BaseWeb):
+    """O limite é o que chegou de facto, não o que o servidor disse que ia
+    mandar."""
+
+    def test_corpo_acima_do_limite_sem_content_length_recusado(self) -> None:
+        def corpo():
+            for _ in range(20):
+                yield b"x" * 100
+
+        servidor = Servidor({"https://loja.pt/p": (200, dict(HTML), corpo())})
+        erro = self.recusa("https://loja.pt/p", servidor, limite=500)
+        self.assertEqual(erro.motivo, "resposta_grande")
+        self.assertNotIn("content-length", str(erro).lower())
+
+    def test_content_length_enganador_nao_ultrapassa_o_limite(self) -> None:
+        """Declara 10 bytes e manda 2000: quem manda é a contagem real."""
+        def corpo():
+            for _ in range(20):
+                yield b"x" * 100
+
+        cabecalhos = dict(HTML, **{"content-length": "10"})
+        servidor = Servidor(
+            {"https://loja.pt/p": (200, cabecalhos, corpo())})
+        erro = self.recusa("https://loja.pt/p", servidor, limite=500)
+        self.assertEqual(erro.motivo, "resposta_grande")
+
+    def test_content_length_grande_falha_cedo_sem_ler_o_corpo(self) -> None:
+        lido = []
+
+        def corpo():
+            lido.append(True)
+            yield b"x"
+
+        cabecalhos = dict(HTML, **{"content-length": "99999"})
+        servidor = Servidor({"https://loja.pt/p": (200, cabecalhos, corpo())})
+        erro = self.recusa("https://loja.pt/p", servidor, limite=500)
+        self.assertEqual(erro.motivo, "resposta_grande")
+        self.assertEqual(lido, [])
+
+    def test_corpo_exatamente_no_limite_passa(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina(b"x" * 500)})
+        r = self.buscar("https://loja.pt/p", servidor, limite=500)
+        self.assertEqual(len(r.corpo), 500)
+
+    def test_um_byte_acima_do_limite_chumba(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina(b"x" * 501)})
+        erro = self.recusa("https://loja.pt/p", servidor, limite=500)
+        self.assertEqual(erro.motivo, "resposta_grande")
+
+    def test_o_limite_por_omissao_e_de_1_mb(self) -> None:
+        self.assertEqual(web.LIMITE_CORPO, 1024 * 1024)
+        servidor = Servidor({"https://loja.pt/p": pagina(b"x" * (web.LIMITE_CORPO + 1))})
+        erro = self.recusa("https://loja.pt/p", servidor)
+        self.assertEqual(erro.motivo, "resposta_grande")
+
+
+class FalhasDeRede(BaseWeb):
+    def test_timeout_de_ligacao_vira_motivo_timeout(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": httpx.ConnectTimeout("tarde")})
+        erro = self.recusa("https://loja.pt/p", servidor)
+        self.assertEqual(erro.motivo, "timeout")
+
+    def test_timeout_de_leitura_vira_motivo_timeout(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": httpx.ReadTimeout("tarde")})
+        erro = self.recusa("https://loja.pt/p", servidor)
+        self.assertEqual(erro.motivo, "timeout")
+
+    def test_falha_de_ligacao_vira_erro_de_rede(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": httpx.ConnectError("recusada")})
+        erro = self.recusa("https://loja.pt/p", servidor)
+        self.assertEqual(erro.motivo, "erro_de_rede")
+
+    def test_nenhuma_excecao_do_httpx_escapa(self) -> None:
+        for falha in (httpx.ConnectTimeout("a"), httpx.ReadError("b"),
+                      httpx.RemoteProtocolError("c"), httpx.ConnectError("d")):
+            with self.subTest(falha=type(falha).__name__):
+                servidor = Servidor({"https://loja.pt/p": falha})
+                with self.assertRaises(ErroWeb):
+                    self.buscar("https://loja.pt/p", servidor)
+
+    def test_os_defaults_de_tempo_sao_os_da_beta(self) -> None:
+        self.assertEqual(web.LIGACAO_S, 5.0)
+        self.assertEqual(web.LEITURA_S, 10.0)
+        self.assertEqual(web.MAX_REDIRECTS, 5)
+
+
+class ContratoDoErro(BaseWeb):
+    """Quem chama explica a falha pelo `motivo`, nunca pela mensagem."""
+
+    def test_o_motivo_vem_do_vocabulario_fechado(self) -> None:
+        servidor = Servidor({})
+        erro = self.recusa("file:///etc/passwd", servidor)
+        self.assertIn(erro.motivo, web.MOTIVOS)
+
+    def test_um_motivo_inventado_nao_se_constroi(self) -> None:
+        with self.assertRaises(ValueError):
+            ErroWeb("qualquer_coisa", "mensagem")
+
+    def test_o_erro_guarda_o_url_que_falhou(self) -> None:
+        servidor = Servidor({})
+        erro = self.recusa("https://ana:x@loja.pt/", servidor)
+        self.assertEqual(erro.url, "https://ana:x@loja.pt/")
+
+    def test_a_causa_so_existe_no_redirect_inseguro(self) -> None:
+        servidor = Servidor({})
+        self.assertEqual(self.recusa("ftp://loja.pt/", servidor).causa, "")
+
+    def test_todos_os_motivos_do_vocabulario_sao_distintos(self) -> None:
+        self.assertEqual(len(web.MOTIVOS), len(set(web.MOTIVOS)))
+
+
+class SemEstadoPartilhado(BaseWeb):
+    """Stateless por pedido: nada de caches globais nem de sessões."""
+
+    def test_cookies_nao_sobrevivem_entre_chamadas(self) -> None:
+        cabecalhos = dict(HTML, **{"set-cookie": "sessao=abc; Path=/"})
+        servidor = Servidor({"https://loja.pt/p": (200, cabecalhos, b"ola")})
+        self.buscar("https://loja.pt/p", servidor)
+        self.buscar("https://loja.pt/p", servidor)
+        self.assertNotIn("cookie", servidor.cabecalhos[1])
+
+    def test_cookies_nao_viajam_entre_saltos(self) -> None:
+        primeira = {"location": "https://loja.pt/b",
+                    "set-cookie": "sessao=abc; Path=/"}
+        servidor = Servidor({"https://loja.pt/a": (302, primeira, b""),
+                             "https://loja.pt/b": pagina()})
+        self.buscar("https://loja.pt/a", servidor)
+        self.assertNotIn("cookie", servidor.cabecalhos[1])
+
+    def test_o_modulo_nao_guarda_cliente_nenhum(self) -> None:
+        """Um httpx.Client ao nível do módulo seria estado partilhado entre
+        lojas e entre corridas."""
+        clientes = [n for n, v in vars(web).items()
+                    if isinstance(v, httpx.Client)]
+        self.assertEqual(clientes, [])
+
+    def test_o_user_agent_identifica_o_assistente(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina()})
+        self.buscar("https://loja.pt/p", servidor)
+        self.assertIn("KnowledgeDiscovery",
+                      servidor.cabecalhos[0]["user-agent"])
+
+    def test_nao_se_envia_autorizacao(self) -> None:
+        servidor = Servidor({"https://loja.pt/p": pagina()})
+        self.buscar("https://loja.pt/p", servidor)
+        self.assertNotIn("authorization", servidor.cabecalhos[0])
+
+
+class ValidarIsolado(BaseWeb):
+    """`validar()` é público porque o KD-2 vai precisar dele para impor a
+    política de hosts sem repetir esta verificação toda."""
+
+    def test_devolve_o_url_limpo_e_os_enderecos(self) -> None:
+        limpo, enderecos = web.validar("https://loja.pt/a#seccao",
+                                       resolve_para(PAR_PUBLICO))
+        self.assertEqual(limpo, "https://loja.pt/a")
+        self.assertEqual(enderecos, frozenset({PAR_PUBLICO}))
+
+    def test_o_fragmento_desaparece_e_a_query_fica(self) -> None:
+        limpo, _ = web.validar("https://loja.pt/a?x=1&y=2#z",
+                               resolve_para(PAR_PUBLICO))
+        self.assertEqual(limpo, "https://loja.pt/a?x=1&y=2")
+
+    def test_a_porta_permitida_sobrevive_no_url(self) -> None:
+        """A porta escrita à mão não é apagada do URL limpo: o que se devolve
+        é o que se pediu, menos o fragmento."""
+        limpo, _ = web.validar("https://loja.pt:443/a", resolve_para(PAR_PUBLICO))
+        self.assertEqual(limpo, "https://loja.pt:443/a")
+
+    def test_nao_decide_politica_de_dominio(self) -> None:
+        """KD-1 garante que cada URL é seguro em rede, e mais nada: decidir
+        que shop.loja.pt.evil.com não pertence a loja.pt é do KD-2, e não se
+        faz com comparações de sufixos."""
+        limpo, _ = web.validar("https://shop.loja.pt.evil.com/x",
+                               resolve_para(PAR_PUBLICO))
+        self.assertEqual(limpo, "https://shop.loja.pt.evil.com/x")
 
 
 if __name__ == "__main__":
