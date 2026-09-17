@@ -32,7 +32,8 @@ import httpx
 
 import criar_loja
 import nucleo.config
-from descoberta import candidatos, registo, revisao, web
+from admissao.campos import CAMPOS, Campo
+from descoberta import candidatos, paginas, registo, revisao, web
 from descoberta.candidatos import Candidato, ErroCandidato
 from descoberta.registo import ErroEsquema
 from descoberta.web import ErroWeb
@@ -2071,6 +2072,789 @@ class ValidarIsolado(BaseWeb):
                                resolve_para(PAR_PUBLICO))
         self.assertEqual(limpo, "https://shop.loja.pt.evil.com/x")
 
+
+# --------------------------------------------------------------------------
+# KD-2: que páginas ler (descoberta/paginas.py)
+# --------------------------------------------------------------------------
+
+# Estes testes não abrem socket nenhum, e continuam a não substituir
+# julgamento: o `buscar` injetado é o `web.buscar()` a sério com o transporte
+# e o DNS de mentira por baixo, e o `resolver` é o mesmo duplo de DNS que os
+# testes do KD-1 usam. A validação de esquema, de credenciais, de porta e de
+# endereço que decide se um URL escolhido entra é a do KD-1, a correr.
+
+TEXTO = {"content-type": "text/plain; charset=utf-8"}
+
+
+def robots(corpo: str, estado: int = 200):
+    return (estado, dict(TEXTO), corpo.encode("utf-8"))
+
+
+SEM_ROBOTS = (404, dict(TEXTO), b"")
+
+
+class BasePaginas(unittest.TestCase):
+    """Uma loja de mentira: homepage, robots.txt, e o que mais for preciso."""
+
+    RAIZ = "https://loja.pt"
+
+    def servidor(self, html: str = "", *, corpo_robots: str | None = None,
+                 raiz: str | None = None, extra: dict | None = None
+                 ) -> Servidor:
+        raiz = self.RAIZ if raiz is None else raiz
+        mapa = {
+            f"{raiz}/": pagina(html.encode("utf-8")),
+            f"{raiz}/robots.txt": (SEM_ROBOTS if corpo_robots is None
+                                   else robots(corpo_robots)),
+        }
+        mapa.update(extra or {})
+        return Servidor(mapa)
+
+    def selecionar(self, servidor: Servidor, valores: dict, **extra):
+        def buscar(url: str, *, tipos):
+            return web.buscar(url, tipos=tipos, transporte=servidor.transporte,
+                              resolver=resolve_para(PAR_PUBLICO))
+
+        argumentos = {"buscar": buscar, "resolver": resolve_para(PAR_PUBLICO)}
+        argumentos.update(extra)
+        return paginas.selecionar(valores, **argumentos)
+
+    def loja(self, html: str = "", **valores) -> tuple:
+        """O caso comum: uma homepage, sem robots, e a ficha só com o site."""
+        servidor = self.servidor(html, **{k: v for k, v in valores.items()
+                                          if k in {"corpo_robots", "extra"}})
+        ficha = {"qual.website": f"{self.RAIZ}/"}
+        ficha.update({k: v for k, v in valores.items()
+                      if k.startswith(("qual.", "font."))})
+        return servidor, self.selecionar(servidor, ficha)
+
+
+class PrimitivasDeUrlDaFronteira(unittest.TestCase):
+    """As três funções de texto que o KD-2 usa em vez de importar o urllib.
+
+    Não abrem socket e não decidem nada -- mas é sobre o que elas devolvem
+    que a política de domínio decide, e por isso a forma delas é contrato.
+    """
+
+    def test_o_canonico_junta_o_que_e_o_mesmo_destino(self) -> None:
+        for bruto, esperado in (
+            ("HTTPS://Loja.PT/x", "https://loja.pt/x"),
+            ("https://loja.pt:443/x", "https://loja.pt/x"),
+            ("http://loja.pt:80/x", "http://loja.pt/x"),
+            ("https://loja.pt/x#seccao", "https://loja.pt/x"),
+            ("https://loja.pt.", "https://loja.pt/"),
+            ("https://loja.pt", "https://loja.pt/"),
+            ("https://loja.pt/x?a=1", "https://loja.pt/x?a=1"),
+        ):
+            with self.subTest(url=bruto):
+                self.assertEqual(web.canonico(bruto), esperado)
+
+    def test_o_canonico_nao_apaga_o_que_a_fronteira_tem_de_recusar(self) -> None:
+        """Apagar as credenciais aqui transformava um URL proibido num URL
+        limpo. A porta proibida fica pela mesma razão."""
+        self.assertEqual(web.canonico("https://ana:x@loja.pt/a"),
+                         "https://ana:x@loja.pt/a")
+        self.assertEqual(web.canonico("https://loja.pt:8080/a"),
+                         "https://loja.pt:8080/a")
+        with self.assertRaises(ErroWeb) as erro:
+            web.validar(web.canonico("https://ana:x@loja.pt/a"),
+                        resolve_para(PAR_PUBLICO))
+        self.assertEqual(erro.exception.motivo, "credenciais_no_url")
+
+    def test_o_canonico_devolve_vazio_a_quem_nao_tem_anfitriao(self) -> None:
+        for url in ("mailto:apoio@loja.pt", "tel:+351210000000",
+                    "javascript:alert(1)", "", "   ", "#topo"):
+            with self.subTest(url=url):
+                self.assertEqual(web.canonico(url), "")
+
+    def test_o_anfitriao_sai_comparavel(self) -> None:
+        self.assertEqual(web.anfitriao("https://WWW.Loja.PT./x"), "www.loja.pt")
+        self.assertEqual(web.anfitriao("https://xn--loja-9na.pt/"),
+                         "xn--loja-9na.pt")
+        self.assertEqual(web.anfitriao("mailto:a@b.pt"), "")
+
+    def test_o_juntar_resolve_relativos(self) -> None:
+        base = "https://loja.pt/ajuda/index.html"
+        self.assertEqual(web.juntar(base, "../devolucoes"),
+                         "https://loja.pt/devolucoes")
+        self.assertEqual(web.juntar(base, "/envios"), "https://loja.pt/envios")
+        self.assertEqual(web.juntar(base, "//outro.pt/x"), "https://outro.pt/x")
+
+
+class SementesDaFicha(unittest.TestCase):
+    """As sementes saem da tabela da admissão, e não de uma lista copiada."""
+
+    def test_os_campos_de_fonte_vem_da_tabela(self) -> None:
+        da_tabela = tuple(c.chave for c in CAMPOS
+                          if c.tipo == "url" and c.chave.startswith("font.url_"))
+        self.assertEqual(paginas.campos_de_url(), da_tabela)
+        self.assertIn("font.url_devolucoes", da_tabela)
+
+    def test_um_campo_de_fonte_novo_entra_sozinho(self) -> None:
+        """A prova de que não há segunda lista: acrescentar um campo à tabela
+        chega para ele ser uma semente."""
+        novo = Campo("font.url_pagamentos", "Fontes", "url", "E os pagamentos?")
+        with patch.object(paginas, "CAMPOS", CAMPOS + (novo,)):
+            self.assertIn("font.url_pagamentos", paginas.campos_de_url())
+
+    def test_as_chaves_comecam_no_website(self) -> None:
+        self.assertEqual(paginas.chaves()[0], "qual.website")
+        self.assertEqual(set(paginas.chaves()[1:]), set(paginas.campos_de_url()))
+
+
+class PoliticaDeDominio(unittest.TestCase):
+    """O ponto que ficou de fora do KD-1 de propósito, e a razão de ele não
+    se resolver com um `endswith()`."""
+
+    def test_o_mesmo_anfitriao_pertence(self) -> None:
+        self.assertTrue(paginas.do_sitio("https://loja.pt/a",
+                                         paginas.equivalentes("loja.pt")))
+
+    def test_a_raiz_e_o_www_sao_a_mesma_loja(self) -> None:
+        for indicado in ("loja.pt", "www.loja.pt"):
+            with self.subTest(indicado=indicado):
+                conjunto = paginas.equivalentes(indicado)
+                self.assertEqual(conjunto, {"loja.pt", "www.loja.pt"})
+
+    def test_o_dominio_disfarcado_e_recusado(self) -> None:
+        """O caso que a política existe para apanhar."""
+        conjunto = paginas.equivalentes("loja.pt")
+        for url in ("https://shop.loja.pt.evil.com/devolucoes",
+                    "https://loja.pt.evil.com/devolucoes",
+                    "https://www.loja.pt.evil.com/devolucoes",
+                    "https://xloja.pt/devolucoes"):
+            with self.subTest(url=url):
+                self.assertFalse(paginas.do_sitio(url, conjunto))
+
+    def test_um_dominio_completamente_diferente_e_recusado(self) -> None:
+        self.assertFalse(paginas.do_sitio("https://outra-loja.es/devolucoes",
+                                          paginas.equivalentes("loja.pt")))
+
+    def test_um_subdominio_nao_entra_por_ser_subdominio(self) -> None:
+        """A política fixada: `shop.loja.pt` **não** é `loja.pt`. Só entra
+        pela porta da regra 3, e essa porta é o redirecionamento."""
+        self.assertFalse(paginas.do_sitio("https://shop.loja.pt/x",
+                                          paginas.equivalentes("loja.pt")))
+
+    def test_o_subdominio_de_compara_etiquetas_e_nao_texto(self) -> None:
+        self.assertTrue(paginas.subdominio_de("shop.loja.pt", "loja.pt"))
+        self.assertFalse(paginas.subdominio_de("shop.loja.pt.evil.com", "loja.pt"))
+        self.assertFalse(paginas.subdominio_de("xloja.pt", "loja.pt"))
+        self.assertFalse(paginas.subdominio_de("loja.pt", "loja.pt"))
+
+    def test_alargar_so_aceita_o_que_esta_dentro(self) -> None:
+        base = paginas.equivalentes("loja.pt")
+        self.assertEqual(paginas.alargar(base, "shop.loja.pt"),
+                         base | {"shop.loja.pt", "www.shop.loja.pt"})
+        self.assertEqual(paginas.alargar(base, "evil.com"), base)
+        self.assertEqual(paginas.alargar(base, "loja.pt.evil.com"), base)
+        self.assertEqual(paginas.alargar(base, "www.loja.pt"), base)
+
+
+class DominioNaSelecao(BasePaginas):
+    """A mesma política, agora a decidir de verdade dentro do `selecionar()`."""
+
+    def test_as_ligacoes_de_fora_nao_entram(self) -> None:
+        html = """
+          <a href="/devolucoes">Devoluções</a>
+          <a href="https://shop.loja.pt.evil.com/devolucoes">Devoluções</a>
+          <a href="https://outra-loja.es/devolucoes">Devoluções</a>
+          <a href="https://shop.loja.pt/devolucoes">Devoluções</a>
+        """
+        _, selecao = self.loja(html)
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",
+                                          "https://loja.pt/devolucoes"))
+        fora = {r.url for r in selecao.recusas if r.motivo == "fora_do_dominio"}
+        self.assertEqual(fora, {"https://shop.loja.pt.evil.com/devolucoes",
+                                "https://outra-loja.es/devolucoes",
+                                "https://shop.loja.pt/devolucoes"})
+
+    def test_o_redirecionamento_para_dentro_alarga_o_conjunto(self) -> None:
+        """A regra 3: foi o domínio do lojista que nos mandou para o
+        subdomínio, com todos os saltos validados pela fronteira."""
+        html = '<a href="/devolucoes">Devoluções</a>'
+        servidor = Servidor({
+            "https://loja.pt/": redirect("https://shop.loja.pt/"),
+            "https://shop.loja.pt/robots.txt": SEM_ROBOTS,
+            "https://shop.loja.pt/": pagina(html.encode("utf-8")),
+            "https://loja.pt/robots.txt": SEM_ROBOTS,
+        })
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertIn("shop.loja.pt", selecao.hosts)
+        self.assertEqual(selecao.urls(), ("https://shop.loja.pt/",
+                                          "https://shop.loja.pt/devolucoes"))
+
+    def test_o_redirecionamento_para_fora_nao_alarga_nada(self) -> None:
+        """E não o faz em silêncio: a homepage lê-se, as ligações dela ficam
+        de fora, e a recusa diz para onde é que aquilo foi parar."""
+        html = '<a href="/devolucoes">Devoluções</a>'
+        servidor = Servidor({
+            "https://loja.pt/": redirect("https://plataforma.example/"),
+            "https://plataforma.example/robots.txt": SEM_ROBOTS,
+            "https://plataforma.example/": pagina(html.encode("utf-8")),
+            "https://loja.pt/robots.txt": SEM_ROBOTS,
+        })
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(selecao.hosts, {"loja.pt", "www.loja.pt"})
+        self.assertEqual(selecao.urls(), ("https://plataforma.example/",))
+        fora = [r for r in selecao.recusas if r.motivo == "fora_do_dominio"]
+        self.assertEqual({r.detalhe for r in fora}, {"plataforma.example"})
+
+    def test_uma_semente_noutro_anfitriao_e_uma_ilha(self) -> None:
+        """A regra 5: o lojista pode indicar uma página onde quiser, e isso
+        não abre a porta às ligações desse anfitrião."""
+        html = '<a href="https://ajuda.outra.pt/envios">Envios</a>'
+        servidor = self.servidor(html, extra={
+            "https://ajuda.outra.pt/robots.txt": SEM_ROBOTS,
+        })
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_faq": "https://ajuda.outra.pt/faq",
+        })
+        self.assertEqual(selecao.urls(), ("https://ajuda.outra.pt/faq",
+                                          "https://loja.pt/"))
+        self.assertEqual(selecao.hosts, {"loja.pt", "www.loja.pt"})
+        self.assertIn("https://ajuda.outra.pt/envios",
+                      {r.url for r in selecao.recusas})
+
+
+class LigacoesDaHomepage(BasePaginas):
+    """O que se recolhe de um `<a href>`, e o que se deita fora à entrada."""
+
+    def test_relativos_absolutos_e_fragmentos(self) -> None:
+        html = """
+          <a href="/devolucoes">a</a>
+          <a href="devolucoes">b</a>
+          <a href="https://loja.pt/devolucoes#prazos">c</a>
+          <a href="https://LOJA.pt:443/devolucoes">d</a>
+          <a href="#topo">e</a>
+        """
+        recolhidas = paginas.ligacoes(html, "https://loja.pt/")
+        self.assertEqual({u for u, _ in recolhidas},
+                         {"https://loja.pt/devolucoes"})
+        self.assertEqual(len(recolhidas), 4)
+
+    def test_um_duplicado_e_uma_pagina_so(self) -> None:
+        html = ('<a href="/devolucoes">Devoluções</a>'
+                '<a href="/devolucoes">Trocas e devoluções</a>')
+        _, selecao = self.loja(html)
+        self.assertEqual(selecao.urls(),
+                         ("https://loja.pt/", "https://loja.pt/devolucoes"))
+
+    def test_o_que_nao_tem_anfitriao_nao_chega_a_ser_candidato(self) -> None:
+        html = """
+          <a href="mailto:apoio@loja.pt">Contacto</a>
+          <a href="tel:+351210000000">Contacto</a>
+          <a href="javascript:void(0)">Devoluções</a>
+        """
+        self.assertEqual(paginas.ligacoes(html, "https://loja.pt/"), ())
+
+    def test_um_esquema_inseguro_e_recusado_pela_fronteira(self) -> None:
+        """Chega a candidato -- tem anfitrião e é do sítio -- e é o KD-1 que
+        o deita fora. Não há segunda lista de esquemas aqui."""
+        html = '<a href="ftp://loja.pt/devolucoes">Devoluções</a>'
+        _, selecao = self.loja(html)
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",))
+        recusa, = [r for r in selecao.recusas
+                   if r.motivo == "recusada_pela_fronteira"]
+        self.assertEqual(recusa.detalhe, "esquema_nao_permitido")
+
+    def test_uma_porta_proibida_pelo_kd1_nao_entra(self) -> None:
+        html = '<a href="https://loja.pt:8080/devolucoes">Devoluções</a>'
+        _, selecao = self.loja(html)
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",))
+        recusa, = [r for r in selecao.recusas
+                   if r.motivo == "recusada_pela_fronteira"]
+        self.assertEqual(recusa.detalhe, "porta_nao_permitida")
+
+    def test_credenciais_no_href_nao_entram(self) -> None:
+        html = '<a href="https://ana:x@loja.pt/devolucoes">Devoluções</a>'
+        _, selecao = self.loja(html)
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",))
+        recusa, = [r for r in selecao.recusas
+                   if r.motivo == "recusada_pela_fronteira"]
+        self.assertEqual(recusa.detalhe, "credenciais_no_url")
+
+    def test_a_homepage_nao_entra_duas_vezes(self) -> None:
+        html = '<a href="/">Início</a><a href="/devolucoes">Devoluções</a>'
+        _, selecao = self.loja(html)
+        self.assertEqual(selecao.urls(),
+                         ("https://loja.pt/", "https://loja.pt/devolucoes"))
+
+    def test_uma_ancora_por_fechar_nao_come_as_seguintes(self) -> None:
+        html = ('<a href="/envios">Envios'
+                '<a href="/devolucoes">Devoluções</a>')
+        recolhidas = dict(paginas.ligacoes(html, "https://loja.pt/"))
+        self.assertEqual(set(recolhidas),
+                         {"https://loja.pt/envios", "https://loja.pt/devolucoes"})
+
+
+class Relevancia(unittest.TestCase):
+    """A tabela de tópicos: pequena, explícita, e em quatro línguas."""
+
+    def pontua(self, url: str, *textos: str) -> int:
+        return paginas.relevancia(url, textos)[0]
+
+    def test_portugues_e_ingles_no_caminho(self) -> None:
+        for caminho in ("/devolucoes", "/politica-de-envios", "/returns",
+                        "/shipping-policy", "/faq", "/garantia", "/refunds",
+                        "/trocas", "/cancelamento", "/contactos"):
+            with self.subTest(caminho=caminho):
+                self.assertGreater(self.pontua("https://loja.pt" + caminho), 0)
+
+    def test_espanhol_e_frances_no_caminho(self) -> None:
+        for caminho in ("/devoluciones", "/cambios", "/reembolso",
+                        "/preguntas-frecuentes", "/livraison", "/retours",
+                        "/remboursement", "/garantie", "/aide"):
+            with self.subTest(caminho=caminho):
+                self.assertGreater(self.pontua("https://loja.pt" + caminho), 0)
+
+    def test_os_acentos_nao_escondem_um_topico(self) -> None:
+        self.assertGreater(self.pontua("https://loja.pt/devoluções"), 0)
+        self.assertGreater(self.pontua("https://loja.pt/p", "Devoluções"), 0)
+
+    def test_ancora_relevante_com_url_generica(self) -> None:
+        pontos, topicos = paginas.relevancia("https://loja.pt/pages/17",
+                                             ["Política de devoluções"])
+        self.assertGreater(pontos, 0)
+        self.assertIn("devolucoes", topicos)
+
+    def test_url_relevante_com_ancora_generica(self) -> None:
+        pontos, topicos = paginas.relevancia("https://loja.pt/devolucoes",
+                                             ["Saber mais"])
+        self.assertGreater(pontos, 0)
+        self.assertIn("devolucoes", topicos)
+
+    def test_o_caminho_vale_mais_do_que_a_ancora(self) -> None:
+        so_caminho = self.pontua("https://loja.pt/devolucoes", "Saber mais")
+        so_ancora = self.pontua("https://loja.pt/pages/17", "Devoluções")
+        self.assertGreater(so_caminho, so_ancora)
+
+    def test_uma_pagina_irrelevante_nao_pontua(self) -> None:
+        for url in ("https://loja.pt/", "https://loja.pt/produtos/camisa-azul",
+                    "https://loja.pt/blog/receita-de-verao"):
+            with self.subTest(url=url):
+                self.assertEqual(self.pontua(url), 0)
+
+    def test_palavra_inteira_e_nao_pedaco(self) -> None:
+        """`/journal/returning` não é uma página de devoluções."""
+        self.assertEqual(self.pontua("https://loja.pt/journal/returning"), 0)
+
+    def test_a_privacidade_nao_passa_a_frente_do_atendimento(self) -> None:
+        privacidade = self.pontua("https://loja.pt/politica-de-privacidade")
+        devolucoes = self.pontua("https://loja.pt/politica-de-devolucoes")
+        self.assertGreater(privacidade, 0)
+        self.assertGreater(devolucoes, privacidade)
+
+    def test_a_pontuacao_nao_depende_da_ordem_dos_textos(self) -> None:
+        url = "https://loja.pt/pages/17"
+        self.assertEqual(paginas.relevancia(url, ["Devoluções", "Envios"]),
+                         paginas.relevancia(url, ["Envios", "Devoluções"]))
+
+
+class RankingECap(BasePaginas):
+    """A ordem é de prioridade, e o limite conta tudo o que sai."""
+
+    MENU = """
+      <a href="/produtos">Produtos</a>
+      <a href="/devolucoes">Devoluções e trocas</a>
+      <a href="/envios">Envios</a>
+      <a href="/politica-de-privacidade">Privacidade</a>
+      <a href="/blog/verao">Blog</a>
+    """
+
+    def test_as_indicadas_vem_antes_da_homepage_e_das_descobertas(self) -> None:
+        servidor = self.servidor(self.MENU)
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_devolucoes": "https://loja.pt/devolucoes",
+        })
+        self.assertEqual(selecao.paginas[0].origem, "indicada")
+        self.assertEqual(selecao.paginas[0].campo, "font.url_devolucoes")
+        self.assertEqual(selecao.paginas[1].origem, "homepage")
+        self.assertTrue(all(p.origem == "descoberta"
+                            for p in selecao.paginas[2:]))
+
+    def test_uma_indicada_nao_reaparece_como_descoberta(self) -> None:
+        servidor = self.servidor(self.MENU)
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_devolucoes": "https://loja.pt/devolucoes",
+        })
+        self.assertEqual(selecao.urls().count("https://loja.pt/devolucoes"), 1)
+
+    def test_as_indicadas_pela_ordem_da_tabela_de_campos(self) -> None:
+        servidor = self.servidor(extra={
+            "https://loja.pt/robots.txt": SEM_ROBOTS,
+        })
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_faq": "https://loja.pt/faq",
+            "font.url_envio": "https://loja.pt/envios",
+        })
+        campos = [p.campo for p in selecao.paginas if p.origem == "indicada"]
+        self.assertEqual(campos, ["font.url_envio", "font.url_faq"])
+
+    def test_a_ordem_dos_links_na_pagina_nao_muda_a_selecao(self) -> None:
+        directa = """
+          <a href="/devolucoes">Devoluções</a>
+          <a href="/envios">Envios</a>
+          <a href="/faq">Perguntas frequentes</a>
+          <a href="/termos">Termos</a>
+        """
+        invertida = """
+          <a href="/termos">Termos</a>
+          <a href="/faq">Perguntas frequentes</a>
+          <a href="/envios">Envios</a>
+          <a href="/devolucoes">Devoluções</a>
+        """
+        primeira = self.selecionar(self.servidor(directa),
+                                   {"qual.website": "https://loja.pt/"})
+        segunda = self.selecionar(self.servidor(invertida),
+                                  {"qual.website": "https://loja.pt/"})
+        self.assertEqual(primeira.urls(), segunda.urls())
+
+    def test_o_desempate_e_explicito_e_nao_documental(self) -> None:
+        """Mesma relevância: ganha o URL mais curto e depois o alfabético."""
+        html = """
+          <a href="/zz-devolucoes">Devoluções</a>
+          <a href="/aa-devolucoes">Devoluções</a>
+          <a href="/devolucoes-mais-longo-ainda">Devoluções</a>
+        """
+        _, selecao = self.loja(html)
+        self.assertEqual(selecao.urls()[1:],
+                         ("https://loja.pt/aa-devolucoes",
+                          "https://loja.pt/zz-devolucoes",
+                          "https://loja.pt/devolucoes-mais-longo-ainda"))
+
+    def test_a_pontuacao_ordena_o_que_interessa_primeiro(self) -> None:
+        _, selecao = self.loja(self.MENU)
+        self.assertEqual(selecao.urls()[0], "https://loja.pt/")
+        descobertas = [p for p in selecao.paginas if p.origem == "descoberta"]
+        self.assertEqual([p.url for p in descobertas],
+                         ["https://loja.pt/devolucoes",
+                          "https://loja.pt/envios",
+                          "https://loja.pt/politica-de-privacidade"])
+        self.assertGreater(descobertas[0].pontuacao, descobertas[-1].pontuacao)
+
+    def test_o_cap_e_respeitado_e_a_sobra_fica_registada(self) -> None:
+        html = "".join(f'<a href="/devolucoes-{n}">Devoluções {n}</a>'
+                       for n in range(1, 16))
+        _, selecao = self.loja(html)
+        self.assertEqual(len(selecao.paginas), paginas.CAP)
+        sobra, = [r for r in selecao.recusas if r.motivo == "cap_atingido"]
+        self.assertIn("5", sobra.detalhe)
+
+    def test_com_o_cap_cheio_a_saida_continua_a_mesma(self) -> None:
+        html = "".join(f'<a href="/devolucoes-{n}">Devoluções {n}</a>'
+                       for n in range(1, 16))
+        primeira = self.loja(html)[1].urls()
+        invertido = "".join(f'<a href="/devolucoes-{n}">Devoluções {n}</a>'
+                            for n in range(15, 0, -1))
+        self.assertEqual(primeira, self.loja(invertido)[1].urls())
+
+    def test_as_indicadas_ganham_o_lugar_a_homepage(self) -> None:
+        """Com um limite apertado, a prioridade decide -- e a homepage é a
+        segunda da lista, não a primeira."""
+        servidor = self.servidor(self.MENU)
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_devolucoes": "https://loja.pt/devolucoes",
+        }, cap=1)
+        self.assertEqual(selecao.urls(), ("https://loja.pt/devolucoes",))
+        self.assertTrue(any(r.motivo == "cap_atingido" for r in selecao.recusas))
+
+    def test_as_ligacoes_sem_relevancia_sao_contadas_e_nao_listadas(self) -> None:
+        _, selecao = self.loja(self.MENU)
+        resumo, = [r for r in selecao.recusas if r.motivo == "sem_relevancia"]
+        self.assertEqual(resumo.url, "")
+        self.assertIn("2", resumo.detalhe)
+
+
+class Robots(unittest.TestCase):
+    """O parser, sozinho: texto a entrar, decisões a sair."""
+
+    def test_o_grupo_do_asterisco_aplica_se(self) -> None:
+        politica = paginas.ler_robots(
+            "User-agent: *\nDisallow: /carrinho\n")
+        self.assertFalse(politica.permite("https://loja.pt/carrinho"))
+        self.assertTrue(politica.permite("https://loja.pt/devolucoes"))
+
+    def test_o_grupo_que_nos_nomeia_ganha_ao_asterisco(self) -> None:
+        texto = (f"User-agent: *\nDisallow: /\n\n"
+                 f"User-agent: {paginas.AGENTE}\nDisallow: /carrinho\n")
+        politica = paginas.ler_robots(texto)
+        self.assertTrue(politica.permite("https://loja.pt/devolucoes"))
+        self.assertFalse(politica.permite("https://loja.pt/carrinho"))
+
+    def test_um_grupo_nosso_sem_regras_nao_cai_para_o_asterisco(self) -> None:
+        texto = (f"User-agent: *\nDisallow: /\n\n"
+                 f"User-agent: {paginas.AGENTE}\nDisallow:\n")
+        self.assertTrue(paginas.ler_robots(texto).permite("https://loja.pt/x"))
+
+    def test_agentes_seguidos_partilham_o_grupo(self) -> None:
+        texto = (f"User-agent: outro\nUser-agent: {paginas.AGENTE}\n"
+                 "Disallow: /carrinho\n")
+        self.assertFalse(
+            paginas.ler_robots(texto).permite("https://loja.pt/carrinho"))
+
+    def test_o_mais_especifico_ganha_e_o_allow_desempata(self) -> None:
+        texto = "User-agent: *\nDisallow: /p\nAllow: /politica\n"
+        politica = paginas.ler_robots(texto)
+        self.assertTrue(politica.permite("https://loja.pt/politica-de-envios"))
+        self.assertFalse(politica.permite("https://loja.pt/produtos"))
+
+    def test_empate_de_comprimento_ganha_o_allow(self) -> None:
+        politica = paginas.ler_robots(
+            "User-agent: *\nDisallow: /devolucoes\nAllow: /devolucoes\n")
+        self.assertTrue(politica.permite("https://loja.pt/devolucoes"))
+
+    def test_disallow_vazio_nao_proibe_nada(self) -> None:
+        politica = paginas.ler_robots("User-agent: *\nDisallow:\n")
+        self.assertEqual(politica.regras, ())
+        self.assertTrue(politica.permite("https://loja.pt/x"))
+
+    def test_a_barra_sozinha_proibe_tudo(self) -> None:
+        politica = paginas.ler_robots("User-agent: *\nDisallow: /\n")
+        self.assertFalse(politica.permite("https://loja.pt/"))
+        self.assertFalse(politica.permite("https://loja.pt/devolucoes"))
+
+    def test_asterisco_e_cifrao(self) -> None:
+        politica = paginas.ler_robots(
+            "User-agent: *\nDisallow: /*.pdf$\nDisallow: /a/*/b\n")
+        self.assertFalse(politica.permite("https://loja.pt/manual.pdf"))
+        self.assertTrue(politica.permite("https://loja.pt/manual.pdf.html"))
+        self.assertFalse(politica.permite("https://loja.pt/a/x/b"))
+
+    def test_o_padrao_nao_e_uma_expressao_regular(self) -> None:
+        """Um `.` num caminho é um ponto e mais nada."""
+        politica = paginas.ler_robots("User-agent: *\nDisallow: /a.b\n")
+        self.assertFalse(politica.permite("https://loja.pt/a.b"))
+        self.assertTrue(politica.permite("https://loja.pt/axb"))
+
+    def test_comentarios_e_linhas_soltas_nao_rebentam(self) -> None:
+        texto = ("# um comentário\n\nlixo sem dois pontos\n"
+                 "Sitemap: https://loja.pt/sitemap.xml\n"
+                 "Crawl-delay: 10\n"
+                 "User-agent: *   # nós\nDisallow: /carrinho # o cesto\n")
+        politica = paginas.ler_robots(texto)
+        self.assertFalse(politica.permite("https://loja.pt/carrinho"))
+        self.assertTrue(politica.permite("https://loja.pt/devolucoes"))
+
+    def test_regras_antes_de_qualquer_agente_sao_ignoradas(self) -> None:
+        self.assertEqual(paginas.ler_robots("Disallow: /\n").regras, ())
+
+    def test_um_ficheiro_vazio_nao_proibe_nada(self) -> None:
+        self.assertTrue(paginas.ler_robots("").permite("https://loja.pt/x"))
+
+    def test_o_agente_sai_da_fronteira_e_nao_de_uma_copia(self) -> None:
+        self.assertTrue(
+            web.CABECALHOS["User-Agent"].lower().startswith(paginas.AGENTE))
+
+
+class RobotsNaSelecao(BasePaginas):
+    """E agora a sério: descarregado pela fronteira, aplicado à seleção."""
+
+    MENU = ('<a href="/devolucoes">Devoluções</a>'
+            '<a href="/envios">Envios</a>')
+
+    def test_o_robots_desce_pela_fronteira_e_antes_da_homepage(self) -> None:
+        servidor = self.servidor(self.MENU, corpo_robots="User-agent: *\n")
+        self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(servidor.pedidos[0], "https://loja.pt/robots.txt")
+
+    def test_uma_pagina_proibida_nao_entra_e_fica_registada(self) -> None:
+        servidor = self.servidor(
+            self.MENU, corpo_robots="User-agent: *\nDisallow: /envios\n")
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(selecao.urls(),
+                         ("https://loja.pt/", "https://loja.pt/devolucoes"))
+        recusa, = [r for r in selecao.recusas if r.motivo == "robots_proibe"]
+        self.assertEqual(recusa.url, "https://loja.pt/envios")
+
+    def test_uma_semente_proibida_tambem_nao_entra(self) -> None:
+        servidor = self.servidor(
+            corpo_robots="User-agent: *\nDisallow: /faq\n")
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_faq": "https://loja.pt/faq",
+        })
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",))
+        recusa, = [r for r in selecao.recusas if r.motivo == "robots_proibe"]
+        self.assertEqual(recusa.campo, "font.url_faq")
+
+    def test_o_robots_e_pedido_uma_vez_por_anfitriao(self) -> None:
+        servidor = self.servidor(self.MENU, corpo_robots="User-agent: *\n")
+        self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        pedidos = [u for u in servidor.pedidos if u.endswith("robots.txt")]
+        self.assertEqual(pedidos, ["https://loja.pt/robots.txt"])
+
+    def test_um_robots_que_nao_se_le_fica_registado_e_nao_bloqueia(self) -> None:
+        """A diferença que o KD-4 vai precisar: «não se pôde ler» não é «não
+        proíbe nada», mesmo quando o efeito prático é o mesmo."""
+        servidor = self.servidor(self.MENU)  # 404 no robots.txt
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        leitura, = selecao.robots
+        self.assertEqual(leitura.raiz, "https://loja.pt/")
+        self.assertFalse(leitura.lido)
+        self.assertEqual(leitura.motivo, "status_invalido")
+        self.assertIn("https://loja.pt/devolucoes", selecao.urls())
+
+    def test_um_robots_lido_diz_quantas_regras_trouxe(self) -> None:
+        servidor = self.servidor(
+            self.MENU, corpo_robots="User-agent: *\nDisallow: /carrinho\n")
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        leitura, = selecao.robots
+        self.assertTrue(leitura.lido)
+        self.assertEqual(leitura.regras, 1)
+
+    def test_a_homepage_proibida_e_uma_falha_declarada(self) -> None:
+        servidor = self.servidor(corpo_robots="User-agent: *\nDisallow: /\n")
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(selecao.paginas, ())
+        self.assertEqual(selecao.falha, "robots_proibe")
+
+
+class FalhasDaSelecao(BasePaginas):
+    """Degradar é aceitável; degradar em silêncio não é."""
+
+    def test_sem_website_ha_falha_e_as_indicadas_sobrevivem(self) -> None:
+        servidor = Servidor({"https://loja.pt/robots.txt": SEM_ROBOTS})
+        selecao = self.selecionar(servidor, {
+            "font.url_devolucoes": "https://loja.pt/devolucoes"})
+        self.assertEqual(selecao.falha, "sem_website")
+        self.assertEqual(selecao.urls(), ("https://loja.pt/devolucoes",))
+
+    def test_a_homepage_em_baixo_nao_e_uma_lista_vazia_silenciosa(self) -> None:
+        servidor = Servidor({
+            "https://loja.pt/robots.txt": SEM_ROBOTS,
+            "https://loja.pt/": (503, dict(HTML), b""),
+            "https://loja.pt/devolucoes": pagina(),
+        })
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_devolucoes": "https://loja.pt/devolucoes"})
+        self.assertEqual(selecao.falha, "homepage_ilegivel")
+        recusa, = [r for r in selecao.recusas if r.motivo == "homepage_ilegivel"]
+        self.assertEqual(recusa.detalhe, "status_invalido")
+        self.assertEqual(selecao.urls(), ("https://loja.pt/devolucoes",))
+
+    def test_uma_homepage_que_a_fronteira_recusa_diz_porque(self) -> None:
+        servidor = Servidor({})
+        selecao = self.selecionar(servidor, {"qual.website": "http://loja.pt:22/"})
+        self.assertEqual(selecao.falha, "recusada_pela_fronteira")
+        self.assertEqual(selecao.recusas[0].detalhe, "porta_nao_permitida")
+        self.assertEqual(servidor.pedidos, [])
+
+    def test_uma_semente_invalida_e_rastreavel_e_nao_para_o_resto(self) -> None:
+        servidor = self.servidor('<a href="/envios">Envios</a>')
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_devolucoes": "file:///etc/passwd",
+        })
+        recusa, = [r for r in selecao.recusas
+                   if r.campo == "font.url_devolucoes"]
+        self.assertEqual(recusa.motivo, "recusada_pela_fronteira")
+        self.assertEqual(recusa.detalhe, "esquema_nao_permitido")
+        self.assertIn("https://loja.pt/envios", selecao.urls())
+
+    def test_uma_homepage_sem_ligacoes_relevantes_devolve_o_que_ha(self) -> None:
+        servidor = self.servidor('<a href="/produtos">Produtos</a>')
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_faq": "https://loja.pt/faq"})
+        self.assertEqual(selecao.falha, "")
+        self.assertEqual(selecao.urls(),
+                         ("https://loja.pt/faq", "https://loja.pt/"))
+
+    def test_uma_homepage_vazia_nao_rebenta(self) -> None:
+        servidor = self.servidor("")
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",))
+        self.assertEqual(selecao.falha, "")
+
+    def test_uma_codificacao_que_nao_existe_nao_rebenta(self) -> None:
+        cabecalhos = {"content-type": "text/html; charset=inventada-9"}
+        servidor = Servidor({
+            "https://loja.pt/robots.txt": SEM_ROBOTS,
+            "https://loja.pt/": (200, cabecalhos,
+                                 '<a href="/devoluções">a</a>'.encode("utf-8")),
+        })
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(len(selecao.paginas), 2)
+
+
+class IntegracaoComAFronteira(BasePaginas):
+    """O KD-2 escolhe; a fronteira continua a ser a única via de rede."""
+
+    def test_so_a_homepage_e_o_robots_sao_descarregados(self) -> None:
+        """As páginas escolhidas saem por ler: quem as ler passa outra vez
+        pela fronteira, e é aí que o limite por corrida se aplica."""
+        html = ('<a href="/devolucoes">Devoluções</a>'
+                '<a href="/envios">Envios</a>')
+        servidor = self.servidor(html)
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(servidor.pedidos,
+                         ["https://loja.pt/robots.txt", "https://loja.pt/"])
+        self.assertEqual(len(selecao.paginas), 3)
+
+    def test_todo_o_url_escolhido_passou_pelo_validar(self) -> None:
+        """Não é uma afirmação sobre intenções: conta-se as chamadas."""
+        html = '<a href="/devolucoes">Devoluções</a>'
+        servidor = self.servidor(html)
+        real = web.validar
+        vistos: list[str] = []
+
+        def contar(url, resolver=web.resolver_dns):
+            vistos.append(url)
+            return real(url, resolver)
+
+        with patch.object(web, "validar", contar):
+            selecao = self.selecionar(servidor,
+                                      {"qual.website": "https://loja.pt/"})
+        for url in selecao.urls():
+            self.assertIn(url, vistos)
+
+    def test_um_destino_interno_nao_entra_por_uma_ligacao(self) -> None:
+        """A ligação é do sítio -- `www.loja.pt` é a mesma loja -- e é
+        relevante. O que a deita fora é o DNS a devolver um endereço que não
+        é público: o KD-1 a sério, e não uma segunda lista aqui."""
+        html = '<a href="https://www.loja.pt/devolucoes">Devoluções</a>'
+        servidor = self.servidor(html)
+
+        def buscar(url, *, tipos):
+            return web.buscar(url, tipos=tipos, transporte=servidor.transporte,
+                              resolver=resolve_para(PAR_PUBLICO))
+
+        def dns(host: str) -> list[str]:
+            return ["127.0.0.1"] if host == "www.loja.pt" else [PAR_PUBLICO]
+
+        selecao = paginas.selecionar({"qual.website": "https://loja.pt/"},
+                                     buscar=buscar, resolver=dns)
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",))
+        recusa, = [r for r in selecao.recusas
+                   if r.motivo == "recusada_pela_fronteira"]
+        self.assertEqual(recusa.detalhe, "destino_inseguro")
+
+    def test_o_selecionar_nao_deixa_escapar_excecoes_do_httpx(self) -> None:
+        servidor = Servidor({
+            "https://loja.pt/robots.txt": httpx.ConnectError("sem rede"),
+            "https://loja.pt/": httpx.ConnectError("sem rede"),
+        })
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(selecao.falha, "homepage_ilegivel")
+        leitura, = selecao.robots
+        self.assertEqual(leitura.motivo, "erro_de_rede")
+
+    def test_o_kd2_nao_abre_uma_segunda_via_de_rede(self) -> None:
+        """O complemento da guarda do pacote, do lado do KD-2: nem import de
+        rede, nem parser de robots com socket próprio."""
+        texto = (Path(__file__).parent / "descoberta" / "paginas.py").read_text(
+            encoding="utf-8")
+        for proibido in ("httpx", "socket", "urllib", "requests",
+                         "RobotFileParser", "urlopen"):
+            with self.subTest(proibido=proibido):
+                self.assertNotIn(proibido, texto)
 
 if __name__ == "__main__":
     unittest.main()

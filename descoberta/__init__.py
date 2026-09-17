@@ -10,6 +10,8 @@ pacote nunca toca.
 - `revisao`    — as decisões humanas, sempre com quem e quando.
 - `web`        — a fronteira de rede, e a única: todo o HTTP da descoberta,
                  `robots.txt` incluído, passa por `web.buscar()`.
+- `paginas`    — que páginas ler: sementes da ficha, ligações da homepage,
+                 política de domínio, robots e um limite. Escolhe, não lê.
 
 O domínio -- candidatos, registo, revisao -- continua sem rede e sem modelo
 de IA. O `web` é infraestrutura: importa o domínio, nunca o contrário, e a

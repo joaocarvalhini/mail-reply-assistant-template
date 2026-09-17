@@ -333,6 +333,102 @@ def validar(url: str, resolver: Callable[[str], list[str]] = resolver_dns
     return limpo, frozenset(_normalizar(e) for e in enderecos)
 
 
+# ------------------------------------------- primitivas de texto sobre URLs
+#
+# Vivem aqui, e não no módulo que escolhe as páginas, por uma razão mecânica:
+# a guarda `SemRedeSemModelo` reserva o `urllib` para esta fronteira -- e
+# reserva-o bem, porque o `urllib.request` abre sockets. Estas três funções
+# não abrem nenhum, não resolvem nome nenhum e **não decidem nada**: é texto
+# a entrar e texto a sair. Quem julga um URL continua a ser o `validar()`
+# acima, e chamar estas não substitui essa passagem.
+
+
+def juntar(base: str, referencia: str) -> str:
+    """O `href` de uma página resolvido contra o URL de onde ela veio.
+
+    Devolve "" quando o resultado não é sequer analisável -- quem chama
+    ignora-o, em vez de levar uma exceção por causa de um `<a href>` torto
+    numa página que não controla.
+    """
+    try:
+        return urljoin(base, referencia.strip())
+    except ValueError:
+        return ""
+
+
+def _host_ascii(host: str | None) -> str:
+    """Um hostname comparável: minúsculas, sem o ponto final, em ASCII.
+
+    O ponto final de `loja.pt.` é legítimo em DNS e não distingue destino
+    nenhum; deixá-lo dentro fazia de `loja.pt.` um host diferente de
+    `loja.pt` na política de domínio de quem escolhe páginas.
+    """
+    if not host:
+        return ""
+    limpo = host.strip().rstrip(".").lower()
+    if not limpo:
+        return ""
+    try:
+        limpo.encode("ascii")
+    except UnicodeEncodeError:
+        try:
+            limpo = limpo.encode("idna").decode("ascii")
+        except UnicodeError:
+            return ""
+    return limpo
+
+
+def anfitriao(url: str) -> str:
+    """O hostname de um URL, ou "" se não houver um legível.
+
+    Um `mailto:`, um `tel:` e um `javascript:` não têm hostname e saem daqui
+    como "": é assim que quem recolhe ligações de uma página os deixa cair
+    sem ter de conhecer a lista de esquemas que não interessam.
+    """
+    try:
+        return _host_ascii(urlsplit(url.strip()).hostname)
+    except ValueError:
+        return ""
+
+
+def canonico(url: str) -> str:
+    """A forma canónica de um URL, para o mesmo destino não entrar duas vezes.
+
+    Esquema e host em minúsculas, host em ASCII e sem o ponto final, porta
+    do esquema retirada, fragmento fora, caminho vazio como "/". Nada disto
+    muda o destino: `HTTPS://Loja.PT:443/x#top` e `https://loja.pt/x` são o
+    mesmo pedido, e sem esta função entravam na seleção como duas páginas.
+
+    O que **não** se retira são as credenciais embutidas. Apagá-las aqui
+    transformava um URL que o `validar()` recusa -- e tem de recusar -- num
+    URL limpo que ele aceita, em silêncio. Ficam onde estão, para serem
+    recusadas onde devem.
+
+    Devolve "" para o que não tem hostname legível; o URL sobrevivente pode
+    continuar a ser um URL péssimo (`ftp:`, porta 9200, IP interno), porque a
+    decisão sobre isso não é desta função.
+    """
+    try:
+        partes = urlsplit(url.strip())
+        host = _host_ascii(partes.hostname)
+        porta = partes.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+
+    esquema = partes.scheme.lower()
+    dono = ""
+    if partes.username is not None or partes.password is not None:
+        dono = partes.netloc.rpartition("@")[0] + "@"
+    # Um IPv6 volta ao netloc entre parênteses retos, como veio.
+    literal = f"[{host}]" if ":" in host else host
+    sufixo = "" if porta is None or porta == PORTAS.get(esquema) else f":{porta}"
+    return urlunsplit((esquema, f"{dono}{literal}{sufixo}",
+                       partes.path or "/", partes.query, ""))
+
+
+
 # ---------------------------------------------------------------- respostas
 
 def _verificar_par(resposta: httpx.Response, permitidos: frozenset[str],
