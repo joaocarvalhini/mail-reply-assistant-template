@@ -1,0 +1,40 @@
+# app/ — control plane do Mail Reply Assistant
+
+Dashboard + API + plano de agente, em Workers com Static Assets sobre a APP D1
+(BETA-ARCHITECTURE.md §3.6). Irmão de `website/`, que é o site público e não
+se migra.
+
+**M0 — Self-Service Foundation** (o que existe aqui hoje, tudo local e
+testável, sem deploy):
+
+- `migrations/0001_schema.sql` — schema da APP D1 (stores, memberships,
+  claims, hosts, provisioning_jobs, commands, store_credentials, integrations,
+  desired_config_revisions, knowledge_versions, audit_log, usage_ledger);
+- `src/identity.js` — fronteira de identidade sobre Cloudflare Access;
+- `src/autorizacao.js` — autorização por membership;
+- `src/agente.js` — auth bearer do plano de agente (agent token / host token);
+- `src/cifra.js` — envelope encryption (DEK por loja, KEK versionada,
+  `aad = store_id`);
+- `src/claims.js` — claim one-time (só hash persistido);
+- `src/ledger.js` — usage_ledger append-only, lease e reporte de utilização;
+- `src/audit.js` + `src/segredos.js` — audit append-only com redação;
+- `src/ajuda.js` + `src/erros.js` — formato versionado da ajuda de setup;
+- `content/campos.json` — projeção de `admissao/campos.py` (gerada por
+  `python -m admissao.projecao_app`; nunca editada à mão);
+- `CONTRATO-API.md` — o contrato entre o dashboard e os agentes.
+
+## Testes
+
+```
+cd app && npm test          # node --test, sem dependências
+```
+
+Os testes correm a APP D1 sobre `node:sqlite` em memória através de um
+adaptador com a interface do binding D1 (`tests/d1-memoria.js`), por isso as
+migrations, o ledger e o isolamento são verificados contra SQL real.
+
+## O que NÃO está aqui (macros seguintes)
+
+Worker de entrada, frontend React, endpoints (M1+), OAuth Microsoft/Shopify e
+corretor a servir o runtime (M3), enforcement de crédito no runtime (M3),
+provisionamento real (M2). Ver ROADMAP.md e BETA-ARCHITECTURE.md §12.

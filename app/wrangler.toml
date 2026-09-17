@@ -1,0 +1,31 @@
+# APP — control plane (dashboard + plano de agente)
+# Workers com Static Assets (BETA-ARCHITECTURE.md §3.6). M0 entrega só a
+# fundação: schema da APP D1, identity(), auth do plano de agente, cifra,
+# claims, ledger e contratos. O Worker de entrada e o frontend React chegam
+# em M1; por isso `main` e `assets` ficam comentados até lá.
+name = "mail-reply-assistant-app"
+compatibility_date = "2025-01-01"
+# main = "src/worker.ts"              # M1
+# assets = { directory = "dist" }     # M1 (frontend React + TS + Vite)
+
+# APP D1 — domínio autenticado e multi-tenant, separado da INTAKE D1 do
+# website (§3.8). Criar com `npx wrangler d1 create mail-reply-assistant-app`
+# e substituir o database_id. O id não é segredo.
+[[d1_databases]]
+binding = "APP_DB"
+database_name = "mail-reply-assistant-app"
+database_id = "placeholder-criar-com-wrangler-d1-create"
+migrations_dir = "migrations"
+
+# Dois hostnames, duas fronteiras (§3.7):
+#   app.<dominio>     — atrás de Cloudflare Access (Everyone + OTP); browser.
+#   agente.<dominio>  — SEM aplicação Access; só bearer (AGENT_TOKEN/HOST_TOKEN).
+# As routes ficam por configurar até ao primeiro deploy (fora de M0).
+# routes = [ { pattern = "app.<dominio>/*" }, { pattern = "agente.<dominio>/*" } ]
+
+# Segredos da plataforma (nunca versionados; `npx wrangler secret put`):
+#   CREDENTIALS_KEKS — JSON {"<versao>": "<kek base64, 32 bytes>"}; a versão
+#     mais alta é a atual. Rotação = acrescentar versão e re-wrap dos DEKs,
+#     sem tocar nas credenciais dos lojistas (§3.13). Perder a KEK obriga a
+#     religar as integrações.
+#   MICROSOFT_CLIENT_SECRET, SHOPIFY_CLIENT_SECRET — M3.

@@ -1,0 +1,9 @@
+{
+  "name": "mail-reply-assistant-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": { "node": ">=22" }
+}

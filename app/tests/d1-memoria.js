@@ -1,0 +1,63 @@
+// Adaptador de testes: uma APP D1 em memória sobre node:sqlite, com a
+// interface do binding D1 (prepare/bind/run/first/all). As migrations, o
+// ledger e os testes de isolamento correm assim contra SQL real, em vez de
+// um falso por tabela que só conhece as queries de hoje.
+
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const RAIZ_APP = dirname(dirname(fileURLToPath(import.meta.url)));
+
+export function ficheirosMigracao() {
+  const pasta = join(RAIZ_APP, 'migrations');
+  return readdirSync(pasta).filter((f) => f.endsWith('.sql')).sort()
+    .map((f) => join(pasta, f));
+}
+
+export function aplicarMigracoes(sqlite) {
+  for (const ficheiro of ficheirosMigracao()) {
+    const sql = readFileSync(ficheiro, 'utf8');
+    // Comentários `--` fora antes de cortar por ';': há prosa com pontos e
+    // vírgulas nos cabeçalhos. O SQL das migrations não usa '--' nem ';'
+    // dentro de literais.
+    const semComentarios = sql.split('\n')
+      .map((linha) => {
+        const i = linha.indexOf('--');
+        return i === -1 ? linha : linha.slice(0, i);
+      })
+      .join('\n');
+    for (const statement of semComentarios.split(';').map((s) => s.trim()).filter(Boolean)) {
+      sqlite.exec(statement);
+    }
+  }
+}
+
+export function d1Memoria({ migrar = true } = {}) {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON');
+  if (migrar) aplicarMigracoes(sqlite);
+  return {
+    sqlite,
+    prepare(sql) {
+      return {
+        args: [],
+        bind(...args) { this.args = args; return this; },
+        async run() {
+          const resultado = sqlite.prepare(sql).run(...this.args);
+          return {
+            success: true,
+            meta: { changes: Number(resultado.changes), last_row_id: Number(resultado.lastInsertRowid) },
+          };
+        },
+        async first() {
+          return sqlite.prepare(sql).get(...this.args) ?? null;
+        },
+        async all() {
+          return { results: sqlite.prepare(sql).all(...this.args) };
+        },
+      };
+    },
+  };
+}
