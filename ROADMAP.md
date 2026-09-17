@@ -283,18 +283,32 @@ lojista fala-se de **Utilização de IA · Crédito · Utilizado · Restante**, 
 tokens. Isto resolve, para a beta, o «modelo de consumo de IA», os «limites e
 alertas» e o «como explicar consumo». **Nenhum preço concreto foi congelado.**
 
-### Item com prazo: cobrança Shopify (R4)
+### Cobrança Shopify (R4) — resolvido
 
-> [!warning] Bloqueia a beta convidada
+> [!success] Mecanismo congelado; já não bloqueia a beta convidada
 > A Shopify exige que apps publicadas na App Store usem uma solução de cobrança da
-> Shopify, salvo notificação em contrário. A escolha é comercial — pedir a exceção,
-> adotar Shopify App Pricing, ou não distribuir publicamente — e **nenhuma das três
-> altera a arquitetura**: o único ponto de contacto é a origem do evento `CREDIT` no
-> ledger de crédito.
+> Shopify. **A beta adota o Shopify Billing**, e o mecanismo preferido está
+> congelado: dashboard MRA → «Adicionar utilização» → `appPurchaseOneTimeCreate`
+> → `confirmationUrl` da Shopify → aprovação do lojista → `returnUrl` da MRA inicia
+> a reconciliação → a MRA confirma autoritativamente `status == ACTIVE` → `CREDIT`
+> idempotente no `usage_ledger`, deduplicado pelo `gid` da compra.
 >
-> Deixa de ser uma decisão «quando houver dados» e passa a ter prazo, porque corre
-> em tempo de terceiros e bloqueia M9. Abrir com a Shopify já. É a dependência
-> externa **E1**.
+> **O redirect nunca é prova suficiente de pagamento.** O webhook
+> `APP_PURCHASES_ONE_TIME_UPDATE` é a segunda via e converge na mesma operação
+> idempotente. `DECLINED` e `EXPIRED` não criam `CREDIT`; reembolso ou correção é
+> um `ADJUSTMENT` auditado pelo ledger já definido.
+>
+> **Separação obrigatória:** o Shopify Billing processa a cobrança ao lojista; a
+> MRA é produto, ledger, orçamento e enforcement; o provider de IA é contratado e
+> gerido pela MRA. **A Shopify nunca fornece nem financia a IA.**
+>
+> Por isso **E1 — a exceção de cobrança fora da plataforma — deixa de bloquear
+> M9**. A conversa com o Partner Support continua em paralelo, como oportunidade
+> futura. Detalhe em [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md)
+> secção 3.19 e na [decisão de 2026-09-17](docs/decisoes/2026-09-17-beta-self-service-first.md).
+>
+> **Pós-beta não se congela.** Apenas como direção possível: subscrição para o
+> plano mensal e one-time purchase para top-ups adicionais.
 
 ---
 
@@ -546,7 +560,7 @@ Só otimizar depois de medir e preservar qualidade.
 >
 > **O self-service de credenciais também saiu desta fase**, em 2026-09-17: o gatilho «segredos locais → vault/control plane» disparou, e o corretor de credenciais com envelope encryption é trabalho da beta, na macro M3.
 >
-> **Medição de utilização e limites também saíram**, mas em parte: metering, ledger de crédito, lease e enforcement são pré-requisito da beta e não são billing. O que fica aqui é pagamentos, planos, faturas e cobrança automática.
+> **Medição de utilização e limites também saíram**, mas em parte: metering, ledger de crédito, lease e enforcement são pré-requisito da beta e não são billing. A cobrança da beta também saiu: é processada pela Shopify e reconciliada em `CREDIT` (3.19). O que fica aqui é planos, subscrições, faturas e cobrança automática pela MRA.
 
 Objetivo: passar de várias instalações/configurações geridas tecnicamente para uma plataforma cada vez mais operacional e escalável.
 
@@ -627,7 +641,7 @@ Não carregar todos os Work Logs por defeito.
 >
 > **M2 · Provisioning + Runtime Sync.** `provisionador.py` + `sincronizar.py` + registo de host. Uma loja nova aparece no disco sozinha e reporta estado real; `pausar`/`retomar` dão a volta completa. **É o bottleneck de engenharia** — é o primeiro código que não existe de todo.
 >
-> **Track S · Distribuição Shopify.** Externo e paralelo, arranca já porque corre em tempo de terceiros: registo da app, política de privacidade e a conversa com a Shopify sobre o modelo de cobrança (R4/E1). Deixar S para depois de M8 é a forma mais provável de atrasar a beta sem que nenhuma tarefa de engenharia esteja atrasada.
+> **Track S · Distribuição Shopify.** Externo e paralelo, arranca já porque corre em tempo de terceiros: registo da app, política de privacidade, app review e protected customer data nível 2 (R2/R3 — **E2**, a principal dependência externa do track). R4 está resolvido: a beta cobra pelo Shopify Billing. Deixar S para depois de M8 é a forma mais provável de atrasar a beta sem que nenhuma tarefa de engenharia esteja atrasada.
 >
 > Em paralelo, sem bloquear: Website V3 Fase 2 — Protótipo de Direção. A produção real da primeira loja continua a alimentar aprendizagem do produto.
 
@@ -642,7 +656,7 @@ Não carregar todos os Work Logs por defeito.
 > | M3 | Self-Service Integrations | Microsoft delegado + Shopify pelo lojista; corretor de credenciais; R1 GraphQL; R5 webhooks; enforcement de crédito |
 > | M4 | Teach + Discovery | Configuração aplicada e candidatos com decisão confirmada |
 > | M5 | Replay + Safe Publication | «X de Y casos» e publicação por versão imutável, pelo lojista |
-> | **S** | **Shopify distribution** (externo) | App pública submetida e aprovada: R2, R3, R4 |
+> | **S** | **Shopify distribution** (externo) | App pública submetida e aprovada: R2, R3 (R4 resolvido por Shopify Billing) |
 > | M6 | Learning Loop | Ciclo fechado até à melhoria confirmada |
 > | M7 | Stats + Self-Service Activation | Estatísticas, utilização e crédito, ativação sem operador |
 > | M8 | Hardening | Isolamento, rate limiting, overspend, Support Bundle, Public Hardening |
@@ -679,11 +693,11 @@ Não carregar todos os Work Logs por defeito.
 >
 > | # | Dependência | Bloqueia |
 > |---|---|---|
-> | E1 | Shopify R4 — exceção de cobrança fora da plataforma, ou Shopify App Pricing | M9 |
-> | E2 | Shopify R2/R3 — app review e protected customer data nível 2 | M9 |
+> | E1 | Shopify R4 — exceção de cobrança fora da plataforma | **nada** — deixou de bloquear M9; a beta cobra pelo Shopify Billing. Continua em paralelo como oportunidade futura |
+> | E2 | Shopify R2/R3 — app review e protected customer data nível 2 | **M9** — principal dependência externa do track S |
 > | E3 | Hostnames e organização Cloudflare Zero Trust (`app.<dominio>`, `agente.<dominio>`) | M1, M2 |
 > | E4 | Host de provisionamento e **auditoria pendente a `/opt/assistente`** | M2 |
-> | E5 | Crédito inicial dos testers lançado no control plane | primeira chamada de IA real |
+> | E5 | Crédito inicial — primeira compra one-time do lojista reconciliada em `CREDIT` | primeira chamada de IA real |
 >
 > E4 não é formalidade: **a auditoria fecha antes de o provisionador escrever no host.** Provisionar por cima de estado desconhecido é como se perdem dados de clientes.
 
