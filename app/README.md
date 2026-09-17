@@ -33,6 +33,16 @@ Os testes correm a APP D1 sobre `node:sqlite` em memória através de um
 adaptador com a interface do binding D1 (`tests/d1-memoria.js`), por isso as
 migrations, o ledger e o isolamento são verificados contra SQL real.
 
+O `node:sqlite` não é a D1. As construções centrais do ledger — `INSERT ...
+SELECT ... HAVING`, `INSERT ... RETURNING`, os índices únicos parciais da lease
+e o `db.batch()` tudo-ou-nada com `meta.changes` por statement — foram também
+exercitadas no motor local oficial da D1 (workerd, via wrangler/miniflare) a
+17/09/2026: todas suportadas, com o mesmo comportamento que os testes assumem.
+O procedimento, as versões e o resultado estão em
+`docs/project-memory/work-logs/2026-09-17-ledger-gates-pre-m1.md`. Correr o
+smoke não faz parte do `npm test` — obriga a instalar o wrangler, e a app não
+tem dependências; repete-se quando as SQL centrais do ledger mudarem.
+
 ## O que NÃO está aqui (macros seguintes)
 
 Worker de entrada, frontend React, endpoints (M1+), OAuth Microsoft/Shopify e

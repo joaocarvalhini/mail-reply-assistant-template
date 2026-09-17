@@ -274,8 +274,9 @@ export async function liquidarLease(db, { storeId, leaseSeq, reporte, ator, agor
   }
   // RELEASE explícito mesmo a zero: a lease fica visivelmente fechada, sem
   // ambiguidade entre «devolveu 0» e «ainda não liquidou».
+  let resultados;
   try {
-    await db.batch([
+    resultados = await db.batch([
       statementLancamento(db, {
         storeId, tipo: 'SETTLE', montanteMicros: gasto, moedaComercial: reserva.moeda_comercial,
         leaseSeq, custoFornecedorMicros: reporte.custo_fornecedor_micros,
@@ -291,6 +292,16 @@ export async function liquidarLease(db, { storeId, leaseSeq, reporte, ator, agor
     const gravado = await db.prepare(SELECT_SETTLE).bind(storeId, leaseSeq).first();
     if (gravado) return { estado: 'ja_liquidada', settle: gravado };
     throw erro;
+  }
+  // Um INSERT ... SELECT ... HAVING não falha quando a guarda de moeda
+  // reprova: insere zero linhas e devolve sucesso. Com o ledger da loja em
+  // moedas comerciais misturadas — só possível por escrita fora do lancar() —
+  // o batch passava sem gravar nada e a liquidação dava-se por feita sobre um
+  // ledger intocado. As duas statements gravam uma linha cada: qualquer outra
+  // contagem é o par SETTLE + RELEASE que não ficou persistido.
+  const gravadas = resultados.reduce((total, r) => total + r.meta.changes, 0);
+  if (gravadas !== 2) {
+    throw new ErroHttp(409, 'Liquidação não persistida: ledger com moedas comerciais misturadas.');
   }
   return { estado: 'liquidada', settle: { montante_micros: gasto } };
 }
