@@ -24,6 +24,14 @@ tags:
 A decisão de 2026-09-16 não é reescrita nem anulada: tudo o que não está listado
 aqui continua em vigor tal como foi aprovado.
 
+> **Emenda de 2026-09-17, aprovada pelo responsável do projeto na mesma data.**
+> Âmbito restrito a três pontos do track S, sem reabrir arquitetura: (1) a
+> instalação Shopify parte da superfície Shopify e a identidade da loja vem do
+> OAuth, nunca de um domínio escrito à mão; (2) o mecanismo de cobrança da beta
+> passa a estar congelado — compra one-time na Shopify reconciliada num `CREDIT`
+> idempotente; (3) E1 deixa de bloquear M9 e E2 passa a principal dependência
+> externa do track S. Tudo o resto desta decisão fica como foi aprovado.
+
 ## Contexto
 
 A arquitetura da beta foi aprovada em 2026-09-16 como **beta assistida**: a
@@ -57,7 +65,9 @@ com o objetivo.
    com a distinção **permission-level reach vs application-level pinning**
    documentada como regra de honestidade normativa.
 5. **Shopify passa a uma app única de public distribution**, com o adaptador
-   migrado para **GraphQL Admin API** como pré-requisito.
+   migrado para **GraphQL Admin API** como pré-requisito. A instalação parte da
+   superfície Shopify e a shop é a que o OAuth autentica — **o lojista nunca
+   escreve o domínio `myshopify.com`** no fluxo normal (emenda de 2026-09-17).
 6. **As credenciais OAuth passam a viver no control plane**, cifradas com envelope
    encryption; o host recebe apenas access tokens de curta duração, em memória.
 7. **`lojas/<loja>/` sai do Git.** A publicação de conhecimento passa a ser por
@@ -65,7 +75,8 @@ com o objetivo.
    por comando, com o **lojista** como humano aprovador.
 8. **A beta tem um modelo económico explícito**: MRA fornece a IA, com metering
    sobre o que já é medido, ledger de crédito append-only, lease, reserva local
-   atómica e enforcement.
+   atómica e enforcement. A origem do evento `CREDIT` fica congelada na emenda de
+   2026-09-17: compra one-time na Shopify, confirmada autoritativamente pela MRA.
 9. **Nenhum architecture blocker subsiste.** O que resta são dependências externas
    e de execução, nomeadas e distintas de perguntas de desenho por responder.
 
@@ -103,7 +114,7 @@ repropor como se fossem novidade:
 | Área | Antes | Agora |
 |---|---|---|
 | Registo Microsoft e consentimento | nosso | do lojista, por OAuth delegado |
-| Ligação Shopify | nossa | do lojista, instalando a app pública |
+| Ligação Shopify | nossa | do lojista, instalando a app pública a partir da superfície Shopify; a shop vem autenticada pelo OAuth |
 | Credenciais | no `.env` do host, configuradas por nós | no control plane, cifradas; o host recebe access tokens de curta duração |
 | Criação da loja no host | nossa | `provisionador.py`, automática |
 | Ponte intake → conta | `criar_loja.py --importar` | claim one-time ligado ao email convidado |
@@ -170,6 +181,16 @@ Mecanismo aprovado:
 - **crédito** vive na APP D1, num `usage_ledger` **append-only** com eventos
   `CREDIT`, `RESERVE`, `SETTLE`, `RELEASE` e `ADJUSTMENT`. O saldo reconstrói-se
   por soma, nunca por um campo guardado;
+- **origem do `CREDIT`** (emenda de 2026-09-17), mecanismo preferido e congelado
+  para a beta: dashboard MRA → «Adicionar utilização» → `appPurchaseOneTimeCreate`
+  → `confirmationUrl` da Shopify → aprovação do lojista → `returnUrl` da MRA
+  inicia a reconciliação → a MRA confirma autoritativamente `status == ACTIVE`
+  → `CREDIT` idempotente, deduplicado pelo `gid` da compra → o runtime pode
+  consumir. **O redirect nunca é prova suficiente de pagamento.** O webhook
+  `APP_PURCHASES_ONE_TIME_UPDATE` é a segunda via e converge na **mesma** operação
+  idempotente. `DECLINED` e `EXPIRED` **não** criam `CREDIT`. Reembolso ou
+  correção é um `ADJUSTMENT` auditado pelo ledger já definido — sem domínio
+  financeiro novo. O lançamento por operador fica como fallback auditado;
 - **enforcement** em dois níveis: lease emitida pelo control plane, reserva local
   atómica no runtime sob `BEGIN IMMEDIATE`, com teto verdadeiro e devolução do
   excesso. Sem lease, não há chamada paga;
@@ -185,9 +206,21 @@ Mecanismo aprovado:
 Ao lojista fala-se de **Utilização de IA · Crédito · Utilizado · Restante**. Nunca
 «tokens» na vista principal.
 
-**Isto não é billing.** Pagamentos, planos, faturas e cobrança automática ficam
-fora da beta. Metering, crédito e enforcement são controlo operacional e são
-**obrigatórios antes de clientes reais**.
+**A MRA não constrói um domínio financeiro.** A separação é obrigatória:
+
+| Quem | Faz |
+|---|---|
+| **Shopify Billing** | Processa a cobrança ao lojista |
+| **MRA** | Produto, ledger, orçamento e enforcement |
+| **Anthropic / OpenAI / outro** | Provider de IA, contratado e gerido pela MRA |
+
+**A Shopify nunca fornece nem financia a IA.** Metering, crédito e enforcement são
+controlo operacional e são **obrigatórios antes de clientes reais**. Planos,
+subscrições, faturas e cobrança automática pela MRA continuam fora da beta.
+
+**Pós-beta: o billing final não se congela.** Fica registada apenas como direção
+possível — subscrição para o plano mensal e one-time purchase para top-ups
+adicionais. Não se implementa nem se desenha agora.
 
 ## Target Shopify
 
@@ -201,7 +234,7 @@ plane.
 | R1 | Adaptador em GraphQL Admin API (três chamadas; o Protocol `Comercio` não muda) | **nosso** |
 | R2 | App review da Shopify | externo |
 | R3 | Aprovação de protected customer data nível 2 | externo |
-| R4 | Modelo de cobrança: Shopify App Pricing ou exceção concedida | externo + comercial |
+| R4 | Modelo de cobrança — **resolvido** pela emenda de 2026-09-17: Shopify Billing, compra one-time reconciliada em `CREDIT` | **nosso** |
 | R5 | Webhooks de conformidade e política de privacidade publicada | **nosso** |
 | R6 | Autenticação por OAuth antes de qualquer outro passo | já é o desenho |
 
@@ -219,10 +252,10 @@ pode instalar.
 > nossa organização.
 
 **Uma mudança de modelo de cobrança não contamina a arquitetura.** O ledger de
-crédito é lógica de produto e recebe crédito por eventos `CREDIT`. Hoje a origem
-desses eventos é um operador; amanhã pode ser um webhook de subscrição. Muda a
-origem de um evento, e mais nada. É isto que impede a Shopify de ditar o modelo
-comercial do MRA.
+crédito é lógica de produto e recebe crédito por eventos `CREDIT`. Na beta a
+origem é a compra one-time na Shopify, confirmada pela MRA; amanhã pode ser uma
+subscrição. Muda a origem de um evento, e mais nada. É isto que impede a Shopify
+de ditar o modelo comercial do MRA.
 
 ## Credenciais
 
@@ -323,7 +356,9 @@ Bundle** com lista de campos fechada, sem segredos e sem PII desnecessária.
   com gate verde;
 - aprovação automática de políticas ou alteração de limiares críticos;
 - migração da KB para formato estruturado;
-- BYOK, billing, pagamentos, planos ou registo aberto;
+- BYOK, planos, subscrições, faturação própria da MRA ou registo aberto — a
+  compra one-time na Shopify reconciliada em `CREDIT` é o **único** mecanismo de
+  cobrança autorizado na beta;
 - congelar preços, quantidades ou limiares comerciais;
 - escrever no host de provisionamento antes de a auditoria a `/opt/assistente`
   fechar (E4);
@@ -355,11 +390,11 @@ um terceiro, de uma configuração ou de uma ação humana pontual.
 
 | # | Dependência | Bloqueia | Natureza |
 |---|---|---|---|
-| E1 | Shopify R4 — exceção de cobrança fora da plataforma, ou adoção de Shopify App Pricing | beta convidada | Externa + comercial. Ponto de integração único: a origem do evento `CREDIT` |
-| E2 | Shopify R2/R3 — app review e protected customer data nível 2 | beta convidada | Externa; corre em tempo de terceiros, arranca já |
+| E1 | Shopify R4 — exceção de cobrança fora da plataforma | **nada** | Externa + comercial. **Deixou de bloquear M9** (emenda de 2026-09-17): a beta cobra pelo Shopify Billing. A conversa com o Partner Support continua em paralelo, como oportunidade futura |
+| E2 | Shopify R2/R3 — app review e protected customer data nível 2 | **M9** | Externa. **Principal dependência externa do track S**; corre em tempo de terceiros, arranca já |
 | E3 | Hostnames e organização Cloudflare Zero Trust (`app.<dominio>`, `agente.<dominio>`) | M1, M2 | Execução; só o responsável do projeto decide |
 | E4 | Host de provisionamento e auditoria pendente a `/opt/assistente` | M2 | Execução. **A auditoria fecha antes de o provisionador escrever no host** |
-| E5 | Crédito inicial dos testers lançado no control plane | primeira chamada de IA real | Operacional; uma ação por tester, fora do wizard |
+| E5 | Crédito inicial — primeira compra one-time do lojista reconciliada em `CREDIT` | primeira chamada de IA real | Self-service na dashboard (emenda de 2026-09-17); lançamento por operador como fallback auditado |
 
 ## Consequências
 
@@ -375,15 +410,16 @@ um terceiro, de uma configuração ou de uma ação humana pontual.
 - dois gatilhos de migração da secção 14 do documento canónico ficam marcados como
   **disparados**: «segredos locais → vault/control plane» e «beta assistida →
   onboarding self-service»;
-- surge um gatilho novo: «crédito lançado à mão → cobrança integrada»;
+- surge um gatilho novo, «crédito lançado à mão → cobrança integrada», **já
+  disparado e resolvido** pela emenda de 2026-09-17;
 - a decisão de 2026-09-16 recebe uma linha de superseded parcial, e mais nada.
 
 ## Revisitar quando
 
 - A app pública Shopify for aprovada — remove o fallback de custom distribution no
   mesmo dia;
-- E1 for respondida, em qualquer sentido: a arquitetura não muda, mas a economia
-  da beta pode mudar;
+- E1 for respondida, em qualquer sentido: a arquitetura não muda, e a beta já não
+  espera por ela, mas a economia pós-beta pode mudar;
 - A auditoria a `/opt/assistente` fechar — desbloqueia M2 e o provisionamento real;
 - O primeiro tenant real exigir admin consent de uma forma que o wizard não
   resolva;
