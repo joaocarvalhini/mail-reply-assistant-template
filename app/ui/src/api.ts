@@ -1,0 +1,129 @@
+// O cliente das rotas `/api/*` do Worker. A UI não decide nada: autorização,
+// conclusão do passo, revisão atual e criação do provisioning job são todas
+// respostas do control plane (BETA-ARCHITECTURE.md §6, §11.1).
+//
+// O JWT do Access viaja no cookie que o Cloudflare Access põe no browser — a
+// UI nunca o lê nem o manipula. `credentials: 'same-origin'` é tudo o que é
+// preciso; um 401 aqui significa sessão do Access expirada, e a recuperação é
+// recarregar a página para o Access a renovar.
+
+export class ErroApi extends Error {
+  readonly estado: number;
+
+  constructor(estado: number, mensagem: string) {
+    super(mensagem);
+    this.estado = estado;
+  }
+}
+
+export type Papel = 'owner' | 'member';
+
+export interface Loja {
+  id: string;
+  slug: string;
+  nome: string;
+  estado: string;
+  papel?: Papel;
+  desired_revision?: number;
+  effective_revision?: number;
+}
+
+export interface Condicao {
+  campo: string;
+  igual: string | string[] | null;
+  diferente: string | null;
+}
+
+export type EstadoCampo = 'desconhecido' | 'indicado' | 'confirmado' | 'nao_aplicavel';
+
+export interface CampoDoPasso {
+  chave: string;
+  seccao: string;
+  tipo: string;
+  pergunta: string;
+  fase: string;
+  obrigatorio: boolean;
+  condicao: Condicao | null;
+  escolhas: string[];
+  exemplo: string;
+  ajuda: string;
+  critico: boolean;
+  sensivel: boolean;
+  derivado: boolean;
+  bloco: string;
+  valor: unknown;
+  estado: EstadoCampo;
+  fonte: string | null;
+}
+
+export interface EstadoPasso {
+  passo: number;
+  versao_campos: string;
+  completo: boolean;
+  bloqueantes_em_falta: string[];
+  criticos_por_confirmar: string[];
+  campos: CampoDoPasso[];
+}
+
+export interface Job {
+  id: string;
+  estado: string;
+  pool: string;
+  desired_revision: number;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface PorResponder {
+  chave: string;
+  motivo: string;
+}
+
+export interface Wizard {
+  loja: Loja;
+  revisao_atual: number;
+  passo: EstadoPasso;
+  por_responder: PorResponder[];
+  provisionamento: Job | null;
+}
+
+export interface Submissao {
+  revisao_atual: number;
+  passo: EstadoPasso;
+  provisionamento: Job | null;
+}
+
+async function pedir<T>(caminho: string, opcoes: RequestInit = {}): Promise<T> {
+  const resposta = await fetch(caminho, {
+    ...opcoes,
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(opcoes.headers ?? {}) },
+  });
+  const corpo = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) {
+    const mensagem = (corpo as { erro?: string }).erro ?? 'Não foi possível concluir o pedido.';
+    throw new ErroApi(resposta.status, mensagem);
+  }
+  return corpo as T;
+}
+
+export const listarLojas = () => pedir<{ lojas: Loja[] }>('/api/lojas');
+
+export const trocarConvite = (token: string) =>
+  pedir<{ estado: string; loja: Loja }>('/api/claim', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
+
+export const lerWizardLoja = (storeId: string) =>
+  pedir<Wizard>(`/api/lojas/${encodeURIComponent(storeId)}/wizard/loja`);
+
+export const submeterWizardLoja = (
+  storeId: string,
+  baseRevision: number,
+  campos: Record<string, { valor: unknown; estado: EstadoCampo }>,
+) =>
+  pedir<Submissao>(`/api/lojas/${encodeURIComponent(storeId)}/wizard/loja`, {
+    method: 'POST',
+    body: JSON.stringify({ base_revision: baseRevision, campos }),
+  });

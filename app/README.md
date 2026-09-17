@@ -4,8 +4,8 @@ Dashboard + API + plano de agente, em Workers com Static Assets sobre a APP D1
 (BETA-ARCHITECTURE.md §3.6). Irmão de `website/`, que é o site público e não
 se migra.
 
-**M0 — Self-Service Foundation** (o que existe aqui hoje, tudo local e
-testável, sem deploy):
+**M0 — Self-Service Foundation** (a fundação, tudo local e testável, sem
+deploy):
 
 - `migrations/0001_schema.sql` — schema da APP D1 (stores, memberships,
   claims, hosts, provisioning_jobs, commands, store_credentials, integrations,
@@ -23,10 +23,38 @@ testável, sem deploy):
   `python -m admissao.projecao_app`; nunca editada à mão);
 - `CONTRATO-API.md` — o contrato entre o dashboard e os agentes.
 
+**M1 — Account + Store Setup**, o vertical slice `convite → Access → claim →
+store + membership owner → wizard passo 1 → desired revisão 1 → provisioning
+job criado`:
+
+- `src/worker.js` — o Worker de entrada do plano da app, com as quatro rotas
+  de M1 (`POST /api/claim`, `GET /api/lojas`, `GET|POST
+  /api/lojas/:id/wizard/loja`);
+- `src/loja.js` — a troca claim → store + membership owner, e o slug validado
+  aqui e outra vez no host (`tests/casos-slug.json` é lido pelos testes dos
+  dois lados);
+- `src/onboarding.js` — leitura do onboarding na INTAKE D1 e pré-preenchimento
+  do passo 1, pelo mapa projetado de `admissao/onboarding.py`;
+- `src/wizard.js` — o passo 1 derivado da desired config (bloqueantes
+  respondidos, críticos confirmados); nenhum estado de passo é gravado;
+- `src/desired.js` — revisões monotónicas da desired config, com conflito em
+  revisão base velha;
+- `src/provisioning.js` — criação do provisioning job e do agent token, uma só
+  vez, pelo control plane;
+- `content/onboarding-mapa.json` — projeção do mapa onb.* → ficha (gerada por
+  `python -m admissao.projecao_app`; nunca editada à mão);
+- `ui/` — o dashboard (React + TypeScript + Vite, §3.5), com package.json e
+  lockfile próprios, a compilar para `dist/`. Só as duas superfícies de M1:
+  lista de lojas e passo «Loja».
+
+M1 está **code complete**; o elo do Access só fica provado com o Cloudflare
+Zero Trust configurado (E3), que é ação humana externa.
+
 ## Testes
 
 ```
 cd app && npm test          # node --test, sem dependências
+cd app/ui && npm ci && npm run build   # typecheck (tsc --noEmit) + build
 ```
 
 Os testes correm a APP D1 sobre `node:sqlite` em memória através de um
@@ -45,6 +73,8 @@ tem dependências; repete-se quando as SQL centrais do ledger mudarem.
 
 ## O que NÃO está aqui (macros seguintes)
 
-Worker de entrada, frontend React, endpoints (M1+), OAuth Microsoft/Shopify e
-corretor a servir o runtime (M3), enforcement de crédito no runtime (M3),
-provisionamento real (M2). Ver ROADMAP.md e BETA-ARCHITECTURE.md §12.
+Passos 2–6 do wizard, `provisionador.py` e `sincronizar.py` (M2), OAuth
+Microsoft/Shopify e corretor a servir o runtime (M3), enforcement de crédito no
+runtime (M3), replay e publicação (M5). O job de provisionamento é criado, mas
+**nada é escrito num host**: quem o executa é M2. Ver ROADMAP.md e
+BETA-ARCHITECTURE.md §12.

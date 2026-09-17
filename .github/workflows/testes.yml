@@ -5,15 +5,17 @@
 # quem faz o deploy. Uma alteração que nunca passe por lá -- um merge, um
 # commit de outra pessoa -- não era verificada por ninguém.
 #
-# Não instala nada além do requirements.txt. Os testes correm na biblioteca
-# padrão (sem pytest, sem linter, sem verificador de tipos) e é essa a razão de
-# isto ser tão curto: faz parte do que torna o projeto entregável a um cliente
-# que o tem de manter sozinho.
+# Do lado Python não instala nada além do requirements.txt, e os testes correm
+# na biblioteca padrão (sem pytest, sem linter, sem verificador de tipos): faz
+# parte do que torna o projeto entregável a um cliente que o tem de manter
+# sozinho. A única exceção é o dashboard em `app/ui`, que tem o stack congelado
+# em BETA-ARCHITECTURE.md §3.5 e por isso instala as suas dependências — o
+# pacote do backend em `app/` continua sem nenhuma.
 #
-# Nenhuma das duas etapas fala com a rede nem precisa de credenciais: a
+# Nenhuma etapa precisa de credenciais nem fala com serviços de terceiros: a
 # triagem é determinística, e o carregar_config() aceita correr sem os
 # segredos quando a ferramenta declara não precisar deles (ver SO_A_BASE em
-# nucleo/config.py).
+# nucleo/config.py). Não há deploy aqui.
 name: testes
 
 on:
@@ -55,14 +57,27 @@ jobs:
           LOJA_DIR: lojas/prova
         run: python eval.py --triagem
 
-      # Os testes M0 da app (Workers + APP D1): node --test contra uma D1 em
-      # memória (node:sqlite) com as migrations reais aplicadas. Sem npm
-      # install — a app não tem dependências — e sem rede. node:sqlite pede
-      # Node >= 22.13 (a app declara >= 22 em app/package.json).
+      # Os testes do control plane (Workers + APP D1): node --test contra uma
+      # D1 em memória (node:sqlite) com as migrations reais aplicadas — as da
+      # app e as do website, porque o control plane lê o onboarding na INTAKE.
+      # Sem npm install — o pacote do backend não tem dependências — e sem
+      # rede. node:sqlite pede Node >= 22.13 (a app declara >= 22).
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Testes da app (M0)
+      - name: Testes da app (control plane)
         working-directory: app
         run: npm test
+
+      # O dashboard e o único ponto do repositório com dependências: React +
+      # TypeScript + Vite é o stack congelado em BETA-ARCHITECTURE.md §3.5, e
+      # vive em `app/ui` com package.json e lockfile próprios para o pacote do
+      # backend continuar sem dependências e sem build. O gate é o typecheck
+      # (`tsc --noEmit`) mais o build — se o `dist/` não compilar, não há o
+      # que servir.
+      - name: Dashboard — typecheck e build
+        working-directory: app/ui
+        run: |
+          npm ci
+          npm run build
