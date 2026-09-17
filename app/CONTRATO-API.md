@@ -1,4 +1,4 @@
-# Contrato da API — M0
+# Contrato da API — M0 e M1
 
 Contrato escrito antes de os workstreams A (dashboard) e B (agentes)
 trabalharem em paralelo (BETA-ARCHITECTURE.md §13). O que aqui está é o que os
@@ -26,12 +26,32 @@ Regras que não se contornam:
   de loja nenhuma;
 - erros são códigos curtos e mensagens seguras; internals nunca saem.
 
-## Plano da app (M1+; a fronteira é M0)
+## Plano da app
 
 `identity(request, { teamDomain, audience })` verifica
 `Cf-Access-Jwt-Assertion` (RS256 contra o JWKS do team domain, com `iss`,
 `aud` e `exp`). Devolve `{ id, email }`; `espelharPerfil()` mantém o espelho
 em `users`. Sem JWT válido: 401. Não há outro caminho de autenticação.
+
+As rotas de M1, todas atrás do Access e todas resolvidas por membership:
+
+| Endpoint | Contrato |
+|---|---|
+| `POST /api/claim` | corpo `{ token }` — **no corpo, nunca no caminho**: um `/claim/<token>` chega a logs, histórico e Referer. Consome o claim e cria loja + membership `owner`. Responde `{ estado: criada \| ja_existia \| replay, loja }`. Os casos do claim (abaixo) mantêm-se: 404 indistinguível, 403 sem revelar o endereço. |
+| `GET /api/lojas` | `{ lojas: [{ id, slug, nome, estado, papel }] }` — só as do utilizador. Sem membership nenhuma: lista vazia, sem ids alheios. |
+| `GET /api/lojas/<store>/wizard/loja` | `{ loja, revisao_atual, passo, por_responder, provisionamento }`. `passo` é **derivado** (§11.1): `{ completo, bloqueantes_em_falta[], criticos_por_confirmar[], campos[] }`. Sem revisão nenhuma, os campos chegam pré-preenchidos pelo onboarding, em estado `indicado`. |
+| `POST /api/lojas/<store>/wizard/loja` | corpo `{ base_revision, campos: { <chave>: { valor, estado } } }`. Grava a revisão `base_revision + 1`; base velha → **409**. Quando o passo fecha, cria o provisioning job. Responde `{ revisao_atual, passo, provisionamento }`. |
+
+Um `store_id` desconhecido e um `store_id` sem membership devolvem o **mesmo
+404** — 403 confirmaria que a loja existe. Conclusão do passo, revisão atual e
+criação do job são decididas no servidor; o browser não é autoridade sobre
+nenhuma delas.
+
+Estados de um campo (vocabulário de `admissao/campos.py`): `desconhecido`,
+`indicado`, `confirmado`, `nao_aplicavel`. O passo 1 fecha quando todos os
+bloqueantes têm valor utilizável e nenhum campo crítico aplicável está apenas
+`indicado` — as regras de `em_falta_bloqueante()` e `criticos_por_confirmar()`,
+aplicadas à desired config.
 
 ## Plano de agente
 
@@ -109,8 +129,32 @@ em claro existe no email do convite e mais lado nenhum.
 | inexistente · expirado · consumido por outro | 404 idêntico, indistinguível |
 | identidade ≠ email convidado | 403 «este convite é para outro endereço», sem revelar qual |
 
-A troca claim → store + membership owner é M1; M0 deixa o estado gravado que
-ela precisa.
+A troca claim → store + membership owner (`trocarClaimPorLoja()`) grava loja,
+membership e ligação do claim num batch tudo-ou-nada, com a mesma guarda nas
+três statements: o claim ainda não aponta para loja nenhuma. Reapresentar o
+convite devolve a mesma loja; um consumo que morreu antes de a criar é
+retomado. O slug sai de `nucleo/config.pasta_a_partir_do_nome()` e é validado
+no control plane e outra vez no host (§7.2); dois onboardings do mesmo website
+dão duas lojas, com sufixo no slug.
+
+## Desired config e provisionamento (§3.10, §7.2)
+
+Revisões monotónicas por loja. A submissão carrega a revisão que o utilizador
+estava a editar; se já não for a atual, é 409 e nada é gravado.
+`stores.desired_revision` é recalculado das revisões na mesma transação.
+
+O provisioning job é criado **pelo control plane**, uma só vez, quando o passo
+«Loja» fecha. Nunca pelo browser, nunca pelo host. Nasce `pending`, sem
+`host_id`, no vocabulário de estados de §5. O payload é `provisionar/1`:
+
+```json
+{ "versao": "provisionar/1", "slug": "...", "nome": "...",
+  "desired_revision": 2, "agent_token": "<em claro, entregue uma vez>" }
+```
+
+O agent token é gerado aqui porque o control plane é dono do hash; na APP D1
+fica só o hash, e o valor em claro não sai por mais caminho nenhum. O audit
+regista a criação do job, nunca o token.
 
 ## Credenciais (§3.13)
 
