@@ -129,6 +129,43 @@ correto, e AAD de outra loja e KEK errada falham como devem. O SQL não mudou �
 as mesmas duas statements com `WHERE NOT EXISTS` — por isso o smoke de SQL não
 foi repetido.
 
+## R2 — o token do convite saiu do URL (18/09/2026)
+
+Uma segunda revisão, ao preparar E3, encontrou uma contradição entre o
+comentário de `src/worker.js` («no corpo, nunca no caminho») e o router da SPA,
+que lia o token de `location.pathname`. O link `/claim/<token>` fazia o token
+viajar em pedido HTTP **antes** de existir JavaScript nosso, e duas vezes: a
+primeira leva-o ao redirect do Access como `redirect_url`, e ambas o deixam nos
+logs de pedidos, no audit do Access, no histórico do browser e no `Referer` dos
+subrecursos same-origin.
+
+O formato do convite passou a `/claim#<token>` (decisão do responsável do
+projeto, 18/09/2026). O fragmento não é enviado em pedido HTTP nenhum. A
+extração vive em `ui/src/convite.ts`, é pura e está coberta por
+`ui/tests/convite.test.ts`: fragmento vazio, ausente, malformado e query string
+não dão token, e `/claim/<token>` deixou de ser rota — sem compatibilidade com
+o formato antigo, porque não há convites emitidos em produção.
+
+A garantia documentada é literal e não mais do que isto: **o token nunca
+aparece no request target, pathname, query string ou Referer enviados ao
+servidor**. Durante os redirects do login do Access o browser pode herdar o
+fragmento para o URL de `<team>.cloudflareaccess.com`, onde fica em
+`location.hash` e no histórico sem ser enviado — risco residual aceite da beta,
+a observar no smoke de E3.
+
+Na mesma ronda, e pela mesma fronteira: `workers_dev = false` e
+`preview_urls = false` em `wrangler.toml`. Um `*.workers.dev` seria a mesma app
+sem o Access à frente, e os assets estáticos não passam pelo Worker. Fica
+explícito que a proteção é uma aplicação Access self-hosted em `app.<dominio>`
+e **não** uma política ao nível do Worker — essa protegeria todos os hostnames
+deste Worker e impediria o `agente.<dominio>` sem Access de §3.7.
+
+A linha do smoke acima («`/` e `/claim/<token>` servem a SPA») fica como está:
+é o registo do que foi corrido a 17/09, não o formato em vigor.
+
+Testes: `app` 142 OK (inalterados — nenhum tocava no caminho da SPA), `app/ui`
+5 novos em `node --test` sobre TypeScript, sem dependência nova.
+
 ## Gates
 
 `app: npm test` 142 OK (78 → 135 → 142 com R1) · `app/ui`: `tsc --noEmit` + build OK ·

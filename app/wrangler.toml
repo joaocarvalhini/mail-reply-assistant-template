@@ -10,8 +10,20 @@ name = "mail-reply-assistant-app"
 compatibility_date = "2025-01-01"
 main = "src/worker.js"
 
+# Nenhum hostname alternativo público: o Access é uma aplicação self-hosted à
+# frente de app.<dominio>, e um `*.workers.dev` seria a mesma app sem essa
+# fronteira. `preview_urls` herda o valor de `workers_dev` por omissão — fica
+# explícito para não depender de um default. Isto não é (e não deve virar) uma
+# política de Access ao nível do Worker: essa protegeria TODOS os hostnames
+# deste Worker, e agente.<dominio> tem de continuar fora do Access, autenticado
+# só por bearer (§3.7).
+workers_dev = false
+preview_urls = false
+
 # `run_worker_first` para /api/*: sem isso o fallback de SPA respondia index.html
-# a uma rota de API que não existisse, em vez do 404 do Worker.
+# a uma rota de API que não existisse, em vez do 404 do Worker. Os assets são
+# servidos sem passar pelo Worker — o Access protege-os na mesma, porque se
+# aplica ao hostname, antes do router de assets.
 [assets]
 directory = "dist"
 not_found_handling = "single-page-application"

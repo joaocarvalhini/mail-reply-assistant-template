@@ -18,9 +18,10 @@
 //   - o browser não decide conclusão de passo, revisão atual nem criação de
 //     provisioning job. Decide-se tudo deste lado.
 //
-// O token do claim vai no CORPO, nunca no caminho: um `/claim/<token>` chega
-// a logs de servidor, a histórico de browser e a Referer. O link do email abre
-// a SPA, que o envia por POST.
+// O token do claim vai no CORPO, nunca no caminho nem na query: um
+// `/claim/<token>` chega a logs de servidor, ao redirect do Access, a histórico
+// de browser e a Referer. O link do convite é `/claim#<token>` — o fragmento
+// não é enviado em pedido HTTP nenhum — e a SPA envia-o por POST.
 
 import { erro, json, responderErro, ErroHttp } from './http.js';
 import { identity, espelharPerfil } from './identity.js';

@@ -58,8 +58,13 @@ do passo «Loja» falha com 500 e nada é gravado — nunca fica um token em cla
 
 ```
 cd app && npm test          # node --test, sem dependências
-cd app/ui && npm ci && npm run build   # typecheck (tsc --noEmit) + build
+cd app/ui && npm ci && npm test        # typecheck (tsc --noEmit) + node --test
+cd app/ui && npm run build             # typecheck + build para ../dist
 ```
+
+Os testes de `ui/` correm TypeScript direto em `node --test` (type stripping,
+Node ≥ 22.18), sem framework e sem dependência nova. Vivem em `ui/tests/`, fora
+do `include` do `tsconfig.json`, por isso não entram no bundle.
 
 Os testes correm a APP D1 sobre `node:sqlite` em memória através de um
 adaptador com a interface do binding D1 (`tests/d1-memoria.js`), por isso as

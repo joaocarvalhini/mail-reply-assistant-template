@@ -37,7 +37,7 @@ As rotas de M1, todas atrás do Access e todas resolvidas por membership:
 
 | Endpoint | Contrato |
 |---|---|
-| `POST /api/claim` | corpo `{ token }` — **no corpo, nunca no caminho**: um `/claim/<token>` chega a logs, histórico e Referer. Consome o claim e cria loja + membership `owner`. Responde `{ estado: criada \| ja_existia \| replay, loja }`. Os casos do claim (abaixo) mantêm-se: 404 indistinguível, 403 sem revelar o endereço. |
+| `POST /api/claim` | corpo `{ token }` — **no corpo, nunca no caminho nem na query**: um `/claim/<token>` chega a logs, ao redirect do Access, a histórico e a Referer. Consome o claim e cria loja + membership `owner`. Responde `{ estado: criada \| ja_existia \| replay, loja }`. Os casos do claim (abaixo) mantêm-se: 404 indistinguível, 403 sem revelar o endereço. |
 | `GET /api/lojas` | `{ lojas: [{ id, slug, nome, estado, papel }] }` — só as do utilizador. Sem membership nenhuma: lista vazia, sem ids alheios. |
 | `GET /api/lojas/<store>/wizard/loja` | `{ loja, revisao_atual, passo, por_responder, provisionamento }`. `passo` é **derivado** (§11.1): `{ completo, bloqueantes_em_falta[], criticos_por_confirmar[], campos[] }`. Sem revisão nenhuma, os campos chegam pré-preenchidos pelo onboarding, em estado `indicado`. |
 | `POST /api/lojas/<store>/wizard/loja` | corpo `{ base_revision, campos: { <chave>: { valor, estado } } }`. Grava a revisão `base_revision + 1`; base velha → **409**. Quando o passo fecha, cria o provisioning job. Responde `{ revisao_atual, passo, provisionamento }`. |
@@ -119,6 +119,17 @@ evento noutra moeda é recusado (409) — EUR + USD nunca são somados.
 
 `criarClaim()` gera token opaco de 256 bits; na APP D1 fica só o hash. O valor
 em claro existe no email do convite e mais lado nenhum.
+
+**Link do convite: `https://app.<dominio>/claim#<token>`.** O token vive no
+fragmento, que o browser não envia em pedido HTTP nenhum; a SPA lê-o de
+`location.hash` (`ui/src/convite.ts`), envia-o só no corpo do `POST /api/claim`
+e limpa o URL com `history.replaceState`. A garantia é essa e é literal: **o
+token nunca aparece no request target, no pathname, na query string nem no
+Referer enviados ao servidor**. Durante os redirects do login do Access o
+browser pode herdar o fragmento para o URL de `<team>.cloudflareaccess.com` —
+fica no `location.hash` dessa página e no histórico, sem ser enviado; é risco
+residual aceite da beta, observado no smoke de E3. Não há compatibilidade com
+`/claim/<token>`: essa rota não extrai token nenhum.
 
 `consumirClaim()`:
 

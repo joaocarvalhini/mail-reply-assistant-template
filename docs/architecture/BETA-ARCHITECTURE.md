@@ -1333,7 +1333,7 @@ importação manual (`criar_loja.py --importar`) e passa a ser o **claim**.
 ```
 INTAKE D1 (onboardings)  →  operador emite convite  →  claim token opaco
                                                     →  link por email ao lojista
-browser novo → Cloudflare Access (OTP) → /claim/<token>
+browser novo → Cloudflare Access (OTP) → /claim#<token>
              → cria user (espelho de perfil) + store + membership owner
              → wizard passo 1 → desired config revisão 1 → provisioning job
 ```
@@ -1347,6 +1347,7 @@ com as respostas já dadas, mapeadas por `admissao/campos.py`.
 |---|---|
 | Forma | opaco, ≥128 bits de entropia, gerado com CSPRNG. Nunca derivado de email ou id |
 | Armazenamento | só o hash na APP D1. O valor em claro existe no email e mais lado nenhum |
+| Transporte | no FRAGMENTO do link (`/claim#<token>`), nunca no caminho nem na query: o fragmento não é enviado em pedido HTTP nenhum. A SPA lê-o de `location.hash` e envia-o só no corpo do `POST /api/claim`. Nunca aparece em request target, pathname, query string ou Referer enviados ao servidor. Decisão de 18/09/2026 (responsável do projeto) |
 | Uso | one-time. Consumido numa transação que troca `pendente → consumido` e grava quem consumiu |
 | Expiração | 14 dias. Expirado é indistinguível de inexistente na resposta |
 | Ligação ao email | o claim grava o email convidado; ao ser consumido, compara com a identidade do Access. Divergência → recusa com «este convite é para outro endereço», sem revelar qual |

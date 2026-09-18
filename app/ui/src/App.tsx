@@ -2,14 +2,16 @@
 // utilizador e o passo 1 do wizard. Nada mais do Dashboard V1 (§11) existe
 // ainda — as superfícies seguintes têm fontes de verdade que são M2+.
 //
-// O encaminhamento é o pathname: `/claim/<token>` abre a troca do convite,
-// tudo o resto abre a lista. Sem biblioteca de router — há duas vistas.
+// O encaminhamento é o pathname: `/claim` abre a troca do convite, tudo o
+// resto abre a lista. Sem biblioteca de router — há duas vistas.
+//
+// O token do convite chega no fragmento (`/claim#<token>`) e é lido só de lá
+// — `src/convite.ts` explica porquê. Daqui ele segue apenas no corpo do POST.
 
 import { useCallback, useEffect, useState } from 'react';
 import { ErroApi, listarLojas, trocarConvite, type Loja } from './api';
+import { rotaDeConvite, tokenDoConvite } from './convite';
 import { WizardLoja } from './WizardLoja';
-
-const PREFIXO_CLAIM = '/claim/';
 
 function Lojas({ aoAbrir }: { aoAbrir: (storeId: string) => void }) {
   const [lojas, setLojas] = useState<Loja[] | null>(null);
@@ -54,13 +56,19 @@ function Lojas({ aoAbrir }: { aoAbrir: (storeId: string) => void }) {
   );
 }
 
-function Claim({ token, aoEntrar }: { token: string; aoEntrar: (storeId: string) => void }) {
+function Claim({ token, aoEntrar }: { token: string | null; aoEntrar: (storeId: string) => void }) {
   const [erro, setErro] = useState<string | null>(null);
 
   useEffect(() => {
+    // Link sem fragmento: não há convite nenhum para apresentar, e não se faz
+    // um pedido só para ouvir isso do servidor.
+    if (!token) {
+      setErro('Convite em falta.');
+      return;
+    }
     let vivo = true;
-    // O token sai do caminho e vai no corpo: um `/claim/<token>` chega a logs,
-    // a histórico e a Referer, e o convite é material de uso único.
+    // O token só viaja no corpo. O fragmento nunca foi enviado ao servidor, e
+    // o `replaceState` abaixo tira-o também do histórico do browser.
     trocarConvite(token)
       .then(({ loja }) => {
         if (!vivo) return;
@@ -84,14 +92,12 @@ function Claim({ token, aoEntrar }: { token: string; aoEntrar: (storeId: string)
 }
 
 export function App() {
-  const caminho = window.location.pathname;
   const [storeId, setStoreId] = useState<string | null>(null);
   const abrir = useCallback((id: string) => setStoreId(id), []);
 
   if (storeId) return <WizardLoja storeId={storeId} aoVoltar={() => setStoreId(null)} />;
-  if (caminho.startsWith(PREFIXO_CLAIM)) {
-    const token = decodeURIComponent(caminho.slice(PREFIXO_CLAIM.length));
-    if (token) return <Claim token={token} aoEntrar={abrir} />;
+  if (rotaDeConvite(window.location.pathname)) {
+    return <Claim token={tokenDoConvite(window.location.hash)} aoEntrar={abrir} />;
   }
   return <Lojas aoAbrir={abrir} />;
 }
