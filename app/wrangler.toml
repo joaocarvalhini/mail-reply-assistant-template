@@ -10,61 +10,99 @@ name = "mail-reply-assistant-app"
 compatibility_date = "2025-01-01"
 main = "src/worker.js"
 
-# Nenhum hostname alternativo público: o Access é uma aplicação self-hosted à
-# frente de app.<dominio>, e um `*.workers.dev` seria a mesma app sem essa
-# fronteira. `preview_urls` herda o valor de `workers_dev` por omissão — fica
-# explícito para não depender de um default. Isto não é (e não deve virar) uma
-# política de Access ao nível do Worker: essa protegeria TODOS os hostnames
-# deste Worker, e agente.<dominio> tem de continuar fora do Access, autenticado
-# só por bearer (§3.7).
+# Nenhum hostname alternativo público.
+# A aplicação é exposta apenas pelo custom domain app.mailreplyassistant.com,
+# que está protegido por uma aplicação Cloudflare Access self-hosted.
+#
+# Não usar uma política Access ao nível do Worker inteiro:
+# futuramente agente.mailreplyassistant.com deve ficar fora de Access e usar
+# autenticação por bearer token (§3.7).
 workers_dev = false
 preview_urls = false
 
+# Custom domain real da aplicação M1.
+# Não configurar agente.mailreplyassistant.com durante M1.
+routes = [
+  { pattern = "app.mailreplyassistant.com", custom_domain = true }
+]
+
 # `run_worker_first` para /api/*: sem isso o fallback de SPA respondia index.html
-# a uma rota de API que não existisse, em vez do 404 do Worker. Os assets são
-# servidos sem passar pelo Worker — o Access protege-os na mesma, porque se
-# aplica ao hostname, antes do router de assets.
+# a uma rota de API que não existisse, em vez do 404 do Worker.
+#
+# Os assets são servidos sem passar pelo Worker; o Cloudflare Access aplicado
+# ao hostname continua a protegê-los antes do router de assets.
 [assets]
 directory = "dist"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# O team domain da organização Zero Trust e o AUD tag da aplicação Access à
-# frente de app.<dominio> (§3.7). Não são segredos — são identificadores — mas
-# são por preencher até E3 estar configurado.
+# Cloudflare Zero Trust / Access.
+#
+# ACCESS_TEAM_DOMAIN leva apenas o team name, sem `.cloudflareaccess.com`,
+# porque identity.js constrói o issuer a partir deste valor.
+#
+# ACCESS_AUD é o Audience Tag da aplicação Access "Mail Reply Assistant".
+# Ambos são identificadores públicos, não secrets.
 [vars]
-ACCESS_TEAM_DOMAIN = "placeholder-team-domain"
-ACCESS_AUD = "placeholder-aud-tag"
+ACCESS_TEAM_DOMAIN = "mail-reply-assistant"
+ACCESS_AUD = "24799a55d92fad7e743324c8bbb0e1a3ebfe789776c26369a8b3a05ff2cf7a18"
 
 # APP D1 — domínio autenticado e multi-tenant, separado da INTAKE D1 do
-# website (§3.8). Criar com `npx wrangler d1 create mail-reply-assistant-app`
-# e substituir o database_id. O id não é segredo.
+# website (§3.8).
+#
+# Criada durante E3 com jurisdição EU:
+#   npx.cmd wrangler d1 create mail-reply-assistant-app --jurisdiction eu
+#
+# O database_id não é segredo.
 [[d1_databases]]
 binding = "APP_DB"
 database_name = "mail-reply-assistant-app"
-database_id = "placeholder-criar-com-wrangler-d1-create"
+database_id = "98e80c0f-162a-4c74-9da0-af94f7bcba60"
 migrations_dir = "migrations"
 
-# INTAKE D1 — a base do website, em LEITURA. As duas bases continuam separadas
-# e a INTAKE não é migrada (§3.8): o convite carrega o `onboarding_id` e o passo
-# 1 do wizard chega pré-preenchido com as respostas que o lojista já deu. O
-# control plane só lê `onboardings`; quem escreve é o website.
+# INTAKE D1 — base do website, apenas em LEITURA pelo control plane.
+#
+# As duas bases continuam separadas e a INTAKE não é migrada (§3.8).
+# O convite carrega o `onboarding_id` e o passo 1 do wizard chega
+# pré-preenchido com as respostas que o lojista já deu.
+#
+# Quem escreve nesta base é o website.
 [[d1_databases]]
 binding = "INTAKE_DB"
 database_name = "mail-reply-assistant-intake"
 database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 
-# Dois hostnames, duas fronteiras (§3.7):
-#   app.<dominio>     — atrás de Cloudflare Access (Everyone + OTP); browser.
-#   agente.<dominio>  — SEM aplicação Access; só bearer (AGENT_TOKEN/HOST_TOKEN).
-# As routes ficam por configurar até ao primeiro deploy (fora de M0).
-# routes = [ { pattern = "app.<dominio>/*" }, { pattern = "agente.<dominio>/*" } ]
+# Fronteiras previstas (§3.7):
+#
+#   app.mailreplyassistant.com
+#     — dashboard/browser
+#     — ativo em M1
+#     — atrás de Cloudflare Access (Everyone + One-time PIN)
+#
+#   agente.mailreplyassistant.com
+#     — futuro M2
+#     — ainda NÃO configurado
+#     — SEM aplicação Access
+#     — autenticado apenas por bearer token
 
-# Segredos da plataforma (nunca versionados; `npx wrangler secret put`):
-#   CREDENTIALS_KEKS — OBRIGATÓRIO DESDE M1. JSON {"<versao>": "<kek base64,
-#     32 bytes>"}; a versão mais alta é a atual. Rotação = acrescentar versão e
-#     re-wrap dos DEKs, sem tocar nas credenciais dos lojistas (§3.13). Em M1 é
-#     ele que cifra o agent token dentro do payload do provisioning job — sem
-#     ele, a conclusão do passo «Loja» falha com 500 e nada é gravado. Perder a
-#     KEK obriga a religar as integrações e invalida os jobs por reclamar.
-#   MICROSOFT_CLIENT_SECRET, SHOPIFY_CLIENT_SECRET — M3.
+# Segredos da plataforma — nunca versionados.
+#
+# CREDENTIALS_KEKS
+#   OBRIGATÓRIO DESDE M1.
+#
+#   Formato:
+#     {"<versao>":"<KEK base64 de 32 bytes>"}
+#
+#   A versão numérica mais alta é a KEK atual.
+#   As versões antigas têm de ser mantidas enquanto existirem envelopes/jobs
+#   cifrados com elas.
+#
+#   Em M1 cifra o agent token dentro do payload do provisioning job.
+#   Sem este secret, a conclusão do passo "Loja" falha com 500 e nada relativo
+#   ao novo provisioning job é persistido.
+#
+# Configurar apenas no passo próprio de E3 com Wrangler.
+#
+# Secrets futuros:
+#   MICROSOFT_CLIENT_SECRET — M3
+#   SHOPIFY_CLIENT_SECRET   — M3
