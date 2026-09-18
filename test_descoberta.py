@@ -33,7 +33,7 @@ import httpx
 import criar_loja
 import nucleo.config
 from admissao.campos import CAMPOS, Campo
-from descoberta import candidatos, paginas, registo, revisao, web
+from descoberta import candidatos, paginas, registo, revisao, texto, web
 from descoberta.candidatos import Candidato, ErroCandidato
 from descoberta.registo import ErroEsquema
 from descoberta.web import ErroWeb
@@ -1245,7 +1245,7 @@ class SemRedeSemModelo(Base):
         resultado = subprocess.run(
             [sys.executable, "-c",
              "import descoberta.candidatos, descoberta.registo, "
-             "descoberta.revisao, descoberta.web"],
+             "descoberta.revisao, descoberta.texto, descoberta.web"],
             env={"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
             capture_output=True, text=True)
         self.assertEqual(resultado.returncode, 0, resultado.stderr)
@@ -2855,6 +2855,310 @@ class IntegracaoComAFronteira(BasePaginas):
                          "RobotFileParser", "urlopen"):
             with self.subTest(proibido=proibido):
                 self.assertNotIn(proibido, texto)
+
+
+# --------------------------------------------------------------------------
+# KD-3: do HTML ao texto limpo (descoberta/texto.py)
+# --------------------------------------------------------------------------
+
+# Estes testes não injetam transporte nenhum porque não há rede nenhuma para
+# injetar: a entrada é uma string de HTML já obtida, a saída é texto.
+
+class ExtracaoDeTexto(unittest.TestCase):
+    """HTML bruto a entrar, texto limpo a sair. Sempre o mesmo resultado."""
+
+    URL = "https://loja.pt/pagina"
+
+    def converter(self, html: str, url: str = URL) -> texto.Documento:
+        return texto.html_para_texto(html, url)
+
+    def test_pagina_simples_com_heading_e_paragrafos(self) -> None:
+        doc = self.converter("""
+          <html><body>
+          <h2>Trocas</h2>
+          <p>Pode trocar em 30 dias.</p>
+          <ul>
+            <li>Produto sem uso</li>
+            <li>Com embalagem original</li>
+          </ul>
+          </body></html>
+        """)
+        self.assertEqual(doc.texto,
+                         "Trocas\n"
+                         "\n"
+                         "Pode trocar em 30 dias.\n"
+                         "\n"
+                         "- Produto sem uso\n"
+                         "- Com embalagem original")
+        self.assertEqual(doc.url, "https://loja.pt/pagina")
+
+    def test_a_ordem_e_a_do_documento(self) -> None:
+        doc = self.converter("<p>Um.</p><h2>Dois</h2><p>Três.</p>")
+        self.assertEqual(doc.texto, "Um.\n\nDois\n\nTrês.")
+
+    def test_listas_numeradas_e_simples(self) -> None:
+        doc = self.converter(
+            "<ol><li>Contactar o apoio</li><li>Enviar o artigo</li></ol>"
+            "<ul><li>Sem custos</li></ul>")
+        self.assertEqual(doc.texto,
+                         "1. Contactar o apoio\n"
+                         "2. Enviar o artigo\n"
+                         "\n"
+                         "- Sem custos")
+
+    def test_lista_aninhada_e_lida_em_profundidade(self) -> None:
+        doc = self.converter(
+            "<ul><li>Envios<ul><li>Continente</li><li>Ilhas</li></ul></li>"
+            "</ul>")
+        self.assertEqual(doc.texto,
+                         "- Envios\n\n  - Continente\n  - Ilhas")
+
+    def test_tabela_conserva_cabecalhos_e_celulas(self) -> None:
+        doc = self.converter(
+            "<h2>Reembolsos</h2><table>"
+            "<tr><th>Método</th><th>Prazo</th></tr>"
+            "<tr><td>Cartão</td><td>5-10 dias</td></tr>"
+            "<tr><td>MB Way</td><td>2-5 dias</td></tr></table>")
+        self.assertEqual(doc.texto,
+                         "Reembolsos\n"
+                         "\n"
+                         "Método | Prazo\n"
+                         "Cartão | 5-10 dias\n"
+                         "MB Way | 2-5 dias")
+
+    def test_tabela_com_celula_vazia_conserva_a_coluna(self) -> None:
+        doc = self.converter(
+            "<table><tr><td>Cartão</td><td></td></tr></table>")
+        self.assertEqual(doc.texto, "Cartão | ")
+
+    def test_entidades_e_unicode_sobrevivem_intactos(self) -> None:
+        doc = self.converter(
+            "<p>São João &amp; Filhos — DEVOLUÇÕES GRÁTIS</p>"
+            "<p>Preço: 5&nbsp;&euro; + IVA</p>")
+        self.assertEqual(
+            doc.texto,
+            "São João & Filhos — DEVOLUÇÕES GRÁTIS\n\nPreço: 5 € + IVA")
+
+    def test_inline_nao_cola_palavras_nem_afasta_pontuacao(self) -> None:
+        doc = self.converter(
+            "<p>Envios em<strong>24h</strong>para o continente</p>"
+            "<div><span>Palavra</span><span>Colada</span></div>"
+            "<p>Sem custos<b>.</b></p>")
+        self.assertEqual(doc.texto,
+                         "Envios em 24h para o continente\n"
+                         "\n"
+                         "Palavra Colada\n"
+                         "\n"
+                         "Sem custos.")
+
+    def test_script_style_noscript_svg_desaparecem_com_o_conteudo(self) -> None:
+        doc = self.converter(
+            "<p>Antes</p>"
+            "<script>var campanha = 'envios';</script>"
+            "<style>.a { color: red }</style>"
+            "<noscript><p>Ative o JavaScript</p></noscript>"
+            "<svg><text>Envios</text><path d='M0 0'/></svg>"
+            "<p>Depois</p>")
+        self.assertEqual(doc.texto, "Antes\n\nDepois")
+
+    def test_comentarios_e_metadata_invisivel_nao_entram(self) -> None:
+        doc = self.converter(
+            "<html><head>"
+            "<title>Loja X — Envios</title>"
+            "<meta name='description' content='texto de motor de busca'>"
+            "</head><body><!-- nota interna: mudar prazos -->"
+            "<p>Corpo visível.</p></body></html>")
+        self.assertEqual(doc.titulo, "Loja X — Envios")
+        self.assertEqual(doc.texto, "Corpo visível.")
+
+    def test_html_malformado_nao_rebenta_nem_perde_texto(self) -> None:
+        doc = self.converter("<p>Primeiro<p>Segundo <b>sem fechar")
+        self.assertEqual(doc.texto, "Primeiro\n\nSegundo sem fechar")
+
+    def test_pagina_vazia_da_documento_vazio(self) -> None:
+        for html in ("", "   \n\t  "):
+            with self.subTest(html=html):
+                doc = texto.html_para_texto(html)
+                self.assertEqual(doc, texto.Documento("", "", ""))
+        doc = texto.html_para_texto("", "https://loja.pt/")
+        self.assertEqual(doc.url, "https://loja.pt/")  # a proveniência fica
+        self.assertEqual(doc.texto, "")
+
+    def test_navegacao_e_rodape_ficam_porque_podem_ser_conteudo(self) -> None:
+        doc = self.converter(
+            "<nav><a href='/'>Início</a> <a href='/produtos'>Produtos</a></nav>"
+            "<main><p>Envios em 48h para todo o país.</p></main>"
+            "<footer><p>Loja Exemplo, Rua A, 1000-001 Lisboa</p></footer>")
+        for trecho in ("Início", "Produtos",
+                       "Envios em 48h para todo o país.",
+                       "Loja Exemplo, Rua A, 1000-001 Lisboa"):
+            with self.subTest(trecho=trecho):
+                self.assertIn(trecho, doc.texto)
+
+    def test_ligacao_para_dentro_do_sitio_mostra_so_o_texto(self) -> None:
+        doc = self.converter(
+            "<p>Consulte as <a href='/devolucoes'>Devoluções</a>.</p>")
+        self.assertEqual(doc.texto, "Consulte as Devoluções.")
+        doc = self.converter("<a href='https://www.loja.pt/envios'>Envios</a>")
+        self.assertEqual(doc.texto, "Envios")  # o www. é o mesmo sítio
+
+    def test_ligacao_para_fora_do_sitio_mostra_o_destino(self) -> None:
+        doc = self.converter(
+            "<p>Veja as <a href='https://www.trustpilot.com/review/loja.pt'>"
+            "avaliações</a> e <a href='/faq'>as perguntas frequentes</a>.</p>")
+        self.assertEqual(
+            doc.texto,
+            "Veja as avaliações (https://www.trustpilot.com/review/loja.pt) "
+            "e as perguntas frequentes.")
+
+    def test_mailto_e_tel_mostraram_sempre_o_endereco(self) -> None:
+        doc = self.converter(
+            "<a href='mailto:apoio@loja.pt'>Fale connosco</a> ou "
+            "<a href='tel:+351210000000'>ligue</a>.")
+        self.assertEqual(doc.texto,
+                         "Fale connosco (mailto:apoio@loja.pt) ou "
+                         "ligue (tel:+351210000000).")
+
+    def test_destino_ja_escrito_na_ancora_nao_se_repete(self) -> None:
+        doc = self.converter(
+            "<a href='https://tracking.example/t/123'>"
+            "https://tracking.example/t/123</a>")
+        self.assertEqual(doc.texto, "https://tracking.example/t/123")
+
+    def test_sem_url_da_pagina_nao_ha_destinos_relativos(self) -> None:
+        """Sem a URL final não há fora nem dentro: fica o texto, e só."""
+        doc = texto.html_para_texto(
+            "<a href='/devolucoes'>Devoluções</a> "
+            "<a href='https://outro.example/x'>Externa</a>")
+        self.assertEqual(doc.texto, "Devoluções Externa")
+        self.assertEqual(doc.url, "")
+
+    def test_faq_em_details_e_summary_sai_legivel(self) -> None:
+        doc = self.converter(
+            "<h2>Perguntas frequentes</h2>"
+            "<details><summary>Quanto tempo demora o envio?</summary>"
+            "<p>Entre 2 e 5 dias úteis.</p></details>"
+            "<details><summary>Posso devolver?</summary>"
+            "<p>Sim, até 30 dias.</p></details>")
+        self.assertEqual(doc.texto,
+                         "Perguntas frequentes\n"
+                         "\n"
+                         "Quanto tempo demora o envio?\n"
+                         "\n"
+                         "Entre 2 e 5 dias úteis.\n"
+                         "\n"
+                         "Posso devolver?\n"
+                         "\n"
+                         "Sim, até 30 dias.")
+
+    def test_conteudo_repetido_fica_como_esta(self) -> None:
+        """Dedup é uma decisão da agregação, não desta camada: o que está na
+        página, sai na página -- as duas vezes."""
+        doc = self.converter("<p>Portes grátis acima de 50 €.</p>"
+                             "<p>Portes grátis acima de 50 €.</p>")
+        self.assertEqual(doc.texto.count("Portes grátis acima de 50 €."), 2)
+
+    def test_input_adversarial_nao_executa_nem_vaza(self) -> None:
+        doc = self.converter(
+            "<div onclick=\"fetch('https://evil.example/x')\">Texto</div>"
+            "<script>document.location = 'https://evil.example/roubo';</script>"
+            "<a href='javascript:alert(1)'>Clique</a>"
+            "<template><p>Molde inerte</p></template>"
+            "<iframe src='https://evil.example'>fallback</iframe>"
+            "<!-- comentário com https://evil.example/c -->")
+        self.assertEqual(doc.texto, "Texto\n\nClique")
+        self.assertNotIn("evil.example", doc.texto)
+
+    def test_br_e_uma_quebra_dentro_do_bloco_sem_linha_vazia(self) -> None:
+        doc = self.converter(
+            "<p>Morada:<br>Rua A, 1<br>1000-001 Lisboa</p><p>Fim.</p>")
+        self.assertEqual(doc.texto,
+                         "Morada:\nRua A, 1\n1000-001 Lisboa\n\nFim.")
+
+    def test_espacos_tabs_e_linhas_vazias_colapsam(self) -> None:
+        doc = self.converter(
+            "<p>a\t  b</p>\n\n\n\n\n<div>c</div><p>d&nbsp;&nbsp;e</p>")
+        self.assertEqual(doc.texto, "a b\n\nc\n\nd e")
+
+    def test_pre_conserva_as_quebras_do_documento(self) -> None:
+        doc = self.converter("<pre>linha um\nlinha dois</pre>")
+        self.assertEqual(doc.texto, "linha um\nlinha dois")
+
+    def test_nao_ha_rede_nenhuma_nesta_transformacao(self) -> None:
+        """Duas provas, uma estática e uma dinâmica. A estática: nenhuma linha
+        de import do módulo toca em rede. A dinâmica: mesmo com o fetcher
+        proibido de correr, a conversão corre -- não há caminho daqui para a
+        fronteira."""
+        fonte = (Path(__file__).parent / "descoberta" / "texto.py").read_text(
+            encoding="utf-8")
+        imports = [l for l in fonte.splitlines()
+                   if l.lstrip().startswith(("import ", "from "))]
+        for linha in imports:
+            for modulo in ("httpx", "requests", "urllib", "socket", "aiohttp"):
+                self.assertNotIn(modulo, linha)
+        with patch.object(web, "buscar",
+                          side_effect=AssertionError("rede!")):
+            doc = self.converter("<p>Olá</p><a href='/x'>Ligação</a>")
+        self.assertEqual(doc.texto, "Olá\n\nLigação")
+
+    def test_o_mesmo_input_da_sempre_o_mesmo_output(self) -> None:
+        html = """
+          <html><head><title>Loja X — Envios</title></head><body>
+          <nav><a href='/'>Início</a></nav>
+          <h1>Envios &amp; Devoluções</h1>
+          <p>Enviamos em <strong>48h</strong> para o continente.</p>
+          <table><tr><th>Método</th><th>Prazo</th></tr>
+          <tr><td>Cartão</td><td>5-10 dias</td></tr></table>
+          <details><summary>E as ilhas?</summary><p>Até 7 dias.</p></details>
+          <script>var x = 1;</script>
+          </body></html>
+        """
+        primeiro = self.converter(html)
+        segundo = self.converter(html)
+        self.assertEqual(primeiro, segundo)
+        self.assertIsNot(primeiro, segundo)
+
+    def test_documento_grande_e_profundo_nao_e_patologico(self) -> None:
+        """Sem limite de saída arbitrário: cem mil elementos aninhados saem
+        inteiros, e a profundidade são contadores, não pilha."""
+        html = "<div>" * 2000 + "<p>centro</p>" + "</div>" * 2000
+        doc = self.converter(html)
+        self.assertEqual(doc.texto, "centro")
+        html = "".join(f"<p>Parágrafo {n} com texto a sério.</p>"
+                       for n in range(10000))
+        doc = self.converter(html)
+        self.assertEqual(doc.texto.count("Parágrafo"), 10000)
+
+
+class ExtracaoDaResposta(unittest.TestCase):
+    """A junção natural do fluxo: `web.buscar()` -> `da_resposta()` -> texto."""
+
+    def resposta(self, corpo: bytes, codificacao: str = "utf-8",
+                 url: str = "https://loja.pt/envios") -> web.Resposta:
+        return web.Resposta(
+            url_final=url, corpo=corpo,
+            sha256=hashlib.sha256(corpo).hexdigest(), estado=200,
+            tipo="text/html", codificacao=codificacao,
+            obtido_em="2026-09-22T10:00:00Z", cadeia=(url,))
+
+    def test_do_corpo_ao_texto_com_a_url_final_como_proveniencia(self) -> None:
+        doc = texto.da_resposta(self.resposta(
+            "<h1>Envios</h1><p>Entregas em 48h.</p>".encode("utf-8")))
+        self.assertEqual(doc.titulo, "")
+        self.assertEqual(doc.texto, "Envios\n\nEntregas em 48h.")
+        self.assertEqual(doc.url, "https://loja.pt/envios")
+
+    def test_a_codificacao_declarada_e_respeitada(self) -> None:
+        doc = texto.da_resposta(self.resposta(
+            "<p>Olá, devoluções até 30 dias.</p>".encode("iso-8859-1"),
+            codificacao="iso-8859-1"))
+        self.assertEqual(doc.texto, "Olá, devoluções até 30 dias.")
+
+    def test_uma_codificacao_que_nao_existe_cai_para_utf8(self) -> None:
+        doc = texto.da_resposta(self.resposta(
+            "<p>Olá.</p>".encode("utf-8"), codificacao="inventada-9"))
+        self.assertEqual(doc.texto, "Olá.")
+
 
 if __name__ == "__main__":
     unittest.main()

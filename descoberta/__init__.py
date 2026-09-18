@@ -12,6 +12,9 @@ pacote nunca toca.
                  `robots.txt` incluído, passa por `web.buscar()`.
 - `paginas`    — que páginas ler: sementes da ficha, ligações da homepage,
                  política de domínio, robots e um limite. Escolhe, não lê.
+- `texto`      — do HTML obtido ao texto limpo (KD-3): determinístico, sem
+                 rede e sem modelo. Lê o corpo que a fronteira já trouxe;
+                 nunca volta a pedir nada.
 
 O domínio -- candidatos, registo, revisao -- continua sem rede e sem modelo
 de IA. O `web` é infraestrutura: importa o domínio, nunca o contrário, e a
