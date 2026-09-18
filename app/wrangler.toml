@@ -49,8 +49,10 @@ database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 # routes = [ { pattern = "app.<dominio>/*" }, { pattern = "agente.<dominio>/*" } ]
 
 # Segredos da plataforma (nunca versionados; `npx wrangler secret put`):
-#   CREDENTIALS_KEKS — JSON {"<versao>": "<kek base64, 32 bytes>"}; a versão
-#     mais alta é a atual. Rotação = acrescentar versão e re-wrap dos DEKs,
-#     sem tocar nas credenciais dos lojistas (§3.13). Perder a KEK obriga a
-#     religar as integrações.
+#   CREDENTIALS_KEKS — OBRIGATÓRIO DESDE M1. JSON {"<versao>": "<kek base64,
+#     32 bytes>"}; a versão mais alta é a atual. Rotação = acrescentar versão e
+#     re-wrap dos DEKs, sem tocar nas credenciais dos lojistas (§3.13). Em M1 é
+#     ele que cifra o agent token dentro do payload do provisioning job — sem
+#     ele, a conclusão do passo «Loja» falha com 500 e nada é gravado. Perder a
+#     KEK obriga a religar as integrações e invalida os jobs por reclamar.
 #   MICROSOFT_CLIENT_SECRET, SHOPIFY_CLIENT_SECRET — M3.

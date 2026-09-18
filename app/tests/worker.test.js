@@ -16,7 +16,10 @@ import campos from '../content/campos.json' with { type: 'json' };
 import { criarWorker } from '../src/worker.js';
 import { criarClaim } from '../src/claims.js';
 import { d1IntakeMemoria, d1Memoria } from './d1-memoria.js';
-import { CONFIG_ACCESS, criarLoja, criarUtilizador, criarMembership, accessFalso, payloadAccess } from './helpers.js';
+import {
+  CONFIG_ACCESS, accessFalso, criarLoja, criarMembership, criarUtilizador,
+  keystoreTeste, payloadAccess,
+} from './helpers.js';
 
 const ONBOARDING = {
   contrato: 2,
@@ -42,6 +45,7 @@ async function montar() {
     INTAKE_DB: d1IntakeMemoria(),
     ACCESS_TEAM_DOMAIN: CONFIG_ACCESS.teamDomain,
     ACCESS_AUD: CONFIG_ACCESS.audience,
+    CREDENTIALS_KEKS: JSON.stringify(keystoreTeste([1])),
   };
   await env.INTAKE_DB.prepare(
     'INSERT INTO onboardings (id, created_at, estado, payload) VALUES (?, ?, ?, ?)',

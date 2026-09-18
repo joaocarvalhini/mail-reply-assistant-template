@@ -145,22 +145,35 @@ estava a editar; se já não for a atual, é 409 e nada é gravado.
 
 O provisioning job é criado **pelo control plane**, uma só vez, quando o passo
 «Loja» fecha. Nunca pelo browser, nunca pelo host. Nasce `pending`, sem
-`host_id`, no vocabulário de estados de §5. O payload é `provisionar/1`:
+`host_id`, no vocabulário de estados de §5. O payload é `provisionar/2`:
 
 ```json
-{ "versao": "provisionar/1", "slug": "...", "nome": "...",
-  "desired_revision": 2, "agent_token": "<em claro, entregue uma vez>" }
+{ "versao": "provisionar/2", "slug": "...", "nome": "...", "desired_revision": 2,
+  "agent_token_envelope": {
+    "ciphertext": "<base64>", "iv": "<base64>",
+    "wrapped_dek": "<base64>", "wrapped_dek_iv": "<base64>", "kek_version": 1 } }
 ```
 
-O agent token é gerado aqui porque o control plane é dono do hash; na APP D1
-fica só o hash, e o valor em claro não sai por mais caminho nenhum. O audit
-regista a criação do job, nunca o token.
+O agent token é gerado aqui porque o control plane é dono do hash. **Em claro,
+nunca é persistido:** na `agent_tokens` fica o SHA-256, e no payload fica um
+envelope com o mecanismo de §3.13 — DEK própria do registo, envelopada com a
+KEK da versão atual. O AAD é `agent-token:<store_id>`: liga o envelope à loja,
+como em §3.13, e o prefixo de propósito impede que o envelope de uma credencial
+da mesma loja seja trocado por este. A `kek_version` viaja no envelope, por isso
+rodar a KEK não invalida jobs já criados.
+
+M2 decifra no momento autorizado da entrega ao host (`decifrarAgentToken()`), e
+o valor em claro existe só em memória e na resposta HTTPS ao provisionador — é
+assim que continua a ser «entregue uma vez no payload» (§7.2) sem ficar no
+disco. O audit regista a criação do job, nunca o token nem o envelope.
 
 ## Credenciais (§3.13)
 
-Envelope encryption: DEK por loja, `aad = store_id`, KEK versionada no secret
-`CREDENTIALS_KEKS` (`{"<versao>": "<base64 32 bytes>"}`; a mais alta é a
-atual). Rotação = `reenvelopar()`, sem tocar na credencial. Revogação =
+Envelope encryption: DEK por registo, `aad` ligado à loja, KEK versionada no
+secret `CREDENTIALS_KEKS` (`{"<versao>": "<base64 32 bytes>"}`; a mais alta é a
+atual). **O secret é obrigatório desde M1**, porque é com ele que o agent token
+do provisioning job é cifrado — sem ele a criação do job falha com 500, antes de
+qualquer escrita. Rotação = `reenvelopar()`, sem tocar na credencial. Revogação =
 `revogarCredencial()`; a entrega seguinte falha. O browser nunca recebe um
 token; o audit regista ação e alvo, nunca valores.
 

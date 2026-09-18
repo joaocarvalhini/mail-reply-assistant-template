@@ -50,6 +50,10 @@ job criado`:
 M1 está **code complete**; o elo do Access só fica provado com o Cloudflare
 Zero Trust configurado (E3), que é ação humana externa.
 
+O secret `CREDENTIALS_KEKS` (§3.13) é **obrigatório desde M1**: é com ele que o
+agent token é cifrado dentro do payload do provisioning job. Sem ele a conclusão
+do passo «Loja» falha com 500 e nada é gravado — nunca fica um token em claro.
+
 ## Testes
 
 ```

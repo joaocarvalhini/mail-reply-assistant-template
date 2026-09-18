@@ -86,9 +86,52 @@ O encaminhamento de `wrangler.toml` foi provado em `wrangler dev --local`:
 `/api/desconhecido` dá 404 — o `run_worker_first` para `/api/*` impede o
 fallback de SPA de engolir a API.
 
+## R1 — o agent token deixou de ser persistido em claro (18/09/2026)
+
+Uma revisão focada, posterior ao fecho de M1 como CODE COMPLETE, encontrou um
+furo: `provisioning_jobs.payload` guardava o `agent_token` em claro. Isso
+contradizia a invariante escrita no cabeçalho de `migrations/0001_schema.sql`
+(«Nada neste esquema guarda um segredo em claro»), e vinha de ter seguido §7.2
+à letra («entregue uma vez no payload do job») sem reconciliar as duas frases.
+
+Decisão do responsável do projeto: manter a responsabilidade de §7.2 — o token
+continua gerado em M1, pelo control plane — e cifrá-lo com o mecanismo que já
+existia em M0 (`src/cifra.js`, §3.13), sem criar criptografia nova e sem mover
+a geração para M2.
+
+O payload passou a `provisionar/2`: `agent_token` deu lugar a
+`agent_token_envelope` (ciphertext, iv, wrapped_dek, wrapped_dek_iv,
+kek_version). AAD = `agent-token:<store_id>` — a convenção de §3.13 é ligar o
+AAD à loja, e o prefixo de propósito acrescenta que o envelope de uma
+credencial da mesma loja também não pode ser trocado por este. A `kek_version`
+viaja no envelope, por isso rodar a KEK não invalida jobs por reclamar.
+
+A cifra acontece **antes** do `db.batch()`: KEK em falta ou falha de cifra
+lançam sem nada persistido, e o batch continua a ser o par `[1,1]` / `[0,0]`
+que a revisão tinha provado. `decifrarAgentToken(keystore, storeId, payload)`
+fica no mesmo módulo, para o formato ter um dono só — é a costura que M2 usa no
+momento autorizado da entrega, e não abre endpoint nenhum.
+
+**Consequência operacional:** `CREDENTIALS_KEKS` passa a ser secret exigido em
+M1, e não em M3. Sem ele, a conclusão do passo «Loja» falha com 500 e não grava
+nada. Corrigido em `wrangler.toml` e em `CONTRATO-API.md`.
+
+Testes: 7 novos em `tests/provisioning.test.js`, incluindo uma varredura de
+todas as colunas de todas as tabelas à procura do token em claro **depois** de
+gravado (não do objeto antes do INSERT), a rejeição de KEK errada, de loja
+errada e de ciphertext adulterado, e a prova de que nenhuma credencial órfã
+nasce quando a cifra falha.
+
+Nota de motor: os testes correm em Node. Como a cifra passou a estar no caminho
+quente do Worker, o mesmo par de chamadas de Web Crypto (`importKey('raw')` +
+AES-GCM com `additionalData`) foi corrido **dentro do workerd**: round-trip
+correto, e AAD de outra loja e KEK errada falham como devem. O SQL não mudou —
+as mesmas duas statements com `WHERE NOT EXISTS` — por isso o smoke de SQL não
+foi repetido.
+
 ## Gates
 
-`app: npm test` 135 OK (78 → 135) · `app/ui`: `tsc --noEmit` + build OK ·
+`app: npm test` 142 OK (78 → 135 → 142 com R1) · `app/ui`: `tsc --noEmit` + build OK ·
 `test_assistente` 783 OK · `test_projecao_app` + `test_onboarding` +
 `test_ativacao` 169 OK · `test_descoberta` 99 OK · `projecao_app --verificar`
 0 · `eval.py --triagem` 7/7 e 5/5, 0 clientes perdidos · smoke D1/workerd 10/10
