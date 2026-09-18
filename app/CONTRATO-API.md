@@ -131,6 +131,12 @@ fica no `location.hash` dessa página e no histórico, sem ser enviado; é risco
 residual aceite da beta, observado no smoke de E3. Não há compatibilidade com
 `/claim/<token>`: essa rota não extrai token nenhum.
 
+A SPA aceita **apenas a forma canónica** que `gerarTokenClaim()` produz — 43
+caracteres de base64url sem padding, `^[A-Za-z0-9_-]{43}$` — e não normaliza
+nada: sem `decodeURIComponent`, sem `trim`. Um segredo opaco tem uma
+representação e uma só; percent-encoding, espaços, padding ou comprimento
+diferente são convite inválido e nem chegam a `POST /api/claim`.
+
 `consumirClaim()`:
 
 | Situação | Resultado |

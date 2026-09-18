@@ -24,18 +24,23 @@ export function rotaDeConvite(pathname: string): boolean {
   return pathname === ROTA_CONVITE || pathname === `${ROTA_CONVITE}/`;
 }
 
-// O token, só do fragmento. A query string nunca é origem de token: também
-// ela é enviada ao servidor.
+// A forma exata que `gerarTokenClaim()` (app/src/claims.js) produz: 32 bytes
+// de CSPRNG em base64url, sem padding — 43 caracteres de [A-Za-z0-9_-]. O
+// teste do lado do servidor (`tests/claims.test.js`) afirma a mesma forma, para
+// as duas pontas não poderem divergir em silêncio.
+const TOKEN_CANONICO = /^[A-Za-z0-9_-]{43}$/;
+
+// O token, só do fragmento e só na forma canónica. A query string nunca é
+// origem de token: também ela é enviada ao servidor.
+//
+// Tira-se exatamente o primeiro `#` e valida-se o que sobra. **Sem
+// normalização**: nem `decodeURIComponent`, nem `trim`. Um segredo opaco tem
+// uma representação e uma só — aceitar `%61bc` como `abc`, ou aparar espaços,
+// era transformar input inválido em token válido e dar ao mesmo convite várias
+// formas de viajar. O que não é canónico é convite inválido, e o servidor
+// nunca chega a ser chamado.
 export function tokenDoConvite(hash: string): string | null {
   if (!hash.startsWith('#')) return null;
-  const bruto = hash.slice(1);
-  if (!bruto) return null;
-  let token: string;
-  try {
-    token = decodeURIComponent(bruto);
-  } catch {
-    // Fragmento malformado (`%zz`) é convite inválido, não exceção na app.
-    return null;
-  }
-  return token.trim() || null;
+  const token = hash.slice(1);
+  return TOKEN_CANONICO.test(token) ? token : null;
 }

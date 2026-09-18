@@ -21,8 +21,10 @@ async function cenario() {
 test('o token é opaco, tem ≥128 bits de entropia e só o hash fica na base', async () => {
   const db = await cenario();
   const { token } = await criarClaim(db, { emailConvidado: ANA.email, onboardingId: 'onb-1', agora: AGORA });
-  // 32 bytes em base64url → 43 caracteres; dois tokens nunca são iguais.
-  assert.equal(token.length, 43);
+  // 32 bytes em base64url → 43 caracteres, sem padding; dois tokens nunca são
+  // iguais. A SPA valida exatamente esta forma antes de a enviar
+  // (`ui/src/convite.ts`): mudar o gerador sem mudar lá parte o convite aqui.
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
   const outro = await criarClaim(db, { emailConvidado: BRUNO.email, agora: AGORA });
   assert.notEqual(token, outro.token);
 
