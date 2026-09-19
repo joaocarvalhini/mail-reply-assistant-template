@@ -99,13 +99,23 @@ class Anthropic:
         # o modelo, para se poder decidir se o esquema ou o max_tokens estão a
         # custar tempo.
         t0 = time.monotonic()
-        resposta = self.cliente.messages.create(  # type: ignore[attr-defined]
-            model=self.modelo,
-            max_tokens=max_tokens,
-            thinking={"type": "disabled"},
-            messages=[{"role": "user", "content": conteudo}],
-            **opcoes,
-        )
+        try:
+            resposta = self.cliente.messages.create(  # type: ignore[attr-defined]
+                model=self.modelo,
+                max_tokens=max_tokens,
+                thinking={"type": "disabled"},
+                messages=[{"role": "user", "content": conteudo}],
+                **opcoes,
+            )
+        except anthropic.APITimeoutError as exc:
+            # O nome do timeout desta biblioteca não atravessa a fronteira do
+            # adaptador, pela mesma razão dos nomes dos contadores de tokens:
+            # quem chama reconhece o TimeoutError da biblioteca padrão, e só
+            # esse. Continua a ser uma Exception, que é o que o caminho
+            # quente apanha.
+            raise TimeoutError(
+                f"sem resposta em {timeout if timeout is not None else TIMEOUT}s"
+            ) from exc
         # getattr com omissão: os dublês dos testes não constroem um objeto
         # usage, e não vale a pena obrigá-los a isso só para contar tokens.
         u = getattr(resposta, "usage", None)
@@ -116,6 +126,12 @@ class Anthropic:
             "cache_leitura": int(getattr(u, "cache_read_input_tokens", 0) or 0),
             "latencia_ms": round((time.monotonic() - t0) * 1000),
         }
+        if getattr(resposta, "stop_reason", "") == "max_tokens":
+            # A resposta foi cortada pelo teto de tokens. Não é um contador --
+            # é uma marca, e fica fora dos quatro de propósito: quem interpreta
+            # o texto (a extração da descoberta) precisa de saber que repetir
+            # o pedido dá o mesmo corte, e não outra resposta.
+            uso["truncado"] = True
         texto_resposta = next(
             (b.text for b in resposta.content if getattr(b, "type", "") == "text"), ""
         )
