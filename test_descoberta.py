@@ -3159,6 +3159,21 @@ class ExtracaoDaResposta(unittest.TestCase):
             "<p>Olá.</p>".encode("utf-8"), codificacao="inventada-9"))
         self.assertEqual(doc.texto, "Olá.")
 
+    def test_a_proveniencia_da_fronteira_segue_com_o_texto(self) -> None:
+        """O KD-4 não pode voltar à rede para saber de onde veio o texto:
+        o hash e o carimbo da `Resposta` têm de chegar colados ao Documento."""
+        corpo = "<p>Entregas em 48h.</p>".encode("utf-8")
+        doc = texto.da_resposta(self.resposta(corpo))
+        self.assertEqual(doc.sha256, hashlib.sha256(corpo).hexdigest())
+        self.assertEqual(doc.obtido_em, "2026-09-22T10:00:00Z")
+
+    def test_html_direto_nao_tem_proveniencia_de_fronteira(self) -> None:
+        """Quem converte HTML sem passar pela fronteira não tem hash nem
+        carimbo -- e os campos dizem-no, vazios, em vez de inventar."""
+        doc = texto.html_para_texto("<p>Olá.</p>", "https://loja.pt/")
+        self.assertEqual(doc.sha256, "")
+        self.assertEqual(doc.obtido_em, "")
+
 
 if __name__ == "__main__":
     unittest.main()

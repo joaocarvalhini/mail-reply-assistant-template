@@ -78,11 +78,20 @@ class Documento:
     `url` é a forma canónica da URL final que a fronteira devolveu, para a
     proveniência ficar colada ao texto sem se voltar à rede. Fica vazia
     quando quem chama não a tem.
+
+    `sha256` e `obtido_em` são o resto da proveniência: o hash do corpo que
+    a fronteira aceitou e quando o obteve. Vêm da `Resposta` via
+    `da_resposta()`; quem converte HTML direto (`html_para_texto()`) não os
+    tem e ficam vazios. São o que permite à leitura estruturada (KD-4) dizer
+    «isto foi lido desta página, deste conteúdo, neste momento» sem guardar
+    a página inteira.
     """
 
     url: str = ""
     titulo: str = ""
     texto: str = ""
+    sha256: str = ""
+    obtido_em: str = ""
 
 
 # Etiquetas cujo interior nunca é texto da página: código, estilo, gráficos,
@@ -393,10 +402,13 @@ def da_resposta(resposta: web.Resposta) -> Documento:
     pronto para a leitura da macro seguinte. A descodificação é a mesma regra
     do KD-2: o charset que o servidor declarou, com UTF-8 e substituição como
     rede de segurança -- um nome de codificação inventado não pode rebentar a
-    leitura.
+    leitura. O hash e o carimbo da fronteira seguem com o texto: a leitura
+    estruturada precisa deles para a proveniência e não pode voltar à rede.
     """
     try:
         html = resposta.corpo.decode(resposta.codificacao or "utf-8", "replace")
     except LookupError:
         html = resposta.corpo.decode("utf-8", "replace")
-    return html_para_texto(html, resposta.url_final)
+    doc = html_para_texto(html, resposta.url_final)
+    return Documento(url=doc.url, titulo=doc.titulo, texto=doc.texto,
+                     sha256=resposta.sha256, obtido_em=resposta.obtido_em)
