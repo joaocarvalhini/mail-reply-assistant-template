@@ -343,7 +343,9 @@ O segundo cliente é uma das validações mais importantes antes de acelerar aqu
 
 **Estado: 🟡 APROVADA — M0 (governance/decision record) e M1 (fundação de
 candidatos + persistência + revisão) concluídas **e integradas em `main`**
-(`403c496`); M2 não iniciada**
+(`403c496`); M2 (descoberta a partir do website: seleção KD-2, texto KD-3,
+extração KD-4) concluída na branch `feat/knowledge-discovery-v1`, pendente
+de integração em `main`**
 
 Objetivo: reduzir o trabalho manual da admissão usando extração automática
 assistida para gerar **candidatos a conhecimento**, sem nunca ativar
@@ -367,8 +369,12 @@ OpenAI ou outro fornecedor específico.
       `criar_loja.py --candidatos/--rever`). Sem rede, sem modelo, sem escrita
       na KB ativa, sem aprovação em massa. **Integrada em `main` (`403c496`),
       com `test_descoberta.py`.**
-- [ ] Descoberta a partir do website da loja, gerando candidatos com
-      proveniência/evidência.
+- [x] Descoberta a partir do website da loja, gerando candidatos com
+      proveniência/evidência. **Concluída na branch
+      `feat/knowledge-discovery-v1` (KD-2 seleção + KD-3 texto + KD-4
+      extração/agregação/corridas/evidências, via `criar_loja.py
+      --descobrir`), pendente de integração em `main`. Decisão:
+      [`docs/decisoes/2026-09-19-knowledge-discovery-kd4.md`](docs/decisoes/2026-09-19-knowledge-discovery-kd4.md).**
 - [ ] Descoberta a partir de emails históricos — apenas **opt-in** por loja.
 - [ ] Revisão humana de candidatos antes de qualquer materialização
       (human-in-the-loop obrigatório).
