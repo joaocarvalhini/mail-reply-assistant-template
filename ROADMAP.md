@@ -2,13 +2,14 @@
 type: roadmap
 project: Mail Reply Assistant
 status: active
-updated: 2026-09-16
-current_stage: "Go-to-Market e validação comercial"
+updated: 2026-09-17
+current_stage: "Beta Self-Service-First — arquitetura confirmada, execução a começar"
 tags:
   - mail-reply-assistant
   - roadmap
   - product
   - business
+  - self-service
 ---
 
 # Mail Reply Assistant — Roadmap Global
@@ -32,6 +33,12 @@ tags:
 > Estamos agora dentro da macrofase **Go-to-Market / Validação Comercial**.
 >
 > O Website V3 fechou a Fase 1 — Creative Exploration + Creative Direction (commit `8aa8175`): a decisão criativa é **Personalização Operacional**. A próxima frente do website é a Fase 2 — Protótipo de Direção, ainda não iniciada.
+>
+> A **arquitetura da beta** está congelada desde 2026-09-16 e foi **emendada para self-service-first em 2026-09-17**. A fonte de verdade é [`docs/architecture/BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md), com registo em [`docs/decisoes/2026-09-16-arquitetura-da-beta.md`](docs/decisoes/2026-09-16-arquitetura-da-beta.md) e em [`docs/decisoes/2026-09-17-beta-self-service-first.md`](docs/decisoes/2026-09-17-beta-self-service-first.md), que a supersede em parte. É esse documento que manda em qualquer tarefa de dashboard, control plane, provisionamento, integrações, credenciais, knowledge, replay, learning loop ou utilização de IA.
+>
+> **A beta deixou de ser assistida.** O lojista percorre o caminho do convite até modo funcional sem que o operador toque em código, servidor, `.env`, base de dados, PowerShell ou commits por loja. O suporte humano existe para erro e exceção, nunca como passo do caminho normal.
+>
+> A **Knowledge Discovery M1** está concluída **e integrada em `main`** (`403c496`). O blocker administrativo que a macro de Discovery tinha deixou de existir.
 >
 > O próximo grande teste do produto não é apenas técnico: é conseguir levar um **segundo cliente real** do início ao fim e medir quanto do processo é verdadeiramente repetível.
 
@@ -106,11 +113,16 @@ Objetivo: transformar uma nova loja numa implementação operacional através de
 
 ### Ainda pode evoluir
 
-- [ ] Melhor autonomia do cliente durante onboarding.
 - [ ] Recolha segura de documentos/materiais.
-- [ ] Melhor experiência para integrações.
-- [ ] Onboarding progressivamente mais self-service.
 - [ ] Decidir política definitiva para submissões públicas incompletas.
+
+**O onboarding self-service deixou de ser aspiração.** Desde 2026-09-17 é trabalho
+datado e atribuído, nas macros M1–M3 da beta: claim do convite, wizard de seis
+passos, provisionamento automático da loja no host e integrações ligadas pelo
+próprio lojista. A autonomia do cliente durante o onboarding e a experiência das
+integrações deixam de estar aqui como «pode evoluir» e passam a ser âmbito da beta
+— ver [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md), secções 7,
+11 e 12.
 
 ---
 
@@ -257,12 +269,46 @@ Direção atual:
 - [ ] O que está incluído na mensalidade.
 - [ ] Política de manutenção.
 - [ ] Alterações de âmbito.
-- [ ] Modelo de consumo de IA.
-- [ ] Limites/alertas.
-- [ ] Como explicar consumo sem obrigar o cliente a perceber tokens.
 - [ ] Trial / primeiros dias de utilização, se fizer sentido.
 
 Não congelar preços antes de termos mais dados de implementações reais.
+
+### Já fechado para a beta
+
+O modelo económico **da beta** está decidido e registado em
+[`2026-09-17-beta-self-service-first.md`](docs/decisoes/2026-09-17-beta-self-service-first.md):
+entrada e setup gratuitos, sem mensalidade, e o único custo do tester é a
+utilização de IA. A MRA fornece a chave; o lojista não gere chave nenhuma. Ao
+lojista fala-se de **Utilização de IA · Crédito · Utilizado · Restante**, nunca de
+tokens. Isto resolve, para a beta, o «modelo de consumo de IA», os «limites e
+alertas» e o «como explicar consumo». **Nenhum preço concreto foi congelado.**
+
+### Cobrança Shopify (R4) — resolvido
+
+> [!success] Mecanismo congelado; já não bloqueia a beta convidada
+> A Shopify exige que apps publicadas na App Store usem uma solução de cobrança da
+> Shopify. **A beta adota o Shopify Billing**, e o mecanismo preferido está
+> congelado: dashboard MRA → «Adicionar utilização» → `appPurchaseOneTimeCreate`
+> → `confirmationUrl` da Shopify → aprovação do lojista → `returnUrl` da MRA inicia
+> a reconciliação → a MRA confirma autoritativamente `status == ACTIVE` → `CREDIT`
+> idempotente no `usage_ledger`, deduplicado pelo `gid` da compra.
+>
+> **O redirect nunca é prova suficiente de pagamento.** O webhook
+> `APP_PURCHASES_ONE_TIME_UPDATE` é a segunda via e converge na mesma operação
+> idempotente. `DECLINED` e `EXPIRED` não criam `CREDIT`; reembolso ou correção é
+> um `ADJUSTMENT` auditado pelo ledger já definido.
+>
+> **Separação obrigatória:** o Shopify Billing processa a cobrança ao lojista; a
+> MRA é produto, ledger, orçamento e enforcement; o provider de IA é contratado e
+> gerido pela MRA. **A Shopify nunca fornece nem financia a IA.**
+>
+> Por isso **E1 — a exceção de cobrança fora da plataforma — deixa de bloquear
+> M9**. A conversa com o Partner Support continua em paralelo, como oportunidade
+> futura. Detalhe em [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md)
+> secção 3.19 e na [decisão de 2026-09-17](docs/decisoes/2026-09-17-beta-self-service-first.md).
+>
+> **Pós-beta não se congela.** Apenas como direção possível: subscrição para o
+> plano mensal e one-time purchase para top-ups adicionais.
 
 ---
 
@@ -296,14 +342,15 @@ O segundo cliente é uma das validações mais importantes antes de acelerar aqu
 ## 4.5 Knowledge Discovery / Automated KB Setup V1
 
 **Estado: 🟡 APROVADA — M0 (governance/decision record) e M1 (fundação de
-candidatos + persistência + revisão) concluídas; M2 não iniciada**
+candidatos + persistência + revisão) concluídas **e integradas em `main`**
+(`403c496`); M2 não iniciada**
 
 Objetivo: reduzir o trabalho manual da admissão usando extração automática
 assistida para gerar **candidatos a conhecimento**, sem nunca ativar
 conhecimento descoberto sem revisão e aprovação humana.
 
 Decisão aprovada pelo responsável do projeto em 2026-09-16, registada em
-[`docs/decisoes/2026-09-16-knowledge-discovery-v1.md`](decisoes/2026-09-16-knowledge-discovery-v1.md).
+[`docs/decisoes/2026-09-16-knowledge-discovery-v1.md`](docs/decisoes/2026-09-16-knowledge-discovery-v1.md).
 
 ### Arquitetura aprovada (Opção A)
 
@@ -318,7 +365,8 @@ OpenAI ou outro fornecedor específico.
 - [x] M1 — fundação de candidatos: `descoberta/` (domínio, persistência em
       `estado/<loja>/descoberta.db`, revisão humana via
       `criar_loja.py --candidatos/--rever`). Sem rede, sem modelo, sem escrita
-      na KB ativa, sem aprovação em massa.
+      na KB ativa, sem aprovação em massa. **Integrada em `main` (`403c496`),
+      com `test_descoberta.py`.**
 - [ ] Descoberta a partir do website da loja, gerando candidatos com
       proveniência/evidência.
 - [ ] Descoberta a partir de emails históricos — apenas **opt-in** por loja.
@@ -341,6 +389,15 @@ OpenAI ou outro fornecedor específico.
 Lojas atuais não precisam de migração; a loja em produção não é migrada nem
 alterada por esta decisão.
 
+### Emenda de 2026-09-17
+
+A camada de candidatos não muda. O que muda é o mecanismo a jusante dela: a
+materialização deixa de ser um commit de developer e passa a ser **publicação por
+versão completa imutável com switch atómico de ponteiro**, executada por comando,
+com o **lojista** como humano aprovador. `lojas/<loja>/` sai do Git. A exigência de
+revisão e aprovação humana mantém-se intacta — muda quem é o humano. Ver
+[`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md) §3.12.
+
 ---
 
 # Fase 5 — Public Hardening
@@ -348,6 +405,9 @@ alterada por esta decisão.
 **Estado: ⏭ PENDENTE / antes de promoção ampla**
 
 Objetivo: tornar os pontos públicos suficientemente robustos para receber tráfego e submissões não confiáveis.
+
+> [!note] Absorvida pela macro M8
+> Esta lista é executada dentro da macro **M8 — Hardening** da beta, ao lado dos controlos que o self-service acrescenta: testes de isolamento por membership (obrigatórios **antes da primeira loja real**, porque o Access passou a `Include: Everyone` + OTP), rate limiting do plano de agente, testes de overspend de crédito, e prova de zero leakage entre lojas. Ver [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md) §12.
 
 ### Pendências conhecidas
 
@@ -368,6 +428,18 @@ Objetivo: tornar os pontos públicos suficientemente robustos para receber tráf
 **Estado: 🔵 PLANEADA**
 
 Objetivo: deixar de ter Microsoft 365 / Outlook como única implementação comprovada de email.
+
+## Nota de âmbito — Shopify GraphQL não é desta fase
+
+A migração do adaptador Shopify de REST para o **GraphQL Admin API** **entra na
+beta**, na macro M3, e não nesta fase. A razão é externa: desde 2025-04-01 todas as
+apps públicas novas da Shopify têm de ser construídas exclusivamente com o GraphQL
+Admin API, e a beta passa a depender de uma app de public distribution.
+
+São três chamadas de rede em `comercio/shopify.py`. O Protocol `Comercio` e os seus
+seis métodos não mudam, e a leitura-apenas mantém-se. É o requisito **R1**.
+
+---
 
 ## Gmail / Google Workspace
 
@@ -407,6 +479,13 @@ A marca é provider-agnostic mesmo antes de todos os providers estarem implement
 **Estado: 🔵 ROADMAP**
 
 Objetivo: aumentar qualidade e autonomia de forma controlada.
+
+> [!note] Nota de âmbito
+> **Replay e Learning Loop, na sua versão mínima, não são desta fase: são
+> must-have da beta convidada** (macros M5 e M6). O que fica aqui é a versão
+> madura de cada um — UI analítica, autonomia por categoria configurável,
+> calibração de confidence e histórico de diffs. Ver
+> [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md) §8, §9 e §12.
 
 ## Replay / Simulation
 
@@ -477,18 +556,21 @@ Só otimizar depois de medir e preservar qualidade.
 
 **Estado: 🔵 FUTURO**
 
+> O **control plane da beta** não é esta fase: está aprovado, delimitado e descrito em [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md). O que fica aqui é a maturidade de plataforma para lá da beta — billing, planos, admin, observabilidade completa.
+>
+> **O self-service de credenciais também saiu desta fase**, em 2026-09-17: o gatilho «segredos locais → vault/control plane» disparou, e o corretor de credenciais com envelope encryption é trabalho da beta, na macro M3.
+>
+> **Medição de utilização e limites também saíram**, mas em parte: metering, ledger de crédito, lease e enforcement são pré-requisito da beta e não são billing. A cobrança da beta também saiu: é processada pela Shopify e reconciliada em `CREDIT` (3.19). O que fica aqui é planos, subscrições, faturas e cobrança automática pela MRA.
+
 Objetivo: passar de várias instalações/configurações geridas tecnicamente para uma plataforma cada vez mais operacional e escalável.
 
 ### Evoluções possíveis
 
 - [ ] Versionamento explícito de schema/configuração.
 - [ ] Migrations.
-- [ ] Control plane.
-- [ ] Gestão central de lojas.
-- [ ] Observabilidade por loja.
-- [ ] Medição de utilização por cliente.
-- [ ] Limites e alertas.
-- [ ] Billing.
+- [ ] Gestão central de lojas para lá da beta.
+- [ ] Observabilidade completa por loja.
+- [ ] Billing, pagamentos e faturação.
 - [ ] Gestão de planos.
 - [ ] Permissões.
 - [ ] Ferramentas de suporte/admin.
@@ -551,25 +633,73 @@ Não carregar todos os Work Logs por defeito.
 # Agora / Próximo / Depois
 
 > [!danger] AGORA
-> **Go-to-Market / validação comercial**
+> **Beta Self-Service-First — M0 → M1 → M2**, e o **track S** a arrancar em paralelo no mesmo dia.
 >
-> Website V3: Fase 1 fechada — a próxima ação é a Fase 2, Protótipo de Direção, para validar visualmente a identidade. A produção real da primeira loja continua a alimentar aprendizagem do produto.
+> **M0 · Self-Service Foundation.** Schema da APP D1, `identity()` sobre Access, plano de agente `agente.<dominio>` com auth por bearer, módulo de envelope encryption com versão de chave, projeção de `campos.py` e formato de ajuda com testes de paridade, contrato da lease e do reporte de utilização. Tudo local e testável.
+>
+> **M1 · Account + Store Setup.** Convite → Access → claim → store + membership → wizard passo 1 → desired revisão 1 → provisioning job criado.
+>
+> **M2 · Provisioning + Runtime Sync.** `provisionador.py` + `sincronizar.py` + registo de host. Uma loja nova aparece no disco sozinha e reporta estado real; `pausar`/`retomar` dão a volta completa. **É o bottleneck de engenharia** — é o primeiro código que não existe de todo.
+>
+> **Track S · Distribuição Shopify.** Externo e paralelo, arranca já porque corre em tempo de terceiros: registo da app, política de privacidade, app review e protected customer data nível 2 (R2/R3 — **E2**, a principal dependência externa do track). R4 está resolvido: a beta cobra pelo Shopify Billing. Deixar S para depois de M8 é a forma mais provável de atrasar a beta sem que nenhuma tarefa de engenharia esteja atrasada.
+>
+> Em paralelo, sem bloquear: Website V3 Fase 2 — Protótipo de Direção. A produção real da primeira loja continua a alimentar aprendizagem do produto.
+
+> [!abstract] Macros da beta — resumo
+> O detalhe de cada macro está em [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md), secção 12. Aqui fica só a sequência.
+>
+> | # | Macro | Entrega |
+> |---|---|---|
+> | M0 | Self-Service Foundation | Contrato escrito e testável, local |
+> | M1 | Account + Store Setup | Convite → claim → store → wizard 1 → provisioning job |
+> | M2 | Provisioning + Runtime Sync | A loja nasce sozinha no host e reporta estado real |
+> | M3 | Self-Service Integrations | Microsoft delegado + Shopify pelo lojista; corretor de credenciais; R1 GraphQL; R5 webhooks; enforcement de crédito |
+> | M4 | Teach + Discovery | Configuração aplicada e candidatos com decisão confirmada |
+> | M5 | Replay + Safe Publication | «X de Y casos» e publicação por versão imutável, pelo lojista |
+> | **S** | **Shopify distribution** (externo) | App pública submetida e aprovada: R2, R3 (R4 resolvido por Shopify Billing) |
+> | M6 | Learning Loop | Ciclo fechado até à melhoria confirmada |
+> | M7 | Stats + Self-Service Activation | Estatísticas, utilização e crédito, ativação sem operador |
+> | M8 | Hardening | Isolamento, rate limiting, overspend, Support Bundle, Public Hardening |
+> | M9 | Invited Beta | Lojistas reais a percorrer o caminho sem nós |
+>
+> **Caminho crítico:** M0 → M1 → M2 → M4 → M5 → M6 → M8 → M9. **M9 depende também de S.**
+>
+> **Gate acima da numeração:** nenhuma loja da beta faz a sua primeira chamada de IA real sem enforcement de crédito a funcionar.
 
 > [!warning] PRÓXIMOS GRANDES GATES
-> **1. Protótipo de Direção do Website V3**
+> **0. Provisionamento e sync reais (M2)**
+> Provar o contrato control plane ↔ runtime de ponta a ponta, com uma loja a nascer sozinha no host, antes de construir superfícies por cima dele.
+>
+> **1. Integrações ligadas pelo lojista (M3)**
+> O maior risco técnico, porque depende de terceiros. Arranca cedo em paralelo.
+>
+> **2. Protótipo de Direção do Website V3**
 > Validar visualmente a direção com um protótipo limitado (Header, Hero, primeira transição, início da Signature Experience).
 >
-> **2. Fecho do Website V3**
+> **3. Fecho do Website V3**
 > Só depois dessa validação.
 >
-> **3. Segundo cliente real**
-> Testar reutilização do produto e esforço de onboarding/manutenção.
+> **4. Segundo cliente real**
+> Testar reutilização do produto e esforço de onboarding/manutenção. Com self-service, a medida passa a ser quanto do percurso o lojista faz sozinho.
 >
-> **4. Public Hardening**
-> Resolver os riscos conhecidos antes de promoção pública mais agressiva.
+> **5. Public Hardening**
+> Absorvido por M8. Resolver os riscos conhecidos antes de promoção pública mais agressiva.
 >
-> **5. Provider Readiness / Gmail**
+> **6. Provider Readiness / Gmail**
 > Quando existir justificação comercial.
+
+> [!danger] DEPENDÊNCIAS EXTERNAS E DE EXECUÇÃO
+> Não são perguntas de arquitetura por responder. São desenho fechado à espera de um terceiro, de uma configuração ou de uma ação humana pontual. **Architecture blockers: nenhum.**
+>
+> | # | Dependência | Bloqueia |
+> |---|---|---|
+> | E1 | Shopify R4 — exceção de cobrança fora da plataforma | **nada** — deixou de bloquear M9; a beta cobra pelo Shopify Billing. Continua em paralelo como oportunidade futura |
+> | E2 | Shopify R2/R3 — app review e protected customer data nível 2 | **M9** — principal dependência externa do track S |
+> | E3 | Hostnames e organização Cloudflare Zero Trust (`app.<dominio>`, `agente.<dominio>`) | M1, M2 |
+> | E4 | Host de provisionamento e **auditoria pendente a `/opt/assistente`** | M2 |
+> | E5 | Crédito inicial — primeira compra one-time do lojista reconciliada em `CREDIT` | primeira chamada de IA real |
+>
+> E4 não é formalidade: **a auditoria fecha antes de o provisionador escrever no host.** Provisionar por cima de estado desconhecido é como se perdem dados de clientes.
 
 > [!info] DEPOIS
 > Product Intelligence → Runtime Context Optimization → Platform/SaaS Maturity → Escala.
