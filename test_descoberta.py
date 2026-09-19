@@ -3976,6 +3976,16 @@ class BaseAgregacao(Base):
         return registo.abrir_corrida(con, loja=loja, esquema_versao=1,
                                      prompt_versao=1, paginas_pedidas=2)
 
+    def corrida_fechada(self, con, loja: str = "loja-a", processadas: int = 1,
+                        falhadas: int = 0) -> registo.Corrida:
+        c = registo.abrir_corrida(con, loja=loja, esquema_versao=1,
+                                  prompt_versao=1,
+                                  paginas_pedidas=processadas + falhadas)
+        return registo.fechar_corrida(
+            con, c.id, paginas_processadas=processadas,
+            paginas_falhadas=falhadas, chamadas=0, input_tokens=0,
+            output_tokens=0, cache_write_tokens=0, cache_read_tokens=0)
+
     def gravar(self, con, *achados, corrida=None, loja: str = "loja-a"):
         return agregacao.gravar(con, loja=loja,
                                 corrida_id=(corrida or self.corrida(con, loja)).id,
@@ -4299,6 +4309,121 @@ class ConflitoDeterministico(BaseAgregacao):
         # E a evidência nova do «30 dias» ligou-se ao id canónico.
         self.assertTrue(any(e.candidato_id == antigo.id
                             for e in registo.evidencias_de(con, antigo.id)))
+
+
+class LacunasEPerguntas(BaseAgregacao):
+    """Passo 5: lacunas só com corrida completa, perguntas só por template
+    do catálogo, e só sobre campos necessários, não respondidos e não
+    cobertos por um achado que responde mesmo."""
+
+    def _perguntas(self, con, corrida, achados=(), valores_ficha=None,
+                   excepto: tuple[str, ...] = ()):
+        necessarios = {c.chave for c in CAMPOS
+                       if c.obrigatorio and c.apresentado}
+        return agregacao.perguntas_em_falta(
+            con, loja="loja-a", corrida=corrida, achados=list(achados),
+            valores_ficha=valores_ficha or {},
+            respondidos=necessarios - set(excepto))
+
+    def test_corrida_incompleta_recusa_perguntas(self) -> None:
+        """A guarda é absoluta: `a_correr` ou `parcial`, não há perguntas --
+        uma página por ler não é uma ausência de informação."""
+        con = self.abrir()
+        with self.assertRaises(ErroCandidato):
+            self._perguntas(con, self.corrida(con))  # a_correr
+        parcial = self.corrida_fechada(con, processadas=1, falhadas=1)
+        with self.assertRaises(ErroCandidato):
+            self._perguntas(con, parcial)
+
+    def test_campo_necessario_por_responder_gera_uma_pergunta(self) -> None:
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        campo = POR_CHAVE["dev.aceita"]
+        perguntas = self._perguntas(con, completa, excepto=("dev.aceita",))
+        self.assertEqual(len(perguntas), 1)
+        p = perguntas[0]
+        self.assertEqual(p.tipo, "QUESTION_FOR_MERCHANT")
+        self.assertEqual(p.campo_ficha, "dev.aceita")
+        # O texto é o do catálogo, tal e qual -- nunca redigido por modelo.
+        self.assertEqual(p.afirmacao, f"Falta responder: {campo.pergunta}")
+        self.assertEqual(p.categoria, campo.seccao)
+        self.assertEqual(p.topico, "devolucoes")
+        self.assertEqual(p.sinais_evidencia, ())
+        self.assertEqual(p.forca_evidencia, "fraca")
+        self.assertEqual(p.estado, "a_rever")
+
+    def test_campo_coberto_por_achado_nao_gera_pergunta(self) -> None:
+        """A página A omite mas a B respondeu: não há pergunta."""
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        cobertura = self.achado(campo="dev.aceita", valor="sim",
+                                afirmacao="Aceitamos devoluções.")
+        self.assertEqual(self._perguntas(con, completa, [cobertura],
+                                         excepto=("dev.aceita",)), ())
+
+    def test_valor_limpo_pela_validacao_nao_suprime_a_pergunta(self) -> None:
+        """O achado identifica o campo, mas o valor foi rejeitado/limpo:
+        a página não respondeu, e a pergunta ao lojista continua a nascer."""
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        limpo = self.achado(campo="dev.aceita", valor="",
+                            afirmacao="Aceitamos devoluções.")
+        perguntas = self._perguntas(con, completa, [limpo],
+                                    excepto=("dev.aceita",))
+        self.assertEqual([p.campo_ficha for p in perguntas], ["dev.aceita"])
+
+    def test_achado_vago_nao_suprime_a_pergunta(self) -> None:
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        vago = self.achado(campo="dev.aceita", natureza="vaga",
+                           afirmacao="Normalmente aceitamos devoluções.")
+        perguntas = self._perguntas(con, completa, [vago],
+                                    excepto=("dev.aceita",))
+        self.assertEqual([p.campo_ficha for p in perguntas], ["dev.aceita"])
+
+    def test_campo_com_condicao_inativa_nao_gera_pergunta(self) -> None:
+        """«Não aplicável» não é «em falta»: sem dev.aceita=sim na ficha, o
+        prazo de devolução não se pergunta."""
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        self.assertEqual(
+            self._perguntas(con, completa, excepto=("dev.prazo_dias",)), ())
+        # Com a porta ativa, a mesma lacuna já é pergunta.
+        perguntas = self._perguntas(con, completa,
+                                    valores_ficha={"dev.aceita": "sim"},
+                                    excepto=("dev.prazo_dias",))
+        self.assertEqual([p.campo_ficha for p in perguntas],
+                         ["dev.prazo_dias"])
+
+    def test_campo_ja_respondido_na_ficha_nao_gera_pergunta(self) -> None:
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        self.assertEqual(self._perguntas(con, completa), ())
+
+    def test_a_mesma_pergunta_duas_vezes_e_uma_linha(self) -> None:
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        self._perguntas(con, completa, excepto=("dev.aceita",))
+        outra = self.corrida_fechada(con)
+        self._perguntas(con, outra, excepto=("dev.aceita",))
+        perguntas = [c for c in registo.listar(con)
+                     if c.tipo == "QUESTION_FOR_MERCHANT"]
+        self.assertEqual(len(perguntas), 1)
+
+    def test_perguntas_so_nascem_do_catalogo(self) -> None:
+        """Lacuna sem campo canónico não gera pergunta nenhuma: cada pergunta
+        criada aponta para um campo que existe no catálogo."""
+        con = self.abrir()
+        completa = self.corrida_fechada(con)
+        perguntas = self._perguntas(con, completa, excepto=(
+            "dev.aceita", "qual.nome_loja", "qual.plataforma"))
+        self.assertEqual(len(perguntas), 3)
+        self.assertTrue(all(p.campo_ficha in POR_CHAVE for p in perguntas))
+
+    def test_nenhuma_pergunta_passa_por_uma_chamada_ao_modelo(self) -> None:
+        import inspect
+        self.assertNotIn(
+            "modelo", inspect.signature(agregacao.perguntas_em_falta).parameters)
 
 
 if __name__ == "__main__":

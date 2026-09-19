@@ -62,13 +62,21 @@ import sqlite3
 from typing import Iterable
 
 from admissao import campos as catalogo
-from descoberta import candidatos, registo
+from descoberta import candidatos, extracao, registo
 from descoberta.extracao import Achado
 
-__all__ = ["cobre_campo", "agrupar", "gravar"]
+__all__ = ["cobre_campo", "agrupar", "gravar", "perguntas_em_falta"]
 
 # O tipo de fonte de tudo o que este pipeline observa.
 FONTE_TIPO = "website"
+
+# O tópico que uma pergunta ao lojista herda da secção do campo. Inverso do
+# mapa da extração; uma secção sem tópico deixa o campo vazio, que é o que a
+# dedupe já sabe tratar.
+_TOPICO_POR_SECCAO: dict[str, str] = {}
+for _t, _ss in extracao.SECCOES_POR_TOPICO.items():
+    for _s in _ss:
+        _TOPICO_POR_SECCAO.setdefault(_s, _t)
 
 
 def cobre_campo(achado: Achado) -> bool:
@@ -254,5 +262,60 @@ def gravar(con: sqlite3.Connection, *, loja: str, corrida_id: str,
         for a in grupo:
             registo.inserir_evidencia(
                 con, _evidencia(a, persistido.id, corrida_id))
+        escritos.append(persistido)
+    return tuple(escritos)
+
+
+def perguntas_em_falta(con: sqlite3.Connection, *, loja: str,
+                       corrida: registo.Corrida, achados: Iterable[Achado],
+                       valores_ficha: dict[str, object],
+                       respondidos: Iterable[str]
+                       ) -> tuple[candidatos.Candidato, ...]:
+    """As lacunas da corrida viram QUESTION_FOR_MERCHANT -- ou nada.
+
+    Passo 5. A guarda é dura e absoluta: só uma corrida `completa` (zero
+    páginas falhadas) autoriza perguntas, porque uma página que não se leu
+    não é uma ausência de informação -- pode ser exatamente a página que
+    respondia. Sem essa prova, nenhuma pergunta nasce.
+
+    Nenhuma pergunta passa por uma chamada ao modelo: o texto é o
+    `Campo.pergunta` do catálogo -- escrito por humanos, revisto, e já usado
+    no formulário. A agregação decide **se existe** lacuna; o catálogo decide
+    **como se pergunta**. São duas responsabilidades e não se misturam.
+
+    Uma lacuna só é lacuna quando o campo é necessário (obrigatório,
+    apresentado, condição ativa sobre os valores utilizáveis da ficha), não
+    respondido na ficha, e não coberto por um achado que **responde** ao
+    campo (`cobre_campo` -- um valor limpo na validação não suprime a
+    pergunta). Conhecimento em falta sem campo canónico não gera pergunta
+    nenhuma: não se inventa uma pergunta livre, nem por modelo nem por
+    template; a via «isto pergunta-se» para esse caso é a ação humana
+    `perguntar` da revisão.
+    """
+    if corrida.estado != "completa":
+        raise candidatos.ErroCandidato(
+            f"perguntas ao lojista só com corrida completa: esta está "
+            f"'{corrida.estado}'. Uma página falhada não é uma resposta que "
+            "não existe.")
+    cobertos = {a.campo for a in achados if cobre_campo(a)}
+    vistos = set(respondidos)
+    escritos: list[candidatos.Candidato] = []
+    for campo in catalogo.CAMPOS:
+        if not (campo.obrigatorio and campo.apresentado):
+            continue
+        if (campo.condicao is not None
+                and not campo.condicao.ativa(valores_ficha)):
+            continue
+        if campo.chave in vistos or campo.chave in cobertos:
+            continue
+        persistido, _criado = registo.inserir(con, candidatos.novo(
+            loja=loja, tipo="QUESTION_FOR_MERCHANT",
+            afirmacao=f"Falta responder: {campo.pergunta}",
+            topico=_TOPICO_POR_SECCAO.get(campo.seccao, ""),
+            categoria=campo.seccao, campo_ficha=campo.chave,
+            # Sem evidência nenhuma: a força é `fraca`, derivada, e é isso
+            # que uma pergunta por lacuna é -- não há fonte, há uma ausência.
+            sinais_evidencia=(),
+        ))
         escritos.append(persistido)
     return tuple(escritos)
