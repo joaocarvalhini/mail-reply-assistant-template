@@ -33,7 +33,7 @@ import httpx
 import criar_loja
 import nucleo.config
 from admissao.campos import CAMPOS, Campo
-from descoberta import candidatos, paginas, registo, revisao, texto, web
+from descoberta import candidatos, paginas, recolha, registo, revisao, texto, web
 from descoberta.candidatos import Candidato, ErroCandidato
 from descoberta.registo import ErroEsquema
 from descoberta.web import ErroWeb
@@ -3173,6 +3173,119 @@ class ExtracaoDaResposta(unittest.TestCase):
         doc = texto.html_para_texto("<p>Olá.</p>", "https://loja.pt/")
         self.assertEqual(doc.sha256, "")
         self.assertEqual(doc.obtido_em, "")
+
+
+# --------------------------------------------------------------------------
+# KD-4: da seleção às páginas lidas (descoberta/recolha.py)
+# --------------------------------------------------------------------------
+
+
+class RecolhaDasPaginas(BasePaginas):
+    """O passo 0 do KD-4: `Selecao` -> documentos + falhas, antes de qualquer
+    chamada a modelo. Sem rede, como sempre: o `buscar` é o da fronteira com
+    o transporte e o DNS de mentira por baixo."""
+
+    def buscar_no(self, servidor: Servidor):
+        def buscar(url: str, *, tipos):
+            return web.buscar(url, tipos=tipos, transporte=servidor.transporte,
+                              resolver=resolve_para(PAR_PUBLICO))
+        return buscar
+
+    def loja_com(self, html: str, extra: dict, **valores) -> tuple:
+        servidor = self.servidor(html, extra=extra)
+        ficha = {"qual.website": f"{self.RAIZ}/"}
+        ficha.update(valores)
+        return servidor, self.selecionar(servidor, ficha)
+
+    def test_cada_pagina_escolhida_vira_documento_com_proveniencia(self) -> None:
+        corpo = "<p>Enviamos em 48h.</p>".encode("utf-8")
+        servidor, selecao = self.loja_com(
+            "<a href='/envios'>Envios</a>",
+            {f"{self.RAIZ}/envios": pagina(corpo)})
+        resultado = recolha.recolher(selecao, buscar=self.buscar_no(servidor))
+        self.assertEqual(resultado.falhas, ())
+        urls = [d.url for d in resultado.documentos]
+        self.assertIn(f"{self.RAIZ}/envios", urls)
+        doc = resultado.documentos[urls.index(f"{self.RAIZ}/envios")]
+        self.assertEqual(doc.texto, "Enviamos em 48h.")
+        self.assertEqual(doc.sha256, hashlib.sha256(corpo).hexdigest())
+        self.assertTrue(doc.obtido_em)
+        # A ordem é a da seleção: a homepage vem depois das indicadas e
+        # antes das descobertas.
+        self.assertEqual(urls, [f"{self.RAIZ}/", f"{self.RAIZ}/envios"])
+
+    def test_pagina_falhada_entra_em_falhas_e_nao_interrompe_as_outras(
+            self) -> None:
+        servidor, selecao = self.loja_com(
+            "<a href='/envios'>Envios</a>",
+            {f"{self.RAIZ}/envios": (500, dict(HTML), b"")},
+            **{"font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        # A indicada falha (404 de série: não está no mapa do servidor é um
+        # pedido inesperado, por isso regista-se explicitamente).
+        servidor.paginas[f"{self.RAIZ}/devolucoes"] = (503, dict(HTML), b"")
+        resultado = recolha.recolher(selecao, buscar=self.buscar_no(servidor))
+        # A homepage leu-se: uma falha noutra página não a deita fora.
+        self.assertEqual([d.url for d in resultado.documentos],
+                         [f"{self.RAIZ}/"])
+        falhas = {f.url: f for f in resultado.falhas}
+        self.assertEqual(set(falhas), {f"{self.RAIZ}/devolucoes",
+                                       f"{self.RAIZ}/envios"})
+        self.assertEqual(falhas[f"{self.RAIZ}/devolucoes"].motivo,
+                         "status_invalido")
+        # A proveniência da escolha segue na falha: era uma semente da ficha.
+        self.assertEqual(falhas[f"{self.RAIZ}/devolucoes"].campo,
+                         "font.url_devolucoes")
+        self.assertEqual(falhas[f"{self.RAIZ}/devolucoes"].origem, "indicada")
+        self.assertEqual(falhas[f"{self.RAIZ}/envios"].origem, "descoberta")
+
+    def test_zero_documentos_com_falhas_nao_e_ausencia_de_informacao(
+            self) -> None:
+        """Nenhuma página lida e páginas falhadas são factos diferentes de
+        «a loja não diz nada»: a `Recolha` tem de os transportar separados."""
+        servidor, selecao = self.loja_com(
+            "", {}, **{"font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        servidor.paginas[f"{self.RAIZ}/devolucoes"] = (404, dict(HTML), b"")
+        servidor.paginas[f"{self.RAIZ}/"] = (503, dict(HTML), b"")
+        resultado = recolha.recolher(selecao, buscar=self.buscar_no(servidor))
+        self.assertEqual(resultado.documentos, ())
+        self.assertEqual(len(resultado.falhas), 2)
+        self.assertTrue(all(f.motivo == "status_invalido"
+                            for f in resultado.falhas))
+
+    def test_a_homepage_nao_se_descarrega_duas_vezes(self) -> None:
+        """A seleção já pediu a homepage para ler as ligações. Com a mesma
+        CacheDeBusca nas duas fases, a recolha não repete o pedido."""
+        servidor = self.servidor("<a href='/envios'>Envios</a>",
+                                 extra={f"{self.RAIZ}/envios": pagina(
+                                     "<p>Enviamos em 48h.</p>".encode())})
+        cache = recolha.CacheDeBusca(self.buscar_no(servidor))
+        selecao = self.selecionar(servidor, {"qual.website": f"{self.RAIZ}/"},
+                                  buscar=cache)
+        resultado = recolha.recolher(selecao, buscar=cache)
+        self.assertEqual(len(resultado.documentos), 2)
+        pedidas = servidor.pedidos
+        self.assertEqual(pedidas.count(f"{self.RAIZ}/"), 1)
+        self.assertEqual(pedidas.count(f"{self.RAIZ}/robots.txt"), 1)
+
+    def test_a_cache_nao_memoiza_falhas(self) -> None:
+        """Uma falha de rede não é um facto sobre o servidor: o pedido
+        seguinte tenta outra vez."""
+        tentativas = []
+        servidor = self.servidor()
+        cache = recolha.CacheDeBusca(self.buscar_no(servidor))
+        servidor.paginas[f"{self.RAIZ}/"] = (503, dict(HTML), b"")
+        for _ in range(2):
+            with self.assertRaises(ErroWeb):
+                cache(f"{self.RAIZ}/", tipos=web.TIPOS_HTML)
+        self.assertEqual(servidor.pedidos.count(f"{self.RAIZ}/"), 2)
+
+    def test_a_cache_indexa_pela_forma_canonica(self) -> None:
+        servidor = self.servidor()
+        cache = recolha.CacheDeBusca(self.buscar_no(servidor))
+        primeira = cache(f"{self.RAIZ}/", tipos=web.TIPOS_HTML)
+        segunda = cache(f"{self.RAIZ}:443/#topo", tipos=web.TIPOS_HTML)
+        self.assertIs(primeira, segunda)
+        self.assertEqual(servidor.pedidos.count(f"{self.RAIZ}/"), 1)
 
 
 if __name__ == "__main__":
