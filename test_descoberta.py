@@ -472,7 +472,8 @@ class Persistencia(Base):
         self.addCleanup(ro.close)
         tabelas = {l[0] for l in ro.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(tabelas, {"meta", "candidatos"})
+        self.assertEqual(tabelas, {"meta", "candidatos", "corridas",
+                                   "evidencias"})
 
     def test_degrau_de_migracao_em_falta_e_recusado_sem_escrever(self) -> None:
         """Se a base precisa de uma migração que não está em _MIGRACOES, não
@@ -481,14 +482,14 @@ class Persistencia(Base):
         con = registo.abrir_db(caminho)
         con.close()
         antes = caminho.read_bytes()
-        # Simula código que conhece uma versão 3 sem ter o degrau 2 → 3.
-        with patch.object(registo, "SCHEMA_VERSAO", 3):
+        # Simula código que conhece uma versão 4 sem ter o degrau 3 → 4.
+        with patch.object(registo, "SCHEMA_VERSAO", 4):
             with self.assertRaises(ErroEsquema):
                 registo.abrir_db(caminho)
         self.assertEqual(caminho.read_bytes(), antes)
         ro = registo.abrir_db_para_leitura(caminho)
         self.addCleanup(ro.close)
-        self.assertEqual(registo._versao_do_esquema(ro), 2)
+        self.assertEqual(registo._versao_do_esquema(ro), 3)
 
     def test_linha_com_tipo_invalido_na_base_falha_em_claro(self) -> None:
         """A leitura revalida o domínio: uma linha corrompida à mão não entra
@@ -619,9 +620,10 @@ CREATE INDEX candidatos_estado ON candidatos (estado);
 
 class Migracao1Para2(Base):
     """Uma base v1 (criada por 882df47, sem CHECKs nem meta.loja) aberta por
-    este código é migrada para a versão 2: dados intactos, constraints novas
-    a valer de facto, meta coerente. E a migração é tudo-ou-nada: uma linha
-    que viole um invariante v2 aborta tudo e deixa a base v1 como estava."""
+    este código é migrada degrau a degrau até à versão atual: dados intactos,
+    constraints novas a valer de facto, meta coerente. E a migração é
+    tudo-ou-nada: uma linha que viole um invariante v2 aborta tudo e deixa a
+    base v1 como estava."""
 
     def _gravar_v1(self, *candidatos: Candidato, loja: str = "loja-a") -> Path:
         """Uma base v1 real, escrita por SQL direto sobre o schema de 882df47
@@ -653,15 +655,19 @@ class Migracao1Para2(Base):
         c.nota_revisao = "confirmado com a loja"
         return c
 
-    def test_migracao_preserva_dados_e_marca_a_versao_2(self) -> None:
+    def test_migracao_preserva_dados_e_marca_a_versao_atual(self) -> None:
         a_rever = self.novo(sinais_evidencia=("explicita_na_fonte",
                                               "excerto_direto"))
         revisto = self._aprovado_na_v1()
         caminho = self._gravar_v1(a_rever, revisto)
         con = registo.abrir_db(caminho)
         self.addCleanup(con.close)
-        self.assertEqual(registo._versao_do_esquema(con), 2)
+        self.assertEqual(registo._versao_do_esquema(con), registo.SCHEMA_VERSAO)
         self.assertEqual(registo._valor_meta(con, "loja"), "loja-a")
+        tabelas = {l[0] for l in con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual(tabelas, {"meta", "candidatos", "corridas",
+                                   "evidencias"})
         lidos = {c.id: c for c in registo.listar(con)}
         self.assertEqual(set(lidos), {a_rever.id, revisto.id})
         novo_lido = lidos[a_rever.id]
@@ -696,13 +702,14 @@ class Migracao1Para2(Base):
                         "WHERE id = ?", (c.id,))  # revisto sem autoria
         con.rollback()
 
-    def test_reabrir_uma_v2_e_idempotente(self) -> None:
+    def test_reabrir_uma_base_migrada_e_idempotente(self) -> None:
         original = self.novo()
         caminho = self._gravar_v1(original)
         registo.abrir_db(caminho).close()
         for _ in range(2):
             con = registo.abrir_db(caminho)
-            self.assertEqual(registo._versao_do_esquema(con), 2)
+            self.assertEqual(registo._versao_do_esquema(con),
+                             registo.SCHEMA_VERSAO)
             lido = registo.obter(con, original.id)
             self.assertEqual(lido.dedupe_key, original.dedupe_key)
             con.close()
@@ -740,6 +747,242 @@ class Migracao1Para2(Base):
         with self.assertRaises((ErroEsquema, ErroCandidato)):
             registo.abrir_db(caminho)
         self.assertEqual(caminho.read_bytes(), antes)
+
+
+class Migracao2Para3(Base):
+    """A v3 acrescenta `corridas` e `evidencias` -- tabelas novas e vazias,
+    sem tocar em candidatos. A migração é tudo-ou-nada como as outras."""
+
+    def _gravar_v2(self, *candidatos_: Candidato, loja: str = "loja-a") -> Path:
+        """Uma base v2 real: a v3 só acrescenta tabelas, por isso uma v2 é a
+        base atual sem elas e com a versão marcada a 2."""
+        caminho = registo.caminho_da_loja(loja)
+        con = registo.abrir_db(caminho)
+        for c in candidatos_:
+            registo.inserir(con, c)
+        con.execute("DROP TABLE evidencias")
+        con.execute("DROP TABLE corridas")
+        con.execute("UPDATE meta SET valor = '2' WHERE chave = 'esquema'")
+        con.commit()
+        con.close()
+        return caminho
+
+    def test_v2_migra_para_v3_com_os_dados_intactos(self) -> None:
+        c, _ = self.novo(), None
+        caminho = self._gravar_v2(c)
+        con = registo.abrir_db(caminho)
+        self.addCleanup(con.close)
+        self.assertEqual(registo._versao_do_esquema(con), 3)
+        tabelas = {l[0] for l in con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual(tabelas, {"meta", "candidatos", "corridas",
+                                   "evidencias"})
+        lido = registo.obter(con, c.id)
+        self.assertEqual(lido.dedupe_key, c.dedupe_key)
+
+    def test_base_v3_nao_e_remigrada(self) -> None:
+        caminho = self._gravar_v2(self.novo())
+        registo.abrir_db(caminho).close()
+        for _ in range(2):
+            con = registo.abrir_db(caminho)
+            self.assertEqual(registo._versao_do_esquema(con), 3)
+            con.close()
+
+    def test_falha_a_meio_faz_rollback_integral(self) -> None:
+        """Um objeto em conflito (um índice com o nome que a migração vai
+        criar) aborta a migração inteira: a base fica byte a byte v2."""
+        caminho = self._gravar_v2(self.novo())
+        con = sqlite3.connect(caminho)
+        con.execute("CREATE INDEX evidencias_candidato ON candidatos (estado)")
+        con.commit()
+        con.close()
+        antes = caminho.read_bytes()
+        with self.assertRaises(sqlite3.OperationalError):
+            registo.abrir_db(caminho)
+        self.assertEqual(caminho.read_bytes(), antes)
+        ro = registo.abrir_db_para_leitura(caminho)
+        self.addCleanup(ro.close)
+        self.assertEqual(registo._versao_do_esquema(ro), 2)
+        tabelas = {l[0] for l in ro.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual(tabelas, {"meta", "candidatos"})
+
+
+class Corridas(Base):
+    """O registo de uma corrida de extração: nasce `a_correr`, fecha uma vez
+    com o estado derivado dos contadores, e nunca se reescreve."""
+
+    def _abrir(self, loja: str = "loja-a", paginas: int = 2):
+        con = self.abrir(loja)
+        c = registo.abrir_corrida(con, loja=loja, fornecedor="ensaio",
+                                  modelo="modelo-de-ensaio",
+                                  esquema_versao=1, prompt_versao=1,
+                                  paginas_pedidas=paginas)
+        self.addCleanup(con.close)
+        return con, c
+
+    def _fechar(self, con, c, processadas: int, falhadas: int):
+        return registo.fechar_corrida(
+            con, c.id, paginas_processadas=processadas,
+            paginas_falhadas=falhadas, chamadas=processadas,
+            input_tokens=100, output_tokens=50, cache_write_tokens=10,
+            cache_read_tokens=5)
+
+    def test_abrir_grava_a_correr_com_os_metadados(self) -> None:
+        con, c = self._abrir()
+        self.assertEqual(c.estado, "a_correr")
+        self.assertTrue(c.id.startswith("kd_"))
+        self.assertEqual(c.fornecedor, "ensaio")
+        self.assertEqual(c.paginas_pedidas, 2)
+        lida = registo.corrida(con, c.id)
+        self.assertEqual(lida, c)
+
+    def test_corrida_de_outra_loja_e_recusada(self) -> None:
+        con = self.abrir("loja-a")
+        with self.assertRaises(ErroCandidato):
+            registo.abrir_corrida(con, loja="loja-b", esquema_versao=1,
+                                  prompt_versao=1, paginas_pedidas=1)
+
+    def test_o_estado_deriva_dos_contadores(self) -> None:
+        con, c = self._abrir(paginas=2)
+        self.assertEqual(self._fechar(con, c, 2, 0).estado, "completa")
+        con, c = self._abrir(paginas=2)
+        self.assertEqual(self._fechar(con, c, 1, 1).estado, "parcial")
+        con, c = self._abrir(paginas=2)
+        self.assertEqual(self._fechar(con, c, 0, 2).estado, "falhada")
+
+    def test_completa_com_falhas_e_contradicao_e_nao_se_grava(self) -> None:
+        """É esta a guarda das perguntas ao lojista: uma corrida com páginas
+        falhadas nunca pode ficar `completa`."""
+        con, c = self._abrir(paginas=2)
+        fechada = self._fechar(con, c, 1, 1)
+        self.assertNotEqual(fechada.estado, "completa")
+        # E a validação recusa a contradição mesmo escrita à mão.
+        con.execute("UPDATE corridas SET estado = 'completa' WHERE id = ?",
+                    (c.id,))
+        con.commit()
+        with self.assertRaises(ErroCandidato):
+            registo.corrida(con, c.id)
+
+    def test_fecho_com_contas_que_nao_somam_e_recusado(self) -> None:
+        con, c = self._abrir(paginas=3)
+        with self.assertRaises(ErroCandidato):
+            self._fechar(con, c, 1, 1)  # 1 + 1 ≠ 3: uma página esquecida
+
+    def test_corrida_fechada_nao_se_refecha(self) -> None:
+        con, c = self._abrir(paginas=2)
+        self._fechar(con, c, 2, 0)
+        with self.assertRaises(ErroCandidato):
+            self._fechar(con, c, 1, 1)
+
+    def test_fechar_corrida_inexistente_falha_em_claro(self) -> None:
+        con = self.abrir()
+        with self.assertRaises(ErroCandidato):
+            self._fechar(con, registo.Corrida(id="kd_" + "0" * 32,
+                                              loja="loja-a",
+                                              iniciada_em="x"), 1, 1)
+
+    def test_os_tokens_da_corrida_ficam_registados_sem_custo(self) -> None:
+        """Os quatro contadores disjuntos do protocolo, somados por corrida,
+        para a revisão humana. Nenhuma coluna de custo: a contabilidade é a
+        tabela `consumo` da base do assistente."""
+        con, c = self._abrir(paginas=1)
+        fechada = self._fechar(con, c, 1, 0)
+        self.assertEqual(
+            (fechada.input_tokens, fechada.output_tokens,
+             fechada.cache_write_tokens, fechada.cache_read_tokens),
+            (100, 50, 10, 5))
+        colunas = {l[1] for l in con.execute("PRAGMA table_info(corridas)")}
+        self.assertFalse(any("custo" in c_ or "cost" in c_ for c_ in colunas))
+
+
+class Evidencias(Base):
+    """A proveniência 1:N dos candidatos: cada evidência aponta para o id
+    canónico realmente persistido, e re-observações em corridas novas são
+    linhas novas."""
+
+    def _candidato(self, con, **campos) -> Candidato:
+        c, _ = registo.inserir(con, self.novo(**campos))
+        return c
+
+    def _evidencia(self, candidato_id: str, corrida_id: str, **campos
+                   ) -> registo.Evidencia:
+        argumentos = {"id": "ev_" + "a" * 32, "candidato_id": candidato_id,
+                      "corrida_id": corrida_id, "url": "https://loja.pt/envios",
+                      "titulo": "Envios", "sha256": "ab" * 32,
+                      "obtido_em": "2026-09-22T10:00:00Z",
+                      "excerto": "Enviamos em 48h.", "natureza": "explicita"}
+        argumentos.update(campos)
+        return registo.Evidencia(**argumentos)
+
+    def _corrida(self, con, loja: str = "loja-a") -> registo.Corrida:
+        return registo.abrir_corrida(con, loja=loja, esquema_versao=1,
+                                     prompt_versao=1, paginas_pedidas=1)
+
+    def test_gravar_e_ler_pelo_candidato(self) -> None:
+        con = self.abrir()
+        c = self._candidato(con)
+        corrida = self._corrida(con)
+        e, criada = registo.inserir_evidencia(
+            con, self._evidencia(c.id, corrida.id))
+        self.assertTrue(criada)
+        self.assertEqual(registo.evidencias_de(con, c.id), [e])
+
+    def test_a_mesma_evidencia_na_mesma_corrida_nao_duplica(self) -> None:
+        con = self.abrir()
+        c = self._candidato(con)
+        corrida = self._corrida(con)
+        registo.inserir_evidencia(con, self._evidencia(c.id, corrida.id))
+        repetida, criada = registo.inserir_evidencia(
+            con, self._evidencia(c.id, corrida.id, id="ev_" + "b" * 32))
+        self.assertFalse(criada)
+        self.assertEqual(repetida.id, "ev_" + "a" * 32)  # a que lá estava
+        self.assertEqual(len(registo.evidencias_de(con, c.id)), 1)
+
+    def test_a_mesma_observacao_numa_corrida_nova_e_linha_nova(self) -> None:
+        """A corrida entra na chave: sem ela, a re-observação era descartada
+        em silêncio e a corrida nova parecia não ter visto nada."""
+        con = self.abrir()
+        c = self._candidato(con)
+        primeira, segunda = self._corrida(con), self._corrida(con)
+        registo.inserir_evidencia(con, self._evidencia(c.id, primeira.id))
+        _, criada = registo.inserir_evidencia(
+            con, self._evidencia(c.id, segunda.id, id="ev_" + "c" * 32))
+        self.assertTrue(criada)
+        por_corrida = {e.corrida_id for e in registo.evidencias_de(con, c.id)}
+        self.assertEqual(por_corrida, {primeira.id, segunda.id})
+
+    def test_evidencia_exige_url_e_excerto(self) -> None:
+        con = self.abrir()
+        c = self._candidato(con)
+        corrida = self._corrida(con)
+        with self.assertRaises(ErroCandidato):
+            registo.inserir_evidencia(
+                con, self._evidencia(c.id, corrida.id, url=""))
+        with self.assertRaises(ErroCandidato):
+            registo.inserir_evidencia(
+                con, self._evidencia(c.id, corrida.id, excerto="  "))
+
+    def test_evidencia_com_ids_fora_de_forma_e_recusada(self) -> None:
+        con = self.abrir()
+        c = self._candidato(con)
+        corrida = self._corrida(con)
+        with self.assertRaises(ErroCandidato):
+            registo.inserir_evidencia(
+                con, self._evidencia("kc_inventado", corrida.id))
+        with self.assertRaises(ErroCandidato):
+            registo.inserir_evidencia(
+                con, self._evidencia(c.id, "kd_inventada"))
+
+    def test_evidencia_invalida_na_base_falha_em_claro_na_leitura(self) -> None:
+        con = self.abrir()
+        c = self._candidato(con)
+        corrida = self._corrida(con)
+        registo.inserir_evidencia(con, self._evidencia(c.id, corrida.id))
+        con.execute("UPDATE evidencias SET excerto = '' ")
+        con.commit()
+        with self.assertRaises(ErroCandidato):
+            registo.evidencias_de(con, c.id)
 
 
 class CandidatoNovoNaInsercao(Base):

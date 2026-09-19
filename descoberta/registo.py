@@ -25,21 +25,36 @@ rever um -- abre a base para escrita. As ferramentas de leitura abrem-na em
 
 Esquema
 -------
-Versão 2, guardada em `meta.esquema`: a 1 era a criação original, a 2
+Versão 3, guardada em `meta.esquema`: a 1 era a criação original, a 2
 acrescenta os CHECKs de vocabulário/autoria e o registo da dona em
-`meta.loja`. Uma base mais velha é migrada aqui (`_MIGRACOES`: passos entre
-versões já existentes, cada um tudo-ou-nada dentro de uma transação); uma
-mais nova do que o código é recusada, porque lê-la às cegas podia deitar
-fora colunas que alguém mais novo escreveu. Um ficheiro sem schema nenhum é
-tratado como base nova; um ficheiro com uma estrutura que não é a nossa não
-é tocado -- podia estar a cobrir dados de alguém.
+`meta.loja`, a 3 acrescenta as tabelas `corridas` e `evidencias` do KD-4 --
+o registo de cada corrida de extração (páginas, chamadas, contadores de
+tokens, estado) e a proveniência 1:N dos candidatos. Uma base mais velha é
+migrada aqui (`_MIGRACOES`: passos entre versões já existentes, cada um
+tudo-ou-nada dentro de uma transação); uma mais nova do que o código é
+recusada, porque lê-la às cegas podia deitar fora colunas que alguém mais
+novo escreveu. Um ficheiro sem schema nenhum é tratado como base nova; um
+ficheiro com uma estrutura que não é a nossa não é tocado -- podia estar a
+cobrir dados de alguém.
+
+Metering
+--------
+As colunas de tokens de `corridas` (`input_tokens`, `output_tokens`,
+`cache_write_tokens`, `cache_read_tokens`) são o registo de **uma** corrida,
+para a revisão humana ver quanto custou o que está a rever. Não são uma
+segunda contabilidade: a medição canónica da utilização de IA vive na base
+do assistente, é gravada pela CLI através do módulo dono dela, e nenhum
+custo é calculado aqui.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from descoberta.candidatos import (
@@ -47,11 +62,12 @@ from descoberta.candidatos import (
     ESTADO_INICIAL,
     Candidato,
     ErroCandidato,
+    agora,
     validar,
 )
 from nucleo.config import confirmar_nome_utilizavel, pasta_de_estado
 
-SCHEMA_VERSAO = 2
+SCHEMA_VERSAO = 3
 
 # As migrações são passos entre versões já existentes, {versao_alvo: função}.
 # Cada função corre dentro da transação aberta pelo abrir_db: ou a base chega
@@ -99,10 +115,64 @@ _TABELA_CANDIDATOS = """
     CHECK (estado = 'a_rever' OR (revisto_por <> '' AND revisto_em <> ''))
 """
 
+# As tabelas do KD-4. `corridas` regista cada corrida de extração como um
+# acontecimento (uma linha nova por corrida, nunca reescrita depois de
+# fechada); `evidencias` guarda a proveniência 1:N dos candidatos -- o bloco
+# `fonte_*` do candidato continua a guardar a primeira fonte, e as restantes
+# vivem aqui.
+#
+# Os quatro contadores de tokens são os mesmos quatro contadores disjuntos
+# do protocolo `Modelo`, com nomes explícitos: nenhum se lê como outra
+# coisa, e nenhum custo é calculado a partir deles nesta base.
+_TABELA_CORRIDAS = """
+    id                   TEXT PRIMARY KEY,
+    loja                 TEXT NOT NULL,
+    iniciada_em          TEXT NOT NULL,
+    terminada_em         TEXT NOT NULL DEFAULT '',
+    fornecedor           TEXT NOT NULL DEFAULT '',
+    modelo               TEXT NOT NULL DEFAULT '',
+    esquema_versao       INTEGER NOT NULL,
+    prompt_versao        INTEGER NOT NULL,
+    paginas_pedidas      INTEGER NOT NULL DEFAULT 0,
+    paginas_processadas  INTEGER NOT NULL DEFAULT 0,
+    paginas_falhadas     INTEGER NOT NULL DEFAULT 0,
+    chamadas             INTEGER NOT NULL DEFAULT 0,
+    input_tokens         INTEGER NOT NULL DEFAULT 0,
+    output_tokens        INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens   INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens    INTEGER NOT NULL DEFAULT 0,
+    -- "completa" só existe com paginas_falhadas = 0. É esta coluna que
+    -- autoriza (ou proíbe) gerar QUESTION_FOR_MERCHANT: uma página que
+    -- falhou não é uma resposta que não existe.
+    estado               TEXT NOT NULL CHECK (estado IN
+        ('a_correr', 'completa', 'parcial', 'falhada'))
+"""
+
+_TABELA_EVIDENCIAS = """
+    id            TEXT PRIMARY KEY,
+    candidato_id  TEXT NOT NULL REFERENCES candidatos(id),
+    corrida_id    TEXT NOT NULL REFERENCES corridas(id),
+    url           TEXT NOT NULL,
+    titulo        TEXT NOT NULL DEFAULT '',
+    sha256        TEXT NOT NULL DEFAULT '',
+    obtido_em     TEXT NOT NULL DEFAULT '',
+    excerto       TEXT NOT NULL,
+    natureza      TEXT NOT NULL DEFAULT '',
+    -- A corrida entra na chave: a mesma evidência observada numa segunda
+    -- corrida grava uma linha nova, e a associação à corrida nova não se
+    -- perde. Sem `corrida_id` aqui, a re-observação era silenciosamente
+    -- descartada e a corrida nova parecia não ter visto nada.
+    UNIQUE (corrida_id, candidato_id, url, sha256, excerto)
+"""
+
 _CRIACAO = f"""
 CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
 CREATE TABLE IF NOT EXISTS candidatos ({_TABELA_CANDIDATOS});
 CREATE INDEX IF NOT EXISTS candidatos_estado ON candidatos (estado);
+CREATE TABLE IF NOT EXISTS corridas ({_TABELA_CORRIDAS});
+CREATE TABLE IF NOT EXISTS evidencias ({_TABELA_EVIDENCIAS});
+CREATE INDEX IF NOT EXISTS evidencias_candidato ON evidencias (candidato_id);
+CREATE INDEX IF NOT EXISTS evidencias_corrida ON evidencias (corrida_id);
 """
 
 # A ordem das colunas na leitura, fixa: SELECT * dependeria da ordem física,
@@ -115,6 +185,30 @@ _COLUNAS = (
     "campo_ficha", "criado_em", "revisto_em", "revisto_por", "nota_revisao",
     "materializado_em",
 )
+
+_COLUNAS_CORRIDA = (
+    "id", "loja", "iniciada_em", "terminada_em", "fornecedor", "modelo",
+    "esquema_versao", "prompt_versao", "paginas_pedidas",
+    "paginas_processadas", "paginas_falhadas", "chamadas", "input_tokens",
+    "output_tokens", "cache_write_tokens", "cache_read_tokens", "estado",
+)
+
+_COLUNAS_EVIDENCIA = (
+    "id", "candidato_id", "corrida_id", "url", "titulo", "sha256",
+    "obtido_em", "excerto", "natureza",
+)
+
+# Os estados de uma corrida. `a_correr` é o único que se pode reescrever:
+# uma corrida fechada é um acontecimento, não um estado, e não se edita.
+ESTADOS_CORRIDA = ("a_correr", "completa", "parcial", "falhada")
+
+# As tabelas que esta base pode ter, por versão: o pré-exame read-only
+# recusa tudo o que saia daqui, porque uma estrutura desconhecida pode estar
+# a cobrir dados de alguém.
+_TABELAS = {"meta", "candidatos", "corridas", "evidencias"}
+
+_ID_CORRIDA = re.compile(r"kd_[0-9a-f]{32}")
+_ID_EVIDENCIA = re.compile(r"ev_[0-9a-f]{32}")
 
 
 class ErroEsquema(RuntimeError):
@@ -180,7 +274,7 @@ def _inspecionar_existente(caminho: Path) -> tuple[int, str]:
             ) from None
         if not tabelas:
             return 0, ""
-        if tabelas != {"meta", "candidatos"}:
+        if not {"meta", "candidatos"} <= tabelas <= _TABELAS:
             raise ErroEsquema(
                 f"A base {caminho} tem uma estrutura que este código não "
                 f"conhece ({', '.join(sorted(tabelas))}). Não a trata como "
@@ -382,6 +476,25 @@ def _migrar_1_para_2(con: sqlite3.Connection) -> None:
 _MIGRACOES[2] = _migrar_1_para_2
 
 
+def _migrar_2_para_3(con: sqlite3.Connection) -> None:
+    """A versão 3 é a 2 mais as tabelas `corridas` e `evidencias` do KD-4.
+
+    São tabelas novas e vazias: nenhum dado de candidatos é copiado,
+    reescrito ou revalidado, porque nenhum dado de candidatos muda. O
+    meta.esquema avança depois, na mesma transação (é o abrir_db que a abre
+    e a fecha), e qualquer falha faz rollback -- a base fica byte a byte na
+    versão 2 em vez de meio migrada.
+    """
+    con.execute(f"CREATE TABLE corridas ({_TABELA_CORRIDAS})")
+    con.execute(f"CREATE TABLE evidencias ({_TABELA_EVIDENCIAS})")
+    con.execute(
+        "CREATE INDEX evidencias_candidato ON evidencias (candidato_id)")
+    con.execute("CREATE INDEX evidencias_corrida ON evidencias (corrida_id)")
+
+
+_MIGRACOES[3] = _migrar_2_para_3
+
+
 def inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
     """Grava o candidato. Devolve (candidato, criado).
 
@@ -547,3 +660,283 @@ def gravar_edicao(con: sqlite3.Connection, id: str, afirmacao: str, por: str,
             "reescreve."
         )
     con.commit()
+
+
+# --------------------------------------------------------------------------
+# Corridas e evidências (KD-4)
+# --------------------------------------------------------------------------
+#
+# Uma corrida é um acontecimento: nasce `a_correr`, fecha-se uma vez com os
+# contadores finais, e nunca mais se reescreve. É ela que distingue «nenhuma
+# página falou disto» de «metade das páginas falhou» -- a regra dura das
+# perguntas ao lojista.
+#
+# Uma evidência é uma observação concreta: este excerto, desta URL, deste
+# conteúdo (sha256), nesta corrida, sustenta este candidato. O `candidato_id`
+# é sempre o id **canónico** -- o da linha realmente persistida, que o
+# `inserir()` devolve. Um id pré-alocado que o ON CONFLICT DO NOTHING
+# descartou nunca pode chegar aqui: quem escreve evidências escreve-as depois
+# da inserção, com o id que a inserção devolveu.
+
+
+@dataclass(frozen=True)
+class Corrida:
+    """Os metadados e contadores de uma corrida de extração.
+
+    Os quatro contadores de tokens são os quatro contadores disjuntos do
+    protocolo `Modelo`, somados sobre as chamadas da corrida -- incluindo as
+    chamadas falhadas, que também foram pagas. Nenhum custo é calculado nem
+    gravado aqui: a contabilidade da utilização vive na base do assistente,
+    e estas colunas existem para a revisão humana ver quanto custou o que
+    está a rever.
+    """
+
+    id: str
+    loja: str
+    iniciada_em: str
+    terminada_em: str = ""
+    fornecedor: str = ""
+    modelo: str = ""
+    esquema_versao: int = 0
+    prompt_versao: int = 0
+    paginas_pedidas: int = 0
+    paginas_processadas: int = 0
+    paginas_falhadas: int = 0
+    chamadas: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
+    estado: str = "a_correr"
+
+
+@dataclass(frozen=True)
+class Evidencia:
+    """Uma observação que sustenta um candidato. Dados, e só dados."""
+
+    id: str
+    candidato_id: str
+    corrida_id: str
+    url: str
+    titulo: str = ""
+    sha256: str = ""
+    obtido_em: str = ""
+    excerto: str = ""
+    natureza: str = ""
+
+
+def _novo_id(prefixo: str) -> str:
+    return f"{prefixo}_{uuid.uuid4().hex}"
+
+
+def _validar_corrida(c: Corrida) -> None:
+    """Recusa corridas impossíveis antes de qualquer escrita -- e na leitura,
+    porque a base não é confiável só por ter sido este módulo a escrevê-la."""
+    if not _ID_CORRIDA.fullmatch(c.id):
+        raise ErroCandidato(
+            f"id de corrida fora de forma: {c.id!r}. O formato é kd_ seguido "
+            "de 32 dígitos hexadecimais (uuid4).")
+    if not c.loja.strip():
+        raise ErroCandidato("corrida sem loja: o isolamento é por loja.")
+    if c.estado not in ESTADOS_CORRIDA:
+        raise ErroCandidato(
+            f"estado de corrida desconhecido: {c.estado!r}. Válidos: "
+            f"{', '.join(ESTADOS_CORRIDA)}.")
+    contadores = (c.paginas_pedidas, c.paginas_processadas,
+                  c.paginas_falhadas, c.chamadas, c.input_tokens,
+                  c.output_tokens, c.cache_write_tokens, c.cache_read_tokens)
+    if any(n < 0 for n in contadores):
+        raise ErroCandidato(f"corrida {c.id} com contador negativo.")
+    if c.estado == "a_correr":
+        return
+    # Fechada, as contas têm de bater certo: cada página pedida foi
+    # processada ou falhou, e o estado é o que os contadores dão.
+    if not c.terminada_em:
+        raise ErroCandidato(f"corrida {c.id} fechada sem terminada_em.")
+    if c.paginas_processadas + c.paginas_falhadas != c.paginas_pedidas:
+        raise ErroCandidato(
+            f"corrida {c.id}: {c.paginas_processadas} processadas + "
+            f"{c.paginas_falhadas} falhadas não somam as "
+            f"{c.paginas_pedidas} pedidas.")
+    if c.estado == "completa" and c.paginas_falhadas:
+        raise ErroCandidato(
+            f"corrida {c.id} declarada completa com {c.paginas_falhadas} "
+            "páginas falhadas: completa é só com zero falhas.")
+    if c.estado == "falhada" and c.paginas_processadas:
+        raise ErroCandidato(
+            f"corrida {c.id} declarada falhada com {c.paginas_processadas} "
+            "páginas processadas: falhada é só quando nenhuma foi lida.")
+    if c.estado == "parcial" and not c.paginas_falhadas:
+        raise ErroCandidato(
+            f"corrida {c.id} declarada parcial sem páginas falhadas.")
+
+
+def _validar_evidencia(e: Evidencia) -> None:
+    if not _ID_EVIDENCIA.fullmatch(e.id):
+        raise ErroCandidato(
+            f"id de evidência fora de forma: {e.id!r}. O formato é ev_ "
+            "seguido de 32 dígitos hexadecimais (uuid4).")
+    if not re.fullmatch(r"kc_[0-9a-f]{32}", e.candidato_id):
+        raise ErroCandidato(
+            f"evidência {e.id} aponta para um candidato_id fora de forma: "
+            f"{e.candidato_id!r}.")
+    if not _ID_CORRIDA.fullmatch(e.corrida_id):
+        raise ErroCandidato(
+            f"evidência {e.id} aponta para uma corrida_id fora de forma: "
+            f"{e.corrida_id!r}.")
+    if not e.url.strip():
+        raise ErroCandidato(
+            f"evidência {e.id} sem URL: uma observação sem origem não é "
+            "proveniência.")
+    if not e.excerto.strip():
+        raise ErroCandidato(
+            f"evidência {e.id} sem excerto: uma observação sem o trecho que "
+            "a sustenta não é verificável.")
+
+
+def _corrida_de_linha(linha: tuple) -> Corrida:
+    c = Corrida(**dict(zip(_COLUNAS_CORRIDA, linha)))
+    try:
+        _validar_corrida(c)
+    except ErroCandidato as erro:
+        raise ErroCandidato(
+            f"a corrida {c.id} está inválida na base: {erro}") from None
+    return c
+
+
+def _evidencia_de_linha(linha: tuple) -> Evidencia:
+    e = Evidencia(**dict(zip(_COLUNAS_EVIDENCIA, linha)))
+    try:
+        _validar_evidencia(e)
+    except ErroCandidato as erro:
+        raise ErroCandidato(
+            f"a evidência {e.id} está inválida na base: {erro}") from None
+    return e
+
+
+def abrir_corrida(con: sqlite3.Connection, *, loja: str, fornecedor: str = "",
+                  modelo: str = "", esquema_versao: int, prompt_versao: int,
+                  paginas_pedidas: int) -> Corrida:
+    """Abre uma corrida `a_correr` e devolve-a. Uma corrida por execução:
+    é um acontecimento, não um estado, e nunca se reutiliza uma antiga.
+
+    O isolamento impõe-se aqui como no `inserir()`: uma corrida cuja loja
+    não é a dona desta base é recusada.
+    """
+    dona = _dona(con)
+    if dona and loja != dona:
+        raise ErroCandidato(
+            f"a corrida é da loja '{loja}' mas esta base é de '{dona}': "
+            "nenhuma loja escreve na base de outra.")
+    c = Corrida(id=_novo_id("kd"), loja=loja, iniciada_em=agora(),
+                fornecedor=fornecedor, modelo=modelo,
+                esquema_versao=esquema_versao, prompt_versao=prompt_versao,
+                paginas_pedidas=paginas_pedidas)
+    _validar_corrida(c)
+    con.execute(
+        "INSERT INTO corridas (" + ", ".join(_COLUNAS_CORRIDA) + ") VALUES ("
+        + ", ".join("?" for _ in _COLUNAS_CORRIDA) + ")",
+        tuple(getattr(c, col) for col in _COLUNAS_CORRIDA),
+    )
+    con.commit()
+    return c
+
+
+def fechar_corrida(con: sqlite3.Connection, id: str, *, paginas_processadas: int,
+                   paginas_falhadas: int, chamadas: int, input_tokens: int,
+                   output_tokens: int, cache_write_tokens: int,
+                   cache_read_tokens: int) -> Corrida:
+    """Fecha a corrida com os contadores finais. O estado **deriva-se**, não
+    se declara:
+
+        nenhuma falha            -> completa
+        nenhuma página lida      -> falhada
+        o resto                  -> parcial
+
+    Uma corrida `completa` com falhas é uma contradição e não se grava -- é
+    essa coluna que autoriza as perguntas ao lojista, e uma página falhada
+    nunca é uma ausência de informação. O UPDATE é condicional
+    (`AND estado = 'a_correr'`): uma corrida fechada não se refecha nem se
+    reescreve.
+    """
+    atual = corrida(con, id)
+    if atual is None:
+        raise ErroCandidato(f"a corrida {id} não existe nesta base.")
+    if paginas_processadas + paginas_falhadas != atual.paginas_pedidas:
+        raise ErroCandidato(
+            f"fecho da corrida {id}: {paginas_processadas} processadas + "
+            f"{paginas_falhadas} falhadas não somam as "
+            f"{atual.paginas_pedidas} pedidas. Uma página escolhida tem de "
+            "acabar num dos dois lados -- nunca esquecida.")
+    if paginas_falhadas == 0:
+        estado = "completa"
+    elif paginas_processadas == 0:
+        estado = "falhada"
+    else:
+        estado = "parcial"
+    cur = con.execute(
+        "UPDATE corridas SET terminada_em = ?, paginas_processadas = ?, "
+        "paginas_falhadas = ?, chamadas = ?, input_tokens = ?, "
+        "output_tokens = ?, cache_write_tokens = ?, cache_read_tokens = ?, "
+        "estado = ? WHERE id = ? AND estado = 'a_correr'",
+        (agora(), paginas_processadas, paginas_falhadas, chamadas,
+         input_tokens, output_tokens, cache_write_tokens, cache_read_tokens,
+         estado, id),
+    )
+    if not cur.rowcount:
+        con.rollback()
+        raise ErroCandidato(
+            f"a corrida {id} não está 'a_correr': uma corrida fechada é um "
+            "acontecimento e não se reescreve.")
+    con.commit()
+    fechada = corrida(con, id)
+    assert fechada is not None  # acabou de ser escrita por esta conexão
+    return fechada
+
+
+def corrida(con: sqlite3.Connection, id: str) -> Corrida | None:
+    linha = con.execute(
+        "SELECT " + ", ".join(_COLUNAS_CORRIDA) + " FROM corridas "
+        "WHERE id = ?", (id,)).fetchone()
+    if not linha:
+        return None
+    return _corrida_de_linha(linha)
+
+
+def inserir_evidencia(con: sqlite3.Connection, e: Evidencia
+                      ) -> tuple[Evidencia, bool]:
+    """Grava a evidência. Devolve (evidencia, criada).
+
+    Idempotente pelo UNIQUE (corrida_id, candidato_id, url, sha256,
+    excerto): a mesma observação dentro da mesma corrida não se duplica; numa
+    corrida nova é uma linha nova, porque a chave inclui a corrida. Em
+    conflito devolve a linha que já lá está, como o `inserir()` dos
+    candidatos.
+    """
+    _validar_evidencia(e)
+    cur = con.execute(
+        "INSERT INTO evidencias (" + ", ".join(_COLUNAS_EVIDENCIA)
+        + ") VALUES (" + ", ".join("?" for _ in _COLUNAS_EVIDENCIA) + ") "
+        "ON CONFLICT DO NOTHING",
+        tuple(getattr(e, col) for col in _COLUNAS_EVIDENCIA),
+    )
+    con.commit()
+    if cur.rowcount:
+        return e, True
+    linha = con.execute(
+        "SELECT " + ", ".join(_COLUNAS_EVIDENCIA) + " FROM evidencias WHERE "
+        "corrida_id = ? AND candidato_id = ? AND url = ? AND sha256 = ? AND "
+        "excerto = ?",
+        (e.corrida_id, e.candidato_id, e.url, e.sha256, e.excerto)).fetchone()
+    if not linha:  # não pode acontecer: o DO NOTHING diz que há conflito
+        raise ErroCandidato(f"conflito de evidência sem linha para {e.id}.")
+    return _evidencia_de_linha(linha), False
+
+
+def evidencias_de(con: sqlite3.Connection, candidato_id: str
+                  ) -> list[Evidencia]:
+    """As evidências de um candidato, em ordem determinística."""
+    return [_evidencia_de_linha(l) for l in con.execute(
+        "SELECT " + ", ".join(_COLUNAS_EVIDENCIA) + " FROM evidencias "
+        "WHERE candidato_id = ? ORDER BY corrida_id, url, id",
+        (candidato_id,))]
