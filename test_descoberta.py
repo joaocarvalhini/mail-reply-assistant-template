@@ -34,8 +34,8 @@ import httpx
 import criar_loja
 import nucleo.config
 from admissao.campos import CAMPOS, POR_CHAVE, Campo
-from descoberta import (candidatos, extracao, paginas, recolha, registo,
-                        revisao, texto, web)
+from descoberta import (agregacao, candidatos, extracao, paginas, recolha,
+                        registo, revisao, texto, web)
 from descoberta.candidatos import Candidato, ErroCandidato
 from descoberta.registo import ErroEsquema
 from descoberta.web import ErroWeb
@@ -1491,7 +1491,8 @@ class SemRedeSemModelo(Base):
             [sys.executable, "-c",
              "import descoberta.candidatos, descoberta.registo, "
              "descoberta.revisao, descoberta.texto, descoberta.web, "
-             "descoberta.recolha, descoberta.extracao"],
+             "descoberta.recolha, descoberta.extracao, "
+             "descoberta.agregacao"],
             env={"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
             capture_output=True, text=True)
         self.assertEqual(resultado.returncode, 0, resultado.stderr)
@@ -3866,11 +3867,15 @@ class ExcertoVerificado(BaseExtracao):
                 self.achado(excerto="DEVOLUCOES ATE 30 DIAS"))))
         self.assertTrue(leitura.achados[0].excerto_verificado)
 
-    def test_excerto_vazio_nao_e_verificado(self) -> None:
+    def test_excerto_vazio_e_recusado(self) -> None:
+        """Uma string vazia é «substring» de qualquer página: um achado sem
+        trecho não tem prova literal possível, e a tabela de evidências não
+        aceita excertos vazios. É recusado, não degradado."""
         leitura = extracao.extrair(
             self.documento(), modelo=ModeloPorScript(self.resposta(
                 self.achado(excerto=""))))
-        self.assertFalse(leitura.achados[0].excerto_verificado)
+        self.assertEqual(leitura.achados, ())
+        self.assertEqual(leitura.recusas[0].motivo, "excerto_vazio")
 
 
 class FalhasDoModelo(BaseExtracao):
@@ -3947,6 +3952,224 @@ class FalhasDoModelo(BaseExtracao):
         self.assertEqual(len(erro.exception.parciais), 1)
         self.assertEqual(erro.exception.parciais[0].afirmacao,
                          "Devoluções em 30 dias.")
+
+
+# --------------------------------------------------------------------------
+# KD-4: agregação e escrita (descoberta/agregacao.py)
+# --------------------------------------------------------------------------
+
+class BaseAgregacao(Base):
+    URL_A = "https://loja.example/devolucoes"
+    URL_B = "https://loja.example/ajuda"
+
+    def achado(self, **extra) -> extracao.Achado:
+        base = dict(url=self.URL_A, titulo="Devoluções", sha256="ab" * 32,
+                    obtido_em="2026-09-19T10:00:00Z", topico="devolucoes",
+                    campo="", valor="", condicoes="", excecoes="",
+                    afirmacao="As devoluções são aceites até 30 dias.",
+                    excerto="devoluções até 30 dias", natureza="explicita",
+                    excerto_verificado=True)
+        base.update(extra)
+        return extracao.Achado(**base)
+
+    def corrida(self, con, loja: str = "loja-a") -> registo.Corrida:
+        return registo.abrir_corrida(con, loja=loja, esquema_versao=1,
+                                     prompt_versao=1, paginas_pedidas=2)
+
+    def gravar(self, con, *achados, corrida=None, loja: str = "loja-a"):
+        return agregacao.gravar(con, loja=loja,
+                                corrida_id=(corrida or self.corrida(con, loja)).id,
+                                achados=list(achados))
+
+
+class Agregacao(BaseAgregacao):
+    def test_um_achado_um_candidato_uma_evidencia(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(con, self.achado(campo="dev.prazo_dias",
+                                                valor="30"))
+        self.assertEqual(len(escritos), 1)
+        c = escritos[0]
+        self.assertEqual(c.estado, "a_rever")
+        self.assertEqual(c.tipo, "FACT")
+        self.assertEqual(c.campo_ficha, "dev.prazo_dias")
+        self.assertEqual(c.categoria, "Devoluções e trocas")
+        self.assertEqual(c.fonte_url, self.URL_A)
+        self.assertEqual(c.fonte_hash, "ab" * 32)
+        self.assertEqual(c.fonte_tipo, "website")
+        # Explícita com excerto verificado: o trio que dá força forte.
+        self.assertEqual(c.forca_evidencia, "forte")
+        evidencias = registo.evidencias_de(con, c.id)
+        self.assertEqual(len(evidencias), 1)
+        self.assertEqual(evidencias[0].excerto, "devoluções até 30 dias")
+        self.assertEqual(evidencias[0].natureza, "explicita")
+
+    def test_a_mesma_informacao_em_duas_paginas_funde_com_multiplas_fontes(
+            self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30"),
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        url=self.URL_B, titulo="Ajuda", sha256="cd" * 32,
+                        afirmacao="Pode devolver até 30 dias após receber."))
+        self.assertEqual(len(escritos), 1)
+        c = escritos[0]
+        self.assertIn("multiplas_fontes", c.sinais_evidencia)
+        self.assertEqual(c.forca_evidencia, "forte")
+        # As duas proveniências ficam preservadas: é a elas que uma pessoa
+        # volta quando quer confirmar onde se leu.
+        evidencias = registo.evidencias_de(con, c.id)
+        self.assertEqual({e.url for e in evidencias}, {self.URL_A, self.URL_B})
+        self.assertEqual({e.sha256 for e in evidencias}, {"ab" * 32, "cd" * 32})
+        # A fonte canónica do candidato é a da primeira observação.
+        self.assertEqual(c.fonte_url, self.URL_A)
+
+    def test_a_mesma_pagina_duas_vezes_nao_e_multiplas_fontes(self) -> None:
+        """Um pedaço repetido pela sobreposição não é uma segunda fonte:
+        fontes são páginas (url + hash)."""
+        con = self.abrir()
+        escritos = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30", parte=1, partes=2),
+            self.achado(campo="dev.prazo_dias", valor="30", parte=2, partes=2))
+        c = escritos[0]
+        self.assertNotIn("multiplas_fontes", c.sinais_evidencia)
+        # E dentro da mesma corrida a observação repetida não duplica linha.
+        self.assertEqual(len(registo.evidencias_de(con, c.id)), 1)
+
+    def test_redacoes_diferentes_sem_campo_nao_se_fundem(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(
+            con,
+            self.achado(),
+            self.achado(afirmacao="Pode devolver até 30 dias após receber.",
+                        url=self.URL_B))
+        self.assertEqual(len(escritos), 2)
+        self.assertEqual(len(registo.listar(con)), 2)
+
+    def test_a_mesma_redacao_sem_campo_funde(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(
+            con, self.achado(),
+            self.achado(url=self.URL_B, sha256="cd" * 32))
+        self.assertEqual(len(escritos), 1)
+        self.assertIn("multiplas_fontes", escritos[0].sinais_evidencia)
+
+    def test_texto_livre_diferente_no_mesmo_campo_nao_se_fundem(self) -> None:
+        """Tipo textual: «das 9h às 18h» e «das 10h às 19h» não são prova de
+        contradição nem a mesma afirmação -- ficam dois candidatos a_rever."""
+        con = self.abrir()
+        escritos = self.gravar(
+            con,
+            self.achado(campo="cont.horario", topico="contactos",
+                        afirmacao="Atendemos das 9h às 18h.",
+                        excerto="das 9h às 18h"),
+            self.achado(campo="cont.horario", topico="contactos",
+                        afirmacao="Atendemos das 10h às 19h.",
+                        excerto="das 10h às 19h", url=self.URL_B))
+        self.assertEqual(len(escritos), 2)
+
+    def test_achado_vago_e_inferencia_moderada(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(con, self.achado(
+            campo="dev.prazo_dias", valor="",
+            afirmacao="Normalmente processamos devoluções em 5 dias.",
+            natureza="vaga"))
+        c = escritos[0]
+        self.assertEqual(c.sinais_evidencia, ("inferencia",))
+        self.assertEqual(c.forca_evidencia, "moderada")
+
+    def test_excerto_nao_verificado_perde_o_sinal_e_a_forca_cai(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(con, self.achado(excerto_verificado=False))
+        c = escritos[0]
+        self.assertNotIn("excerto_direto", c.sinais_evidencia)
+        self.assertIn("inferencia", c.sinais_evidencia)
+        self.assertEqual(c.forca_evidencia, "moderada")
+
+    def test_a_evidencia_aponta_para_o_id_canonico_persistido(self) -> None:
+        """Numa redescoberta, o `inserir()` devolve a linha que já existia e
+        descarta o id pré-alocado. A evidência nova tem de apontar para o id
+        real, nunca para o descartado."""
+        con = self.abrir()
+        primeira = self.corrida(con)
+        escritos1 = self.gravar(con, self.achado(), corrida=primeira)
+        segunda = self.corrida(con)
+        escritos2 = self.gravar(con, self.achado(), corrida=segunda)
+        self.assertEqual(escritos2[0].id, escritos1[0].id)
+        self.assertEqual(len(registo.listar(con)), 1)
+        evidencias = registo.evidencias_de(con, escritos1[0].id)
+        self.assertEqual({e.corrida_id for e in evidencias},
+                         {primeira.id, segunda.id})
+        self.assertTrue(all(e.candidato_id == escritos1[0].id
+                            for e in evidencias))
+
+    def test_candidato_rejeitado_nao_ressuscita(self) -> None:
+        con = self.abrir()
+        primeira = self.corrida(con)
+        escritos = self.gravar(con, self.achado(), corrida=primeira)
+        revisao.rejeitar(con, escritos[0].id, por="Ana")
+        self.gravar(con, self.achado(), corrida=self.corrida(con))
+        self.assertEqual(registo.obter(con, escritos[0].id).estado, "rejeitado")
+
+
+class CoberturaDeCampo(BaseAgregacao):
+    """Quando é que um achado cobre mesmo um campo -- correção de aprovação:
+    `a.campo` preenchido não chega para suprimir a pergunta ao lojista."""
+
+    def test_tipo_fechado_com_valor_cobre(self) -> None:
+        self.assertTrue(agregacao.cobre_campo(
+            self.achado(campo="dev.prazo_dias", valor="30")))
+
+    def test_valor_limpo_pela_validacao_nao_cobre(self) -> None:
+        """«trinta» num campo inteiro foi limpo na validação: a página não
+        deu um valor utilizável, e a pergunta não pode ser suprimida."""
+        self.assertFalse(agregacao.cobre_campo(
+            self.achado(campo="dev.prazo_dias", valor="")))
+        # O mesmo para uma escolha fora da lista, limpa na validação.
+        self.assertFalse(agregacao.cobre_campo(
+            self.achado(campo="qual.plataforma", valor="")))
+
+    def test_achado_vago_nunca_cobre(self) -> None:
+        """«Normalmente 5 dias» não responde a «quantos dias»."""
+        self.assertFalse(agregacao.cobre_campo(
+            self.achado(campo="dev.prazo_dias", valor="", natureza="vaga")))
+
+    def test_tipo_textual_cobre_pela_afirmacao(self) -> None:
+        self.assertTrue(agregacao.cobre_campo(self.achado(campo="cont.horario")))
+
+    def test_sem_campo_nao_cobre(self) -> None:
+        self.assertFalse(agregacao.cobre_campo(self.achado()))
+
+
+class EstadoInicialNaDescoberta(BaseAgregacao):
+    def test_todo_o_candidato_nasce_a_rever(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(con, self.achado(),
+                               self.achado(afirmacao="Outra coisa.",
+                                           excerto="outra", url=self.URL_B))
+        self.assertTrue(all(c.estado == "a_rever" for c in escritos))
+
+    def test_a_agregacao_nao_toca_na_ficha(self) -> None:
+        """KD-4 valida contra o catálogo (`admissao.campos`) e nunca lê nem
+        escreve a ficha da loja: quem a lê para o cálculo de lacunas é a CLI."""
+        for modulo in (agregacao, extracao):
+            with self.subTest(modulo=modulo.__name__):
+                codigo = Path(modulo.__file__).read_text(encoding="utf-8")
+                self.assertNotIn("admissao.ficha", codigo)
+                self.assertNotIn("admissao import ficha", codigo)
+
+
+class KbSemCampo(BaseAgregacao):
+    def test_conhecimento_sem_campo_e_representavel_e_gravado(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(con, self.achado(
+            afirmacao="A loja fecha para inventário na primeira segunda "
+                      "feira de janeiro.", excerto="fecha para inventário"))
+        c = escritos[0]
+        self.assertEqual(c.campo_ficha, "")
+        self.assertEqual(c.categoria, "")
+        self.assertEqual(registo.obter(con, c.id).afirmacao, c.afirmacao)
 
 
 if __name__ == "__main__":

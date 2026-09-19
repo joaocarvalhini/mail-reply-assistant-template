@@ -417,8 +417,12 @@ def _validar_item(item: object, documento: texto.Documento,
         elif campo.tipo == "inteiro" and not _INTEIRO.fullmatch(valor):
             valor = ""
     excerto = _texto_de(item.get("excerto")).strip()
-    verificado = (bool(excerto)
-                  and candidatos._normalizar(excerto) in texto_normalizado)
+    if not excerto:
+        # Sem trecho não há prova literal possível, e a cadeia de evidência
+        # (evidencias.excerto) não aceita vazios: um achado que não aponta
+        # para texto nenhum não é auditável, é recusado.
+        return Recusa(url, "excerto_vazio", topico)
+    verificado = candidatos._normalizar(excerto) in texto_normalizado
     return Achado(
         url=url, titulo=documento.titulo, sha256=documento.sha256,
         obtido_em=documento.obtido_em, topico=topico, campo=chave,
