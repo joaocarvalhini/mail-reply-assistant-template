@@ -234,6 +234,16 @@ def _versao_do_esquema(con: sqlite3.Connection) -> int:
     return int(linha[0]) if linha else 0
 
 
+def esquema(con: sqlite3.Connection) -> int:
+    """A versão do esquema desta base, para quem lê de fora.
+
+    As ferramentas precisam dela para saber se as tabelas novas existem: uma
+    base v2 aberta só para leitura não é migrada, e perguntar-lhe pelas
+    `evidencias` era um erro de SQL em vez de uma resposta.
+    """
+    return _versao_do_esquema(con)
+
+
 def _valor_meta(con: sqlite3.Connection, chave: str) -> str:
     linha = con.execute(
         "SELECT valor FROM meta WHERE chave = ?", (chave,)

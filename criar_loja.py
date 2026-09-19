@@ -19,6 +19,7 @@
     python criar_loja.py --candidatos --loja <nome>      os candidatos a conhecimento
     python criar_loja.py --rever <id> --loja <nome>      o candidato inteiro, antes de decidir
     python criar_loja.py --rever <id> --loja <nome> --acao aprovar --por <quem>
+    python criar_loja.py --descobrir --loja <nome>       uma corrida de descoberta (KD-4)
 
 Porque existe
 -------------
@@ -32,17 +33,24 @@ O que esta ferramenta faz é separar três coisas que estavam misturadas: o
 vivem, e a **base de conhecimento** que o assistente pode citar. As três saem
 da mesma tabela de campos, e por isso não podem divergir.
 
-O que **não** faz, de propósito: não infere políticas, não completa respostas,
-não usa modelo nenhum. Um campo por responder continua por responder, aparece
-no relatório de lacunas, e não produz uma linha de prosa.
+O que **não** faz, de propósito: não infere políticas, não completa respostas.
+Um campo por responder continua por responder, aparece no relatório de lacunas,
+e não produz uma linha de prosa.
 
-Não lê o `.env` nem a caixa de correio. A loja entra por `--loja`.
+A exceção é o `--descobrir`: é ele quem chama o modelo, uma vez por página
+lida, e grava candidatos `a_rever` com a evidência que os sustenta — nunca
+conhecimento aprovado. O consumo dessas chamadas entra no registo de consumo
+da loja como qualquer outra chamada; não há contabilidade paralela.
+
+Só o `--descobrir` lê o `.env` (precisa do fornecedor de IA); a caixa de
+correio continua fora. A loja entra por `--loja`.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -55,9 +63,17 @@ from admissao import guardas
 from admissao import onboarding
 from admissao import transcricao
 from admissao import validacao
+from descoberta import agregacao
+from descoberta import extracao
+from descoberta import paginas as paginas_d
+from descoberta import recolha
 from descoberta import registo as registo_d
 from descoberta import revisao
+from descoberta import web as web_d
 from descoberta.candidatos import ErroCandidato
+from ia import criar as criar_modelo
+from nucleo import config as configuracao
+from nucleo import registo as registo_n
 from nucleo.config import confirmar_slug
 from nucleo.texto import saida_utf8
 
@@ -476,6 +492,13 @@ def _candidatos(nome: str) -> int:
     con = registo_d.abrir_db_para_leitura(caminho)
     try:
         todos = registo_d.listar(con)
+        # As evidências só existem do esquema v3 em diante, e uma base antiga
+        # aberta só para leitura não é migrada -- sem a guarda, a pergunta
+        # seguinte era um erro de SQL em vez de uma lista vazia.
+        evidencias = {}
+        if todos and registo_d.esquema(con) >= 3:
+            evidencias = {c.id: registo_d.evidencias_de(con, c.id)
+                          for c in todos}
     finally:
         con.close()
     if not todos:
@@ -497,11 +520,154 @@ def _candidatos(nome: str) -> int:
             print(f"              revisto por {c.revisto_por} em {c.revisto_em}")
         if c.fonte_url:
             print(f"              fonte: {c.fonte_url}")
+        evs = evidencias.get(c.id, [])
+        if evs:
+            corridas = sorted({e.corrida_id for e in evs})
+            print(f"              evidências: {len(evs)} · "
+                  f"corrida(s): {', '.join(corridas)}")
     print()
     print("Rever um a um (não há aprovação em massa):")
     print(f"  python criar_loja.py --rever <id> --loja {nome} "
           "--acao aprovar|editar|rejeitar|perguntar --por <quem>")
     return 0
+
+
+_USO_VAZIO = {"entrada": 0, "saida": 0, "cache_escrita": 0,
+              "cache_leitura": 0, "latencia_ms": 0, "chamadas": 0}
+
+
+def _somar_uso(total: dict, parte: dict) -> None:
+    for chave in _USO_VAZIO:
+        total[chave] += int(parte.get(chave, 0))
+
+
+def _descobrir(nome: str, *, cfg=None, modelo=None,
+               buscar=web_d.buscar,
+               resolver=web_d.resolver_dns) -> int:
+    """Uma corrida de descoberta inteira: seleção, recolha, extração,
+    agregação e -- só com a corrida completa -- perguntas ao lojista.
+
+    O `cfg` e o `modelo` são injetáveis como o `buscar` e o `resolver` dos
+    outros passos: os testes correm o fio inteiro sem rede nem credenciais.
+    Sem eles, a configuração vem do `.env` desta instalação -- a descoberta é
+    a única ação desta ferramenta que precisa dele, porque é a única que
+    chama o modelo.
+
+    A unidade de chamada é a página: um documento, uma chamada (ou uma por
+    pedaço, se a página for grande), nunca duas páginas no mesmo pedido. Uma
+    página falhada -- na recolha ou na extração -- conta como falhada e a
+    corrida não fica completa: uma página que não se leu não é uma ausência
+    de informação, e só a ausência provada autoriza perguntas.
+
+    O consumo de **todas** as chamadas, incluídas as das extrações falhadas,
+    vai para o registo de consumo da loja (`descoberta.extrair`) e para os
+    contadores da corrida. Não há ledger paralelo: os quatro contadores de
+    tokens são os mesmos do protocolo do modelo.
+    """
+    f = ficheiro.carregar(nome)
+    if cfg is None:
+        # A loja entra por --loja; o LOJA_DIR segue-a, para a configuração
+        # desta corrida ser a desta loja e não a do ambiente que por acaso
+        # estiver definido.
+        os.environ["LOJA_DIR"] = str(Path("lojas") / nome)
+        cfg = configuracao.carregar_config(
+            True,
+            configuracao.SEGREDOS_DO_GRAPH + configuracao.SEGREDOS_DA_SHOPIFY
+            + ("MAILBOX",))
+    if modelo is None:
+        modelo = criar_modelo(cfg)
+
+    cache = recolha.CacheDeBusca(buscar)
+    selecao = paginas_d.selecionar(f.utilizaveis(), buscar=cache,
+                                   resolver=resolver)
+    if not selecao.paginas:
+        print(f"{nome}: a seleção não escolheu página nenhuma"
+              + (f" ({selecao.falha})." if selecao.falha else "."))
+        print("Sem páginas não há corrida -- nada foi gravado, e nenhuma")
+        print("ausência foi provada.")
+        return 1
+
+    rec = recolha.recolher(selecao, buscar=cache)
+    campos = extracao.campos_para(
+        {t for p in selecao.paginas for t in p.topicos})
+    achados: list = []
+    recusas: list = []
+    falhas: list[tuple[str, str]] = [(fl.url, fl.motivo)
+                                     for fl in rec.falhas]
+    uso = dict(_USO_VAZIO)
+    con = registo_d.abrir_db(registo_d.caminho_da_loja(nome))
+    try:
+        corrida = registo_d.abrir_corrida(
+            con, loja=nome, fornecedor=cfg.fornecedor_ia, modelo=cfg.modelo,
+            esquema_versao=extracao.ESQUEMA_VERSAO,
+            prompt_versao=extracao.PROMPT_VERSAO,
+            paginas_pedidas=len(selecao.paginas))
+        for documento in rec.documentos:
+            try:
+                leitura = extracao.extrair(documento, modelo=modelo,
+                                           campos_visiveis=campos)
+            except extracao.ErroExtracao as erro:
+                falhas.append((documento.url, erro.motivo))
+                achados.extend(erro.parciais)
+                recusas.extend(erro.recusas)
+                _somar_uso(uso, erro.uso)
+            else:
+                achados.extend(leitura.achados)
+                recusas.extend(leitura.recusas)
+                _somar_uso(uso, leitura.uso)
+        escritos = agregacao.gravar(con, loja=nome, corrida_id=corrida.id,
+                                    achados=achados)
+        fechada = registo_d.fechar_corrida(
+            con, corrida.id,
+            paginas_processadas=len(rec.documentos)
+            - (len(falhas) - len(rec.falhas)),
+            paginas_falhadas=len(falhas), chamadas=uso["chamadas"],
+            input_tokens=uso["entrada"], output_tokens=uso["saida"],
+            cache_write_tokens=uso["cache_escrita"],
+            cache_read_tokens=uso["cache_leitura"])
+        perguntas: tuple = ()
+        if fechada.estado == "completa":
+            respondidos = {
+                chave for chave in f.campos
+                if f.estado(chave) in ("indicado", "confirmado",
+                                       "nao_aplicavel")
+            }
+            perguntas = agregacao.perguntas_em_falta(
+                con, loja=nome, corrida=fechada, achados=achados,
+                valores_ficha=f.utilizaveis(), respondidos=respondidos)
+    finally:
+        con.close()
+
+    if uso["chamadas"]:
+        registo_n.registar_consumo_se_houver_base(
+            cfg.db, "descoberta.extrair", cfg, uso,
+            chamadas=uso["chamadas"])
+
+    print()
+    print(f"Descoberta de {nome} — corrida {corrida.id} ({fechada.estado})")
+    print()
+    print(f"  páginas: {fechada.paginas_pedidas} pedidas · "
+          f"{fechada.paginas_processadas} lidas · "
+          f"{fechada.paginas_falhadas} falhadas")
+    for url, motivo in falhas:
+        print(f"    falhou: {url} ({motivo})")
+    print(f"  achados: {len(achados)} · recusados na validação: "
+          f"{len(recusas)}")
+    print(f"  candidatos gravados: {len(escritos)} (todos a_rever)")
+    if fechada.estado == "completa":
+        print(f"  perguntas ao lojista: {len(perguntas)}")
+    else:
+        print("  perguntas ao lojista: nenhuma -- a corrida não está")
+        print("  completa, e uma página falhada não é uma resposta em falta.")
+    print(f"  chamadas ao modelo: {uso['chamadas']} · tokens: "
+          f"{uso['entrada']} in · {uso['saida']} out · "
+          f"{uso['cache_escrita']} cache-write · "
+          f"{uso['cache_leitura']} cache-read")
+    print()
+    if escritos or perguntas:
+        print("A seguir:")
+        print(f"  python criar_loja.py --candidatos --loja {nome}")
+    return 0 if fechada.estado == "completa" else 1
 
 
 def _detalhe_candidato(caminho: Path, id: str, nome: str) -> int:
@@ -846,6 +1012,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="quanto custa por mês, a partir do volume e do prompt gerado")
     p.add_argument("--candidatos", action="store_true",
                    help="os candidatos a conhecimento da loja (read-only)")
+    p.add_argument("--descobrir", action="store_true",
+                   help="corre uma descoberta: lê as páginas do site, extrai "
+                        "achados com o modelo e grava candidatos a_rever")
     p.add_argument("--rever", default="", metavar="ID",
                    help="sem --acao, mostra o candidato inteiro (read-only); "
                         "com --acao aprovar|editar|rejeitar|perguntar e --por "
@@ -872,7 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
              args.validar, args.seguimento, args.ficha_publica, bool(args.nova),
              bool(args.importar), args.gerar, args.preview, bool(args.adotar),
              args.tecnica, args.env, args.custo, args.transcrever, args.confirmar,
-             args.prontidao, args.candidatos, bool(args.rever)]
+             args.prontidao, args.candidatos, args.descobrir, bool(args.rever)]
     if sum(bool(x) for x in acoes) != 1:
         p.error("escolha uma ação (ver --help)")
 
@@ -943,6 +1112,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.candidatos:
         return _candidatos(nome)
+
+    if args.descobrir:
+        return _descobrir(nome)
 
     if args.rever:
         return _rever(args, nome)

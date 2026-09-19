@@ -27,18 +27,21 @@ import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
 
 import criar_loja
 import nucleo.config
+from admissao import ficha as ficheiro
 from admissao.campos import CAMPOS, POR_CHAVE, Campo
 from descoberta import (agregacao, candidatos, extracao, paginas, recolha,
                         registo, revisao, texto, web)
 from descoberta.candidatos import Candidato, ErroCandidato
 from descoberta.registo import ErroEsquema
 from descoberta.web import ErroWeb
+from nucleo import registo as registo_n
 
 
 class Base(unittest.TestCase):
@@ -4424,6 +4427,210 @@ class LacunasEPerguntas(BaseAgregacao):
         import inspect
         self.assertNotIn(
             "modelo", inspect.signature(agregacao.perguntas_em_falta).parameters)
+
+
+class DescobrirFioInteiro(Base):
+    """O --descobrir de ponta a ponta: seleção, recolha, extração, corrida,
+    agregação e perguntas -- sem rede, sem credenciais e sem modelo a sério.
+
+    O que se injeta é o que a fronteira já deixava injetar: o transporte, o
+    DNS e o modelo. O julgamento -- validação de URLs, validação dos achados,
+    dedupe, fecho da corrida -- é sempre o código a sério.
+    """
+
+    RAIZ = "https://loja.pt"
+    HOME = ('<html><head><title>Loja</title></head><body><h1>Loja</h1>'
+            '<a href="/devolucoes">Devoluções e trocas</a></body></html>')
+    DEVOLUCOES = ('<html><head><title>Devoluções</title></head><body>'
+                  '<p>Aceitamos devoluções até 30 dias após a entrega.</p>'
+                  '</body></html>')
+
+    def _servidor(self, extra: dict) -> Servidor:
+        mapa = {f"{self.RAIZ}/": pagina(self.HOME.encode("utf-8")),
+                f"{self.RAIZ}/robots.txt": SEM_ROBOTS}
+        mapa.update(extra)
+        return Servidor(mapa)
+
+    def _buscar(self, servidor: Servidor):
+        def buscar(url: str, *, tipos):
+            return web.buscar(url, tipos=tipos,
+                              transporte=servidor.transporte,
+                              resolver=resolve_para(PAR_PUBLICO))
+        return buscar
+
+    def _cfg(self, db: Path | None = None) -> SimpleNamespace:
+        return SimpleNamespace(
+            fornecedor_ia="falso", modelo="modelo-de-ensaio",
+            db=db or (Path(self.tmp.name) / "sem-base.db"), regime="ensaio")
+
+    def _ficha(self, **valores: str) -> None:
+        f = ficheiro.Ficha(loja="loja-a")
+        f.campos = {k: {"estado": "indicado", "valor": v}
+                    for k, v in valores.items()}
+        ficheiro.gravar(f, origem="ensaio")
+
+    def _correr(self, servidor: Servidor, modelo: ModeloPorScript,
+                cfg=None) -> tuple[int, str]:
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            codigo = criar_loja._descobrir(
+                "loja-a", cfg=cfg or self._cfg(), modelo=modelo,
+                buscar=self._buscar(servidor),
+                resolver=resolve_para(PAR_PUBLICO))
+        return codigo, saida.getvalue()
+
+    def _corrida(self, con: sqlite3.Connection) -> registo.Corrida:
+        evs = [e for c in registo.listar(con)
+               for e in registo.evidencias_de(con, c.id)]
+        self.assertTrue(evs, "sem evidências não há corrida para inspecionar")
+        encontrada = registo.corrida(con, evs[0].corrida_id)
+        self.assertIsNotNone(encontrada)
+        return encontrada
+
+    def test_corrida_completa_grava_candidato_evidencia_e_perguntas(
+            self) -> None:
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        modelo = ModeloPorScript(
+            '{"achados": []}',  # a homepage nada diz sobre a operação
+            json.dumps({"achados": [{
+                "topico": "devolucoes",
+                "afirmacao": "As devoluções são aceites até 30 dias.",
+                "excerto": "devoluções até 30 dias",
+                "natureza": "explicita",
+                "campo": "dev.prazo_dias", "valor": "30"}]},
+                ensure_ascii=False))
+        db_consumo = Path(self.tmp.name) / "assistente.db"
+        registo_n.abrir_db(db_consumo).close()
+        codigo, saida = self._correr(servidor, modelo,
+                                     cfg=self._cfg(db=db_consumo))
+        self.assertEqual(codigo, 0, saida)
+        self.assertIn("completa", saida)
+
+        con = self.abrir()
+        todos = registo.listar(con)
+        factos = [c for c in todos if c.tipo == "FACT"]
+        self.assertEqual(len(factos), 1)
+        self.assertEqual(factos[0].estado, "a_rever")
+        self.assertEqual(factos[0].campo_ficha, "dev.prazo_dias")
+        # O achado cobre o campo: nenhuma pergunta o volta a pedir.
+        perguntas = [c for c in todos if c.tipo == "QUESTION_FOR_MERCHANT"]
+        self.assertTrue(perguntas)
+        self.assertNotIn("dev.prazo_dias",
+                         {p.campo_ficha for p in perguntas})
+        self.assertTrue(all(p.estado == "a_rever" for p in perguntas))
+
+        evs = registo.evidencias_de(con, factos[0].id)
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0].url, f"{self.RAIZ}/devolucoes")
+        self.assertTrue(evs[0].sha256)
+        self.assertEqual(evs[0].excerto, "devoluções até 30 dias")
+
+        corrida = self._corrida(con)
+        self.assertEqual(corrida.estado, "completa")
+        self.assertEqual((corrida.paginas_pedidas,
+                          corrida.paginas_processadas,
+                          corrida.paginas_falhadas), (2, 2, 0))
+        self.assertEqual(corrida.chamadas, 2)
+        self.assertEqual((corrida.input_tokens, corrida.output_tokens),
+                         (20, 10))
+        self.assertEqual(corrida.fornecedor, "falso")
+
+        # O consumo foi parar ao registo da loja, sem ledger paralelo.
+        con_consumo = registo_n.abrir_db(db_consumo)
+        try:
+            consumo = registo_n.consumo_por_ferramenta(con_consumo)
+        finally:
+            con_consumo.close()
+        self.assertEqual(len(consumo), 1)
+        ferramenta, chamadas, _custo, entrada, saida, _cw, _cr = consumo[0]
+        self.assertEqual((ferramenta, chamadas, entrada, saida),
+                         ("descoberta.extrair", 2, 20, 10))
+
+    def test_pagina_falhada_da_corrida_parcial_sem_perguntas(self) -> None:
+        """Uma página em baixo não deita fora o que as boas ensinaram, mas
+        trava as perguntas: uma página falhada não é uma ausência provada."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/",
+                       "font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(b"", estado=500),
+        })
+        modelo = ModeloPorScript(json.dumps({"achados": [{
+            "topico": "devolucoes",
+            "afirmacao": "As devoluções são aceites até 30 dias.",
+            "excerto": "devoluções até 30 dias",
+            "natureza": "explicita"}]}, ensure_ascii=False))
+        servidor.paginas[f"{self.RAIZ}/"] = pagina(
+            self.DEVOLUCOES.encode("utf-8"))
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("parcial", saida)
+        self.assertIn("perguntas ao lojista: nenhuma", saida)
+
+        con = self.abrir()
+        todos = registo.listar(con)
+        self.assertEqual(len([c for c in todos if c.tipo == "FACT"]), 1)
+        self.assertEqual(
+            [c for c in todos if c.tipo == "QUESTION_FOR_MERCHANT"], [])
+        corrida = self._corrida(con)
+        self.assertEqual(corrida.estado, "parcial")
+        self.assertEqual((corrida.paginas_processadas,
+                          corrida.paginas_falhadas), (1, 1))
+
+    def test_documento_vazio_e_falha_conservadora_na_corrida(self) -> None:
+        """Uma página sem texto utilizável não é «processada com 0 achados»:
+        conta como falhada, e a corrida não pode ficar completa por ela."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/",
+                       "font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(
+                b"<html><body><p>   </p></body></html>"),
+        })
+        modelo = ModeloPorScript('{"achados": []}')  # só a homepage é lida
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("documento_vazio", saida)
+        self.assertEqual(len(modelo.chamadas), 1)
+
+        con = self.abrir()
+        self.assertEqual(registo.listar(con), [])
+        # Sem candidatos não há evidência de onde puxar a corrida: lê-se a
+        # base diretamente, pela porta do dono.
+        corridas = [c for c in (registo.corrida(con, id) for id in
+                                self._ids_de_corridas(con)) if c]
+        self.assertEqual(len(corridas), 1)
+        self.assertEqual(corridas[0].estado, "parcial")
+        self.assertEqual(corridas[0].paginas_falhadas, 1)
+
+    def test_todas_as_paginas_falham_e_corrida_falhada_sem_escrita(
+            self) -> None:
+        self._ficha(**{"qual.website": f"{self.RAIZ}/",
+                       "font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/": pagina(b"", estado=500),
+            f"{self.RAIZ}/devolucoes": pagina(b"", estado=500),
+        })
+        modelo = ModeloPorScript()  # nenhuma chamada: não há o que ler
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("falhada", saida)
+        self.assertEqual(modelo.chamadas, [])
+
+        con = self.abrir()
+        self.assertEqual(registo.listar(con), [])
+        corridas = [c for c in (registo.corrida(con, id) for id in
+                                self._ids_de_corridas(con)) if c]
+        self.assertEqual(len(corridas), 1)
+        self.assertEqual(corridas[0].estado, "falhada")
+        self.assertEqual(corridas[0].chamadas, 0)
+
+    def _ids_de_corridas(self, con: sqlite3.Connection) -> list[str]:
+        """Os ids de corrida desta base de ensaio. SQL de teste -- os testes
+        estão fora da guarda porque é aqui que se corrompe de propósito."""
+        return [linha[0] for linha in
+                con.execute("SELECT id FROM corridas").fetchall()]
 
 
 if __name__ == "__main__":
