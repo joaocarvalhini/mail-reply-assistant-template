@@ -4172,5 +4172,134 @@ class KbSemCampo(BaseAgregacao):
         self.assertEqual(registo.obter(con, c.id).afirmacao, c.afirmacao)
 
 
+class ConflitoDeterministico(BaseAgregacao):
+    """Conflito = mesmo campo, tipo fechado, valores diferentes. Dois
+    candidatos, nenhum vencedor, `conflito_com` cruzado com ids canónicos."""
+
+    def _par(self, con, valor_a: str = "30", valor_b: str = "14",
+             campo: str = "dev.prazo_dias", corrida=None):
+        return self.gravar(
+            con,
+            self.achado(campo=campo, valor=valor_a,
+                        afirmacao=f"O prazo é {valor_a} dias."),
+            self.achado(campo=campo, valor=valor_b,
+                        afirmacao=f"O prazo é {valor_b} dias.",
+                        url=self.URL_B, sha256="cd" * 32),
+            corrida=corrida)
+
+    def test_valores_diferentes_em_campo_fechado_conflituam(self) -> None:
+        con = self.abrir()
+        a, b = self._par(con)
+        self.assertEqual(a.conflito_com, b.id)
+        self.assertEqual(b.conflito_com, a.id)
+        for c in (a, b):
+            self.assertIn("conflito", c.sinais_evidencia)
+            # Conflito é incerteza: a força cai para moderada mesmo com o
+            # trio explícita+excerto+fonte presente.
+            self.assertEqual(c.forca_evidencia, "moderada")
+            self.assertEqual(c.estado, "a_rever")
+
+    def test_sim_contra_nao_conflita(self) -> None:
+        con = self.abrir()
+        a, b = self._par(con, "sim", "nao", campo="dev.aceita")
+        self.assertEqual(a.conflito_com, b.id)
+        self.assertEqual(b.conflito_com, a.id)
+
+    def test_escolhas_diferentes_conflituam(self) -> None:
+        con = self.abrir()
+        a, b = self._par(con, "Shopify", "WooCommerce",
+                         campo="qual.plataforma")
+        self.assertEqual(a.conflito_com, b.id)
+
+    def test_texto_livre_diferente_nunca_e_conflito(self) -> None:
+        con = self.abrir()
+        a, b = self.gravar(
+            con,
+            self.achado(campo="cont.horario", topico="contactos",
+                        afirmacao="Atendemos das 9h às 18h.",
+                        excerto="das 9h às 18h"),
+            self.achado(campo="cont.horario", topico="contactos",
+                        afirmacao="Atendemos das 10h às 19h.",
+                        excerto="das 10h às 19h", url=self.URL_B))
+        self.assertEqual(a.conflito_com, "")
+        self.assertEqual(b.conflito_com, "")
+        self.assertNotIn("conflito", a.sinais_evidencia)
+        self.assertNotIn("conflito", b.sinais_evidencia)
+
+    def test_achado_vago_nunca_conflita(self) -> None:
+        """Ambiguidade não contradiz nada: «normalmente 30 dias» contra
+        «14 dias» não é conflito."""
+        con = self.abrir()
+        a, b = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        afirmacao="O prazo é 30 dias."),
+            self.achado(campo="dev.prazo_dias", valor="", natureza="vaga",
+                        afirmacao="Normalmente 14 dias.",
+                        excerto="Normalmente 14 dias", url=self.URL_B))
+        self.assertEqual(a.conflito_com, "")
+        self.assertEqual(b.conflito_com, "")
+
+    def test_tres_valores_formam_um_anel(self) -> None:
+        con = self.abrir()
+        a, b, c = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        afirmacao="O prazo é 30 dias."),
+            self.achado(campo="dev.prazo_dias", valor="14",
+                        afirmacao="O prazo é 14 dias.", url=self.URL_B),
+            self.achado(campo="dev.prazo_dias", valor="60",
+                        afirmacao="O prazo é 60 dias.",
+                        url="https://loja.example/termos"))
+        # Ninguém fica sem par e ninguém aponta para si: qualquer candidato
+        # leva aos outros todos.
+        ids = {a.id, b.id, c.id}
+        for x in (a, b, c):
+            self.assertIn(x.conflito_com, ids - {x.id})
+        self.assertEqual({a.conflito_com, b.conflito_com, c.conflito_com}, ids)
+
+    def test_segunda_corrida_nao_reescreve_nem_perde_a_associacao(self) -> None:
+        """O par já existe: nada é reescrito, o conflito_com fica intacto, e
+        as evidências da corrida nova ligam-se aos ids canónicos."""
+        con = self.abrir()
+        primeira = self.corrida(con)
+        a1, b1 = self._par(con, corrida=primeira)
+        segunda = self.corrida(con)
+        a2, b2 = self._par(con, corrida=segunda)
+        self.assertEqual((a2.id, b2.id), (a1.id, b1.id))
+        self.assertEqual(len(registo.listar(con)), 2)
+        depois_a = registo.obter(con, a1.id)
+        self.assertEqual(depois_a.conflito_com, b1.id)
+        self.assertEqual(depois_a.sinais_evidencia, a1.sinais_evidencia)
+        for c in (a1, b1):
+            evidencias = registo.evidencias_de(con, c.id)
+            self.assertEqual({e.corrida_id for e in evidencias},
+                             {primeira.id, segunda.id})
+            self.assertTrue(all(e.candidato_id == c.id for e in evidencias))
+
+    def test_conflito_com_um_par_que_ja_existia_usa_o_id_canonico(
+            self) -> None:
+        """O «30 dias» foi visto sozinho numa corrida anterior (sem conflito).
+        Quando o «14 dias» aparece, o candidato novo aponta para o id real
+        do que já existia -- e o que já existia não é reescrito."""
+        con = self.abrir()
+        primeira = self.corrida(con)
+        antigos = self.gravar(con, self.achado(campo="dev.prazo_dias",
+                                               valor="30",
+                                               afirmacao="O prazo é 30 dias."),
+                              corrida=primeira)
+        antigo = registo.obter(con, antigos[0].id)
+        self.assertEqual(antigo.conflito_com, "")
+        novos = self._par(con)
+        novo = registo.obter(con, novos[1].id)
+        self.assertEqual(novo.conflito_com, antigo.id)
+        self.assertIn("conflito", novo.sinais_evidencia)
+        # O antigo não foi reescrito: continua sem conflito_com, como nasceu.
+        self.assertEqual(registo.obter(con, antigo.id).conflito_com, "")
+        # E a evidência nova do «30 dias» ligou-se ao id canónico.
+        self.assertTrue(any(e.candidato_id == antigo.id
+                            for e in registo.evidencias_de(con, antigo.id)))
+
+
 if __name__ == "__main__":
     unittest.main()

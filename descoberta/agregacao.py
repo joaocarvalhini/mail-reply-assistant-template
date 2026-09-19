@@ -37,6 +37,23 @@ Ids canónicos
 existente, com outro id do que o pré-alocado. É esse id, e nunca o
 pré-alocado, que entra em `evidencias.candidato_id`: uma evidência que
 apontasse para um id descartado pelo ON CONFLICT apontava para o vazio.
+O mesmo vale para `conflito_com`: os ids do par são resolvidos contra a base
+(`por_dedupe`) **antes** de qualquer escrita, e só se pré-aloca um id para o
+candidato que ainda não existe. Um candidato já persistido nunca é
+reescrito -- se ele nasceu antes do conflito ser visto, o `conflito_com`
+fica na cara nova, que aponta para ele.
+
+Conflitos
+---------
+Conflito determinístico = dois achados do **mesmo campo**, de tipo fechado,
+com valores normalizados diferentes: inteiro/moeda/escala com números
+diferentes, sim_nao com sim contra nao, escolha com membros diferentes. Tipo
+textual nunca é conflito (texto livre diferente não é prova de contradição)
+e um achado vago nunca conflita (ambiguidade não contradiz nada). O resultado
+são N candidatos, **nenhum vencedor**: cada um ganha o sinal `conflito` (a
+força cai para moderada, por regra do domínio) e um `conflito_com` que
+aponta para o seguinte do conjunto, em anel -- com três valores, a→b, b→c,
+c→a, e qualquer um leva aos outros.
 """
 
 from __future__ import annotations
@@ -155,17 +172,40 @@ def agrupar(loja: str, achados: Iterable[Achado]) -> list[list[Achado]]:
     return grupos
 
 
-def _candidato(loja: str, grupo: list[Achado]) -> candidatos.Candidato:
+def _candidato(loja: str, grupo: list[Achado], conflito_com: str = "",
+               id: str = "") -> candidatos.Candidato:
     a = grupo[0]
     campo = catalogo.POR_CHAVE.get(a.campo) if a.campo else None
+    sinais = _sinais(grupo)
+    if conflito_com:
+        sinais = tuple(sorted(set(sinais) | {"conflito"}))
     return candidatos.novo(
         loja=loja, tipo="FACT", afirmacao=a.afirmacao, topico=a.topico,
         categoria=campo.seccao if campo else "",
         condicoes=a.condicoes, excecoes=a.excecoes,
         fonte_url=a.url, fonte_excerto=a.excerto, fonte_hash=a.sha256,
-        fonte_tipo=FONTE_TIPO, sinais_evidencia=_sinais(grupo),
-        campo_ficha=a.campo,
+        fonte_tipo=FONTE_TIPO, sinais_evidencia=sinais,
+        campo_ficha=a.campo, conflito_com=conflito_com, id=id,
     )
+
+
+def _conjuntos_de_conflito(grupos: list[list[Achado]]) -> list[list[int]]:
+    """Os conjuntos de grupos que se contradizem deterministicamente.
+
+    Mesmo campo, tipo fechado, valores diferentes -- o agrupamento já garante
+    que dois grupos do mesmo campo fechado com valor têm valores diferentes.
+    Vagos e grupos sem valor ficam de fora: não há nada com que contradizer.
+    """
+    por_campo: dict[str, list[int]] = {}
+    for i, grupo in enumerate(grupos):
+        primeiro = grupo[0]
+        campo = catalogo.POR_CHAVE.get(primeiro.campo) if primeiro.campo else None
+        if campo is None or campo.tipo not in catalogo.TIPOS_FECHADOS:
+            continue
+        if primeiro.natureza == "vaga" or not primeiro.valor:
+            continue
+        por_campo.setdefault(primeiro.campo, []).append(i)
+    return [idxs for idxs in por_campo.values() if len(idxs) > 1]
 
 
 def _evidencia(a: Achado, candidato_id: str, corrida_id: str
@@ -180,14 +220,37 @@ def gravar(con: sqlite3.Connection, *, loja: str, corrida_id: str,
            achados: Iterable[Achado]) -> tuple[candidatos.Candidato, ...]:
     """Agrega e escreve: um candidato por grupo, uma evidência por achado.
 
-    Todos nascem `a_rever` -- o `inserir()` recusa qualquer outra coisa. O id
-    que vai para cada evidência é o do candidato **devolvido** pelo
-    `inserir()`: numa redescoberta é o id da linha que já existia, e é com
-    ele que a evidência nova fica ligada ao conhecimento que ela sustenta.
+    Todos nascem `a_rever` -- o `inserir()` recusa qualquer outra coisa.
+
+    Os ids canónicos são resolvidos **antes** de qualquer escrita: quem já
+    existe na base (`por_dedupe`) empresta o seu id ao `conflito_com` do par
+    e não é reescrito; quem não existe recebe um id pré-alocado que o
+    `inserir()` vai mesmo persistir. O id que vai para cada evidência é
+    sempre o do candidato **devolvido** pelo `inserir()` ou encontrado na
+    base -- nunca um id pré-alocado que o ON CONFLICT tenha descartado.
     """
+    grupos = agrupar(loja, achados)
+    # Cada candidato é construído uma vez: o id pré-alocado é estável, para o
+    # `conflito_com` do par poder apontar para ele antes de ele existir na
+    # base -- e ser esse mesmo id que o `inserir()` persiste.
+    construidos = [_candidato(loja, g) for g in grupos]
+    canonicos = [
+        (existente.id, existente)
+        if (existente := registo.por_dedupe(con, c.dedupe_key)) else (c.id, None)
+        for c in construidos
+    ]
+    for conjunto in _conjuntos_de_conflito(grupos):
+        for ordem, i in enumerate(conjunto):
+            alvo = canonicos[conjunto[(ordem + 1) % len(conjunto)]][0]
+            c = construidos[i]
+            if canonicos[i][1] is not None:
+                continue  # já existe: não se reescreve, o par aponta para ele
+            sinais = tuple(sorted(set(c.sinais_evidencia) | {"conflito"}))
+            construidos[i] = _candidato(loja, grupos[i], conflito_com=alvo,
+                                        id=c.id)
     escritos: list[candidatos.Candidato] = []
-    for grupo in agrupar(loja, achados):
-        persistido, _criado = registo.inserir(con, _candidato(loja, grupo))
+    for grupo, c in zip(grupos, construidos):
+        persistido, _criado = registo.inserir(con, c)
         for a in grupo:
             registo.inserir_evidencia(
                 con, _evidencia(a, persistido.id, corrida_id))
