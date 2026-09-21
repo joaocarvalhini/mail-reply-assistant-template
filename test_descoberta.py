@@ -3921,6 +3921,33 @@ class FalhasDoModelo(BaseExtracao):
         self.assertEqual(len(leitura.achados), 1)
         self.assertEqual(len(modelo.chamadas), 2)
 
+    def test_timeout_conta_como_chamada_mesmo_sem_contadores(self) -> None:
+        """A tentativa que morre em timeout não devolve contadores, mas saiu
+        da conta na mesma: `chamadas` soma as duas tentativas, não só a que
+        respondeu. Uma chamada por fora do metering é dinheiro invisível."""
+        modelo = ModeloPorScript(TimeoutError("60s"),
+                                 self.resposta(self.achado()))
+        leitura = extracao.extrair(self.documento(), modelo=modelo)
+        self.assertEqual(leitura.uso["chamadas"], 2)
+        self.assertEqual(leitura.uso["entrada"], 10)  # só a segunda mediu
+
+    def test_excecao_com_uso_conhecido_nao_perde_os_tokens(self) -> None:
+        """Se o adaptador sabe o que a chamada gastou antes de falhar, esse
+        gasto chega no `.uso` da exceção e entra na soma na mesma."""
+
+        class FalhaComUso(RuntimeError):
+            uso = {"entrada": 7, "saida": 3, "cache_escrita": 1,
+                   "cache_leitura": 0, "latencia_ms": 5}
+
+        modelo = ModeloPorScript(FalhaComUso("resposta parcial, mas paga"))
+        with self.assertRaises(extracao.ErroExtracao) as erro:
+            extracao.extrair(self.documento(), modelo=modelo)
+        self.assertEqual(erro.exception.motivo, "erro_do_modelo")
+        self.assertEqual(erro.exception.uso["chamadas"], 1)
+        self.assertEqual(erro.exception.uso["entrada"], 7)
+        self.assertEqual(erro.exception.uso["saida"], 3)
+        self.assertEqual(erro.exception.uso["cache_escrita"], 1)
+
     def test_timeout_duas_vezes_falha_como_timeout(self) -> None:
         modelo = ModeloPorScript(TimeoutError("60s"), TimeoutError("60s"))
         with self.assertRaises(extracao.ErroExtracao) as erro:
@@ -4635,6 +4662,88 @@ class DescobrirFioInteiro(FioDescoberta):
         estão fora da guarda porque é aqui que se corrompe de propósito."""
         return [linha[0] for linha in
                 con.execute("SELECT id FROM corridas").fetchall()]
+
+
+class GateBillableEMetering(FioDescoberta):
+    """As duas guardas antes de qualquer chamada faturável (§3.19): sem
+    enforcement de crédito integrado neste fluxo, um fornecedor faturável
+    nunca é chamado; e sem destino canónico de persistência de consumo,
+    nenhuma chamada se faz."""
+
+    def test_fornecedor_faturavel_nunca_e_chamado_sem_enforcement(self) -> None:
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        cfg = SimpleNamespace(
+            fornecedor_ia="anthropic", modelo="claude-sonnet-5",
+            db=Path(self.tmp.name) / "assistente.db", regime="producao")
+        modelo = ModeloPorScript()  # zero passos: qualquer chamada rebenta
+        servidor = self._servidor({})
+        codigo, saida = self._correr(servidor, modelo, cfg=cfg)
+        self.assertEqual(codigo, 1)
+        self.assertIn("enforcement", saida)
+        self.assertEqual(modelo.chamadas, [])  # nunca chegou a responder()
+        # E nada se escreveu: nem corrida na descoberta.db, nem consumo.
+        self.assertFalse(
+            registo.caminho_da_loja("loja-a", criar=False).is_file())
+        self.assertFalse(cfg.db.is_file())
+
+    def test_fornecedor_de_ensaio_passa_o_gate(self) -> None:
+        """FORNECEDOR_IA=falso continua disponível para desenvolvimento e
+        testes: o gate não é «sem modelo», é «sem fatura sem enforcement»."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        modelo = ModeloPorScript('{"achados": []}', '{"achados": []}')
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 0, saida)
+        self.assertEqual(len(modelo.chamadas), 2)
+
+    def test_sem_base_de_consumo_o_preflight_cria_e_o_gasto_fica_gravado(
+            self) -> None:
+        """Sem assistente.db o consumo era silenciosamente omitido. Agora o
+        destino canónico é confirmado -- e criado -- antes da primeira
+        chamada, e o gasto fica gravado."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({})
+        modelo = ModeloPorScript('{"achados": []}')
+        db = Path(self.tmp.name) / "assistente.db"  # não existe
+        servidor.paginas[f"{self.RAIZ}/devolucoes"] = pagina(
+            self.DEVOLUCOES.encode("utf-8"))
+        modelo.passos.append('{"achados": []}')
+        self.assertFalse(db.exists())
+        codigo, saida = self._correr(servidor, modelo, cfg=self._cfg(db=db))
+        self.assertEqual(codigo, 0, saida)
+        con = registo_n.abrir_db(db)
+        try:
+            consumo = registo_n.consumo_por_ferramenta(con)
+        finally:
+            con.close()
+        self.assertEqual(len(consumo), 1)
+        self.assertEqual(consumo[0][0], "descoberta.extrair")
+        self.assertEqual(consumo[0][1], 2)  # duas chamadas, pagas e gravadas
+
+    def test_falha_na_agregacao_nao_perde_o_consumo(self) -> None:
+        """A agregação falha **depois** das extrações: as chamadas já foram
+        pagas. O registo do consumo corre em finally -- falhar a escrita dos
+        candidatos não pode deixar o gasto por gravar."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({})
+        modelo = ModeloPorScript('{"achados": []}')
+        servidor.paginas[f"{self.RAIZ}/devolucoes"] = pagina(
+            self.DEVOLUCOES.encode("utf-8"))
+        modelo.passos.append('{"achados": []}')
+        db = Path(self.tmp.name) / "assistente.db"
+        with patch.object(criar_loja.agregacao, "gravar",
+                          side_effect=RuntimeError("base cheia")):
+            with self.assertRaises(RuntimeError):
+                self._correr(servidor, modelo, cfg=self._cfg(db=db))
+        con = registo_n.abrir_db(db)
+        try:
+            consumo = registo_n.consumo_por_ferramenta(con)
+        finally:
+            con.close()
+        self.assertEqual(len(consumo), 1)
+        self.assertEqual(consumo[0][1], 2)
 
 
 class InjecaoDePrompt(BaseExtracao, Base):

@@ -489,6 +489,12 @@ def _ler_pedaco(modelo: Modelo, sistema: str, pedido: str,
     `erro_do_modelo` não se repetem: repetir o primeiro dá o mesmo corte, e
     o segundo não é uma falha que uma repetição imediata cure. Em qualquer
     falha final, o `uso` acumulado segue na exceção.
+
+    Metering: **toda** a tentativa conta como chamada, incluindo a que morre
+    numa exceção -- um timeout não devolve contadores, mas a chamada saiu na
+    mesma. E uma exceção que traga `.uso` (o adaptador sabe o que a chamada
+    gastou antes de falhar) tem esses tokens somados: consumo conhecido
+    nunca se perde com a exceção.
     """
     motivo = "json_invalido"
     for tentativa in (1, 2):
@@ -497,10 +503,12 @@ def _ler_pedaco(modelo: Modelo, sistema: str, pedido: str,
                 sistema=sistema, texto=pedido, esquema=ESQUEMA_EXTRACAO,
                 max_tokens=MAX_TOKENS_RESPOSTA, timeout=timeout)
         except TimeoutError as exc:
+            _acumular(uso, getattr(exc, "uso", None) or {})
             if tentativa == 1:
                 continue
             raise ErroExtracao("timeout", url, uso, achados, recusas) from exc
         except Exception as exc:
+            _acumular(uso, getattr(exc, "uso", None) or {})
             raise ErroExtracao("erro_do_modelo", url, uso,
                                achados, recusas) from exc
         _acumular(uso, gasto)

@@ -71,6 +71,7 @@ from descoberta import registo as registo_d
 from descoberta import revisao
 from descoberta import web as web_d
 from descoberta.candidatos import ErroCandidato
+from ia import DUBLES as _IA_DUBLES
 from ia import criar as criar_modelo
 from nucleo import config as configuracao
 from nucleo import registo as registo_n
@@ -563,6 +564,19 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
     vai para o registo de consumo da loja (`descoberta.extrair`) e para os
     contadores da corrida. Não há ledger paralelo: os quatro contadores de
     tokens são os mesmos do protocolo do modelo.
+
+    Duas guardas antes de qualquer chamada faturável:
+
+    - **Crédito (§3.19 da arquitetura da beta):** enquanto o enforcement
+      canónico (crédito/lease/reserva) não estiver integrado neste fluxo, a
+      descoberta só corre com um fornecedor de ensaio (`FORNECEDOR_IA=falso`).
+      Com um fornecedor faturável a corrida recusa-se **antes** de qualquer
+      chamada -- nenhuma página é pedida ao modelo sem enforcement.
+    - **Metering:** o destino canónico do consumo (a `assistente.db` da loja)
+      é aberto -- e criado, se ainda não existir -- antes da primeira chamada.
+      Se não se puder escrever lá, não se gasta nada. E o registo do consumo
+      corre num `finally`: uma falha na agregação, depois das extrações, não
+      pode deixar o gasto por gravar.
     """
     f = ficheiro.carregar(nome)
     if cfg is None:
@@ -574,6 +588,26 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
             True,
             configuracao.SEGREDOS_DO_GRAPH + configuracao.SEGREDOS_DA_SHOPIFY
             + ("MAILBOX",))
+    if cfg.fornecedor_ia not in _IA_DUBLES:
+        print(f"{nome}: a descoberta com FORNECEDOR_IA={cfg.fornecedor_ia!r} "
+              "faz chamadas faturáveis ao modelo, e o enforcement de crédito")
+        print("(§3.19: lease/reserva antes de gastar) ainda não está integrado")
+        print("neste fluxo. Sem ele, nenhuma chamada billable pode sair.")
+        print()
+        print("Para desenvolvimento e testes locais, use o fornecedor de")
+        print("ensaio: FORNECEDOR_IA=falso. Nada foi chamado nem gravado.")
+        return 1
+    # Preflight de metering: o destino canónico do consumo tem de existir e
+    # aceitar escrita ANTES da primeira chamada ao modelo. A base é a do
+    # núcleo -- nenhuma contabilidade paralela se cria aqui.
+    try:
+        registo_n.abrir_db(cfg.db).close()
+    except Exception as erro:
+        print(f"{nome}: não foi possível abrir o registo de consumo da loja "
+              f"em {cfg.db}: {erro}")
+        print("Sem destino de persistência para o consumo, nenhuma chamada")
+        print("ao modelo se faz. Nada foi chamado nem gravado.")
+        return 1
     if modelo is None:
         modelo = criar_modelo(cfg)
 
@@ -602,46 +636,50 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
             esquema_versao=extracao.ESQUEMA_VERSAO,
             prompt_versao=extracao.PROMPT_VERSAO,
             paginas_pedidas=len(selecao.paginas))
-        for documento in rec.documentos:
-            try:
-                leitura = extracao.extrair(documento, modelo=modelo,
-                                           campos_visiveis=campos)
-            except extracao.ErroExtracao as erro:
-                falhas.append((documento.url, erro.motivo))
-                achados.extend(erro.parciais)
-                recusas.extend(erro.recusas)
-                _somar_uso(uso, erro.uso)
-            else:
-                achados.extend(leitura.achados)
-                recusas.extend(leitura.recusas)
-                _somar_uso(uso, leitura.uso)
-        escritos = agregacao.gravar(con, loja=nome, corrida_id=corrida.id,
-                                    achados=achados)
-        fechada = registo_d.fechar_corrida(
-            con, corrida.id,
-            paginas_processadas=len(rec.documentos)
-            - (len(falhas) - len(rec.falhas)),
-            paginas_falhadas=len(falhas), chamadas=uso["chamadas"],
-            input_tokens=uso["entrada"], output_tokens=uso["saida"],
-            cache_write_tokens=uso["cache_escrita"],
-            cache_read_tokens=uso["cache_leitura"])
-        perguntas: tuple = ()
-        if fechada.estado == "completa":
-            respondidos = {
-                chave for chave in f.campos
-                if f.estado(chave) in ("indicado", "confirmado",
-                                       "nao_aplicavel")
-            }
-            perguntas = agregacao.perguntas_em_falta(
-                con, loja=nome, corrida=fechada, achados=achados,
-                valores_ficha=f.utilizaveis(), respondidos=respondidos)
+        try:
+            for documento in rec.documentos:
+                try:
+                    leitura = extracao.extrair(documento, modelo=modelo,
+                                               campos_visiveis=campos)
+                except extracao.ErroExtracao as erro:
+                    falhas.append((documento.url, erro.motivo))
+                    achados.extend(erro.parciais)
+                    recusas.extend(erro.recusas)
+                    _somar_uso(uso, erro.uso)
+                else:
+                    achados.extend(leitura.achados)
+                    recusas.extend(leitura.recusas)
+                    _somar_uso(uso, leitura.uso)
+            escritos = agregacao.gravar(con, loja=nome, corrida_id=corrida.id,
+                                        achados=achados)
+            fechada = registo_d.fechar_corrida(
+                con, corrida.id,
+                paginas_processadas=len(rec.documentos)
+                - (len(falhas) - len(rec.falhas)),
+                paginas_falhadas=len(falhas), chamadas=uso["chamadas"],
+                input_tokens=uso["entrada"], output_tokens=uso["saida"],
+                cache_write_tokens=uso["cache_escrita"],
+                cache_read_tokens=uso["cache_leitura"])
+            perguntas: tuple = ()
+            if fechada.estado == "completa":
+                respondidos = {
+                    chave for chave in f.campos
+                    if f.estado(chave) in ("indicado", "confirmado",
+                                           "nao_aplicavel")
+                }
+                perguntas = agregacao.perguntas_em_falta(
+                    con, loja=nome, corrida=fechada, achados=achados,
+                    valores_ficha=f.utilizaveis(), respondidos=respondidos)
+        finally:
+            # O consumo grava-se aconteça o que acontecer à agregação: as
+            # chamadas já foram pagas quando a agregação falha, e um gasto
+            # sem linha no registo é o que esta guarda existe para impedir.
+            if uso["chamadas"]:
+                registo_n.registar_consumo_se_houver_base(
+                    cfg.db, "descoberta.extrair", cfg, uso,
+                    chamadas=uso["chamadas"])
     finally:
         con.close()
-
-    if uso["chamadas"]:
-        registo_n.registar_consumo_se_houver_base(
-            cfg.db, "descoberta.extrair", cfg, uso,
-            chamadas=uso["chamadas"])
 
     print()
     print(f"Descoberta de {nome} — corrida {corrida.id} ({fechada.estado})")
