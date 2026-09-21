@@ -35,13 +35,17 @@ a proveniência.
 Validação
 ---------
 Tudo o que vem do modelo é suspeito até prova em Python: propriedades fora
-do esquema, `topico`/`natureza` fora do vocabulário, `campo` fora do
-catálogo e afirmações vazias ou desmedidas são recusados -- e a recusa fica
-visível na `Leitura`, porque recusar em silêncio é indistinguível de não ter
-encontrado nada. O `excerto` tem de existir literalmente no texto da página
-(comparação sobre a forma normalizada da dedupe); um excerto inventado não
-mata o achado, mas retira-lhe o sinal `excerto_direto` na agregação, e a
-força cai com ele.
+do esquema -- nos itens **e no objeto de topo** --, `topico`/`natureza` fora
+do vocabulário, `campo` fora do catálogo e afirmações vazias ou desmedidas
+são recusados -- e a recusa fica visível na `Leitura`, porque recusar em
+silêncio é indistinguível de não ter encontrado nada. Um valor fora do
+domínio fechado do campo («talvez» num sim/não, «gratis» numa moeda, «999»
+numa escala de 1 a 5) é limpo e o achado sobrevive sem ele: o que um valor
+inválido nunca pode fazer é cobrir o campo, gerar um conflito válido ou
+suprimir a pergunta ao lojista. Um achado `vaga` nunca leva `valor`. O
+`excerto` tem de existir literalmente no texto da página (comparação sobre
+a forma normalizada da dedupe); um excerto inventado não mata o achado, mas
+retira-lhe o sinal `excerto_direto` na agregação, e a força cai com ele.
 
 Erros e retries
 ---------------
@@ -73,6 +77,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Iterable
 
 from admissao import campos as catalogo
@@ -392,15 +397,55 @@ def _valor_de_escolha(campo: catalogo.Campo, valor: str) -> str:
     return ""
 
 
+def _moeda_canonica(valor: str) -> str:
+    """O número, na forma canónica -- ou "" quando não é número nenhum.
+
+    A limpeza é a da admissão (vírgula decimal, «€», «EUR»); a forma fica
+    estabilizada pelo Decimal, para «30», «30,00 €» e «30.0» gravarem o
+    mesmo -- e o mesmo valor não poder fingir dois achados distintos.
+    """
+    limpo = valor.replace(",", ".").replace("€", "").replace("EUR", "").strip()
+    try:
+        numero = Decimal(limpo)
+    except InvalidOperation:
+        return ""
+    if not numero.is_finite():
+        return ""
+    return format(numero.normalize(), "f")
+
+
+def _valor_de_fechado(campo: catalogo.Campo, valor: str) -> str:
+    """O valor de um tipo fechado contra o catálogo: a forma canónica, ou "".
+
+    Um valor que não pertence ao domínio fechado do campo («talvez» num
+    sim/não, «gratis» numa moeda, «999» numa escala de 1 a 5) é limpo e o
+    achado sobrevive sem ele -- a afirmação continua lá e é ela que carrega
+    o conhecimento. É aqui, em Python e contra o catálogo, que o domínio se
+    fecha: não no esquema nem no prompt, que são os dois coisas que o modelo
+    pode ignorar.
+    """
+    if campo.tipo in ("escolha", "escala"):
+        return _valor_de_escolha(campo, valor)
+    if campo.tipo == "sim_nao":
+        alvo = candidatos._normalizar(valor)
+        return alvo if alvo in catalogo.SIM_NAO else ""
+    if campo.tipo == "inteiro":
+        return valor if _INTEIRO.fullmatch(valor) else ""
+    if campo.tipo == "moeda":
+        return _moeda_canonica(valor)
+    return valor
+
+
 def _validar_item(item: object, documento: texto.Documento,
                   texto_normalizado: str, parte: int, partes: int
                   ) -> Achado | Recusa:
     """Um item da saída contra as regras: ou vira Achado, ou vira Recusa.
 
     Nada aqui é aproximado: um `campo` que não existe no catálogo não é
-    «mapeado por palpite», é recusado; um valor fora das escolhas do campo é
-    limpo e o achado sobrevive sem ele, porque a afirmação continua lá e é
-    ela que carrega o conhecimento.
+    «mapeado por palpite», é recusado; um valor fora do domínio fechado do
+    campo é limpo e o achado sobrevive sem ele, porque a afirmação continua
+    lá e é ela que carrega o conhecimento. Um achado `vaga` nunca leva
+    `valor`, venha ele com o que vier.
     """
     url = documento.url
     if not isinstance(item, dict):
@@ -426,12 +471,13 @@ def _validar_item(item: object, documento: texto.Documento,
     if chave and campo is None:
         return Recusa(url, "campo_desconhecido", chave)
     valor = _texto_de(item.get("valor")).strip()
-    if campo is not None and valor:
-        if campo.tipo == "escolha":
-            # Fora das escolhas: o valor é limpo, o achado sobrevive sem ele.
-            valor = _valor_de_escolha(campo, valor)
-        elif campo.tipo == "inteiro" and not _INTEIRO.fullmatch(valor):
-            valor = ""
+    if natureza == "vaga":
+        valor = ""
+    elif campo is not None and valor and campo.tipo in catalogo.TIPOS_FECHADOS:
+        # Fora do domínio fechado: o valor é limpo, o achado sobrevive sem
+        # ele. O que ele nunca pode fazer é cobrir o campo, gerar um
+        # conflito válido ou suprimir a pergunta ao lojista.
+        valor = _valor_de_fechado(campo, valor)
     excerto = _texto_de(item.get("excerto")).strip()
     if not excerto:
         # Sem trecho não há prova literal possível, e a cadeia de evidência
@@ -557,6 +603,12 @@ def _ler_pedaco(modelo: Modelo, sistema: str, pedido: str,
             raise ErroExtracao("truncado", url, uso, achados, recusas)
         if not isinstance(dados, dict) or not isinstance(
                 dados.get("achados"), list):
+            motivo = "saida_recusada"
+            continue
+        if set(dados) - {"achados"}:
+            # Propriedades de topo desconhecidas: o esquema já as proíbe, e
+            # a verificação repete-se em Python -- confiar no esquema é
+            # confiar no modelo.
             motivo = "saida_recusada"
             continue
         return dados

@@ -3844,6 +3844,64 @@ class ValidacaoDaSaida(BaseExtracao):
             afirmacao="x" * (candidatos.LIMITE_AFIRMACAO + 1))))
         self.assertEqual(longa.recusas[0].motivo, "afirmacao_longa")
 
+    def test_sim_nao_invalido_limpa_o_valor(self) -> None:
+        """«talvez» num sim/não não pertence ao domínio: o valor é limpo e o
+        achado sobrevive sem ele. Sem valor não há cobertura do campo, nem
+        conflito válido, nem pergunta suprimida."""
+        leitura = self._ler(self.resposta(self.achado(
+            campo="dev.aceita", valor="talvez")))
+        self.assertEqual(len(leitura.achados), 1)
+        self.assertEqual(leitura.achados[0].valor, "")
+
+    def test_sim_nao_valido_fica_na_forma_do_catalogo(self) -> None:
+        leitura = self._ler(self.resposta(self.achado(
+            campo="dev.aceita", valor="SIM")))
+        self.assertEqual(leitura.achados[0].valor, "sim")
+
+    def test_moeda_que_nao_e_numero_limpa_o_valor(self) -> None:
+        leitura = self._ler(self.resposta(self.achado(
+            campo="envio.portes_gratis_acima", valor="gratis")))
+        self.assertEqual(len(leitura.achados), 1)
+        self.assertEqual(leitura.achados[0].valor, "")
+
+    def test_moeda_valida_fica_na_forma_canonica(self) -> None:
+        """«50 €», «50,00» e «50.0» são o mesmo número: gravam o mesmo, para
+        a mesma quantia não poder fingir dois achados distintos."""
+        for escrito in ("50 €", "50,00", "50.0"):
+            with self.subTest(escrito=escrito):
+                leitura = self._ler(self.resposta(self.achado(
+                    campo="envio.portes_gratis_acima", valor=escrito)))
+                self.assertEqual(leitura.achados[0].valor, "50")
+
+    def test_escala_fora_da_amplitude_limpa_o_valor(self) -> None:
+        leitura = self._ler(self.resposta(self.achado(
+            campo="voz.eixo_formalidade", valor="999")))
+        self.assertEqual(len(leitura.achados), 1)
+        self.assertEqual(leitura.achados[0].valor, "")
+
+    def test_escala_valida_fica(self) -> None:
+        leitura = self._ler(self.resposta(self.achado(
+            campo="voz.eixo_formalidade", valor="4")))
+        self.assertEqual(leitura.achados[0].valor, "4")
+
+    def test_achado_vago_nunca_leva_valor(self) -> None:
+        """«Normalmente 30 dias» com valor preenchido: a vaga não responde a
+        «quantos dias», e o valor é limpo por regra, não por parse."""
+        leitura = self._ler(self.resposta(self.achado(
+            campo="dev.prazo_dias", valor="30", natureza="vaga")))
+        self.assertEqual(len(leitura.achados), 1)
+        self.assertEqual(leitura.achados[0].valor, "")
+
+    def test_propriedade_de_topo_desconhecida_recusa_a_saida(self) -> None:
+        """O objeto de topo também fecha: uma propriedade fora do esquema é
+        saída recusada, com a segunda tentativa de sempre."""
+        corpo = '{"achados": [], "conhecimento_extra": []}'
+        modelo = ModeloPorScript(corpo, corpo)
+        with self.assertRaises(extracao.ErroExtracao) as erro:
+            extracao.extrair(self.documento(), modelo=modelo)
+        self.assertEqual(erro.exception.motivo, "saida_recusada")
+        self.assertEqual(len(modelo.chamadas), 2)
+
     def test_estrutura_errada_e_saida_recusada_apos_uma_retentativa(
             self) -> None:
         for corpo in ('{"achados": {}}', '{"outra": []}', '[1, 2]'):
@@ -4294,6 +4352,23 @@ class ConflitoDeterministico(BaseAgregacao):
             self.achado(campo="cont.horario", topico="contactos",
                         afirmacao="Atendemos das 10h às 19h.",
                         excerto="das 10h às 19h", url=self.URL_B))
+        self.assertEqual(a.conflito_com, "")
+        self.assertEqual(b.conflito_com, "")
+        self.assertNotIn("conflito", a.sinais_evidencia)
+        self.assertNotIn("conflito", b.sinais_evidencia)
+
+    def test_valor_limpo_nunca_conflita(self) -> None:
+        """O valor inválido foi limpo na validação: «talvez» não contradiz
+        «sim». Não há conflito sem dois valores do domínio fechado do campo
+        -- um valor limpo não pode gerar um conflito válido."""
+        con = self.abrir()
+        a, b = self.gravar(
+            con,
+            self.achado(campo="dev.aceita", valor="sim",
+                        afirmacao="Aceitamos devoluções."),
+            self.achado(campo="dev.aceita", valor="",
+                        afirmacao="Talvez aceitemos devoluções.",
+                        url=self.URL_B))
         self.assertEqual(a.conflito_com, "")
         self.assertEqual(b.conflito_com, "")
         self.assertNotIn("conflito", a.sinais_evidencia)
