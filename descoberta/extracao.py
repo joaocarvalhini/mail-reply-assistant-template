@@ -16,13 +16,21 @@ pedaços **da mesma página**, sequenciais, com sobreposição de um parágrafo;
 cada pedaço pode originar uma chamada e todos os achados mantêm o
 `url`/`sha256` da página e o par `parte`/`partes`.
 
-Documento vazio
----------------
+Documento vazio, truncado ou com achados sem prova
+--------------------------------------------------
 Um `Documento` sem texto utilizável é uma **falha conservadora**, não uma
 página processada com zero achados: `extrair()` levanta
-`ErroExtracao("documento_vazio")` sem fazer chamada nenhuma. Quem orquestra
-conta-a em `paginas_falhadas`, a corrida não fica `completa` por causa dela,
-e por isso nenhuma pergunta ao lojista nasce de uma página que não se leu.
+`ErroExtracao("documento_vazio")` sem fazer chamada nenhuma. Pela mesma
+regra, um bloco acima do orçamento (que entrou truncado) e um achado
+recusado por `excerto_vazio` (a validação não conseguiu prova literal
+possível de algo que o modelo diz ter lido) também falham a página no fim
+da leitura: conteúdo que não conseguimos conhecer por inteiro não pode
+autorizar perguntas ao lojista. Quem orquestra conta estas páginas em
+`paginas_falhadas`, a corrida não fica `completa` por causa delas, e por
+isso nenhuma pergunta nasce de uma página que não se leu por completo. Os
+achados válidos extraídos antes da falha seguem em `.parciais` e são
+gravados na mesma -- o que perdem é o poder de suprimir perguntas, nunca
+a proveniência.
 
 Validação
 ---------
@@ -40,11 +48,14 @@ Erros e retries
 `json_invalido` e `timeout` têm **uma** segunda tentativa na mesma página;
 `truncado` (o adaptador marcou `uso["truncado"]`: a resposta foi cortada
 pelo teto de tokens e repetir dá o mesmo corte) e `erro_do_modelo` não
-têm. A distinção chega aqui traduzida pelo adaptador, como os nomes dos
-contadores de tokens: um timeout chega como o `TimeoutError` da biblioteca
-padrão, e o corte chega marcado no `uso`. Sem essas marcas, um timeout conta
-como `erro_do_modelo` e um corte como `json_invalido` -- ambos falham a
-página na mesma, que é o desfecho seguro; só muda se há segunda tentativa.
+têm. A marca de corte é verificada mesmo quando o JSON é legível: uma
+resposta cortada a meio de um bloco final sintaticamente completo não é
+uma leitura completa da página. A distinção chega aqui traduzida pelo
+adaptador, como os nomes dos contadores de tokens: um timeout chega como o
+`TimeoutError` da biblioteca padrão, e o corte chega marcado no `uso`. Sem
+essas marcas, um timeout conta como `erro_do_modelo` e um corte como
+`json_invalido` -- ambos falham a página na mesma, que é o desfecho
+seguro; só muda se há segunda tentativa.
 
 `ErroExtracao` transporta sempre o `.uso` acumulado: a chamada foi paga
 mesmo quando a resposta é ilegível, e o gasto é gravado por quem orquestra,
@@ -52,7 +63,9 @@ falha incluída. Num documento em pedaços, a falha de um pedaço falha a
 página -- metade de uma página não é a página -- mas os achados já validados
 dos pedaços anteriores seguem em `.parciais`: são observações reais, com
 proveniência, e o que eles nunca podem fazer (suprimir perguntas) já está
-garantido pela corrida ficar `parcial`.
+garantido pela corrida ficar `parcial`. O mesmo para as falhas decididas
+no fim da leitura (`documento_grande`, `excerto_vazio`): os achados
+válidos da própria página seguem em `.parciais`.
 """
 
 from __future__ import annotations
@@ -89,7 +102,8 @@ NATUREZAS = ("explicita", "condicional", "vaga")
 # Os motivos de falha de uma página. Vocabulário fechado: o ErroExtracao
 # recusa qualquer outro, como o ErroWeb na fronteira.
 MOTIVOS = ("json_invalido", "truncado", "timeout", "erro_do_modelo",
-           "documento_vazio", "documento_grande", "saida_recusada")
+           "documento_vazio", "documento_grande", "saida_recusada",
+           "excerto_vazio")
 
 # Orçamento de texto por chamada (~13K tokens). Acima disto a página vai em
 # pedaços; nunca se corta a meio sem registo -- ver `_pedacos`.
@@ -262,8 +276,10 @@ def _pedacos(corpo: str) -> list[tuple[str, bool]]:
     Corta entre blocos (linhas em branco separam), nunca a meio de um
     parágrafo, e cada pedaço seguinte começa com o último bloco do anterior:
     uma frase partida pela fronteira existe inteira em pelo menos um dos
-    dois. Um bloco sozinho acima do limite entra truncado e marcado -- o
-    corte fica visível na corrida, não é silencioso.
+    dois. Um bloco sozinho acima do limite entra truncado e marcado -- e
+    como o truncamento compromete a leitura completa da página, `extrair()`
+    falha a página no fim com `documento_grande` (achados válidos seguem em
+    `.parciais`): o corte não é silencioso nem autoriza perguntas.
     """
     if len(corpo) <= LIMITE_TEXTO_DOC:
         return [(corpo, False)]
@@ -448,9 +464,10 @@ def extrair(documento: texto.Documento, *, modelo: Modelo,
 
     Nunca levanta por causa do conteúdo da página -- um achado mau é recusado
     e fica registado. Levanta `ErroExtracao` quando a **página** falha:
-    documento sem texto (sem chamada nenhuma), ou uma chamada que esgotou as
-    tentativas. Os achados já validados de pedaços anteriores seguem em
-    `.parciais`.
+    documento sem texto (sem chamada nenhuma), uma chamada que esgotou as
+    tentativas, um bloco que entrou truncado, ou um achado cuja prova
+    literal ficou por validar (`excerto_vazio`). Os achados já validados
+    seguem em `.parciais`.
     """
     if not documento.texto.strip():
         raise ErroExtracao("documento_vazio", documento.url, dict(_USO_ZERO))
@@ -461,8 +478,10 @@ def extrair(documento: texto.Documento, *, modelo: Modelo,
     achados: list[Achado] = []
     recusas: list[Recusa] = []
     uso = dict(_USO_ZERO)
+    truncado_doc = False
     for parte, (pedaco, cortado) in enumerate(pedacos, start=1):
         if cortado:
+            truncado_doc = True
             recusas.append(Recusa(
                 documento.url, "documento_grande",
                 f"bloco acima de {LIMITE_TEXTO_DOC} caracteres, truncado"))
@@ -476,6 +495,17 @@ def extrair(documento: texto.Documento, *, modelo: Modelo,
                 achados.append(resultado)
             else:
                 recusas.append(resultado)
+    # Falhas conservadoras decididas no fim da leitura: o que não foi lido
+    # por inteiro (bloco truncado) ou cuja prova literal ficou por validar
+    # (achado recusado por excerto vazio) deixa conhecimento potencialmente
+    # desconhecido -- e isso nunca pode autorizar perguntas ao lojista. Os
+    # achados válidos seguem em `.parciais`, o uso em `.uso`.
+    if truncado_doc:
+        raise ErroExtracao("documento_grande", documento.url,
+                           uso, achados, recusas)
+    if any(recusa.motivo == "excerto_vazio" for recusa in recusas):
+        raise ErroExtracao("excerto_vazio", documento.url,
+                           uso, achados, recusas)
     return Leitura(tuple(achados), tuple(recusas), uso)
 
 
@@ -520,6 +550,11 @@ def _ler_pedaco(modelo: Modelo, sistema: str, pedido: str,
                                    achados, recusas) from exc
             motivo = "json_invalido"
             continue
+        if gasto.get("truncado"):
+            # Corte com JSON legível (resposta truncada a meio de um bloco
+            # final sintaticamente completo): a página não foi lida por
+            # inteiro, e repetir dá o mesmo corte -- falha sem retry.
+            raise ErroExtracao("truncado", url, uso, achados, recusas)
         if not isinstance(dados, dict) or not isinstance(
                 dados.get("achados"), list):
             motivo = "saida_recusada"

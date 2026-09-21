@@ -556,9 +556,13 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
 
     A unidade de chamada é a página: um documento, uma chamada (ou uma por
     pedaço, se a página for grande), nunca duas páginas no mesmo pedido. Uma
-    página falhada -- na recolha ou na extração -- conta como falhada e a
-    corrida não fica completa: uma página que não se leu não é uma ausência
-    de informação, e só a ausência provada autoriza perguntas.
+    página falhada -- na seleção (homepage ilegível, página indicada pelo
+    lojista que a fronteira ou o robots não deixaram ler), na recolha ou na
+    extração -- conta como falhada e a corrida não fica completa: uma página
+    que não se leu não é uma ausência de informação, e só a ausência provada
+    autoriza perguntas. As exclusões deliberadas da seleção (sem relevância,
+    fora do domínio, cap, links descobertos que o robots proíbe) não são
+    falhas: nenhuma delas é uma página que a corrida se comprometeu a ler.
 
     O consumo de **todas** as chamadas, incluídas as das extrações falhadas,
     vai para o registo de consumo da loja (`descoberta.extrair`) e para os
@@ -626,8 +630,27 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
         {t for p in selecao.paginas for t in p.topicos})
     achados: list = []
     recusas: list = []
-    falhas: list[tuple[str, str]] = [(fl.url, fl.motivo)
-                                     for fl in rec.falhas]
+    # Falhas da seleção que significam «não conseguimos conhecer o
+    # conteúdo»: a homepage falhada, e cada página que o lojista indicou e
+    # que a fronteira ou o robots não deixaram ler. Contam para a
+    # completude como qualquer página falhada. Ficam de fora as exclusões
+    # deliberadas (sem relevância, fora do domínio, cap) e as dos links
+    # descobertos (campo vazio): nenhuma é uma página que a corrida se
+    # comprometeu a ler.
+    falhas_selecao: list[tuple[str, str]] = []
+    if selecao.falha:
+        url_homepage = next(
+            (r.url for r in selecao.recusas
+             if r.campo == paginas_d.CAMPO_HOMEPAGE
+             and r.motivo == selecao.falha), "(homepage)")
+        falhas_selecao.append((url_homepage, selecao.falha))
+    falhas_selecao.extend(
+        (r.url, r.motivo) for r in selecao.recusas
+        if r.campo and r.campo != paginas_d.CAMPO_HOMEPAGE
+        and r.motivo in ("recusada_pela_fronteira", "robots_proibe"))
+    falhas: list[tuple[str, str]] = falhas_selecao + [
+        (fl.url, fl.motivo) for fl in rec.falhas]
+    falhas_extracao = 0
     uso = dict(_USO_VAZIO)
     con = registo_d.abrir_db(registo_d.caminho_da_loja(nome))
     try:
@@ -635,13 +658,14 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
             con, loja=nome, fornecedor=cfg.fornecedor_ia, modelo=cfg.modelo,
             esquema_versao=extracao.ESQUEMA_VERSAO,
             prompt_versao=extracao.PROMPT_VERSAO,
-            paginas_pedidas=len(selecao.paginas))
+            paginas_pedidas=len(selecao.paginas) + len(falhas_selecao))
         try:
             for documento in rec.documentos:
                 try:
                     leitura = extracao.extrair(documento, modelo=modelo,
                                                campos_visiveis=campos)
                 except extracao.ErroExtracao as erro:
+                    falhas_extracao += 1
                     falhas.append((documento.url, erro.motivo))
                     achados.extend(erro.parciais)
                     recusas.extend(erro.recusas)
@@ -654,8 +678,7 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
                                         achados=achados)
             fechada = registo_d.fechar_corrida(
                 con, corrida.id,
-                paginas_processadas=len(rec.documentos)
-                - (len(falhas) - len(rec.falhas)),
+                paginas_processadas=len(rec.documentos) - falhas_extracao,
                 paginas_falhadas=len(falhas), chamadas=uso["chamadas"],
                 input_tokens=uso["entrada"], output_tokens=uso["saida"],
                 cache_write_tokens=uso["cache_escrita"],

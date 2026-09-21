@@ -3720,14 +3720,26 @@ class ExtracaoDeUmDocumento(BaseExtracao):
         self.assertEqual({a.url for a in leitura.achados}, {self.URL})
         self.assertEqual(leitura.uso["chamadas"], 2)
 
-    def test_bloco_gigante_entra_truncado_e_o_corte_fica_visivel(self) -> None:
+    def test_bloco_gigante_falha_a_pagina_com_o_corte_visivel(self) -> None:
+        """Um bloco acima do orçamento entra truncado, e o truncamento
+        compromete a leitura completa da página: a leitura falha de forma
+        conservadora no fim, com a recusa do corte visível e os achados
+        válidos em `.parciais`. Uma página lida aos bocados nunca autoriza
+        perguntas ao lojista."""
         corpo = "palavra " * 40  # um único parágrafo acima do limite
         with patch.object(extracao, "LIMITE_TEXTO_DOC", 100):
-            modelo = ModeloPorScript(self.resposta())
-            leitura = extracao.extrair(self.documento(corpo), modelo=modelo)
-        self.assertEqual(leitura.recusas[0].motivo, "documento_grande")
-        self.assertEqual(leitura.recusas[0].url, self.URL)
+            modelo = ModeloPorScript(self.resposta(self.achado(
+                excerto="palavra")))
+            with self.assertRaises(extracao.ErroExtracao) as erro:
+                extracao.extrair(self.documento(corpo), modelo=modelo)
+        self.assertEqual(erro.exception.motivo, "documento_grande")
+        self.assertEqual(erro.exception.recusas[0].motivo, "documento_grande")
+        self.assertEqual(erro.exception.recusas[0].url, self.URL)
         self.assertLessEqual(len(modelo.chamadas[0]["texto"]), 300)
+        # O achado válido extraído do que se leu não se perde; e a chamada
+        # foi paga, por isso o uso segue na exceção.
+        self.assertEqual(len(erro.exception.parciais), 1)
+        self.assertEqual(erro.exception.uso["chamadas"], 1)
 
     def test_a_fatia_do_catalogo_vai_no_sistema(self) -> None:
         campo = POR_CHAVE["dev.prazo_dias"]
@@ -3870,15 +3882,21 @@ class ExcertoVerificado(BaseExtracao):
                 self.achado(excerto="DEVOLUCOES ATE 30 DIAS"))))
         self.assertTrue(leitura.achados[0].excerto_verificado)
 
-    def test_excerto_vazio_e_recusado(self) -> None:
+    def test_excerto_vazio_recusa_o_achado_e_falha_a_pagina(self) -> None:
         """Uma string vazia é «substring» de qualquer página: um achado sem
         trecho não tem prova literal possível, e a tabela de evidências não
-        aceita excertos vazios. É recusado, não degradado."""
-        leitura = extracao.extrair(
-            self.documento(), modelo=ModeloPorScript(self.resposta(
-                self.achado(excerto=""))))
-        self.assertEqual(leitura.achados, ())
-        self.assertEqual(leitura.recusas[0].motivo, "excerto_vazio")
+        aceita excertos vazios. O achado é recusado -- e como o modelo diz
+        ter lido algo que não conseguiu provar, há conhecimento
+        potencialmente desconhecido: a página falha de forma conservadora,
+        e a recusa segue na exceção."""
+        with self.assertRaises(extracao.ErroExtracao) as erro:
+            extracao.extrair(
+                self.documento(), modelo=ModeloPorScript(self.resposta(
+                    self.achado(excerto=""))))
+        self.assertEqual(erro.exception.motivo, "excerto_vazio")
+        self.assertEqual(erro.exception.parciais, ())
+        self.assertEqual(erro.exception.recusas[0].motivo, "excerto_vazio")
+        self.assertEqual(erro.exception.uso["chamadas"], 1)
 
 
 class FalhasDoModelo(BaseExtracao):
@@ -3911,6 +3929,21 @@ class FalhasDoModelo(BaseExtracao):
         with self.assertRaises(extracao.ErroExtracao) as erro:
             extracao.extrair(self.documento(), modelo=modelo)
         self.assertEqual(erro.exception.motivo, "truncado")
+        self.assertEqual(len(modelo.chamadas), 1)
+        self.assertEqual(erro.exception.uso["chamadas"], 1)
+
+    def test_corte_com_json_legivel_falha_sem_segunda_tentativa(self) -> None:
+        """A resposta pode ser JSON válido e estar cortada na mesma: truncada
+        a meio de um bloco final sintaticamente completo. É a marca
+        `truncado` que conta, não o parse -- a página não foi lida por
+        inteiro, e repetir dá o mesmo corte."""
+        modelo = ModeloPorScript(
+            (self.resposta(self.achado()), {"truncado": True}))
+        with self.assertRaises(extracao.ErroExtracao) as erro:
+            extracao.extrair(self.documento(), modelo=modelo)
+        self.assertEqual(erro.exception.motivo, "truncado")
+        # Uma segunda tentativa aqui seria custo puro a caminho do mesmo
+        # corte: o guião tem um passo só, e mais nenhuma chamada saiu.
         self.assertEqual(len(modelo.chamadas), 1)
         self.assertEqual(erro.exception.uso["chamadas"], 1)
 
@@ -4744,6 +4777,152 @@ class GateBillableEMetering(FioDescoberta):
             con.close()
         self.assertEqual(len(consumo), 1)
         self.assertEqual(consumo[0][1], 2)
+
+
+class CompletudeComFalhasDaSelecao(FioDescoberta):
+    """As falhas da seleção entram na completude da corrida: uma homepage
+    em baixo ou uma página indicada pelo lojista bloqueada pelo robots são
+    «não conseguimos conhecer o conteúdo», nunca ausência provada -- e por
+    isso travam a corrida completa e as perguntas. As exclusões deliberadas
+    (sem relevância, fora do domínio, cap) não são falhas.
+    """
+
+    def test_homepage_em_baixo_com_indicada_legivel_da_parcial(self) -> None:
+        """Caso misto: a homepage deu 500, mas o lojista indicou a página de
+        devoluções e ela lê-se. O que se leu grava-se; a falha da homepage
+        conta na corrida, que fica parcial e sem perguntas."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/",
+                       "font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/": pagina(b"", estado=500),
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        modelo = ModeloPorScript(json.dumps({"achados": [{
+            "topico": "devolucoes",
+            "afirmacao": "As devoluções são aceites até 30 dias.",
+            "excerto": "devoluções até 30 dias",
+            "natureza": "explicita",
+            "campo": "dev.prazo_dias", "valor": "30"}]},
+            ensure_ascii=False))
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("parcial", saida)
+        self.assertIn("homepage_ilegivel", saida)
+        self.assertIn("perguntas ao lojista: nenhuma", saida)
+        self.assertEqual(len(modelo.chamadas), 1)  # só a indicada foi lida
+
+        con = self.abrir()
+        todos = registo.listar(con)
+        factos = [c for c in todos if c.tipo == "FACT"]
+        self.assertEqual(len(factos), 1)  # o que se leu não se deita fora
+        self.assertEqual(factos[0].campo_ficha, "dev.prazo_dias")
+        self.assertEqual(
+            [c for c in todos if c.tipo == "QUESTION_FOR_MERCHANT"], [])
+        corrida = self._corrida(con)
+        self.assertEqual(corrida.estado, "parcial")
+        self.assertEqual((corrida.paginas_pedidas,
+                          corrida.paginas_processadas,
+                          corrida.paginas_falhadas), (2, 1, 1))
+
+    def test_indicada_bloqueada_pelo_robots_conta_como_falha(self) -> None:
+        """O lojista indicou a página, o robots proíbe-a: não conseguimos
+        conhecer o conteúdo. A homepage lê-se, a corrida fica parcial e
+        nenhuma pergunta nasce de uma página que não se pôde ler."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/",
+                       "font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        servidor = self._servidor({})
+        servidor.paginas[f"{self.RAIZ}/robots.txt"] = robots(
+            "User-agent: *\nDisallow: /devolucoes\n")
+        modelo = ModeloPorScript('{"achados": []}')  # só a homepage é lida
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("parcial", saida)
+        self.assertIn("robots_proibe", saida)
+        self.assertIn("perguntas ao lojista: nenhuma", saida)
+        self.assertEqual(len(modelo.chamadas), 1)
+
+        con = self.abrir()
+        self.assertEqual(registo.listar(con), [])
+        corridas = [c for c in (registo.corrida(con, id) for id in
+                                self._ids_de_corridas(con)) if c]
+        self.assertEqual(len(corridas), 1)
+        self.assertEqual(corridas[0].estado, "parcial")
+        self.assertEqual((corridas[0].paginas_pedidas,
+                          corridas[0].paginas_processadas,
+                          corridas[0].paginas_falhadas), (2, 1, 1))
+
+    def _ids_de_corridas(self, con: sqlite3.Connection) -> list[str]:
+        return [linha[0] for linha in
+                con.execute("SELECT id FROM corridas").fetchall()]
+
+    def test_exclusoes_deliberadas_nao_travam_a_corrida_completa(self) -> None:
+        """Um link relevante noutro domínio e ligações sem relevância são
+        exclusões deliberadas, não falhas: com tudo o resto lido, a corrida
+        fica completa e as perguntas ao lojista nascem."""
+        home = ('<html><head><title>Loja</title></head><body>'
+                '<a href="https://outra-loja.pt/devolucoes">Devoluções</a>'
+                '<a href="/colecao-verao">Coleção de verão</a>'
+                '</body></html>')
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({})
+        servidor.paginas[f"{self.RAIZ}/"] = pagina(home.encode("utf-8"))
+        modelo = ModeloPorScript('{"achados": []}')
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 0, saida)
+        self.assertIn("completa", saida)
+        self.assertEqual(len(modelo.chamadas), 1)
+
+        con = self.abrir()
+        perguntas = [c for c in registo.listar(con)
+                     if c.tipo == "QUESTION_FOR_MERCHANT"]
+        self.assertTrue(perguntas)  # a ausência, aqui, está provada
+        # As perguntas não têm evidência (não vêm de página nenhuma): a
+        # corrida lê-se diretamente da base.
+        corridas = [c for c in (registo.corrida(con, id) for id in
+                                self._ids_de_corridas(con)) if c]
+        self.assertEqual(len(corridas), 1)
+        self.assertEqual(corridas[0].estado, "completa")
+        self.assertEqual(corridas[0].paginas_falhadas, 0)
+
+    def test_excerto_vazio_numa_pagina_da_corrida_parcial_com_parciais(
+            self) -> None:
+        """O modelo devolveu um achado bom e um sem prova literal: o bom
+        grava-se, mas a página conta como falhada -- conhecimento que o
+        modelo diz ter lido sem prova não pode autorizar perguntas."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        modelo = ModeloPorScript(
+            '{"achados": []}',  # a homepage nada diz
+            json.dumps({"achados": [{
+                "topico": "devolucoes",
+                "afirmacao": "As devoluções são aceites até 30 dias.",
+                "excerto": "devoluções até 30 dias",
+                "natureza": "explicita",
+                "campo": "dev.prazo_dias", "valor": "30"}, {
+                "topico": "trocas",
+                "afirmacao": "As trocas são gratuitas.",
+                "excerto": "",
+                "natureza": "explicita"}]}, ensure_ascii=False))
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("parcial", saida)
+        self.assertIn("excerto_vazio", saida)
+        self.assertIn("perguntas ao lojista: nenhuma", saida)
+
+        con = self.abrir()
+        todos = registo.listar(con)
+        factos = [c for c in todos if c.tipo == "FACT"]
+        self.assertEqual(len(factos), 1)  # o achado válido sobreviveu
+        self.assertEqual(factos[0].campo_ficha, "dev.prazo_dias")
+        self.assertEqual(
+            [c for c in todos if c.tipo == "QUESTION_FOR_MERCHANT"], [])
+        corrida = self._corrida(con)
+        self.assertEqual(corrida.estado, "parcial")
+        self.assertEqual((corrida.paginas_pedidas,
+                          corrida.paginas_processadas,
+                          corrida.paginas_falhadas), (2, 1, 1))
 
 
 class InjecaoDePrompt(BaseExtracao, Base):
