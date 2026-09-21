@@ -316,6 +316,56 @@ class Dedupe(Base):
         self.assertEqual(a.dedupe_key, b.dedupe_key)
 
 
+class IdentidadeEstruturada(Base):
+    """Para conhecimento fechado (campo do catálogo + valor), a identidade
+    persistida deriva dos componentes determinísticos -- campo, valor,
+    condições, exceções -- e não da frase que o modelo escolheu."""
+
+    def test_parafrase_do_mesmo_campo_e_valor_tem_a_mesma_chave(self) -> None:
+        a = self.novo(afirmacao="As devoluções são aceites até 30 dias.",
+                      campo_ficha="dev.prazo_dias", valor="30")
+        b = self.novo(afirmacao="Pode devolver a encomenda em 30 dias.",
+                      campo_ficha="dev.prazo_dias", valor="30")
+        self.assertEqual(a.dedupe_key, b.dedupe_key)
+
+    def test_condicoes_diferentes_separam_mesmo_com_o_mesmo_valor(
+            self) -> None:
+        """«30 dias apenas para roupa» e «30 dias apenas para sapatos» são
+        duas regras: a identidade inclui as condições."""
+        a = self.novo(campo_ficha="dev.prazo_dias", valor="30",
+                      condicoes="apenas para roupa")
+        b = self.novo(campo_ficha="dev.prazo_dias", valor="30",
+                      condicoes="apenas para sapatos")
+        self.assertNotEqual(a.dedupe_key, b.dedupe_key)
+
+    def test_campo_sem_valor_continua_pela_afirmacao(self) -> None:
+        """Sem valor não há identidade estruturada: a chave é a da afirmação,
+        como sempre foi -- e duas redações continuam separadas."""
+        a = self.novo(afirmacao="Aceitamos devoluções.",
+                      campo_ficha="dev.aceita")
+        b = self.novo(afirmacao="Pode devolver a encomenda.",
+                      campo_ficha="dev.aceita")
+        self.assertNotEqual(a.dedupe_key, b.dedupe_key)
+
+    def test_parafrase_nao_ressuscita_conhecimento_rejeitado(self) -> None:
+        """A rejeição humana sobrevive a uma redação diferente do mesmo
+        facto: a segunda corrida encontra o candidato pelos componentes e
+        não cria um novo `a_rever`."""
+        con = self.abrir()
+        primeiro, _ = registo.inserir(con, self.novo(
+            afirmacao="As devoluções são aceites até 30 dias.",
+            campo_ficha="dev.prazo_dias", valor="30"))
+        revisao.rejeitar(con, primeiro.id, por="Ana", nota="já não é assim")
+        existente, criado = registo.inserir(con, self.novo(
+            afirmacao="O cliente pode devolver a encomenda até 30 dias.",
+            campo_ficha="dev.prazo_dias", valor="30"))
+        self.assertFalse(criado)
+        self.assertEqual(existente.id, primeiro.id)
+        self.assertEqual(existente.estado, "rejeitado")
+        self.assertEqual(existente.revisto_por, "Ana")
+        self.assertEqual(len(registo.listar(con)), 1)
+
+
 class IsolamentoPorLoja(Base):
     def test_cada_loja_tem_a_sua_base(self) -> None:
         a = registo.caminho_da_loja("loja-a", criar=False)
@@ -487,14 +537,16 @@ class Persistencia(Base):
         con = registo.abrir_db(caminho)
         con.close()
         antes = caminho.read_bytes()
-        # Simula código que conhece uma versão 4 sem ter o degrau 3 → 4.
-        with patch.object(registo, "SCHEMA_VERSAO", 4):
+        # Simula código que conhece uma versão à frente da base sem ter o
+        # degrau de migração correspondente.
+        atual = registo.SCHEMA_VERSAO
+        with patch.object(registo, "SCHEMA_VERSAO", atual + 1):
             with self.assertRaises(ErroEsquema):
                 registo.abrir_db(caminho)
         self.assertEqual(caminho.read_bytes(), antes)
         ro = registo.abrir_db_para_leitura(caminho)
         self.addCleanup(ro.close)
-        self.assertEqual(registo._versao_do_esquema(ro), 3)
+        self.assertEqual(registo._versao_do_esquema(ro), atual)
 
     def test_linha_com_tipo_invalido_na_base_falha_em_claro(self) -> None:
         """A leitura revalida o domínio: uma linha corrompida à mão não entra
@@ -632,19 +684,21 @@ class Migracao1Para2(Base):
 
     def _gravar_v1(self, *candidatos: Candidato, loja: str = "loja-a") -> Path:
         """Uma base v1 real, escrita por SQL direto sobre o schema de 882df47
-        -- a v1 não tinha os CHECKs, por isso aceita o que a v2 recusa."""
+        -- a v1 não tinha os CHECKs (nem a coluna `valor`, da v4), por isso
+        aceita o que a v2 recusa."""
         caminho = registo.caminho_da_loja(loja)
         con = sqlite3.connect(caminho)
         con.executescript(_SQL_V1)
         con.execute("INSERT INTO meta (chave, valor) VALUES ('esquema', '1')")
-        colunas = ", ".join(registo._COLUNAS)
+        colunas_v1 = [c for c in registo._COLUNAS if c != "valor"]
+        colunas = ", ".join(colunas_v1)
         for c in candidatos:
             con.execute(
                 f"INSERT INTO candidatos ({colunas}) VALUES ("
-                + ", ".join("?" for _ in registo._COLUNAS) + ")",
+                + ", ".join("?" for _ in colunas_v1) + ")",
                 tuple(getattr(c, col) if col != "sinais_evidencia"
                       else registo._sinais_para_json(c.sinais_evidencia)
-                      for col in registo._COLUNAS),
+                      for col in colunas_v1),
             )
         con.commit()
         con.close()
@@ -759,14 +813,16 @@ class Migracao2Para3(Base):
     sem tocar em candidatos. A migração é tudo-ou-nada como as outras."""
 
     def _gravar_v2(self, *candidatos_: Candidato, loja: str = "loja-a") -> Path:
-        """Uma base v2 real: a v3 só acrescenta tabelas, por isso uma v2 é a
-        base atual sem elas e com a versão marcada a 2."""
+        """Uma base v2 real: a v3 só acrescenta tabelas e a v4 só a coluna
+        `valor`, por isso uma v2 é a base atual sem elas e sem ela, com a
+        versão marcada a 2."""
         caminho = registo.caminho_da_loja(loja)
         con = registo.abrir_db(caminho)
         for c in candidatos_:
             registo.inserir(con, c)
         con.execute("DROP TABLE evidencias")
         con.execute("DROP TABLE corridas")
+        con.execute("ALTER TABLE candidatos DROP COLUMN valor")
         con.execute("UPDATE meta SET valor = '2' WHERE chave = 'esquema'")
         con.commit()
         con.close()
@@ -777,7 +833,8 @@ class Migracao2Para3(Base):
         caminho = self._gravar_v2(c)
         con = registo.abrir_db(caminho)
         self.addCleanup(con.close)
-        self.assertEqual(registo._versao_do_esquema(con), 3)
+        # A v2 migra degrau a degrau até à versão atual (3, depois 4).
+        self.assertEqual(registo._versao_do_esquema(con), registo.SCHEMA_VERSAO)
         tabelas = {l[0] for l in con.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         self.assertEqual(tabelas, {"meta", "candidatos", "corridas",
@@ -790,7 +847,8 @@ class Migracao2Para3(Base):
         registo.abrir_db(caminho).close()
         for _ in range(2):
             con = registo.abrir_db(caminho)
-            self.assertEqual(registo._versao_do_esquema(con), 3)
+            self.assertEqual(registo._versao_do_esquema(con),
+                             registo.SCHEMA_VERSAO)
             con.close()
 
     def test_falha_a_meio_faz_rollback_integral(self) -> None:
@@ -811,6 +869,53 @@ class Migracao2Para3(Base):
         tabelas = {l[0] for l in ro.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         self.assertEqual(tabelas, {"meta", "candidatos"})
+
+
+class Migracao3Para4(Base):
+    """A v4 acrescenta a coluna `valor` aos candidatos. As linhas antigas
+    ficam com valor vazio e a dedupe_key intocada: a fórmula estruturada da
+    chave só se aplica com campo **e** valor preenchidos, por isso nada muda
+    para o conhecimento que já existia."""
+
+    def _gravar_v3(self, *candidatos_: Candidato, loja: str = "loja-a") -> Path:
+        """Uma base v3 real: a atual menos a coluna `valor`, marcada a 3."""
+        caminho = registo.caminho_da_loja(loja)
+        con = registo.abrir_db(caminho)
+        for c in candidatos_:
+            registo.inserir(con, c)
+        con.execute("ALTER TABLE candidatos DROP COLUMN valor")
+        con.execute("UPDATE meta SET valor = '3' WHERE chave = 'esquema'")
+        con.commit()
+        con.close()
+        return caminho
+
+    def test_v3_migra_com_os_dados_e_as_chaves_intactas(self) -> None:
+        antigo = self.novo(campo_ficha="dev.prazo_dias")  # sem valor: chave v3
+        caminho = self._gravar_v3(antigo)
+        con = registo.abrir_db(caminho)
+        self.addCleanup(con.close)
+        self.assertEqual(registo._versao_do_esquema(con), registo.SCHEMA_VERSAO)
+        colunas = {l[1] for l in con.execute("PRAGMA table_info(candidatos)")}
+        self.assertIn("valor", colunas)
+        lido = registo.obter(con, antigo.id)
+        self.assertEqual(lido.dedupe_key, antigo.dedupe_key)
+        self.assertEqual(lido.valor, "")
+        # E a base migrada aceita o fluxo novo: um candidato com valor
+        # estruturado grava-se e lê-se.
+        novo, criado = registo.inserir(con, self.novo(
+            afirmacao="As devoluções são aceites até 30 dias, em roupa.",
+            campo_ficha="dev.prazo_dias", valor="30"))
+        self.assertTrue(criado)
+        self.assertEqual(registo.obter(con, novo.id).valor, "30")
+
+    def test_reabrir_uma_base_migrada_e_idempotente(self) -> None:
+        caminho = self._gravar_v3(self.novo())
+        registo.abrir_db(caminho).close()
+        for _ in range(2):
+            con = registo.abrir_db(caminho)
+            self.assertEqual(registo._versao_do_esquema(con),
+                             registo.SCHEMA_VERSAO)
+            con.close()
 
 
 class Corridas(Base):
@@ -4243,6 +4348,37 @@ class Agregacao(BaseAgregacao):
         self.gravar(con, self.achado(), corrida=self.corrida(con))
         self.assertEqual(registo.obter(con, escritos[0].id).estado, "rejeitado")
 
+    def test_parafrase_depois_de_rejeicao_humana_nao_ressuscita(self) -> None:
+        """Duas redações do mesmo achado fechado (mesmo campo, valor,
+        condições e exceções) em duas corridas: a identidade estruturada
+        encontra o candidato rejeitado, e a decisão humana sobrevive à
+        paráfrase -- sem novo `a_rever`, sem reescrita."""
+        con = self.abrir()
+        primeira = self.corrida(con)
+        escritos1 = self.gravar(con, self.achado(
+            campo="dev.prazo_dias", valor="30",
+            afirmacao="As devoluções são aceites até 30 dias."),
+            corrida=primeira)
+        revisao.rejeitar(con, escritos1[0].id, por="Ana",
+                         nota="já não é assim")
+        segunda = self.corrida(con)
+        escritos2 = self.gravar(con, self.achado(
+            campo="dev.prazo_dias", valor="30",
+            afirmacao="O cliente pode devolver a encomenda até 30 dias.",
+            excerto="devolver a encomenda até 30 dias",
+            url=self.URL_B, sha256="cd" * 32), corrida=segunda)
+        self.assertEqual(escritos2[0].id, escritos1[0].id)
+        self.assertEqual(len(registo.listar(con)), 1)
+        depois = registo.obter(con, escritos1[0].id)
+        self.assertEqual(depois.estado, "rejeitado")
+        self.assertEqual(depois.revisto_por, "Ana")
+        self.assertEqual(depois.nota_revisao, "já não é assim")
+        # A observação da segunda corrida não se perde: fica ligada como
+        # evidência ao id canónico, sem tocar na decisão.
+        evidencias = registo.evidencias_de(con, escritos1[0].id)
+        self.assertEqual({e.corrida_id for e in evidencias},
+                         {primeira.id, segunda.id})
+
 
 class CoberturaDeCampo(BaseAgregacao):
     """Quando é que um achado cobre mesmo um campo -- correção de aprovação:
@@ -4301,6 +4437,95 @@ class KbSemCampo(BaseAgregacao):
         self.assertEqual(c.campo_ficha, "")
         self.assertEqual(c.categoria, "")
         self.assertEqual(registo.obter(con, c.id).afirmacao, c.afirmacao)
+
+
+class IdentidadeCondicional(BaseAgregacao):
+    """A identidade de um achado de valor fechado inclui as condições e as
+    exceções: «30 dias apenas para roupa» e «30 dias apenas para sapatos»
+    são duas regras -- não se fundem, não se suportam e não se contradizem."""
+
+    def test_mesmo_valor_com_condicoes_diferentes_da_dois_candidatos(
+            self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        condicoes="apenas para roupa",
+                        afirmacao="Aceitamos devoluções até 30 dias, apenas "
+                                  "para roupa."),
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        condicoes="apenas para sapatos",
+                        afirmacao="Aceitamos devoluções até 30 dias, apenas "
+                                  "para sapatos.",
+                        url=self.URL_B, sha256="cd" * 32))
+        self.assertEqual(len(escritos), 2)
+        # Cada regra ficou com a sua condição e só com a sua proveniência:
+        # nenhuma virou um candidato que representa uma condição com as
+        # evidências das duas.
+        self.assertEqual({c.condicoes for c in escritos},
+                         {"apenas para roupa", "apenas para sapatos"})
+        for c in escritos:
+            self.assertEqual(len(registo.evidencias_de(con, c.id)), 1)
+            self.assertNotIn("multiplas_fontes", c.sinais_evidencia)
+        self.assertEqual({registo.evidencias_de(con, c.id)[0].url
+                          for c in escritos}, {self.URL_A, self.URL_B})
+
+    def test_excecoes_diferentes_tambem_separam(self) -> None:
+        con = self.abrir()
+        escritos = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        excecoes="exceto artigos em saldo",
+                        afirmacao="30 dias, exceto artigos em saldo."),
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        excecoes="exceto roupa interior",
+                        afirmacao="30 dias, exceto roupa interior.",
+                        url=self.URL_B, sha256="cd" * 32))
+        self.assertEqual(len(escritos), 2)
+        self.assertEqual({c.excecoes for c in escritos},
+                         {"exceto artigos em saldo", "exceto roupa interior"})
+
+    def test_condicoes_diferentes_com_valores_diferentes_nao_conflituam(
+            self) -> None:
+        """«30 dias para roupa» e «14 dias para sapatos» não se contradizem:
+        são duas regras sobre universos diferentes, não um conflito."""
+        con = self.abrir()
+        a, b = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        condicoes="apenas para roupa",
+                        afirmacao="O prazo é 30 dias, apenas para roupa."),
+            self.achado(campo="dev.prazo_dias", valor="14",
+                        condicoes="apenas para sapatos",
+                        afirmacao="O prazo é 14 dias, apenas para sapatos.",
+                        url=self.URL_B, sha256="cd" * 32))
+        self.assertEqual(a.conflito_com, "")
+        self.assertEqual(b.conflito_com, "")
+        self.assertNotIn("conflito", a.sinais_evidencia)
+        self.assertNotIn("conflito", b.sinais_evidencia)
+
+    def test_a_mesma_regra_com_outra_redacao_funde(self) -> None:
+        """O contrapeso: mesma condição e mesmo valor com redação diferente
+        é a mesma regra -- funde, ganha multiplas_fontes e não perde nenhuma
+        proveniência."""
+        con = self.abrir()
+        escritos = self.gravar(
+            con,
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        condicoes="apenas para roupa",
+                        afirmacao="Aceitamos devoluções até 30 dias, apenas "
+                                  "para roupa."),
+            self.achado(campo="dev.prazo_dias", valor="30",
+                        condicoes="apenas para roupa",
+                        afirmacao="A roupa pode ser devolvida em 30 dias.",
+                        excerto="devolvida em 30 dias",
+                        url=self.URL_B, sha256="cd" * 32))
+        self.assertEqual(len(escritos), 1)
+        c = escritos[0]
+        self.assertEqual(c.condicoes, "apenas para roupa")
+        self.assertIn("multiplas_fontes", c.sinais_evidencia)
+        self.assertEqual({e.url for e in registo.evidencias_de(con, c.id)},
+                         {self.URL_A, self.URL_B})
 
 
 class ConflitoDeterministico(BaseAgregacao):
@@ -4447,6 +4672,123 @@ class ConflitoDeterministico(BaseAgregacao):
         # E a evidência nova do «30 dias» ligou-se ao id canónico.
         self.assertTrue(any(e.candidato_id == antigo.id
                             for e in registo.evidencias_de(con, antigo.id)))
+
+
+class EscritaAtomica(BaseAgregacao):
+    """A escrita do conjunto é uma só transação: candidatos, marcas de
+    conflito e evidências entram juntos ou não entram. Uma falha a meio --
+    na segunda inserção, nas evidências, ou por outra conexão com a base
+    bloqueada -- não deixa meio conjunto nem referências órfãs."""
+
+    def _dois_achados_em_conflito(self) -> tuple[extracao.Achado, ...]:
+        return (self.achado(campo="dev.prazo_dias", valor="30",
+                            afirmacao="O prazo é 30 dias."),
+                self.achado(campo="dev.prazo_dias", valor="14",
+                            afirmacao="O prazo é 14 dias.",
+                            url=self.URL_B, sha256="cd" * 32))
+
+    def _nada_gravado(self, con, corrida_id: str) -> None:
+        self.assertEqual(registo.listar(con), [])
+        self.assertEqual(
+            con.execute("SELECT COUNT(*) FROM evidencias").fetchone()[0], 0)
+        # A corrida continua a_correr: pode ser repetida sem resíduos.
+        self.assertEqual(registo.corrida(con, corrida_id).estado, "a_correr")
+
+    def test_falha_na_segunda_insercao_faz_rollback_do_primeiro(self) -> None:
+        """A segunda inserção de candidato falha: o primeiro, já escrito na
+        mesma transação, não pode ficar -- não há meio conjunto."""
+        con = self.abrir()
+        c = self.corrida(con)
+        original = registo._inserir
+        feitas: list[str] = []
+
+        def falhar_na_segunda(con_, candidato):
+            feitas.append(candidato.id)
+            if len(feitas) == 2:
+                raise ErroCandidato("colisão de id simulada a meio do lote")
+            return original(con_, candidato)
+
+        with patch.object(registo, "_inserir", falhar_na_segunda):
+            with self.assertRaises(ErroCandidato):
+                self.gravar(con, *self._dois_achados_em_conflito(), corrida=c)
+        self._nada_gravado(con, c.id)
+        # E a repetição sem a falha grava o conjunto inteiro e coerente.
+        a, b = self.gravar(con, *self._dois_achados_em_conflito(), corrida=c)
+        self.assertEqual(a.conflito_com, b.id)
+        self.assertEqual(b.conflito_com, a.id)
+
+    def test_falha_a_meio_das_evidencias_faz_rollback_dos_candidatos(
+            self) -> None:
+        """Os candidatos e as marcas de conflito já foram escritos quando a
+        segunda evidência falha: nada disso pode ficar para trás."""
+        con = self.abrir()
+        c = self.corrida(con)
+        original = registo._inserir_evidencia
+        feitas: list[str] = []
+
+        def falhar_na_segunda(con_, evidencia):
+            feitas.append(evidencia.id)
+            if len(feitas) == 2:
+                raise sqlite3.OperationalError("disco cheio a meio do lote")
+            return original(con_, evidencia)
+
+        with patch.object(registo, "_inserir_evidencia", falhar_na_segunda):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.gravar(con, *self._dois_achados_em_conflito(), corrida=c)
+        self._nada_gravado(con, c.id)
+
+    def test_base_bloqueada_por_outra_conexao_nao_deixa_parciais(self) -> None:
+        """Concorrência real: outra conexão segura o lock de escrita. O
+        gravar falha em claro sem escrever nada; quando o lock é largado, a
+        repetição grava o conjunto inteiro com ids canónicos."""
+        con = self.abrir()
+        c = self.corrida(con)
+        outra = sqlite3.connect(registo.caminho_da_loja("loja-a"))
+        self.addCleanup(outra.close)
+        outra.execute("BEGIN IMMEDIATE")
+        outra.execute(
+            "INSERT INTO meta (chave, valor) VALUES ('lock-de-teste', '1')")
+        con.execute("PRAGMA busy_timeout = 0")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.gravar(con, *self._dois_achados_em_conflito(), corrida=c)
+        self._nada_gravado(con, c.id)
+        outra.rollback()  # larga o lock sem gravar a marca
+        a, b = self.gravar(con, *self._dois_achados_em_conflito(), corrida=c)
+        self.assertEqual(a.conflito_com, b.id)
+        self.assertEqual(b.conflito_com, a.id)
+        for evidencias in (registo.evidencias_de(con, a.id),
+                           registo.evidencias_de(con, b.id)):
+            self.assertEqual(len(evidencias), 1)
+
+    def test_nenhum_conflito_com_fica_orfao(self) -> None:
+        """Todo o `conflito_com` gravado resolve para um candidato que
+        existe nesta base -- o id canónico persistido, nunca um pré-alocado
+        descartado pelo ON CONFLICT."""
+        con = self.abrir()
+        primeira = self.corrida(con)
+        self.gravar(con, self.achado(campo="dev.prazo_dias", valor="30",
+                                     afirmacao="O prazo é 30 dias."),
+                    corrida=primeira)
+        segunda = self.corrida(con)
+        # O «30» já existe (dedupe na mesma corrida em que o «14» e o «60»
+        # nascem): os ids pré-alocados são descartados e o anel tem de se
+        # fechar sobre os canónicos.
+        self.gravar(con,
+                    self.achado(campo="dev.prazo_dias", valor="30",
+                                afirmacao="O prazo é 30 dias.",
+                                url="https://loja.example/termos"),
+                    self.achado(campo="dev.prazo_dias", valor="14",
+                                afirmacao="O prazo é 14 dias.",
+                                url=self.URL_B, sha256="cd" * 32),
+                    corrida=segunda)
+        candidatos_lidos = registo.listar(con)
+        ids = {c.id for c in candidatos_lidos}
+        self.assertEqual(len(ids), 2)
+        for candidato in candidatos_lidos:
+            if candidato.conflito_com:
+                self.assertIn(candidato.conflito_com, ids)
+                self.assertIsNotNone(
+                    registo.obter(con, candidato.conflito_com))
 
 
 class LacunasEPerguntas(BaseAgregacao):

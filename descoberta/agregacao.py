@@ -12,9 +12,13 @@ A fusão é conservadora de propósito -- fundir mal apaga conhecimento:
   equivalência semântica em que o sistema pode confiar, porque a chave veio
   do catálogo canónico e não da redação da página. Dentro do campo, achados
   de tipo fechado (inteiro, moeda, sim_nao, escolha, escala) com valor
-  subdividem pelo valor normalizado; os de tipo textual e os vagos subdividem
-  pela `chave_dedupe` exata. «Trocas em 30 dias» e «Pode trocar até 30 dias»
-  fundem-se se e só se mapearem o mesmo campo com o mesmo valor.
+  subdividem pelo valor normalizado **e pelas condições/exceções
+  normalizadas**: «30 dias apenas para roupa» e «30 dias apenas para
+  sapatos» são duas regras condicionais diferentes, e fundi-las fazia um
+  candidato representar uma das condições com as evidências das duas. Os de
+  tipo textual e os vagos subdividem pela `chave_dedupe` exata. «Trocas em
+  30 dias» e «Pode trocar até 30 dias» fundem-se se e só se mapearem o
+  mesmo campo, com o mesmo valor e as mesmas condições.
 - Achados **sem `campo`** agrupam só por `chave_dedupe` exata: redações
   diferentes não se fundem, porque fundir por semelhança de texto exigiria a
   semântica que esta V1 não tem.
@@ -37,23 +41,35 @@ Ids canónicos
 existente, com outro id do que o pré-alocado. É esse id, e nunca o
 pré-alocado, que entra em `evidencias.candidato_id`: uma evidência que
 apontasse para um id descartado pelo ON CONFLICT apontava para o vazio.
-O mesmo vale para `conflito_com`: os ids do par são resolvidos contra a base
-(`por_dedupe`) **antes** de qualquer escrita, e só se pré-aloca um id para o
-candidato que ainda não existe. Um candidato já persistido nunca é
-reescrito -- se ele nasceu antes do conflito ser visto, o `conflito_com`
-fica na cara nova, que aponta para ele.
+O mesmo vale para `conflito_com`: só é escrito **depois** de todos os
+candidatos do conjunto estarem persistidos, e aponta sempre para o id
+canónico do par -- nunca para um id pré-alocado.
+
+Escrita atómica
+---------------
+`gravar()` escreve o conjunto inteiro -- candidatos, marcas de conflito e
+evidências -- numa **única transação**: os núcleos do registo
+(`_inserir`/`_inserir_evidencia`) não comitam, e qualquer falha a meio faz
+rollback de tudo. Não há meio conjunto gravado: nem candidato sem
+evidência, nem `conflito_com` órfão, nem evidência a apontar para um id que
+ficou por persistir. Uma falha (disco, colisão de id, outra conexão com a
+base bloqueada) deixa a base exatamente como estava e a corrida `a_correr`
+-- a CLI regista o consumo na mesma (as chamadas foram pagas) e a corrida
+pode ser repetida.
 
 Conflitos
 ---------
 Conflito determinístico = dois achados do **mesmo campo**, de tipo fechado,
-com valores normalizados diferentes: inteiro/moeda/escala com números
-diferentes, sim_nao com sim contra nao, escolha com membros diferentes. Tipo
-textual nunca é conflito (texto livre diferente não é prova de contradição)
-e um achado vago nunca conflita (ambiguidade não contradiz nada). O resultado
-são N candidatos, **nenhum vencedor**: cada um ganha o sinal `conflito` (a
-força cai para moderada, por regra do domínio) e um `conflito_com` que
-aponta para o seguinte do conjunto, em anel -- com três valores, a→b, b→c,
-c→a, e qualquer um leva aos outros.
+com **as mesmas condições e exceções** e valores normalizados diferentes:
+inteiro/moeda/escala com números diferentes, sim_nao com sim contra nao,
+escolha com membros diferentes. Condições diferentes nunca são conflito:
+«30 dias para roupa» e «14 dias para sapatos» não se contradizem, são duas
+regras. Tipo textual nunca é conflito (texto livre diferente não é prova de
+contradição) e um achado vago nunca conflita (ambiguidade não contradiz
+nada). O resultado são N candidatos, **nenhum vencedor**: cada um ganha o
+sinal `conflito` (a força cai para moderada, por regra do domínio) e um
+`conflito_com` que aponta para o seguinte do conjunto, em anel -- com três
+valores, a→b, b→c, c→a, e qualquer um leva aos outros.
 """
 
 from __future__ import annotations
@@ -156,14 +172,16 @@ def agrupar(loja: str, achados: Iterable[Achado]) -> list[list[Achado]]:
     for chave, do_campo in com_campo.items():
         campo = catalogo.POR_CHAVE[chave]
         if campo.tipo in catalogo.TIPOS_FECHADOS:
-            # Tipo fechado: o valor é a equivalência. Vagos e valores limpos
-            # não têm valor com que agrupar -- ficam pela dedupe exata.
-            por_valor: dict[str, list[Achado]] = {}
+            # Tipo fechado: a equivalência é o valor **e as condições**.
+            # Duas regras com o mesmo valor mas condições ou exceções
+            # diferentes são conhecimento diferente e não se fundem. Vagos e
+            # valores limpos não têm valor com que agrupar -- ficam pela
+            # dedupe exata.
+            por_valor: dict[tuple[str, str, str], list[Achado]] = {}
             livres: dict[str, list[Achado]] = {}
             for a in do_campo:
                 if a.natureza != "vaga" and a.valor:
-                    por_valor.setdefault(
-                        candidatos._normalizar(a.valor), []).append(a)
+                    por_valor.setdefault(_condicional(a), []).append(a)
                 else:
                     livres.setdefault(
                         _chave_sem_campo(loja, a), []).append(a)
@@ -180,31 +198,46 @@ def agrupar(loja: str, achados: Iterable[Achado]) -> list[list[Achado]]:
     return grupos
 
 
-def _candidato(loja: str, grupo: list[Achado], conflito_com: str = "",
-               id: str = "") -> candidatos.Candidato:
+def _condicional(a: Achado) -> tuple[str, str, str]:
+    """A identidade determinística de um achado de valor fechado.
+
+    Valor, condições e exceções normalizados: é por estes componentes -- e
+    não pela frase -- que dois achados são a mesma regra, se fundem, ou se
+    contradizem.
+    """
+    return (candidatos._normalizar(a.valor),
+            candidatos._normalizar(a.condicoes),
+            candidatos._normalizar(a.excecoes))
+
+
+def _candidato(loja: str, grupo: list[Achado]) -> candidatos.Candidato:
     a = grupo[0]
     campo = catalogo.POR_CHAVE.get(a.campo) if a.campo else None
-    sinais = _sinais(grupo)
-    if conflito_com:
-        sinais = tuple(sorted(set(sinais) | {"conflito"}))
+    # O valor persistido é o dos tipos fechados: é ele que ancora a identidade
+    # determinística do candidato (ver candidatos.chave_dedupe). Num campo
+    # textual a resposta é a afirmação, e o valor não entra na identidade.
+    valor = a.valor if (campo is not None
+                        and campo.tipo in catalogo.TIPOS_FECHADOS) else ""
     return candidatos.novo(
         loja=loja, tipo="FACT", afirmacao=a.afirmacao, topico=a.topico,
         categoria=campo.seccao if campo else "",
         condicoes=a.condicoes, excecoes=a.excecoes,
         fonte_url=a.url, fonte_excerto=a.excerto, fonte_hash=a.sha256,
-        fonte_tipo=FONTE_TIPO, sinais_evidencia=sinais,
-        campo_ficha=a.campo, conflito_com=conflito_com, id=id,
+        fonte_tipo=FONTE_TIPO, sinais_evidencia=_sinais(grupo),
+        campo_ficha=a.campo, valor=valor,
     )
 
 
 def _conjuntos_de_conflito(grupos: list[list[Achado]]) -> list[list[int]]:
     """Os conjuntos de grupos que se contradizem deterministicamente.
 
-    Mesmo campo, tipo fechado, valores diferentes -- o agrupamento já garante
-    que dois grupos do mesmo campo fechado com valor têm valores diferentes.
-    Vagos e grupos sem valor ficam de fora: não há nada com que contradizer.
+    Mesmo campo, tipo fechado, **mesmas condições e exceções**, valores
+    diferentes -- o agrupamento já garante que dois grupos com a mesma
+    identidade condicional têm valores diferentes. Condições diferentes
+    nunca são conflito: são duas regras, não uma contradição. Vagos e grupos
+    sem valor ficam de fora: não há nada com que contradizer.
     """
-    por_campo: dict[str, list[int]] = {}
+    por_identidade: dict[tuple[str, str, str], list[int]] = {}
     for i, grupo in enumerate(grupos):
         primeiro = grupo[0]
         campo = catalogo.POR_CHAVE.get(primeiro.campo) if primeiro.campo else None
@@ -212,8 +245,9 @@ def _conjuntos_de_conflito(grupos: list[list[Achado]]) -> list[list[int]]:
             continue
         if primeiro.natureza == "vaga" or not primeiro.valor:
             continue
-        por_campo.setdefault(primeiro.campo, []).append(i)
-    return [idxs for idxs in por_campo.values() if len(idxs) > 1]
+        por_identidade.setdefault(
+            (primeiro.campo,) + _condicional(primeiro)[1:], []).append(i)
+    return [idxs for idxs in por_identidade.values() if len(idxs) > 1]
 
 
 def _evidencia(a: Achado, candidato_id: str, corrida_id: str
@@ -230,40 +264,46 @@ def gravar(con: sqlite3.Connection, *, loja: str, corrida_id: str,
 
     Todos nascem `a_rever` -- o `inserir()` recusa qualquer outra coisa.
 
-    Os ids canónicos são resolvidos **antes** de qualquer escrita: quem já
-    existe na base (`por_dedupe`) empresta o seu id ao `conflito_com` do par
-    e não é reescrito; quem não existe recebe um id pré-alocado que o
-    `inserir()` vai mesmo persistir. O id que vai para cada evidência é
-    sempre o do candidato **devolvido** pelo `inserir()` ou encontrado na
-    base -- nunca um id pré-alocado que o ON CONFLICT tenha descartado.
+    A escrita do conjunto é **atómica**: candidatos, marcas de conflito e
+    evidências correm numa única transação (os núcleos `_inserir` e
+    `_inserir_evidencia` do registo não comitam). Qualquer falha a meio --
+    disco, colisão de id, outra conexão com a base bloqueada -- faz rollback
+    de tudo: nunca fica meio conjunto gravado, nem um `conflito_com` órfão,
+    nem uma evidência a apontar para um id que não chegou a existir.
+
+    Os `conflito_com` só se escrevem **depois** de todos os candidatos do
+    conjunto estarem persistidos, e apontam sempre para o id canónico -- o
+    da linha efetivamente persistida, que o `_inserir()` devolve. Um
+    candidato que já existia nunca é reescrito: se nasceu antes do conflito
+    ser visto, é a cara nova que aponta para ele.
     """
     grupos = agrupar(loja, achados)
-    # Cada candidato é construído uma vez: o id pré-alocado é estável, para o
-    # `conflito_com` do par poder apontar para ele antes de ele existir na
-    # base -- e ser esse mesmo id que o `inserir()` persiste.
     construidos = [_candidato(loja, g) for g in grupos]
-    canonicos = [
-        (existente.id, existente)
-        if (existente := registo.por_dedupe(con, c.dedupe_key)) else (c.id, None)
-        for c in construidos
-    ]
-    for conjunto in _conjuntos_de_conflito(grupos):
-        for ordem, i in enumerate(conjunto):
-            alvo = canonicos[conjunto[(ordem + 1) % len(conjunto)]][0]
-            c = construidos[i]
-            if canonicos[i][1] is not None:
-                continue  # já existe: não se reescreve, o par aponta para ele
-            sinais = tuple(sorted(set(c.sinais_evidencia) | {"conflito"}))
-            construidos[i] = _candidato(loja, grupos[i], conflito_com=alvo,
-                                        id=c.id)
-    escritos: list[candidatos.Candidato] = []
-    for grupo, c in zip(grupos, construidos):
-        persistido, _criado = registo.inserir(con, c)
-        for a in grupo:
-            registo.inserir_evidencia(
-                con, _evidencia(a, persistido.id, corrida_id))
-        escritos.append(persistido)
-    return tuple(escritos)
+    try:
+        persistidos: list[candidatos.Candidato] = []
+        criados: list[bool] = []
+        for c in construidos:
+            persistido, criado = registo._inserir(con, c)
+            persistidos.append(persistido)
+            criados.append(criado)
+        # Conflitos: anel sobre os ids canónicos já persistidos, e só se
+        # marca quem nasceu nesta corrida.
+        for conjunto in _conjuntos_de_conflito(grupos):
+            for ordem, i in enumerate(conjunto):
+                if not criados[i]:
+                    continue  # já existia: não se reescreve
+                alvo = persistidos[conjunto[(ordem + 1) % len(conjunto)]].id
+                persistidos[i] = registo._marcar_conflito(
+                    con, persistidos[i].id, alvo)
+        for grupo, persistido in zip(grupos, persistidos):
+            for a in grupo:
+                registo._inserir_evidencia(
+                    con, _evidencia(a, persistido.id, corrida_id))
+    except BaseException:
+        con.rollback()
+        raise
+    con.commit()
+    return tuple(persistidos)
 
 
 def perguntas_em_falta(con: sqlite3.Connection, *, loja: str,

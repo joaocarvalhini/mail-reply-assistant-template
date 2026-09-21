@@ -25,17 +25,19 @@ rever um -- abre a base para escrita. As ferramentas de leitura abrem-na em
 
 Esquema
 -------
-Versão 3, guardada em `meta.esquema`: a 1 era a criação original, a 2
+Versão 4, guardada em `meta.esquema`: a 1 era a criação original, a 2
 acrescenta os CHECKs de vocabulário/autoria e o registo da dona em
 `meta.loja`, a 3 acrescenta as tabelas `corridas` e `evidencias` do KD-4 --
 o registo de cada corrida de extração (páginas, chamadas, contadores de
-tokens, estado) e a proveniência 1:N dos candidatos. Uma base mais velha é
-migrada aqui (`_MIGRACOES`: passos entre versões já existentes, cada um
-tudo-ou-nada dentro de uma transação); uma mais nova do que o código é
-recusada, porque lê-la às cegas podia deitar fora colunas que alguém mais
-novo escreveu. Um ficheiro sem schema nenhum é tratado como base nova; um
-ficheiro com uma estrutura que não é a nossa não é tocado -- podia estar a
-cobrir dados de alguém.
+tokens, estado) e a proveniência 1:N dos candidatos -- e a 4 acrescenta a
+coluna `valor` dos candidatos, que ancora a dedupe do conhecimento fechado
+pelos componentes determinísticos em vez da frase (ver candidatos.py). Uma
+base mais velha é migrada aqui (`_MIGRACOES`: passos entre versões já
+existentes, cada um tudo-ou-nada dentro de uma transação); uma mais nova do
+que o código é recusada, porque lê-la às cegas podia deitar fora colunas que
+alguém mais novo escreveu. Um ficheiro sem schema nenhum é tratado como base
+nova; um ficheiro com uma estrutura que não é a nossa não é tocado -- podia
+estar a cobrir dados de alguém.
 
 Metering
 --------
@@ -63,11 +65,12 @@ from descoberta.candidatos import (
     Candidato,
     ErroCandidato,
     agora,
+    forca_de,
     validar,
 )
 from nucleo.config import confirmar_nome_utilizavel, pasta_de_estado
 
-SCHEMA_VERSAO = 3
+SCHEMA_VERSAO = 4
 
 # As migrações são passos entre versões já existentes, {versao_alvo: função}.
 # Cada função corre dentro da transação aberta pelo abrir_db: ou a base chega
@@ -83,8 +86,8 @@ _MIGRACOES: dict[int, Callable[[sqlite3.Connection], None]] = {}
 # uma mudança tem de tocar nos dois sítios.
 #
 # O corpo da tabela vive separado do CREATE porque o SQLite não deixa
-# acrescentar CHECKs por ALTER: a migração 1 → 2 recria a tabela com este
-# mesmo texto, e ter uma só fonte impede que criar e migrar divirjam.
+# acrescentar CHECKs por ALTER: a migração 1 → 2 recria a tabela a partir
+# deste texto, e ter uma só fonte impede que criar e migrar divirjam.
 _TABELA_CANDIDATOS = """
     id                 TEXT PRIMARY KEY,
     dedupe_key         TEXT NOT NULL UNIQUE,
@@ -107,6 +110,7 @@ _TABELA_CANDIDATOS = """
         ('a_rever', 'aprovado', 'editado', 'rejeitado', 'perguntar')),
     conflito_com       TEXT NOT NULL DEFAULT '',
     campo_ficha        TEXT NOT NULL DEFAULT '',
+    valor              TEXT NOT NULL DEFAULT '',
     criado_em          TEXT NOT NULL,
     revisto_em         TEXT NOT NULL DEFAULT '',
     revisto_por        TEXT NOT NULL DEFAULT '',
@@ -114,6 +118,16 @@ _TABELA_CANDIDATOS = """
     materializado_em   TEXT NOT NULL DEFAULT '',
     CHECK (estado = 'a_rever' OR (revisto_por <> '' AND revisto_em <> ''))
 """
+
+# O corpo da tabela tal como existia nas versões 2 e 3: igual ao atual mas
+# sem a coluna `valor`, que só a v4 acrescenta (por ALTER, na migração
+# 3 → 4). A migração 1 → 2 recria a tabela com este texto; se recriasse já
+# com `valor`, o degrau 3 → 4 falhava com coluna duplicada nas bases que
+# vêm de trás. Derivar do mesmo corpo mantém uma só fonte.
+_TABELA_CANDIDATOS_V3 = "\n".join(
+    linha for linha in _TABELA_CANDIDATOS.split("\n")
+    if not linha.strip().startswith("valor ")
+)
 
 # As tabelas do KD-4. `corridas` regista cada corrida de extração como um
 # acontecimento (uma linha nova por corrida, nunca reescrita depois de
@@ -182,8 +196,8 @@ _COLUNAS = (
     "afirmacao", "afirmacao_original", "orientacao_cliente", "condicoes",
     "excecoes", "fonte_url", "fonte_excerto", "fonte_hash", "fonte_tipo",
     "forca_evidencia", "sinais_evidencia", "estado", "conflito_com",
-    "campo_ficha", "criado_em", "revisto_em", "revisto_por", "nota_revisao",
-    "materializado_em",
+    "campo_ficha", "valor", "criado_em", "revisto_em", "revisto_por",
+    "nota_revisao", "materializado_em",
 )
 
 _COLUNAS_CORRIDA = (
@@ -416,15 +430,16 @@ def _dona(con: sqlite3.Connection) -> str:
     return _valor_meta(con, "loja")
 
 
-def _de_linha(linha: tuple) -> Candidato:
+def _de_linha(linha: tuple, colunas: tuple[str, ...] = _COLUNAS) -> Candidato:
     """Uma linha da base → domínio, passando pela validação de domínio.
 
     A base é escrita por este módulo, mas não se confia nela: uma linha
     corrompida à mão (ou por um bug) falha em claro aqui, em vez de entrar no
     domínio com um estado fora do vocabulário ou uma força que os sinais não
-    dão.
+    dão. A migração 1 → 2 lê com as colunas da v1 (sem `valor`): o que falta
+    fica com o omisso do dataclass.
     """
-    dados = dict(zip(_COLUNAS, linha))
+    dados = dict(zip(colunas, linha))
     dados["sinais_evidencia"] = _sinais_de_json(dados["sinais_evidencia"],
                                                 dados["id"])
     c = Candidato(**dados)
@@ -453,7 +468,8 @@ def _migrar_1_para_2(con: sqlite3.Connection) -> None:
     """A versão 2 é a 1 mais os dois CHECKs (vocabulário de estados; estado
     revisto exige autoria) e a dona em meta.loja. O SQLite não deixa
     acrescentar CHECKs por ALTER, por isso a tabela é recriada: renomear a
-    v1, criar a v2 com o mesmo texto da criação, copiar, largar a v1,
+    v1, criar a v2 com o corpo então vigente (`_TABELA_CANDIDATOS_V3`, sem a
+    coluna `valor` que só a v4 acrescenta), copiar, largar a v1,
     reconstruir o índice. O meta.esquema avança depois, na mesma transação
     (é o abrir_db que a abre e a fecha).
 
@@ -464,10 +480,11 @@ def _migrar_1_para_2(con: sqlite3.Connection) -> None:
     inteira -- o rollback do abrir_db deixa a base v1 como estava -- em vez
     de a silenciar ou de a copiar para um schema que a recusaria a meio.
     """
-    colunas = ", ".join(_COLUNAS)
-    linhas = con.execute(f"SELECT {colunas} FROM candidatos").fetchall()
+    colunas = tuple(c for c in _COLUNAS if c != "valor")  # as da v1
+    lista = ", ".join(colunas)
+    linhas = con.execute(f"SELECT {lista} FROM candidatos").fetchall()
     for linha in linhas:
-        c = _de_linha(linha)  # vocabulário, força e dedupe coerentes
+        c = _de_linha(linha, colunas)  # vocabulário, força e dedupe coerentes
         if c.estado != ESTADO_INICIAL and not (c.revisto_por and c.revisto_em):
             raise ErroEsquema(
                 f"a migração 1 → 2 abortou: o candidato {c.id} está "
@@ -475,9 +492,9 @@ def _migrar_1_para_2(con: sqlite3.Connection) -> None:
                 "versão 2 não admite. A base ficou como estava."
             )
     con.execute("ALTER TABLE candidatos RENAME TO candidatos_v1")
-    con.execute(f"CREATE TABLE candidatos ({_TABELA_CANDIDATOS})")
+    con.execute(f"CREATE TABLE candidatos ({_TABELA_CANDIDATOS_V3})")
     con.execute(
-        f"INSERT INTO candidatos ({colunas}) SELECT {colunas} FROM candidatos_v1"
+        f"INSERT INTO candidatos ({lista}) SELECT {lista} FROM candidatos_v1"
     )
     con.execute("DROP TABLE candidatos_v1")
     con.execute("CREATE INDEX candidatos_estado ON candidatos (estado)")
@@ -505,22 +522,35 @@ def _migrar_2_para_3(con: sqlite3.Connection) -> None:
 _MIGRACOES[3] = _migrar_2_para_3
 
 
-def inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
-    """Grava o candidato. Devolve (candidato, criado).
+def _migrar_3_para_4(con: sqlite3.Connection) -> None:
+    """A versão 4 é a 3 mais a coluna `valor` dos candidatos.
 
-    A dedupe_key é UNIQUE: reinserir o mesmo conhecimento na mesma loja não
-    cria outra linha nem altera a que lá está -- devolve-a. É essa a semântica
-    do DO NOTHING: o que já foi revisto (aprovado, editado, rejeitado) não é
-    reescrito por uma redescoberta do mesmo trecho.
+    O `valor` ancora a dedupe do conhecimento fechado (campo + valor +
+    condições + exceções, sem a frase -- ver candidatos.py). As linhas
+    antigas ficam com `valor` vazio: a sua dedupe_key foi calculada pela
+    fórmula da afirmação e continua válida, porque a fórmula estruturada só
+    se aplica quando campo e valor estão ambos preenchidos. Nenhuma chave
+    existente muda, e nenhum dado é reescrito -- o preço, assumido, é uma
+    possível redescoberta pontual de um candidato pré-v4 cuja leitura nova
+    já venha com valor: nasce um novo `a_rever` em vez de bater na linha
+    antiga, e a revisão humana funde-os.
 
-    O isolamento por loja impõe-se aqui e não na CLI: um candidato cuja loja
-    não é a dona desta base é recusado, venha ele de onde vier.
+    O meta.esquema avança depois, na mesma transação (é o abrir_db que a
+    abre e a fecha), e qualquer falha faz rollback.
+    """
+    con.execute(
+        "ALTER TABLE candidatos ADD COLUMN valor TEXT NOT NULL DEFAULT ''")
 
-    E inserir é só para candidatos **novos**: `a_rever`, sem autoria, sem
-    revisão e sem edição pré-aplicadas. Um candidato já decidido não entra
-    por aqui -- nasce `a_rever` e é decidido pelo fluxo de revisão. A regra
-    vive neste limite e não no validar() de propósito: a leitura tem de
-    continuar a reconstruir da base linhas já revistas.
+
+_MIGRACOES[4] = _migrar_3_para_4
+
+
+def _inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
+    """O núcleo do inserir(), **sem commit nem rollback**.
+
+    Existe separado para quem grava um conjunto (a agregação) o poder fazer
+    numa só transação: aqui o commit não fecha nada e o rollback não desfaz
+    o trabalho de terceiros. Quem chama é dono da transação.
     """
     validar(c)
     if (c.estado != ESTADO_INICIAL or c.revisto_por or c.revisto_em
@@ -547,7 +577,6 @@ def inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
                   else _sinais_para_json(c.sinais_evidencia) for col in _COLUNAS),
         )
     except sqlite3.IntegrityError as erro:
-        con.rollback()
         # O DO NOTHING trata da dedupe_key; o único conflito de unicidade que
         # sobra e se espera é o id. O resto é erro inesperado e sobe como tal.
         if "candidatos.id" in str(erro):
@@ -556,13 +585,65 @@ def inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
                 "não se reutiliza, cria-se um candidato novo."
             ) from None
         raise
-    con.commit()
     if cur.rowcount:
         return c, True
     existente = por_dedupe(con, c.dedupe_key)
     if existente is None:  # não pode acontecer: o DO NOTHING diz que há conflito
         raise ErroCandidato(f"conflito de dedupe sem linha para {c.dedupe_key}.")
     return existente, False
+
+
+def inserir(con: sqlite3.Connection, c: Candidato) -> tuple[Candidato, bool]:
+    """Grava o candidato. Devolve (candidato, criado).
+
+    A dedupe_key é UNIQUE: reinserir o mesmo conhecimento na mesma loja não
+    cria outra linha nem altera a que lá está -- devolve-a. É essa a semântica
+    do DO NOTHING: o que já foi revisto (aprovado, editado, rejeitado) não é
+    reescrito por uma redescoberta do mesmo trecho.
+
+    O isolamento por loja impõe-se aqui e não na CLI: um candidato cuja loja
+    não é a dona desta base é recusado, venha ele de onde vier.
+
+    E inserir é só para candidatos **novos**: `a_rever`, sem autoria, sem
+    revisão e sem edição pré-aplicadas. Um candidato já decidido não entra
+    por aqui -- nasce `a_rever` e é decidido pelo fluxo de revisão. A regra
+    vive neste limite e não no validar() de propósito: a leitura tem de
+    continuar a reconstruir da base linhas já revistas.
+    """
+    try:
+        resultado = _inserir(con, c)
+    except BaseException:
+        con.rollback()
+        raise
+    con.commit()
+    return resultado
+
+
+def _marcar_conflito(con: sqlite3.Connection, id: str, conflito_com: str
+                     ) -> Candidato:
+    """Marca o conflito num candidato criado **nesta** corrida. Sem commit.
+
+    Só se aplica a linhas novas: um candidato que já existia nunca é
+    reescrito pela agregação -- se nasceu antes do conflito ser visto, é a
+    cara nova que aponta para ele. O `conflito_com` recebe sempre um id
+    canónico (o da linha efetivamente persistida do par), e a força é
+    rederivada dos sinais com `conflito` -- nunca se grava uma força que os
+    sinais não dão. A releitura final passa pela validação de domínio, que
+    recusa, entre o resto, um candidato em conflito consigo próprio.
+    """
+    atual = obter(con, id)
+    if atual is None:
+        raise ErroCandidato(
+            f"_marcar_conflito: o candidato {id} não existe nesta base.")
+    sinais = tuple(sorted(set(atual.sinais_evidencia) | {"conflito"}))
+    con.execute(
+        "UPDATE candidatos SET conflito_com = ?, sinais_evidencia = ?, "
+        "forca_evidencia = ? WHERE id = ?",
+        (conflito_com, _sinais_para_json(sinais), forca_de(sinais), id),
+    )
+    atualizado = obter(con, id)
+    assert atualizado is not None  # acabou de ser escrito por esta conexão
+    return atualizado
 
 
 def obter(con: sqlite3.Connection, id: str) -> Candidato | None:
@@ -913,16 +994,10 @@ def corrida(con: sqlite3.Connection, id: str) -> Corrida | None:
     return _corrida_de_linha(linha)
 
 
-def inserir_evidencia(con: sqlite3.Connection, e: Evidencia
-                      ) -> tuple[Evidencia, bool]:
-    """Grava a evidência. Devolve (evidencia, criada).
-
-    Idempotente pelo UNIQUE (corrida_id, candidato_id, url, sha256,
-    excerto): a mesma observação dentro da mesma corrida não se duplica; numa
-    corrida nova é uma linha nova, porque a chave inclui a corrida. Em
-    conflito devolve a linha que já lá está, como o `inserir()` dos
-    candidatos.
-    """
+def _inserir_evidencia(con: sqlite3.Connection, e: Evidencia
+                       ) -> tuple[Evidencia, bool]:
+    """O núcleo do inserir_evidencia(), **sem commit**: para a agregação
+    gravar candidatos, conflitos e evidências numa só transação."""
     _validar_evidencia(e)
     cur = con.execute(
         "INSERT INTO evidencias (" + ", ".join(_COLUNAS_EVIDENCIA)
@@ -930,7 +1005,6 @@ def inserir_evidencia(con: sqlite3.Connection, e: Evidencia
         "ON CONFLICT DO NOTHING",
         tuple(getattr(e, col) for col in _COLUNAS_EVIDENCIA),
     )
-    con.commit()
     if cur.rowcount:
         return e, True
     linha = con.execute(
@@ -941,6 +1015,25 @@ def inserir_evidencia(con: sqlite3.Connection, e: Evidencia
     if not linha:  # não pode acontecer: o DO NOTHING diz que há conflito
         raise ErroCandidato(f"conflito de evidência sem linha para {e.id}.")
     return _evidencia_de_linha(linha), False
+
+
+def inserir_evidencia(con: sqlite3.Connection, e: Evidencia
+                      ) -> tuple[Evidencia, bool]:
+    """Grava a evidência. Devolve (evidencia, criada).
+
+    Idempotente pelo UNIQUE (corrida_id, candidato_id, url, sha256,
+    excerto): a mesma observação dentro da mesma corrida não se duplica; numa
+    corrida nova é uma linha nova, porque a chave inclui a corrida. Em
+    conflito devolve a linha que já lá está, como o `inserir()` dos
+    candidatos.
+    """
+    try:
+        resultado = _inserir_evidencia(con, e)
+    except BaseException:
+        con.rollback()
+        raise
+    con.commit()
+    return resultado
 
 
 def evidencias_de(con: sqlite3.Connection, candidato_id: str

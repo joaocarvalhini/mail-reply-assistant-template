@@ -27,6 +27,20 @@ Deriva de (loja, tipo, tópico, afirmação, condições, exceções) normalizad
 candidato, e é isso que impede a redescoberta do mesmo trecho de criar um
 duplicado de algo que já foi revisto.
 
+Conhecimento estruturado: a chave não é a frase
+-----------------------------------------------
+Para conhecimento fechado e estruturado -- um candidato com `campo_ficha`
+do catálogo **e** `valor` do domínio fechado desse campo -- a chave deriva
+dos componentes determinísticos do conteúdo: (loja, tipo, campo, valor,
+condições, exceções), sem a afirmação. A frase é a formulação que o modelo
+encontrou, não o conhecimento: «As devoluções são aceites até 30 dias» e
+«Pode devolver a encomenda num prazo de 30 dias» são o mesmo facto
+(`dev.prazo_dias` = 30), e uma paráfrase não pode criar um candidato novo
+-- em particular, não pode ressuscitar como `a_rever` aquilo que uma pessoa
+já rejeitou. Isto é correspondência por componentes determinísticos, nunca
+semântica por modelo: dois valores diferentes, ou duas condições
+diferentes, continuam a ser dois candidatos.
+
 Condições e exceções entram na chave porque duas políticas com a mesma frase
 e condições diferentes **são conhecimento diferente** («trocas aceites» e
 «trocas aceites, exceto em saldos» não podem colidir e o segundo desaparecer
@@ -125,7 +139,8 @@ def _normalizar(texto: str) -> str:
 
 
 def chave_dedupe(loja: str, tipo: str, topico: str, afirmacao: str,
-                 condicoes: str = "", excecoes: str = "") -> str:
+                 condicoes: str = "", excecoes: str = "",
+                 campo_ficha: str = "", valor: str = "") -> str:
     """A chave de idempotência. Não é identidade: ver o docstring do módulo.
 
     A loja entra na chave apesar de cada loja ter a sua própria base: se um
@@ -133,9 +148,20 @@ def chave_dedupe(loja: str, tipo: str, topico: str, afirmacao: str,
     não colidir entre lojas. Condições e exceções entram porque distinguem
     conhecimento; a orientação ao cliente não entra, porque é formulação e
     não conteúdo -- ver o docstring do módulo.
+
+    Com `campo_ficha` e `valor` preenchidos (conhecimento fechado do
+    catálogo), a chave deriva dos componentes determinísticos -- campo,
+    valor, condições, exceções -- e não da frase: uma paráfrase do mesmo
+    facto é o mesmo candidato, e uma rejeição humana sobrevive-lhe.
     """
-    corpo = "\x1f".join((loja, tipo, _normalizar(topico), _normalizar(afirmacao),
-                         _normalizar(condicoes), _normalizar(excecoes)))
+    if campo_ficha.strip() and valor.strip():
+        corpo = "\x1f".join((loja, tipo, "campo", _normalizar(campo_ficha),
+                             _normalizar(valor), _normalizar(condicoes),
+                             _normalizar(excecoes)))
+    else:
+        corpo = "\x1f".join((loja, tipo, _normalizar(topico),
+                             _normalizar(afirmacao), _normalizar(condicoes),
+                             _normalizar(excecoes)))
     return hashlib.sha256(corpo.encode("utf-8")).hexdigest()
 
 
@@ -177,6 +203,11 @@ class Candidato:
     texto que a fonte produziu, preservado quando uma edição humana reescreve
     a afirmação. A V1 guarda original + atual e nada mais -- um histórico de
     versões é o Audit Trail do roadmap, não é desta macro.
+
+    `valor` é o valor fechado do `campo_ficha` quando o candidato responde a
+    um campo de tipo fechado (vazio nos restantes): é ele -- com o campo, as
+    condições e as exceções -- que ancora a dedupe_key do conhecimento
+    estruturado, em vez da frase que o modelo escolheu.
     """
 
     id: str
@@ -199,6 +230,7 @@ class Candidato:
     sinais_evidencia: tuple[str, ...] = ()
     conflito_com: str = ""
     campo_ficha: str = ""
+    valor: str = ""
     criado_em: str = ""
     revisto_em: str = ""
     revisto_por: str = ""
@@ -255,7 +287,8 @@ def validar(c: Candidato) -> None:
     # o candidato, não sobre o texto revisto -- é essa a regra da dedupe.
     original = c.afirmacao_original or c.afirmacao
     chave = chave_dedupe(c.loja, c.tipo, c.topico, original,
-                         c.condicoes, c.excecoes)
+                         c.condicoes, c.excecoes,
+                         campo_ficha=c.campo_ficha, valor=c.valor)
     if c.dedupe_key != chave:
         raise ErroCandidato(
             "dedupe_key não corresponde aos campos canónicos (loja, tipo, "
@@ -271,7 +304,7 @@ def novo(*, loja: str, tipo: str, afirmacao: str, topico: str = "",
          excecoes: str = "", fonte_url: str = "", fonte_excerto: str = "",
          fonte_hash: str = "", fonte_tipo: str = "",
          sinais_evidencia: Iterable[str] = (), conflito_com: str = "",
-         campo_ficha: str = "", id: str = "") -> Candidato:
+         campo_ficha: str = "", valor: str = "", id: str = "") -> Candidato:
     """Um candidato novo, sempre `a_rever`, com a força derivada dos sinais.
 
     A força não é um parâmetro: é calculada aqui a partir dos sinais, para
@@ -282,7 +315,8 @@ def novo(*, loja: str, tipo: str, afirmacao: str, topico: str = "",
     c = Candidato(
         id=id or novo_id(),
         dedupe_key=chave_dedupe(loja, tipo, topico, afirmacao,
-                                condicoes, excecoes),
+                                condicoes, excecoes,
+                                campo_ficha=campo_ficha, valor=valor),
         loja=loja,
         tipo=tipo,
         afirmacao=afirmacao,
@@ -300,6 +334,7 @@ def novo(*, loja: str, tipo: str, afirmacao: str, topico: str = "",
         sinais_evidencia=tuple(sorted(set(sinais_evidencia))),
         conflito_com=conflito_com,
         campo_ficha=campo_ficha,
+        valor=valor,
         criado_em=agora(),
     )
     validar(c)
