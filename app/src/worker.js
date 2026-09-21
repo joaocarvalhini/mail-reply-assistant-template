@@ -1,5 +1,7 @@
 // O Worker de entrada do plano da app — `app.<dominio>` (BETA-ARCHITECTURE.md
-// §3.6, §3.7, §6).
+// §3.6, §3.7, §6) — e, desde M2-A, também do plano de agente —
+// `agente.<dominio>`, que partilha este Worker mas é outra superfície:
+// sem Access, sem SPA, só bearer e só `/v1/*` (ver agente-api.js).
 //
 // M1 entrega o vertical slice do Account + Store Setup e mais nada:
 //
@@ -10,8 +12,10 @@
 //
 // Regras que não se contornam aqui:
 //
-//   - a identidade vem SÓ do JWT do Access, por `identity()`. Sem JWT válido é
-//     401 e não há segundo caminho de autenticação;
+//   - a identidade do plano da app vem SÓ do JWT do Access, por `identity()`.
+//     Sem JWT válido é 401 e não há segundo caminho de autenticação;
+//   - o plano de agente é o inverso: SÓ bearer, e um JWT do Access não vale
+//     nada lá — os dois planos nunca partilham credenciais;
 //   - um `store_id` do browser nunca autoriza: toda a rota de loja passa por
 //     `exigirMembership()`, que devolve 404 a quem não tem membership — 403
 //     confirmaria que a loja existe;
@@ -33,6 +37,7 @@ import { estadoDoPasso1, validarPayload } from './wizard.js';
 import { gravarRevisao, revisaoAtual } from './desired.js';
 import { criarJobDeProvisionamento, jobDeProvisionamento } from './provisioning.js';
 import { keksDeSegredo } from './cifra.js';
+import { responderPlanoAgente } from './agente-api.js';
 
 const LIMITE_CORPO = 512 * 1024; // a desired config de uma loja cabe aqui com folga
 
@@ -183,11 +188,23 @@ export function criarWorker({ buscarJwks } = {}) {
   return worker;
 }
 
+// O hostname do plano de agente (§3.7). Var pública — não é segredo — com a
+// omissão a apontar para produção; os testes sobrepõem-na no env.
+function hostnameAgente(env) {
+  return env.AGENTE_HOSTNAME ?? 'agente.mailreplyassistant.com';
+}
+
 const worker = {
   async fetch(request, env) {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     const metodo = request.method;
     try {
+      // Bifurcação por hostname (M2-A): tudo o que chega por agente.* vai para
+      // o plano de agente e mais nada — nem Access, nem /api/*, nem SPA.
+      if (url.hostname === hostnameAgente(env)) {
+        return await responderPlanoAgente(request, env);
+      }
       if (pathname === '/api/claim' && metodo === 'POST') return await postClaim(request, env);
       if (pathname === '/api/lojas' && metodo === 'GET') return await getLojas(request, env);
       const wizard = ROTA_WIZARD.exec(pathname);

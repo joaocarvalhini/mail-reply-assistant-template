@@ -15,13 +15,14 @@ main = "src/worker.js"
 # que está protegido por uma aplicação Cloudflare Access self-hosted.
 #
 # Não usar uma política Access ao nível do Worker inteiro:
-# futuramente agente.mailreplyassistant.com deve ficar fora de Access e usar
-# autenticação por bearer token (§3.7).
+# o plano de agente (M2) partilha este Worker e fica fora de Access,
+# autenticado por bearer token (§3.7).
 workers_dev = false
 preview_urls = false
 
 # Custom domain real da aplicação M1.
-# Não configurar agente.mailreplyassistant.com durante M1.
+# agente.mailreplyassistant.com continua sem rota até M2-D — ver a nota em
+# «Fronteiras previstas» abaixo e em run_worker_first.
 routes = [
   { pattern = "app.mailreplyassistant.com", custom_domain = true }
 ]
@@ -29,12 +30,20 @@ routes = [
 # `run_worker_first` para /api/*: sem isso o fallback de SPA respondia index.html
 # a uma rota de API que não existisse, em vez do 404 do Worker.
 #
+# /v1/* (M2-A): os padrões de run_worker_first são SÓ de path (têm de começar
+# por `/` ou `!/` — não aceitam hostname). Por isso, quando o hostname de
+# agente for configurado (M2-D), a rota tem de ser path-qualified —
+# `agente.mailreplyassistant.com/v1/*`, NUNCA custom_domain do hostname
+# inteiro — para que nenhum caminho fora de /v1/* chegue sequer ao router de
+# assets nesse hostname. Defesa em profundidade: o Worker também recusa tudo
+# o que não seja /v1/* no plano de agente (src/agente-api.js).
+#
 # Os assets são servidos sem passar pelo Worker; o Cloudflare Access aplicado
 # ao hostname continua a protegê-los antes do router de assets.
 [assets]
 directory = "dist"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/v1/*"]
 
 # Cloudflare Zero Trust / Access.
 #
@@ -46,6 +55,10 @@ run_worker_first = ["/api/*"]
 [vars]
 ACCESS_TEAM_DOMAIN = "mail-reply-assistant"
 ACCESS_AUD = "24799a55d92fad7e743324c8bbb0e1a3ebfe789776c26369a8b3a05ff2cf7a18"
+
+# M2-A: hostname do plano de agente, lido pelo Worker para a bifurcação.
+# Identificador público, não é segredo.
+AGENTE_HOSTNAME = "agente.mailreplyassistant.com"
 
 # APP D1 — domínio autenticado e multi-tenant, separado da INTAKE D1 do
 # website (§3.8).
@@ -80,8 +93,12 @@ database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 #     — atrás de Cloudflare Access (Everyone + One-time PIN)
 #
 #   agente.mailreplyassistant.com
-#     — futuro M2
-#     — ainda NÃO configurado
+#     — plano de agente (código entra em M2-A: bifurcação por hostname no
+#       Worker, rotas /v1/* com bearer token em src/agente-api.js)
+#     — hostname ainda NÃO configurado; a rota é adicionada no bootstrap do
+#       primeiro host (M2-D), como rota path-qualified
+#       `agente.mailreplyassistant.com/v1/*` — nunca custom_domain — para o
+#       hostname não servir SPA nem assets (ver nota em run_worker_first)
 #     — SEM aplicação Access
 #     — autenticado apenas por bearer token
 
