@@ -58,6 +58,8 @@ do passo «Loja» falha com 500 e nada é gravado — nunca fica um token em cla
 
 ```
 cd app && npm test          # node --test, sem dependências
+cd app && npm run test:calendario    # a suite com a data do sistema fixa (B1:
+                                     # prova que nenhum teste depende do calendário)
 cd app/ui && npm ci && npm test        # typecheck (tsc --noEmit) + node --test
 cd app/ui && npm run build             # typecheck + build para ../dist
 ```

@@ -6,8 +6,17 @@
 //   - o pool é do host: um host de outro pool não vê o job;
 //   - o agent token é decifrado só na entrega e não fica em audit nem em
 //     leituras do dashboard;
-//   - a lease expira e o job volta a pending — outro host retoma;
-//   - o resultado final é idempotente: a reentrega não reexecuta nada.
+//   - a lease expira e o job volta a pending — com recuo crescente — e outro
+//     host retoma do passo 1, sem passo nem erro obsoletos;
+//   - as tentativas têm limite: esgotadas, o job fica failed e visível;
+//   - o resultado final é idempotente: a reentrega não reexecuta nada;
+//   - passo e resultado são escritas CONDICIONAIS (id + host + estado): o
+//     host antigo não corrompe o job depois de perder a lease, e de dois
+//     resultados divergentes só um vence.
+//
+// O relógio é injetado (criarWorker({ relogio })) e mutável por cenário: a
+// suite NÃO consulta a data do sistema, por isso é determinística em qualquer
+// data futura (há uma regressão explícita no fim do ficheiro).
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -23,12 +32,16 @@ import {
 const AGENTE = 'agente.exemplo';
 const LOJA = { id: 'loja-a', slug: 'ceramica-do-norte', nome: 'Cerâmica do Norte' };
 
-async function montar() {
+const MINUTO = 60 * 1000;
+
+async function montar({ agoraInicial = AGORA } = {}) {
   const access = await accessFalso();
-  const worker = criarWorker({ buscarJwks: access.buscar });
   // Um só conjunto de KEKs por cenário: o claim decifra com o segredo do env;
   // o job de teste tem de ser cifrado com as mesmas chaves.
   const segredoKeks = JSON.stringify(keystoreTeste([1]));
+  // Relógio do cenário: instante fixo que os testes avançam explicitamente.
+  const cenario = { agora: new Date(agoraInicial) };
+  const worker = criarWorker({ buscarJwks: access.buscar, relogio: () => cenario.agora });
   const env = {
     APP_DB: d1Memoria(),
     INTAKE_DB: d1IntakeMemoria(),
@@ -42,31 +55,51 @@ async function montar() {
   const hostB = await criarHost(env.APP_DB, { id: 'host-b', pool: 'beta' });
   const hostGama = await criarHost(env.APP_DB, { id: 'host-g', pool: 'gama' });
 
-  async function pedir(caminho, { metodo = 'POST', bearer, corpo } = {}) {
+  async function pedir(caminho, { metodo = 'POST', bearer, corpo, corpoStream } = {}) {
     const headers = {};
     if (bearer) headers['Authorization'] = `Bearer ${bearer}`;
-    let texto = '';
-    if (corpo !== undefined) {
+    let body;
+    if (corpoStream !== undefined) {
+      // Corpo em stream: sem Content-Length (o fetch vai chunked) — é assim
+      // que se prova que o limite não depende do cabeçalho.
       headers['Content-Type'] = 'application/json';
-      texto = JSON.stringify(corpo);
+      body = corpoStream;
+    } else if (corpo !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(corpo);
     }
     const resposta = await worker.fetch(
       new Request(`https://${AGENTE}${caminho}`, {
-        method: metodo, headers, body: metodo === 'GET' ? undefined : texto || undefined,
+        method: metodo, headers, body: metodo === 'GET' ? undefined : body,
+        ...(corpoStream !== undefined ? { duplex: 'half' } : {}),
       }), env,
     );
-    return { estado: resposta.status, texto: await resposta.text() };
+    return {
+      estado: resposta.status,
+      texto: await resposta.text(),
+      headers: resposta.headers,
+    };
   }
   const json = (r) => (r.texto ? JSON.parse(r.texto) : null);
-  return { env, pedir, json, hostA, hostB, hostGama, segredoKeks };
+  const avancar = (minutos) => {
+    cenario.agora = new Date(cenario.agora.getTime() + minutos * MINUTO);
+    return cenario.agora;
+  };
+  return {
+    env, pedir, json, hostA, hostB, hostGama, segredoKeks, avancar,
+    agora: () => cenario.agora,
+  };
 }
 
-async function comJob(m, { agora = AGORA, pool } = {}) {
+async function comJob(m, { agora = m.agora(), pool } = {}) {
   await criarJobDeProvisionamento(m.env.APP_DB, {
     loja: LOJA, desiredRevision: 1, ator: 'user-ana',
     keystore: keksDeSegredo(m.segredoKeks), pool: pool ?? 'beta', agora,
   });
 }
+
+const leaseDe = (instante) =>
+  new Date(instante.getTime() + 30 * MINUTO).toISOString();
 
 test('o claim entrega um job do pool, com o agent token em claro e sem envelope', async () => {
   const m = await montar();
@@ -80,15 +113,18 @@ test('o claim entrega um job do pool, com o agent token em claro e sem envelope'
   assert.equal(job.payload.desired_revision, 1);
   assert.match(job.payload.agent_token, /^[A-Za-z0-9_-]{43}$/);
   assert.ok(!r.texto.includes('envelope'));
-  assert.ok(Date.parse(job.lease_expira_em) > Date.now());
+  // A lease deriva do relógio do cenário, não da data do sistema.
+  assert.equal(job.lease_expira_em, leaseDe(AGORA));
 
   const gravado = await m.env.APP_DB.prepare(
-    'SELECT estado, host_id, attempts, started_at FROM provisioning_jobs WHERE id = ?',
+    'SELECT estado, host_id, attempts, started_at, passo, last_error FROM provisioning_jobs WHERE id = ?',
   ).bind(job.id).first();
   assert.equal(gravado.estado, 'running');
   assert.equal(gravado.host_id, 'host-a');
   assert.equal(gravado.attempts, 1);
-  assert.ok(gravado.started_at);
+  assert.equal(gravado.started_at, AGORA.toISOString());
+  assert.equal(gravado.passo, null);
+  assert.equal(gravado.last_error, null);
 
   // O token entregue é o que autentica a loja: o hash dele está em
   // agent_tokens, ligado à loja do job.
@@ -118,18 +154,26 @@ test('um host de outro pool não vê o job', async () => {
   assert.equal(job.host_id, null);
 });
 
-test('o claim que nomeia loja é rejeitado', async () => {
+test('o contrato do claim é fechado: nomear loja ou campos arbitrários é 400', async () => {
   const m = await montar();
   await comJob(m);
-  for (const corpo of [{ store_id: 'loja-a' }, { loja: 'loja-a' }, { slug: 'ceramica-do-norte' }]) {
+  for (const corpo of [
+    { store_id: 'loja-a' }, { loja: 'loja-a' }, { slug: 'ceramica-do-norte' },
+    { foo: 'bar' }, { store_id: null },
+  ]) {
     const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA, corpo });
     assert.equal(r.estado, 400, JSON.stringify(corpo));
   }
+  // O corpo vazio e o objeto vazio são os únicos aceites — e entregam o job.
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).estado, 200);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA, corpo: {} })).estado, 204);
 });
 
-test('sem trabalho, o claim é 204', async () => {
+test('sem trabalho, o claim é 204 com Cache-Control: no-store', async () => {
   const m = await montar();
-  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).estado, 204);
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.equal(r.estado, 204);
+  assert.equal(r.headers.get('Cache-Control'), 'no-store');
 });
 
 test('o passo regista progresso; outro host não o falsifica', async () => {
@@ -168,6 +212,18 @@ test('o passo tem alfabeto fechado', async () => {
   }
 });
 
+test('id percent-encoded inválido é 400, não 500', async () => {
+  const m = await montar();
+  await comJob(m);
+  for (const caminho of ['/v1/provisioning/%ZZ/passo', '/v1/provisioning/%ZZ/resultado']) {
+    const r = await m.pedir(caminho, {
+      bearer: m.hostA, corpo: caminho.endsWith('passo') ? { passo: 'env' } : { estado: 'succeeded' },
+    });
+    assert.equal(r.estado, 400, caminho);
+    assert.ok(!r.texto.includes('URIError'), caminho);
+  }
+});
+
 test('o resultado final grava, e a reentrega é idempotente', async () => {
   const m = await montar();
   await comJob(m);
@@ -182,7 +238,7 @@ test('o resultado final grava, e a reentrega é idempotente', async () => {
     'SELECT estado, finished_at FROM provisioning_jobs WHERE id = ?',
   ).bind(job.id).first();
   assert.equal(final.estado, 'succeeded');
-  assert.ok(final.finished_at);
+  assert.equal(final.finished_at, AGORA.toISOString());
 
   // Reentrega idêntica: 200, sem escrever nada.
   const replay = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
@@ -222,44 +278,230 @@ test('o resultado de outro host é 404; estado fora do vocabulário é 400', asy
   );
 });
 
-test('a lease expira e outro host retoma o job do princípio', async () => {
+// ── H1 — escritas condicionais: o dono pode mudar a meio da corrida ─────────
+
+test('H1: host A valida, a lease expira, host B reclama — A já não escreve nada', async () => {
   const m = await montar();
   await comJob(m);
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
-  await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo: { passo: 'env' } });
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo: { passo: 'env' } }))
+      .estado,
+    200,
+  );
 
-  // A lease estoura sem resultado.
-  await m.env.APP_DB.prepare(
-    "UPDATE provisioning_jobs SET expires_at = '2026-09-17T12:00:00.000Z' WHERE id = ?",
-  ).bind(job.id).run();
-
-  // O host antigo já não manda no job: o sweep corre à entrada e o job
-  // deixou de ter dono.
+  // A lease estoura sem resultado; o sweep (à entrada do passo de A) devolve
+  // o job a pending e regista o porquê.
+  m.avancar(31);
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
       bearer: m.hostA, corpo: { passo: 'bases' },
     })).estado,
     404,
   );
-
-  // Outro host reclama o mesmo job, que conta a segunda tentativa.
-  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
-  assert.equal(r.estado, 200);
-  assert.equal(m.json(r).job.id, job.id);
-  const gravado = await m.env.APP_DB.prepare(
-    'SELECT estado, host_id, attempts, last_error FROM provisioning_jobs WHERE id = ?',
+  const reenfileirado = await m.env.APP_DB.prepare(
+    'SELECT estado, host_id, passo, last_error FROM provisioning_jobs WHERE id = ?',
   ).bind(job.id).first();
-  assert.equal(gravado.host_id, 'host-b');
-  assert.equal(gravado.attempts, 2);
-  assert.equal(gravado.last_error, 'lease expirou sem resultado');
+  assert.equal(reenfileirado.estado, 'pending');
+  assert.equal(reenfileirado.host_id, null);
+  assert.equal(reenfileirado.last_error, 'lease expirou sem resultado');
+
+  // B reclama (depois do recuo) e o job recomeça do passo 1: nada do morto.
+  m.avancar(6);
+  const deB = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
+  assert.equal(deB.estado, 200);
+  assert.equal(m.json(deB).job.id, job.id);
+
+  // A, com o job que validou na mão, tenta escrever: passo e resultado são
+  // recusados — a escrita condicional (id + host + running) é a guarda, e o
+  // progresso de B não é corrompido.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+      bearer: m.hostA, corpo: { passo: 'token' },
+    })).estado,
+    404,
+  );
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'succeeded' },
+    })).estado,
+    404,
+  );
+  const intacto = await m.env.APP_DB.prepare(
+    'SELECT estado, host_id, passo, attempts FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.deepEqual(
+    { estado: intacto.estado, host_id: intacto.host_id, passo: intacto.passo },
+    { estado: 'running', host_id: 'host-b', passo: null },
+  );
+
+  // E o resultado legítimo do dono atual vence: é o de B que fica gravado.
+  const deBResultado = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+    bearer: m.hostB, corpo: { estado: 'failed', erro: 'falhou no host b' },
+  });
+  assert.equal(deBResultado.estado, 200);
+  const final = await m.env.APP_DB.prepare(
+    'SELECT estado, last_error FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.deepEqual({ ...final }, { estado: 'failed', last_error: 'falhou no host b' });
+});
+
+test('H1: dois resultados divergentes — só um vence, o outro é 409', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+
+  // O primeiro resultado grava; o segundo, divergente, bate na guarda e
+  // recebe 409 — o estado final é o do vencedor.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'succeeded' },
+    })).estado,
+    200,
+  );
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'failed', erro: 'tarde demais' },
+    })).estado,
+    409,
+  );
+  const final = await m.env.APP_DB.prepare(
+    'SELECT estado, last_error FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.deepEqual({ ...final }, { estado: 'succeeded', last_error: null });
+});
+
+// ── M1/M2 — retry bounded com recuo crescente; tentativa nova começa limpa ──
+
+test('M1: a lease expirada volta a pending com recuo crescente, e o limite falha o job', async () => {
+  const m = await montar();
+  await comJob(m);
+
+  // Tentativa 1 (host A) — lease estoura: recomeço só passado o 1.º recuo.
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  const depoisDoPrimeiro = await m.env.APP_DB.prepare(
+    'SELECT attempts, available_at, estado FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.equal(depoisDoPrimeiro.attempts, 1);
+  assert.equal(depoisDoPrimeiro.estado, 'pending');
+  assert.equal(
+    depoisDoPrimeiro.available_at,
+    new Date(AGORA.getTime() + 36 * MINUTO).toISOString(), // 31 + 5 min de recuo
+  );
+
+  // Tentativa 2 (host B) — M2: a tentativa nova não mostra passo nem erro da
+  // morta; e o recuo seguinte é maior.
+  m.avancar(6);
+  const deB = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
+  assert.equal(deB.estado, 200);
+  const segunda = await m.env.APP_DB.prepare(
+    'SELECT attempts, passo, last_error, host_id FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.deepEqual({ ...segunda }, {
+    attempts: 2, passo: null, last_error: null, host_id: 'host-b',
+  });
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).estado, 204);
+  const depoisDoSegundo = await m.env.APP_DB.prepare(
+    'SELECT attempts, available_at FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.equal(
+    depoisDoSegundo.available_at,
+    new Date(AGORA.getTime() + (37 + 31 + 15) * MINUTO).toISOString(),
+  );
+
+  // Tentativa 3 — esgotado o limite, a lease estourada falha o job: terminal,
+  // visível, e nunca mais entregue.
+  m.avancar(16);
+  const terceira = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.equal(terceira.estado, 200);
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  const falhado = await m.env.APP_DB.prepare(
+    `SELECT estado, attempts, last_error, finished_at, host_id
+     FROM provisioning_jobs WHERE id = ?`,
+  ).bind(job.id).first();
+  assert.equal(falhado.estado, 'failed');
+  assert.equal(falhado.attempts, 3);
+  assert.equal(falhado.last_error, 'tentativas esgotadas sem resultado');
+  assert.equal(falhado.finished_at, m.agora().toISOString());
+  assert.equal(falhado.host_id, 'host-a'); // o dono da última tentativa fica no histórico
 });
 
 test('um job com o TTL esgotado não é entregue — fica expired', async () => {
   const m = await montar();
-  await comJob(m, { agora: new Date('2026-09-10T12:00:00.000Z') }); // há 7+ dias
+  // Criado há 8 dias: o TTL de 7 dias já passou no relógio do cenário.
+  await comJob(m, { agora: new Date(AGORA.getTime() - 8 * 24 * 60 * MINUTO) });
   assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).estado, 204);
   const job = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
   assert.equal(job.estado, 'expired');
+});
+
+// ── M3 — o limite do corpo em bytes, sem depender do Content-Length ─────────
+
+test('M3: corpo acima do limite sem Content-Length é 413', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  const grande = JSON.stringify({ passo: 'a'.repeat(20 * 1024) });
+  const r = await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+    bearer: m.hostA,
+    corpoStream: new ReadableStream({
+      start(controlador) {
+        controlador.enqueue(new TextEncoder().encode(grande));
+        controlador.close();
+      },
+    }),
+  });
+  assert.equal(r.estado, 413);
+  // E o job não ficou corrompido pelo pedido recusado.
+  const intacto = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
+  assert.equal(intacto.passo, null);
+});
+
+test('M3: corpo pequeno em stream (sem Content-Length) continua a funcionar', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  const r = await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+    bearer: m.hostA,
+    corpoStream: new ReadableStream({
+      start(controlador) {
+        controlador.enqueue(new TextEncoder().encode(JSON.stringify({ passo: 'env' })));
+        controlador.close();
+      },
+    }),
+  });
+  assert.equal(r.estado, 200);
+});
+
+// ── B1 — regressão: a suite não depende da data do sistema ──────────────────
+
+test('B1: o comportamento deriva só do relógio injetado, em qualquer data', async () => {
+  // Cenário com o relógio num futuro longínquo relativamente ao AGORA fixo.
+  const futuro = new Date('2031-05-05T00:00:00.000Z');
+  const m1 = await montar({ agoraInicial: futuro });
+  await comJob(m1);
+  const r1 = await m1.pedir('/v1/provisioning/claim', { bearer: m1.hostA });
+  assert.equal(r1.estado, 200);
+  assert.equal(m1.json(r1).job.lease_expira_em, leaseDe(futuro));
+
+  // E noutro com o relógio no passado: criar e reclamar no mesmo instante
+  // funciona igual — nada consulta a data real do sistema.
+  const passado = new Date('2020-01-15T08:30:00.000Z');
+  const m2 = await montar({ agoraInicial: passado });
+  await comJob(m2);
+  const r2 = await m2.pedir('/v1/provisioning/claim', { bearer: m2.hostA });
+  assert.equal(r2.estado, 200);
+  assert.equal(m2.json(r2).job.lease_expira_em, leaseDe(passado));
+
+  // E a expiração por TTL é igualmente relativa ao relógio injetado.
+  m2.avancar(8 * 24 * 60);
+  assert.equal((await m2.pedir('/v1/provisioning/claim', { bearer: m2.hostB })).estado, 204);
+  const expirado = await jobDeProvisionamento(m2.env.APP_DB, 'loja-a');
+  assert.equal(expirado.estado, 'expired');
 });
 
 test('o agent token não fica no audit nem em nenhuma leitura do dashboard', async () => {

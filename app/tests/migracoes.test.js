@@ -96,3 +96,23 @@ test('comandos e provisioning jobs partilham o vocabulário de estados', async (
     ).bind(AGORA.toISOString(), AGORA.toISOString()).run(),
   );
 });
+
+test('o nome de um host é único: o registo repetido falha no INSERT', async () => {
+  const db = d1Memoria();
+  const inserir = (id) => db.prepare(
+    `INSERT INTO hosts (id, nome, pool, token_hash, criado_em)
+     VALUES (?, 'beta-1', 'beta', ?, ?)`,
+  ).bind(id, `hash-${id}`, AGORA.toISOString()).run();
+  await inserir('host-1');
+  // O segundo registo para o mesmo nome é recusado pelo índice único — é o
+  // que impede hosts operacionais duplicados (scripts/registar-host.mjs só
+  // imprime o token quando o INSERT é confirmado).
+  await assert.rejects(inserir('host-2'));
+});
+
+test('provisioning jobs têm o recuo entre tentativas, distinto do TTL', async () => {
+  const { sqlite } = d1Memoria();
+  const colunas = sqlite.prepare('PRAGMA table_info(provisioning_jobs)').all()
+    .map((c) => c.name);
+  assert.ok(colunas.includes('available_at'));
+});

@@ -38,7 +38,15 @@ export function aplicarMigracoes(sqlite, ficheiros = ficheirosMigracao()) {
       })
       .join('\n');
     for (const statement of semComentarios.split(';').map((s) => s.trim()).filter(Boolean)) {
-      sqlite.exec(statement);
+      try {
+        sqlite.exec(statement);
+      } catch (erro) {
+        // ALTER TABLE ADD COLUMN não tem IF NOT EXISTS em SQLite: em
+        // re-aplicação manual, «duplicate column name» é a prova de que a
+        // coluna já existe — equivalente ao IF NOT EXISTS das outras
+        // statements. Qualquer outro erro continua a falhar alto.
+        if (!/duplicate column name/i.test(erro.message)) throw erro;
+      }
     }
   }
 }

@@ -36,10 +36,11 @@ const criar = (db, { keystore = keystoreDe(), loja = LOJA } = {}) =>
     loja, desiredRevision: 1, ator: 'user-ana', keystore, agora: AGORA,
   });
 
-// Sempre lido da BASE, nunca do objeto que foi para o INSERT.
+// Sempre lido da BASE, nunca do objeto que foi para o INSERT. Com histórico
+// de recuperações, é o payload do job MAIS RECENTE.
 async function payloadGravado(db, storeId = LOJA.id) {
   const { payload } = await db.prepare(
-    'SELECT payload FROM provisioning_jobs WHERE store_id = ?',
+    'SELECT payload FROM provisioning_jobs WHERE store_id = ? ORDER BY rowid DESC LIMIT 1',
   ).bind(storeId).first();
   return JSON.parse(payload);
 }
@@ -296,4 +297,148 @@ test('a criação do job entra no audit, sem o token e sem o envelope', async ()
 test('sem passo concluído não há job: a loja não tem nada agendado', async () => {
   const db = await cenario();
   assert.equal(await jobDeProvisionamento(db, LOJA.id), null);
+});
+
+// ── B2 — recuperação: um job terminal não condena a loja (§11.5) ────────────
+//
+// Uma conclusão posterior do passo «Loja» cria um job NOVO, com token NOVO e
+// o anterior revogado no mesmo batch. Um job vivo (pending/running/succeeded)
+// continua a bloquear — reprovisionar por cima disso é ação explícita do
+// dashboard, não efeito do wizard.
+
+// Põe o job da loja num estado terminal, como o ciclo de vida real faria.
+async function terminarJob(db, estado) {
+  await db.prepare(
+    'UPDATE provisioning_jobs SET estado = ?, finished_at = ? WHERE store_id = ?',
+  ).bind(estado, AGORA.toISOString(), LOJA.id).run();
+}
+
+test('um job failed volta a provisioning por uma conclusão posterior do wizard', async () => {
+  const db = await cenario();
+  const keystore = keystoreDe();
+  const { job: primeiro } = await criar(db, { keystore });
+  const tokenAntigo = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
+  await terminarJob(db, 'failed');
+
+  const { estado, job: recuperado } = await criarJobDeProvisionamento(db, {
+    loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+  });
+  assert.equal(estado, 'criado');
+  assert.notEqual(recuperado.id, primeiro.id);
+  assert.equal(recuperado.estado, 'pending');
+  assert.equal(recuperado.desired_revision, 2);
+  // «O job da loja» passa a ser o mais recente.
+  assert.equal((await jobDeProvisionamento(db, LOJA.id)).id, recuperado.id);
+
+  // Token novo e antigo revogado: UM só ativo por loja, e o antigo já não
+  // autentica — não fica um token de um ciclo morto a valer.
+  const tokenNovo = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
+  assert.notEqual(tokenNovo, tokenAntigo);
+  const tokens = await db.prepare(
+    `SELECT token_hash, revogado_em FROM agent_tokens WHERE store_id = ?
+     ORDER BY criado_em, rowid`,
+  ).bind(LOJA.id).all();
+  assert.equal(tokens.results.length, 2);
+  assert.equal(tokens.results.filter((t) => t.revogado_em === null).length, 1);
+  assert.equal(tokens.results[0].revogado_em, AGORA.toISOString());
+  assert.equal(tokens.results[1].token_hash, await hashDeToken(tokenNovo));
+  await assert.rejects(autenticarAgente(db, pedidoBearer(tokenAntigo)), { estado: 401 });
+  const autenticacao = await autenticarAgente(db, pedidoBearer(tokenNovo));
+  assert.equal(autenticacao.storeId, LOJA.id);
+
+  // O audit regista a recuperação — sem token nem envelope.
+  const linha = await db.prepare(
+    "SELECT * FROM audit_log WHERE acao = 'provisionamento.job_recriado'",
+  ).bind().first();
+  assert.equal(linha.store_id, LOJA.id);
+  assert.equal(linha.alvo, recuperado.id);
+  const depois = JSON.parse(linha.depois);
+  assert.equal(depois.recupera_job, primeiro.id);
+  assert.equal(depois.motivo, 'failed');
+  assert.ok(!linha.depois.includes(tokenNovo));
+  const envelopeNovo = (await payloadGravado(db)).agent_token_envelope;
+  assert.ok(!linha.depois.includes(envelopeNovo.ciphertext));
+});
+
+test('um job expired recupera da mesma forma', async () => {
+  const db = await cenario();
+  const keystore = keystoreDe();
+  const { job: primeiro } = await criar(db, { keystore });
+  await terminarJob(db, 'expired');
+
+  const { estado, job: recuperado } = await criarJobDeProvisionamento(db, {
+    loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+  });
+  assert.equal(estado, 'criado');
+  assert.notEqual(recuperado.id, primeiro.id);
+  const ativos = await db.prepare(
+    'SELECT COUNT(*) AS n FROM agent_tokens WHERE store_id = ? AND revogado_em IS NULL',
+  ).bind(LOJA.id).first();
+  assert.equal(ativos.n, 1);
+  const linha = await db.prepare(
+    "SELECT depois FROM audit_log WHERE acao = 'provisionamento.job_recriado'",
+  ).bind().first();
+  assert.equal(JSON.parse(linha.depois).motivo, 'expired');
+});
+
+test('um job succeeded NÃO é recriado pelo wizard — rotação é ação explícita', async () => {
+  const db = await cenario();
+  const keystore = keystoreDe();
+  const { job: primeiro } = await criar(db, { keystore });
+  await terminarJob(db, 'succeeded');
+
+  const { estado, job } = await criar(db, { keystore });
+  assert.equal(estado, 'ja_existia');
+  assert.equal(job.id, primeiro.id);
+  const jobs = await db.prepare('SELECT COUNT(*) AS n FROM provisioning_jobs').bind().first();
+  assert.equal(jobs.n, 1);
+  const ativos = await db.prepare(
+    'SELECT COUNT(*) AS n FROM agent_tokens WHERE store_id = ? AND revogado_em IS NULL',
+  ).bind(LOJA.id).first();
+  assert.equal(ativos.n, 1);
+  // E o token da loja viva continua a autenticar.
+  const token = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
+  assert.equal((await autenticarAgente(db, pedidoBearer(token))).storeId, LOJA.id);
+});
+
+test('duas recuperações concorrentes não duplicam jobs nem tokens', async () => {
+  const db = await cenario();
+  const keystore = keystoreDe();
+  await criar(db, { keystore });
+  await terminarJob(db, 'failed');
+
+  // A segunda conclusão corre «dentro» do batch da primeira: perde a corrida
+  // na guarda e fica com o job da primeira.
+  let interferiu = false;
+  const dbEmCorrida = {
+    ...db,
+    async batch(statements) {
+      if (!interferiu) {
+        interferiu = true;
+        assert.equal((await criarJobDeProvisionamento(db, {
+          loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+        })).estado, 'criado');
+      }
+      return db.batch(statements);
+    },
+  };
+  const perdedora = await criarJobDeProvisionamento(dbEmCorrida, {
+    loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+  });
+  assert.ok(interferiu);
+  assert.equal(perdedora.estado, 'ja_existia');
+
+  // Um job morto + um vivo; dois tokens, um só ativo.
+  const jobs = await db.prepare(
+    'SELECT estado, COUNT(*) AS n FROM provisioning_jobs GROUP BY estado ORDER BY estado',
+  ).bind().all();
+  assert.deepEqual(jobs.results.map((r) => ({ ...r })), [
+    { estado: 'failed', n: 1 }, { estado: 'pending', n: 1 },
+  ]);
+  const tokens = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
+  assert.equal(tokens.n, 2);
+  const ativos = await db.prepare(
+    'SELECT COUNT(*) AS n FROM agent_tokens WHERE revogado_em IS NULL',
+  ).bind().first();
+  assert.equal(ativos.n, 1);
 });

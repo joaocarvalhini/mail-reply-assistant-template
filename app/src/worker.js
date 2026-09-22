@@ -27,7 +27,7 @@
 // de browser e a Referer. O link do convite é `/claim#<token>` — o fragmento
 // não é enviado em pedido HTTP nenhum — e a SPA envia-o por POST.
 
-import { erro, json, responderErro, ErroHttp } from './http.js';
+import { erro, json, responderErro, decodificarId, lerCorpoLimitado, ErroHttp } from './http.js';
 import { identity, espelharPerfil } from './identity.js';
 import { exigirMembership, lojasDoUtilizador } from './autorizacao.js';
 import { consumirClaim } from './claims.js';
@@ -41,20 +41,25 @@ import { responderPlanoAgente } from './agente-api.js';
 
 const LIMITE_CORPO = 512 * 1024; // a desired config de uma loja cabe aqui com folga
 
+// O limite aplica-se em BYTES durante a leitura do stream (src/http.js): um
+// corpo sem Content-Length (chunked) não o contorna, e nada acima do limite é
+// materializado.
 async function lerJson(request) {
-  const tamanho = Number(request.headers.get('Content-Length') ?? 0);
-  if (tamanho > LIMITE_CORPO) throw new ErroHttp(413, 'Pedido demasiado grande.');
+  const texto = await lerCorpoLimitado(request, LIMITE_CORPO);
   try {
-    return await request.json();
+    return JSON.parse(texto);
   } catch {
     throw new ErroHttp(400, 'Corpo do pedido inválido.');
   }
 }
 
-// `buscarJwks` é a única costura injetável: em produção o identity() vai ao
-// endpoint de certs do team domain; nos testes recebe o JWKS do Access falso.
+// `buscarJwks` é a única costura injetável de rede: em produção o identity()
+// vai ao endpoint de certs do team domain; nos testes recebe o JWKS do Access
+// falso. `relogio` é a costura do tempo: em produção é a data do sistema; nos
+// testes é um instante fixo, para a suite ser determinística em qualquer data.
 // Fora daqui nada nesta app sabe que o Cloudflare Access existe.
 let buscarJwksDoWorker = null;
+let relogioDoWorker = () => new Date();
 
 function configAccess(env) {
   const { ACCESS_TEAM_DOMAIN: teamDomain, ACCESS_AUD: audience } = env;
@@ -158,7 +163,7 @@ async function getWizardLoja(request, env, storeId) {
 // POST /api/lojas/:id/wizard/loja — grava a revisão seguinte e, quando o passo
 // fecha, agenda o provisionamento. O browser manda a revisão que estava a
 // editar; se já não for a atual, é conflito (§3.10).
-async function postWizardLoja(request, env, storeId) {
+async function postWizardLoja(request, env, storeId, agora) {
   const { identidade, loja } = await lojaAutorizada(request, env, storeId);
   const corpo = await lerJson(request);
   const payload = validarPayload(corpo);
@@ -167,14 +172,19 @@ async function postWizardLoja(request, env, storeId) {
     throw new ErroHttp(400, 'Revisão base em falta.');
   }
   const { revision } = await gravarRevisao(env.APP_DB, {
-    storeId, baseRevision: base, payload, ator: identidade.id,
+    storeId, baseRevision: base, payload, ator: identidade.id, agora,
   });
 
   const passo = estadoDoPasso1(payload);
+  // A criação é sempre delegada à função, que é a dona da regra: job vivo
+  // (pending/running/succeeded) devolve o que existe — idempotência do
+  // wizard — e job terminal (failed/expired) abre o ciclo de recuperação
+  // (§11.5), com token novo e o anterior revogado no mesmo batch.
   let provisionamento = await jobDeProvisionamento(env.APP_DB, storeId);
-  if (passo.completo && !provisionamento) {
+  if (passo.completo) {
     const criacao = await criarJobDeProvisionamento(env.APP_DB, {
       loja, desiredRevision: revision, ator: identidade.id, keystore: keystore(env),
+      agora,
     });
     provisionamento = criacao.job;
   }
@@ -183,8 +193,9 @@ async function postWizardLoja(request, env, storeId) {
 
 const ROTA_WIZARD = /^\/api\/lojas\/([^/]+)\/wizard\/loja$/;
 
-export function criarWorker({ buscarJwks } = {}) {
+export function criarWorker({ buscarJwks, relogio } = {}) {
   buscarJwksDoWorker = buscarJwks ?? null;
+  relogioDoWorker = relogio ?? (() => new Date());
   return worker;
 }
 
@@ -199,19 +210,20 @@ const worker = {
     const url = new URL(request.url);
     const { pathname } = url;
     const metodo = request.method;
+    const agora = relogioDoWorker();
     try {
       // Bifurcação por hostname (M2-A): tudo o que chega por agente.* vai para
       // o plano de agente e mais nada — nem Access, nem /api/*, nem SPA.
       if (url.hostname === hostnameAgente(env)) {
-        return await responderPlanoAgente(request, env);
+        return await responderPlanoAgente(request, env, agora);
       }
       if (pathname === '/api/claim' && metodo === 'POST') return await postClaim(request, env);
       if (pathname === '/api/lojas' && metodo === 'GET') return await getLojas(request, env);
       const wizard = ROTA_WIZARD.exec(pathname);
       if (wizard) {
-        const storeId = decodeURIComponent(wizard[1]);
+        const storeId = decodificarId(wizard[1]);
         if (metodo === 'GET') return await getWizardLoja(request, env, storeId);
-        if (metodo === 'POST') return await postWizardLoja(request, env, storeId);
+        if (metodo === 'POST') return await postWizardLoja(request, env, storeId, agora);
         return erro(405, 'Método não permitido.');
       }
       return erro(404, 'Não encontrado.');

@@ -23,10 +23,19 @@
 // Estados: o vocabulário de §5, sem máquina de estados nova
 // (`pending → running → succeeded | failed | expired`, no CHECK da tabela).
 //
-// Criação única, sem ler-depois-escrever: as duas statements entram num batch
-// tudo-ou-nada e cada uma traz a sua guarda `WHERE NOT EXISTS`. Duas conclusões
-// concorrentes do passo 1 — uma cria o par (token, job), a outra grava zero
-// linhas e devolve o job que já existe.
+// Criação única, sem ler-depois-escrever: as statements entram num batch
+// tudo-ou-nada e cada INSERT traz a sua guarda `WHERE NOT EXISTS`. Duas
+// conclusões concorrentes do passo 1 — uma cria o par (token, job), a outra
+// grava zero linhas e devolve o job que já existe.
+//
+// Recuperação (§11.5: «se uma recuperação só for possível com SQL manual, o
+// desenho está incompleto»): um job terminal `failed`/`expired` não condena a
+// loja. Uma conclusão posterior do passo «Loja» cria um job NOVO — com token
+// NOVO e o anterior revogado no mesmo batch, para nunca haver dois tokens
+// ativos da mesma loja. Um job `pending`, `running` ou `succeeded` continua a
+// bloquear: reprovisionar por cima de trabalho vivo ou de uma loja já
+// provisionada é a ação explícita `reprovisionar` do dashboard, não um
+// efeito colateral do wizard.
 
 import { ErroHttp } from './http.js';
 import { gerarTokenOpaco, hashDeToken } from './agente.js';
@@ -51,6 +60,20 @@ export const POOL_PADRAO = 'beta';
 // Um job que ninguém reclama não fica pendente para sempre. Sete dias cobrem
 // um fim de semana e um host de férias; passado isso é caso de operação.
 export const TTL_JOB_DIAS = 7;
+
+// Retry bounded com recuo crescente (§5 «Retry»): depois de esgotadas as
+// tentativas o job fica `failed` e visível; antes disso, cada recomeço espera
+// um recuo que cresce com o número de tentativas já feitas. RECUO_TENTATIVA_
+// MINUTOS[i] é o recuo depois da tentativa i+1; a lista tem de ter
+// MAX_TENTATIVAS_JOB − 1 entradas (não há recuo depois da última).
+export const MAX_TENTATIVAS_JOB = 3;
+export const RECUO_TENTATIVA_MINUTOS = Object.freeze([5, 15]);
+
+// Um job nestes estados bloqueia a criação de outro pelo wizard: `pending` e
+// `running` são trabalho vivo; `succeeded` é uma loja provisionada (§7.2:
+// «Rotação = job novo» é ação explícita, não efeito do wizard). Só `failed` e
+// `expired` abrem o caminho de recuperação.
+const ESTADOS_BLOQUEIAM_NOVO_JOB = `('pending', 'running', 'succeeded')`;
 
 // O envelope do agent token, na mesma forma que `store_credentials` guarda
 // uma credencial (§3.13): DEK própria para este registo, envelopada com a KEK
@@ -94,15 +117,19 @@ export async function decifrarAgentToken(keystore, storeId, payload) {
   return decifrar(dek, aad, { ciphertext: envelope.ciphertext, iv: envelope.iv });
 }
 
+// O job mais recente da loja — com histórico de recuperações, «o job da loja»
+// passa a ser o último, não qualquer um.
 const SELECT_JOB = `SELECT id, store_id, host_id, pool, tipo, estado, passo, desired_revision,
          created_at, expires_at
-  FROM provisioning_jobs WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}'`;
+  FROM provisioning_jobs WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}'
+  ORDER BY created_at DESC, rowid DESC LIMIT 1`;
 
 export async function jobDeProvisionamento(db, storeId) {
   return db.prepare(SELECT_JOB).bind(storeId).first();
 }
 
-// Cria o job de provisionamento da loja, uma só vez.
+// Cria o job de provisionamento da loja — ou, se o anterior terminou
+// `failed`/`expired`, o job de recuperação que substitui esse ciclo.
 //
 // Devolve { estado: 'criado' | 'ja_existia', job }. O token em claro sai
 // apenas dentro do payload gravado — esta função não o devolve a quem chama,
@@ -112,7 +139,9 @@ export async function criarJobDeProvisionamento(db, {
 }) {
   if (!keystore?.keks?.size) throw new ErroHttp(500, 'Keystore de credenciais indisponível.');
   const existente = await jobDeProvisionamento(db, loja.id);
-  if (existente) return { estado: 'ja_existia', job: existente };
+  const recuperacao = existente !== null
+    && !['pending', 'running', 'succeeded'].includes(existente.estado);
+  if (existente && !recuperacao) return { estado: 'ja_existia', job: existente };
 
   const token = gerarTokenOpaco();
   const jobId = crypto.randomUUID();
@@ -120,7 +149,7 @@ export async function criarJobDeProvisionamento(db, {
   const expira = new Date(agora.getTime() + TTL_JOB_DIAS * 24 * 60 * 60 * 1000).toISOString();
   // A cifra acontece ANTES do batch: uma KEK em falta ou uma falha de cifra
   // lança aqui, sem nada persistido — nem token, nem job. O batch a seguir
-  // continua a ser o par [1,1] ou [0,0] de sempre.
+  // continua a ser tudo-ou-nada.
   const envelope = await cifrarAgentToken(keystore, loja.id, token);
   const payload = JSON.stringify({
     versao: VERSAO_PAYLOAD,
@@ -130,39 +159,58 @@ export async function criarJobDeProvisionamento(db, {
     agent_token_envelope: envelope,
   });
 
+  // A guarda é a mesma nas três escritas: não pode existir um job vivo
+  // (`pending`/`running`/`succeeded`) da loja. Na recuperação, o job morto
+  // não barra — e o token anterior é revogado no MESMO batch, para a loja
+  // nunca ficar com dois tokens ativos (ou um token ativo de um ciclo morto).
+  const guarda = `NOT EXISTS (SELECT 1 FROM provisioning_jobs
+    WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}'
+      AND estado IN ${ESTADOS_BLOQUEIAM_NOVO_JOB})`;
   const resultados = await db.batch([
+    // A revogação traz a MESMA guarda: quem perde a corrida não revoga o
+    // token do vencedor — sem a guarda, o batch do perdedor apagava o token
+    // ativo que o do vencedor acabou de criar.
+    db.prepare(
+      `UPDATE agent_tokens SET revogado_em = ?
+       WHERE store_id = ? AND revogado_em IS NULL AND ${guarda}`,
+    ).bind(iso, loja.id, loja.id),
     db.prepare(
       `INSERT INTO agent_tokens (id, store_id, token_hash, criado_em)
-       SELECT ?, ?, ?, ?
-       WHERE NOT EXISTS (SELECT 1 FROM provisioning_jobs
-                         WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}')`,
+       SELECT ?, ?, ?, ? WHERE ${guarda}`,
     ).bind(crypto.randomUUID(), loja.id, await hashDeToken(token), iso, loja.id),
     db.prepare(
       `INSERT INTO provisioning_jobs
          (id, store_id, host_id, pool, tipo, estado, payload, desired_revision,
           created_at, expires_at)
        SELECT ?, ?, NULL, ?, '${TIPO_PROVISIONAR}', 'pending', ?, ?, ?, ?
-       WHERE NOT EXISTS (SELECT 1 FROM provisioning_jobs
-                         WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}')`,
+       WHERE ${guarda}`,
     ).bind(jobId, loja.id, pool, payload, desiredRevision, iso, expira, loja.id),
   ]);
 
-  const gravadas = resultados.reduce((total, r) => total + r.meta.changes, 0);
-  if (gravadas === 0) {
+  const [, tokenGravado, jobGravado] = resultados.map((r) => r.meta.changes);
+  if (jobGravado === 0) {
     // Outra conclusão do passo ganhou a corrida: o job dela serve.
     const job = await jobDeProvisionamento(db, loja.id);
     if (job) return { estado: 'ja_existia', job };
   }
-  if (gravadas !== 2) {
+  if (tokenGravado !== 1 || jobGravado !== 1) {
     throw new ErroHttp(409, 'O provisionamento desta loja não pôde ser agendado.');
   }
 
   await registar(db, {
     storeId: loja.id,
     ator,
-    acao: 'provisionamento.job_criado',
+    acao: recuperacao ? 'provisionamento.job_recriado' : 'provisionamento.job_criado',
     alvo: jobId,
-    depois: { pool, desired_revision: desiredRevision, tipo: TIPO_PROVISIONAR },
+    depois: recuperacao
+      ? {
+        pool,
+        desired_revision: desiredRevision,
+        tipo: TIPO_PROVISIONAR,
+        recupera_job: existente.id,
+        motivo: existente.estado,
+      }
+      : { pool, desired_revision: desiredRevision, tipo: TIPO_PROVISIONAR },
     agora,
   });
   return { estado: 'criado', job: await jobDeProvisionamento(db, loja.id) };
@@ -174,7 +222,8 @@ export async function criarJobDeProvisionamento(db, {
 //
 // `expires_at` tem dois significados conforme o estado: num job `pending` é o
 // TTL do job (TTL_JOB_DIAS, a contar da criação); num job `running` é o fim
-// da lease. O sweep resolve as duas passagens de prazo.
+// da lease. `available_at` é o recuo entre tentativas (só em `pending`). O
+// sweep resolve as passagens de prazo.
 //
 // A lease de 30 minutos cobre uma execução completa do provisionador com
 // folga larga (os passos são locais: pastas, ficheiros, bases, um systemctl).
@@ -190,22 +239,39 @@ export const PASSO_VALIDO = /^[a-z0-9][a-z0-9_-]{0,59}$/;
 // rede de segurança do lado de cá.
 const LIMITE_ERRO = 500;
 
+// O recuo de cada tentativa, em formato de modificador SQLite — construído a
+// partir da constante, para não haver valores espalhados.
+const RECUO_CASE = `CASE attempts ${RECUO_TENTATIVA_MINUTOS
+  .map((minutos, i) => `WHEN ${i + 1} THEN '+${minutos} minutes'`)
+  .join(' ')} ELSE '+${RECUO_TENTATIVA_MINUTOS[RECUO_TENTATIVA_MINUTOS.length - 1]} minutes' END`;
+
 // Sweep oportunista — corre à entrada de cada operação de provisioning (não
 // há cron no Worker; cada endpoint é o ponto de manutenção):
-//   running com lease estourada → pending outra vez, sem dono. A tentativa já
-//     contou no claim. O expires_at volta a ser TTL de job, para o job
-//     continuar reclamável;
+//   running com lease estourada e tentativas esgotadas → failed, terminal e
+//     visível (§5: «depois fica failed e visível»);
+//   running com lease estourada → pending outra vez, sem dono, com o recuo da
+//     tentativa seguinte em available_at. A tentativa já contou no claim. O
+//     expires_at volta a ser TTL de job, para o job continuar reclamável;
 //   pending com TTL esgotado → expired, e nunca mais é entregue.
 export async function varrerJobsExpirados(db, agora = new Date()) {
   const iso = agora.toISOString();
   await db.batch([
     db.prepare(
       `UPDATE provisioning_jobs
+       SET estado = 'failed', finished_at = ?,
+           last_error = 'tentativas esgotadas sem resultado'
+       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'running'
+         AND expires_at <= ? AND attempts >= ?`,
+    ).bind(iso, iso, MAX_TENTATIVAS_JOB),
+    db.prepare(
+      `UPDATE provisioning_jobs
        SET estado = 'pending', host_id = NULL, started_at = NULL,
            last_error = 'lease expirou sem resultado',
-           expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+${TTL_JOB_DIAS} days')
-       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'running' AND expires_at <= ?`,
-    ).bind(iso),
+           expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+${TTL_JOB_DIAS} days'),
+           available_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?, ${RECUO_CASE})
+       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'running'
+         AND expires_at <= ? AND attempts < ?`,
+    ).bind(iso, iso, MAX_TENTATIVAS_JOB),
     db.prepare(
       `UPDATE provisioning_jobs SET estado = 'expired'
        WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending' AND expires_at <= ?`,
@@ -214,9 +280,10 @@ export async function varrerJobsExpirados(db, agora = new Date()) {
 }
 
 // O claim (§7.2): atribuição atómica e server-side de, no máximo, um job
-// pending do pool do host. O pedido não nomeia loja; o payload não nomeia
-// host. Dois hosts a reclamar ao mesmo tempo: o UPDATE condicional é a única
-// porta — um deles grava 0 linhas e volta a tentar com o candidato seguinte.
+// pending do pool do host — e já fora de recuo. O pedido não nomeia loja; o
+// payload não nomeia host. Dois hosts a reclamar ao mesmo tempo: o UPDATE
+// condicional é a única porta — um deles grava 0 linhas e volta a tentar com
+// o candidato seguinte.
 //
 // É aqui, e só aqui, que o agent token é decifrado: o valor em claro vai na
 // resposta HTTPS ao provisionador e não fica gravado em lado nenhum deste
@@ -230,9 +297,10 @@ export async function reclamarJob(db, { hostId, pool, keystore, agora = new Date
   for (let tentativa = 0; tentativa < 3 && !entrega; tentativa++) {
     const candidato = await db.prepare(
       `SELECT id, store_id, payload FROM provisioning_jobs
-       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending' AND pool = ? AND expires_at > ?
+       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending' AND pool = ?
+         AND expires_at > ? AND (available_at IS NULL OR available_at <= ?)
        ORDER BY created_at LIMIT 1`,
-    ).bind(pool, iso).first();
+    ).bind(pool, iso, iso).first();
     if (!candidato) return null;
 
     // A decifra acontece ANTES de marcar o job: uma KEK em falta ou um
@@ -242,11 +310,13 @@ export async function reclamarJob(db, { hostId, pool, keystore, agora = new Date
     const agentToken = await decifrarAgentToken(keystore, candidato.store_id, payload);
 
     // A porta atómica: se outro host reclamou entretanto, changes = 0 e o
-    // ciclo tenta o candidato seguinte.
+    // ciclo tenta o candidato seguinte. Uma tentativa nova recomeça do passo
+    // 1 (§7.2): o progresso e o erro da tentativa morta são limpos AQUI, para
+    // um job novamente `running` nunca mostrar passo ou last_error obsoletos.
     const r = await db.prepare(
       `UPDATE provisioning_jobs
        SET estado = 'running', host_id = ?, started_at = ?, expires_at = ?,
-           attempts = attempts + 1
+           attempts = attempts + 1, passo = NULL, last_error = NULL
        WHERE id = ? AND estado = 'pending'`,
     ).bind(hostId, iso, leaseExpira, candidato.id).run();
     if (r.meta.changes === 1) {
@@ -279,23 +349,32 @@ export async function reclamarJob(db, { hostId, pool, keystore, agora = new Date
   };
 }
 
-// Um job só é visível ao host que o detém: id de job de outro host, ou de um
-// job sem dono, é 404 — indistinguível de inexistente.
-async function jobDoHost(db, jobId, hostId, agora) {
-  await varrerJobsExpirados(db, agora);
+// A classificação de uma escrita recusada pela guarda condicional. A guarda
+// é o UPDATE (id + host_id + estado esperado); esta leitura é SÓ para
+// traduzir o insucesso na semântica 404/409 do contrato — nunca foi porta de
+// concorrência. Um job só é visível ao host que o detém: id de job de outro
+// host, ou de um job sem dono, é 404 — indistinguível de inexistente.
+async function falhaDeEscrita(db, jobId, hostId) {
   const job = await db.prepare(
-    `SELECT id, store_id, host_id, estado, passo, last_error
-     FROM provisioning_jobs WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}'`,
+    `SELECT host_id, estado FROM provisioning_jobs
+     WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}'`,
   ).bind(jobId).first();
   if (!job || job.host_id !== hostId) throw new ErroHttp(404, 'Job não encontrado.');
-  return job;
+  throw new ErroHttp(409, 'O job já não está em execução.');
 }
 
 export async function registarPasso(db, { jobId, hostId, passo, agora = new Date() }) {
   if (!PASSO_VALIDO.test(passo ?? '')) throw new ErroHttp(400, 'Passo inválido.');
-  const job = await jobDoHost(db, jobId, hostId, agora);
-  if (job.estado !== 'running') throw new ErroHttp(409, 'O job já não está em execução.');
-  await db.prepare('UPDATE provisioning_jobs SET passo = ? WHERE id = ?').bind(passo, jobId).run();
+  await varrerJobsExpirados(db, agora);
+  // A própria escrita é a guarda de ownership e de estado: se a lease expirou
+  // e outro host reclamou o job, este UPDATE grava zero linhas — o host antigo
+  // não corrompe o progresso do dono atual, mesmo que tenha validado tudo
+  // antes da lease morrer.
+  const r = await db.prepare(
+    `UPDATE provisioning_jobs SET passo = ?
+     WHERE id = ? AND host_id = ? AND estado = 'running'`,
+  ).bind(passo, jobId, hostId).run();
+  if (r.meta.changes === 0) return falhaDeEscrita(db, jobId, hostId);
   return { ok: true, passo };
 }
 
@@ -309,24 +388,39 @@ export async function registarResultado(db, {
     throw new ErroHttp(400, 'Resultado inválido.');
   }
   const erroLimpo = erro == null ? null : String(erro).slice(0, LIMITE_ERRO);
-  const job = await jobDoHost(db, jobId, hostId, agora);
+  await varrerJobsExpirados(db, agora);
+  // Como no passo: a escrita condicional é a única porta. Dois resultados
+  // divergentes em corrida — o mesmo host a reenviar, ou o host antigo contra
+  // o novo dono — só um grava; o outro cai na classificação e recebe 409/404.
+  const r = await db.prepare(
+    `UPDATE provisioning_jobs SET estado = ?, last_error = ?, finished_at = ?
+     WHERE id = ? AND host_id = ? AND estado = 'running'`,
+  ).bind(estado, erroLimpo, agora.toISOString(), jobId, hostId).run();
+  if (r.meta.changes === 1) {
+    const job = await db.prepare(
+      'SELECT store_id FROM provisioning_jobs WHERE id = ?',
+    ).bind(jobId).first();
+    await registar(db, {
+      storeId: job.store_id,
+      ator: `host:${hostId}`,
+      acao: 'provisionamento.job_resultado',
+      alvo: jobId,
+      depois: { estado },
+      agora,
+    });
+    return { ok: true, estado };
+  }
+
+  const job = await db.prepare(
+    `SELECT host_id, estado, last_error FROM provisioning_jobs
+     WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}'`,
+  ).bind(jobId).first();
+  if (!job || job.host_id !== hostId) throw new ErroHttp(404, 'Job não encontrado.');
   if (job.estado === 'succeeded' || job.estado === 'failed') {
     if (job.estado === estado && (job.last_error ?? null) === erroLimpo) {
       return { ok: true, idempotente: true, estado: job.estado };
     }
     throw new ErroHttp(409, 'O job já tem um resultado final diferente.');
   }
-  if (job.estado !== 'running') throw new ErroHttp(409, 'O job já não está em execução.');
-  await db.prepare(
-    'UPDATE provisioning_jobs SET estado = ?, last_error = ?, finished_at = ? WHERE id = ?',
-  ).bind(estado, erroLimpo, agora.toISOString(), jobId).run();
-  await registar(db, {
-    storeId: job.store_id,
-    ator: `host:${hostId}`,
-    acao: 'provisionamento.job_resultado',
-    alvo: jobId,
-    depois: { estado },
-    agora,
-  });
-  return { ok: true, estado };
+  throw new ErroHttp(409, 'O job já não está em execução.');
 }
