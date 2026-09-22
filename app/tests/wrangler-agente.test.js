@@ -1,5 +1,5 @@
-// H2 — a configuração versionada (app/wrangler.toml) tem de IMPOSSIBILITAR que
-// agente.mailreplyassistant.com seja servido como custom_domain normal do
+// H2/HIGH-1 — a configuração versionada (app/wrangler.toml) tem de IMPOSSIBILITAR
+// que agente.mailreplyassistant.com seja servido como custom_domain normal do
 // Worker com Static Assets: um custom_domain desse hostname deixaria o router
 // de assets servir a SPA fora de /v1/* (not_found_handling =
 // "single-page-application") — exatamente a superfície de browser que o plano
@@ -8,54 +8,100 @@
 // O teste do Worker (agente-api.test.js) prova que o CÓDIGO recusa tudo fora
 // de /v1/*; este teste prova que a CONFIGURAÇÃO não abre esse caminho. Se
 // alguém adicionar no futuro uma rota incompatível, falha aqui.
+//
+// O guard é FAIL-CLOSED (tests/rotas-wrangler.js): as três sintaxes TOML
+// válidas de routes são analisadas — inline tables, [[routes]] e strings — e
+// qualquer forma que o analisador não entenda FALHA o teste. Nunca uma
+// análise vazia a deixar passar.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
+import {
+  HOSTNAME_AGENTE, analisarRotas, violacoesDoPlanoAgente,
+} from './rotas-wrangler.js';
+
 const TOML = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
-const HOSTNAME_AGENTE = 'agente.mailreplyassistant.com';
 
-// Parse mínimo, sem dependências: o bloco `routes = [ ... ]` e as tabelas
-// `{ pattern = "...", custom_domain = true }` lá dentro.
-function rotas(toml) {
-  const inicio = toml.indexOf('routes');
-  assert.ok(inicio !== -1, 'wrangler.toml sem secção routes');
-  const abre = toml.indexOf('[', inicio);
-  const fecha = toml.indexOf(']', abre);
-  const bloco = toml.slice(abre, fecha);
-  const rotas = [];
-  for (const tabela of bloco.matchAll(/\{([^{}]*)\}/g)) {
-    const pattern = /pattern\s*=\s*"([^"]+)"/.exec(tabela[1]);
-    if (!pattern) continue;
-    rotas.push({
-      pattern: pattern[1],
-      customDomain: /custom_domain\s*=\s*true/.test(tabela[1]),
-    });
-  }
-  return rotas;
-}
+test('o wrangler.toml real analisa sem violações do plano de agente', () => {
+  const rotas = analisarRotas(TOML);
+  assert.ok(rotas.length > 0, 'análise não devolveu nenhuma rota');
+  assert.deepEqual(violacoesDoPlanoAgente(rotas), []);
+});
 
-test('nenhuma rota serve o hostname de agente como custom_domain', () => {
-  for (const rota of rotas(TOML)) {
-    if (rota.pattern.includes(HOSTNAME_AGENTE)) {
-      assert.equal(
-        rota.customDomain, false,
-        `${rota.pattern} como custom_domain serviria a SPA/assets no plano de agente`,
-      );
-    }
+// ── Adversariais: as três sintaxes TOML válidas, uma a uma ──────────────────
+
+test('sintaxe A (inline array): custom_domain do hostname de agente FALHA', () => {
+  const toml = `routes = [\n  { pattern = "${HOSTNAME_AGENTE}", custom_domain = true }\n]\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), [
+    `${HOSTNAME_AGENTE} como custom_domain serviria a SPA/assets no plano de agente`,
+  ]);
+});
+
+test('sintaxe A: rota path-qualified em /v1/* passa', () => {
+  const toml = `routes = [\n  { pattern = "${HOSTNAME_AGENTE}/v1/*" }\n]\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), []);
+});
+
+test('sintaxe B ([[routes]]): hostname de agente inteiro FALHA', () => {
+  const toml = `[[routes]]\npattern = "${HOSTNAME_AGENTE}"\ncustom_domain = true\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), [
+    `${HOSTNAME_AGENTE} como custom_domain serviria a SPA/assets no plano de agente`,
+  ]);
+});
+
+test('sintaxe B: rota path-qualified em /v1/* passa', () => {
+  const toml = `[[routes]]\npattern = "${HOSTNAME_AGENTE}/v1/*"\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), []);
+});
+
+test('sintaxe C (strings): o hostname de agente fora de /v1/* FALHA', () => {
+  // Era o buraco do parser antigo: sem tabelas {} a análise devolvia [] e o
+  // teste passava vacuamente.
+  const toml = `routes = ["${HOSTNAME_AGENTE}/*"]\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), [
+    `rota do plano de agente tem de ser path-qualified (${HOSTNAME_AGENTE}/v1/*): ${HOSTNAME_AGENTE}/*`,
+  ]);
+});
+
+test('sintaxe C: rota path-qualified em /v1/* passa', () => {
+  const toml = `routes = ["${HOSTNAME_AGENTE}/v1/*"]\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), []);
+});
+
+test('app.mailreplyassistant.com não gera falso positivo em nenhuma sintaxe', () => {
+  for (const toml of [
+    'routes = [\n  { pattern = "app.mailreplyassistant.com", custom_domain = true }\n]\n',
+    '[[routes]]\npattern = "app.mailreplyassistant.com"\ncustom_domain = true\n',
+    'routes = ["app.mailreplyassistant.com/*"]\n',
+  ]) {
+    assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), [], toml);
   }
 });
 
-test('se existir rota do hostname de agente, é path-qualified em /v1/*', () => {
-  for (const rota of rotas(TOML)) {
-    if (rota.pattern.includes(HOSTNAME_AGENTE)) {
-      assert.ok(
-        rota.pattern.startsWith(`${HOSTNAME_AGENTE}/v1/`),
-        `rota do plano de agente tem de ser path-qualified (${HOSTNAME_AGENTE}/v1/*): ${rota.pattern}`,
-      );
-    }
-  }
+// ── Fail-closed: o que não se consegue entender FALHA, nunca passa ──────────
+
+test('análise que não entende a configuração FALHA FECHADO', () => {
+  // Array por fechar.
+  assert.throws(() => analisarRotas(`routes = [\n  { pattern = "${HOSTNAME_AGENTE}"\n`), /sem fecho/);
+  // Chave de rota desconhecida.
+  assert.throws(() => analisarRotas('routes = [{ patterne = "x" }]\n'), /desconhecida/);
+  // Valor fora de string/booleano.
+  assert.throws(() => analisarRotas('routes = [{ pattern = "x", custom_domain = 1 }]\n'), /não suportado/);
+  // Rota sem pattern.
+  assert.throws(() => analisarRotas('routes = [{ custom_domain = true }]\n'), /sem pattern/);
+  // Forma de routes não suportada (tabela simples).
+  assert.throws(() => analisarRotas('[routes]\npattern = "x"\n'), /não suportada/);
+  // Lixo a seguir ao array.
+  assert.throws(() => analisarRotas('routes = ["x"] lixo\n'), /a seguir ao array/);
+  // Sem secção routes nenhuma.
+  assert.throws(() => analisarRotas('name = "app"\n'), /sem secção routes/);
+});
+
+test('um wildcard que cubra o hostname de agente fora de /v1/* FALHA', () => {
+  const toml = 'routes = ["*.mailreplyassistant.com/*"]\n';
+  assert.equal(violacoesDoPlanoAgente(analisarRotas(toml)).length, 1);
 });
 
 test('run_worker_first cobre /v1/* e /api/*', () => {
