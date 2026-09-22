@@ -41,25 +41,32 @@ envia leads reais. O servidor estático não executa Functions/D1.
 Estas escolhas são propostas materializadas, não decisões finais de marca:
 
 - **Composição:** headline transversal, seguida de pedido → caso em preparação
-  → trabalho entregue. A operação governa a composição, sem objeto lateral
-  independente da explicação do produto.
+  → trabalho entregue. Na ronda de profundidade, o envelope sobe entre a descrição
+  e o CTA e atravessa o limite da superfície mineral. A operação governa a
+  composição, sem objeto lateral independente da explicação do produto.
 - **Material:** papel claro, superfícies minerais, grafite e terracota como único
-  acento funcional. Manrope local para estrutura e Georgia para correspondência
-  e ênfase humana. Paleta, fontes e proporções continuam experimentais.
+  acento funcional. Manrope local para estrutura e títulos; Georgia para
+  correspondência. Paleta, fontes e proporções continuam experimentais.
 - **Header:** nome tipográfico e um delimitador provisório, uma ligação à
   demonstração e «Avaliar a minha loja». Não constitui proposta de logo final.
 - **Envelope:** geometria procedural nova sobre Three.js local; carta revela
-  preparação, com entrada finita e extração curta ligada ao scroll. Não atravessa
-  secções nem copy. A informação essencial também existe em HTML.
-- **Transição:** percurso curto de email a resposta, sem secção sticky longa.
+  preparação, com entrada finita e extração curta ligada ao scroll. Uma segunda
+  folha e uma regra aplicada dão presença ao caso. Não atravessa secções nem copy.
+  A informação essencial também existe em HTML.
+- **Transição:** percurso curto de email a preparação numa folha contínua;
+  a entrega à equipa destaca-se da sequência. Sem secção sticky longa.
 - **Personalização:** a entrada fica constante; Loja A tem 30 dias e portes pela
   loja; Loja B tem 14 dias e portes pelo cliente; Loja C exige decisão humana
   para o artigo personalizado. Mudam regras, contexto, excerto e próximo passo.
-  Todas as regras são explicitamente fictícias.
+  A condição incluída fica junto ao cabeçalho em A; B destaca o custo a comunicar
+  numa folha inferior; C abre uma folha de análise humana e reorganiza o espaço
+  disponível para a resposta de retenção. Todas as regras são fictícias.
 - **Controlo:** A/B entregam um rascunho para revisão; C entrega contexto e uma
   resposta de retenção, deixando a devolução por decidir. Não há envio autónomo.
 - **Mobile:** ordem vertical pedido → envelope → preparação, regras compactas
-  sobre o documento de resposta e seleção por toque. Não descarrega Three.js
+  sobre o documento de resposta e seleção por toque. A composição vertical
+  estende-se até 620 px; as diferenças materiais entre A/B/C mantêm-se.
+  Não descarrega Three.js
   abaixo de 900 px. Não depende de hover, arrasto ou scroll horizontal.
 - **Reduced-motion:** envelope HTML/CSS estático, sem Three.js, e mudança imediata
   de operação com todo o conteúdo disponível. Falha do 3D mantém o mesmo fallback.
@@ -152,3 +159,97 @@ em dispositivos físicos, Safari ou Firefox, nem medição em rede móvel. Sem J
 o build mostra o primeiro exemplo; trocar de loja e abrir a avaliação requer JS.
 O intake foi verificado com mocks no browser e pelos testes existentes, sem
 submissões reais nem integração D1 local nesta fase.
+
+## Visual Depth & Signature Pass — 16/09/2026
+
+**Autorização e âmbito:** pedido do utilizador nesta sessão, de 16/09/2026:
+«executa uma única ronda focada de: VISUAL DEPTH & SIGNATURE PASS» e
+«A Creative Direction foi APROVADA». A aprovação refere-se à direção conceptual;
+esta execução visual fica para revisão humana. Não reabre o Master Brief,
+a Creative Direction, o modelo de controlo ou a arquitetura. Sem ImageGen.
+
+**Estado recuperado:** branch `feat/website-v3-direction-prototype`, sem upstream,
+working tree limpo e HEAD `c5a1e88203891092514643359d4cb2b0f23bcb9b`,
+`feat(website): prototype V3 creative direction`. Diff vazio contra essa base.
+O browser confirmou o protótipo antes da edição; a evidência anterior ficou
+intacta. O servidor estático local foi iniciado apenas para servir `website/`.
+
+**Execução:** skills `build-web-apps:frontend-app-builder` e
+`build-web-apps:frontend-testing-debugging`, subordinadas ao brief, direção e
+pedido humano. Browser plugin indisponível; Playwright com Chrome local.
+
+### Comparação visual e ajustes executados
+
+| Aspeto da base | Alteração observada no browser |
+| --- | --- |
+| Envelope pequeno, contido numa faixa | Escala maior, carta acima do limite mineral, segunda folha, regra aplicada e carimbo de revisão. |
+| Dependência da serif itálica | Títulos em sans; serif reservada à pergunta e à correspondência. Labels e texto secundário maiores. |
+| Superfícies quase coplanares | Folhas sobrepostas, pequenas rotações, sombras de contacto e fundos minerais distintos. |
+| Processo como lista editorial | Sequência numerada numa folha partilhada; preparação entregue à equipa em grafite. |
+| A/B/C com a mesma silhueta | A inclui a condição junto ao cabeçalho; B destaca o custo sob o rascunho; C abre uma folha humana e reserva-lhe espaço. |
+| Mudança de loja principalmente textual | Entrada finita de regra, documento e consequência, entre 300 e 420 ms; estado final permanece quieto. |
+| Mobile mais plano | Mantém sobreposição e consequências materiais, com análise humana acima da resposta em C. |
+
+Headline, descrição principal, CTAs e regras fictícias foram preservados.
+As adições de copy são estados e anotações operacionais do mesmo exemplo;
+não acrescentam capacidades, integrações ou claims. Header mantém o nome e
+delimitador provisórios. Não há proposta de logo ou Brand System final.
+
+A sequência implementação → screenshots → crítica → ajuste → screenshots
+foi executada. Corrigidos overflow do suporte WebGL vazio em mobile, proximidade
+da legenda a 320 px, sobreposição sobre texto, e composição demasiado apertada
+a 481 px. A primeira transição com oito superfícies separadas foi simplificada
+para uma folha contínua após a revisão anti-slop.
+
+### Verificação desta ronda
+
+- `npm.cmd test`: **157/157 passaram**; `npm.cmd run build`: passou.
+- `node website/tests/direction-browser.cjs`: **passou** nos oito viewports
+  originais, incluindo 1440×900, 1440×650 e 390×844. Cobertura preservada e
+  acrescentada a verificação de que as folhas aplicadas não tapam o rascunho.
+- `node website/tests/browser.cjs`: **passou** nos nove viewports existentes,
+  incluindo formulário com mocks, onboarding, PDF, workflow e fallbacks.
+- Identidade, conteúdo renderizado, ausência de overlay de erro, teclado, toque,
+  foco, âncoras, estados A/B/C, entrada constante e estados intermédios verificados.
+- Reduced-motion inicial e alterado em sessão; resize; falha de módulo; perda
+  real de contexto WebGL; HTML pré-renderizado sem JS: passaram.
+- **266 triângulos e 10 draw calls**, contra 222 e 9 na base; DPR limitado a 1,5.
+  Cleanup preservado, nova textura incluída no descarte, sem renderização em
+  repouso no teste final. Three.js continua sem download abaixo de 900 px e
+  com reduced-motion. Não há novos recursos externos ou dependências.
+- Recursos locais sem compressão: **1 019 222 bytes desktop / 290 518 mobile**;
+  JavaScript: **792 179 / 63 475 bytes**. O aumento é aproximadamente 25 kB
+  face à base. Não constitui medição de GPU física ou velocidade móvel.
+- Uma execução simultânea dos dois browsers falhou a asserção de repouso;
+  não foi reproduzida no diagnóstico isolado nem na ronda final sequencial.
+  A causa ambiental é uma hipótese, não um facto estabelecido. A asserção
+  original foi mantida. Diagnóstico e falha estão guardados com a evidência.
+
+### Evidência e revisão humana
+
+Artefactos locais, gitignored, sem substituir as pastas da base:
+
+- `website/qa/v3-depth-baseline/`: browser antes das alterações.
+- `website/qa/v3-depth-iteration-1/`, `v3-depth-critique-1/`,
+  `v3-depth-iteration-2/` e `v3-depth-iteration-3/`: iteração e correções.
+- `website/qa/v3-depth-final/report.json`: ronda V3 final completa.
+- `website/qa/v3-depth-final/interaction-review.json`: inspeção complementar
+  de 1366×768, 1440×1000, 1536×736 e limites 481/800/899/900 px; inclui hover,
+  foco, seleção rápida e screenshots completos das três lojas em desktop/mobile.
+- Na mesma pasta: `hero-1440x900.png`, `hero-1440x650.png`, `hero-390x844.png`,
+  `store-{a,b,c}-1440x900.png`, `signature-complete-{a,b,c}-{1440,390}.png`,
+  `reduced-*`, `module-fallback.png`, `context-loss.png`, `no-javascript.png`
+  e amostras de entrada/scroll/transição.
+- `website/qa/v3-depth-regression-final/report.json`: regressão da homepage.
+
+**Autocrítica do agente:** mais dimensional e menos editorial do que a base;
+o momento mais próprio é o caso com uma regra fisicamente aplicada e a abertura
+de análise humana em C. Sem glow, gradientes tech, orbs, glass, bento, dashboard
+ou loops decorativos. As superfícies representam pedido, regra e trabalho.
+A densidade aumentou; a avaliação humana deve confirmar se o contraste entre
+A e B já se percebe tão depressa quanto C e se as inclinações mantêm a sobriedade.
+
+Continuam abertos headline/naming, logo/favicon, fontes, cores finais e homepage.
+Mantêm-se os limites de QA: Chrome local emulado, sem Safari/Firefox/dispositivo
+físico, sem leads reais; sem JS a leitura conserva o primeiro exemplo.
+**Esta ronda não declara aprovação humana do design.**

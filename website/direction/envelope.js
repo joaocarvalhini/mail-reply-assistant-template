@@ -16,17 +16,17 @@ export function mountEnvelope(host, figure, onFailure) {
   const camera = new T.OrthographicCamera(-4, 4, 3, -3, .1, 40);
   camera.position.set(0, 0, 12);
   const root = new T.Group();
-  root.rotation.set(-.12, -.15, -.075);
+  root.rotation.set(-.19, -.22, -.085);
   root.position.y = -.45;
   scene.add(root);
   scene.add(new T.AmbientLight('#ffffff', 1.6));
   const key = new T.DirectionalLight('#ffffff', 2.0);
-  key.position.set(-2, 4, 9);
+  key.position.set(-3, 5, 9);
   key.castShadow = true;
   key.shadow.mapSize.set(1024, 1024);
   key.shadow.radius = 4;
   Object.assign(key.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: .1, far: 20 });
-  key.shadow.bias = -.003;
+  key.shadow.bias = -.001;
   key.shadow.normalBias = .03;
   scene.add(key);
   const geometries = [], materials = [], textures = [];
@@ -35,7 +35,7 @@ export function mountEnvelope(host, figure, onFailure) {
     materials.push(mat);
     return mat;
   };
-  const body = material('#b2b6a6'), fold = material('#c3c6b8'), lower = material('#b7bdaa');
+  const body = material('#b4b7ac'), fold = material('#d0d2c7'), lower = material('#c4c7ba');
   function polygon(points, mat, z, parent = root) {
     const shape = new T.Shape();
     shape.moveTo(...points[0]);
@@ -52,6 +52,9 @@ export function mountEnvelope(host, figure, onFailure) {
   }
   polygon([[-2.25, -1.4], [2.25, -1.4], [2.25, 1.2], [-2.25, 1.2]], body, -.18);
   polygon([[-2.25, 1.2], [0, 2.6], [2.25, 1.2]], fold, -.19);
+  const context = new T.Group();
+  context.position.set(.24, .83, -.08); context.rotation.z = .09; root.add(context);
+  polygon([[-1.99, -1.62], [1.99, -1.62], [1.99, 1.62], [-1.99, 1.62]], material('#dcded2'), -.07, context);
   const letter = new T.Group();
   root.add(letter);
   polygon([[-1.98, -1.7], [1.98, -1.7], [1.98, 1.7], [-1.98, 1.7]], material('#fffdf4'), -.055, letter);
@@ -63,7 +66,7 @@ export function mountEnvelope(host, figure, onFailure) {
   ink.fillText('DEVOLUÇÃO / LOJA A', 82, 93);
   ink.strokeStyle = '#d9dbd0'; ink.lineWidth = 2;
   ink.beginPath(); ink.moveTo(82, 127); ink.lineTo(1018, 127); ink.stroke();
-  ink.fillStyle = '#292d29'; ink.font = '62px Georgia';
+  ink.fillStyle = '#292d29'; ink.font = '600 60px Manrope, Arial';
   ink.fillText('Contexto reunido.', 82, 236);
   ink.fillText('Resposta preparada.', 82, 311);
   ink.font = '34px Manrope, Arial';
@@ -79,12 +82,17 @@ export function mountEnvelope(host, figure, onFailure) {
   polygon([[-2.25, -1.4], [.05, -.14], [-2.25, 1.2]], fold, .13);
   polygon([[2.25, -1.4], [2.25, 1.2], [-.05, -.14]], body, .14);
   polygon([[-2.25, -1.4], [2.25, -1.4], [0, -.04]], lower, .20);
-  const stampGeometry = new T.PlaneGeometry(.55, .018); geometries.push(stampGeometry);
-  const stampMaterial = new T.MeshBasicMaterial({ color: '#a33e26' }); materials.push(stampMaterial);
-  const stamp = new T.Mesh(stampGeometry, stampMaterial); stamp.position.set(-1.55, -1.11, .25); root.add(stamp);
+  const stampCanvas = document.createElement('canvas'); stampCanvas.width = 512; stampCanvas.height = 128;
+  const stampInk = stampCanvas.getContext('2d');
+  stampInk.fillStyle = '#a33e26'; stampInk.fillRect(0, 0, 512, 128);
+  stampInk.fillStyle = '#fffef9'; stampInk.font = '600 42px Manrope, Arial'; stampInk.fillText('POR REVER', 35, 81);
+  const stampTexture = new T.CanvasTexture(stampCanvas); stampTexture.colorSpace = T.SRGBColorSpace; textures.push(stampTexture);
+  const stampGeometry = new T.PlaneGeometry(1.32, .33); geometries.push(stampGeometry);
+  const stampMaterial = new T.MeshBasicMaterial({ map: stampTexture, toneMapped: false }); materials.push(stampMaterial);
+  const stamp = new T.Mesh(stampGeometry, stampMaterial); stamp.position.set(-1.33, -1.04, .26); root.add(stamp);
   const shadowGeometry = new T.PlaneGeometry(20, 20); geometries.push(shadowGeometry);
-  const shadowMaterial = new T.ShadowMaterial({ opacity: .09 }); materials.push(shadowMaterial);
-  const shadow = new T.Mesh(shadowGeometry, shadowMaterial); shadow.position.z = -.45; shadow.receiveShadow = true; scene.add(shadow);
+  const shadowMaterial = new T.ShadowMaterial({ opacity: .055 }); materials.push(shadowMaterial);
+  const shadow = new T.Mesh(shadowGeometry, shadowMaterial); shadow.position.z = -.62; shadow.receiveShadow = true; scene.add(shadow);
 
   let disposed = false, visible = true, raf = 0, start = null, entry = 0, entryComplete = false, lastPaint = 0;
   const clamp = value => Math.max(0, Math.min(1, value));
@@ -100,6 +108,7 @@ export function mountEnvelope(host, figure, onFailure) {
     const scroll = clamp((innerHeight * .56 - bounds.top) / (innerHeight * .65));
     // The sheet rises to reveal preparation and stops, still in its carrier.
     letter.position.y = .45 + .31 * ease + .35 * scroll;
+    context.position.x = .14 + .10 * ease + .13 * scroll;
     renderer.render(scene, camera);
     figure.dataset.renderer = 'webgl';
     figure.dataset.entry = entry < 1 ? 'preparing' : 'settled';

@@ -82,7 +82,21 @@ const report = { viewports: [], checks: [], errors: [], externalRequests: [] };
         if (id === 'a') { assert.match(text, /30 dias/); assert.match(text, /a cargo da nossa loja/); }
         if (id === 'b') { assert.match(text, /14 dias/); assert.match(text, /ficam a seu cargo/); }
         if (id === 'c') { assert.match(text, /Decisão da equipa/); assert.match(text, /Resposta de retenção preparada/i); assert.match(text, /por decidir/); }
-        await page.waitForTimeout(320); await overflow();
+        await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))));
+        await overflow();
+        const preparation = await page.evaluate(() => {
+          const attachment = document.querySelector('.operation-attachment').getBoundingClientRect();
+          const excerpt = document.querySelector('.draft-excerpt blockquote');
+          const range = document.createRange(); range.selectNodeContents(excerpt);
+          return {
+            attachment: attachment.toJSON(), excerpt: excerpt.getBoundingClientRect().toJSON(),
+            obscured: [...range.getClientRects()].some(rect => rect.left < attachment.right && rect.right > attachment.left && rect.top < attachment.bottom && rect.bottom > attachment.top),
+          };
+        });
+        assert.equal(preparation.obscured, false, 'Applied rule must not obscure the reply: ' + id + ' / ' + key);
+        if (id === 'a') assert.ok(preparation.attachment.bottom < preparation.excerpt.top, 'Store A attaches the included condition above the draft');
+        if (id === 'b') assert.ok(preparation.attachment.top > preparation.excerpt.bottom, 'Store B separates the customer cost beneath the draft');
+        if (id === 'c') assert.match(await page.locator('.operation-attachment').innerText(), /Análise humana/);
         if (id !== 'a') await shot('store-' + id + '-' + key);
       }
       // Touch-safe controls and keyboard tabs do not need hover or drag.
@@ -103,6 +117,7 @@ const report = { viewports: [], checks: [], errors: [], externalRequests: [] };
       console.log('V3 viewport passed: ' + key);
     }
 
+    report.checks.push('Distinct operational attachments in A/B/C; reply remains unobscured in all viewports');
     // Entry + scroll sampling includes intermediate poses and reverse motion.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(() => {

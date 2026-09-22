@@ -8,7 +8,7 @@ mountLeadForm();
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const desktop = matchMedia('(min-width: 900px)');
-const tabs = [...document.querySelectorAll('[data-store]')];
+const tabs = [...document.querySelectorAll('[role="tab"][data-store]')];
 const panel = document.querySelector('#operation-panel');
 let current = operations[0].id;
 let animations = [];
@@ -25,13 +25,20 @@ function selectStore(id) {
     tab.querySelector('.store-name>span').textContent = selected ? '↳' : '↗';
   });
   panel.setAttribute('aria-labelledby', 'store-' + id);
+  panel.dataset.store = id;
   panel.innerHTML = renderOperation(operation);
   document.querySelector('#operation-status').textContent = `${operation.name}: ${operation.rule}. ${operation.consequence} ${operation.next}`;
   if (!reduced.matches) {
-    animations = [panel.querySelector('.prepared-sheet').animate(
-      [{ transform: 'translateY(9px)', opacity: .65 }, { transform: 'translateY(0)', opacity: 1 }],
-      { duration: 280, easing: 'cubic-bezier(.2,.7,.2,1)' }
-    )];
+    // Each operational layer arrives from its place in the case. Finite, readable,
+    // and cancellable even when visitors switch operations quickly.
+    animations = ['.rule-sheet', '.prepared-sheet', '.operation-attachment'].map((selector, index) => {
+      const element = panel.querySelector(selector);
+      const resting = getComputedStyle(element).transform;
+      return element.animate([
+        { transform: `translate(${id === 'b' ? 20 : -14}px, ${index === 2 ? 24 : 10}px) rotate(${id === 'c' ? -2 : 2}deg)`, opacity: .55 },
+        { transform: resting, opacity: 1 },
+      ], { duration: 300 + index * 60, easing: 'cubic-bezier(.2,.7,.2,1)' });
+    });
   }
 }
 tabs.forEach((tab, index) => {
