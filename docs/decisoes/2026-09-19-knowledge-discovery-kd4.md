@@ -16,7 +16,8 @@ tags:
 planeamento de 2026-09-18; as cinco correções abaixo são condição da
 aprovação registada em 2026-09-19
 **Âmbito:** pacote `descoberta/` (recolha, extração, agregação), esquema v3 da
-`descoberta.db`, `criar_loja.py --descobrir`, adaptador `ia/anthropic.py`
+`descoberta.db` (v4 desde o hardening de 2026-09-22 — ver addendum),
+`criar_loja.py --descobrir`, adaptador `ia/anthropic.py`
 
 ## Contexto
 
@@ -98,3 +99,51 @@ testes locais só com `FORNECEDOR_IA=falso`.
 `python -m unittest test_descoberta test_assistente` — 1190 testes OK,
 incluindo o fio inteiro do `--descobrir` sem rede nem credenciais, injeção
 de prompt e reentrância.
+
+## Addendum — hardening pós-review (2026-09-22)
+
+**Origem:** review independente (Codex) ao KD-4, terminado NOT READY TO
+MERGE com 10 findings; correção integral pedida pelo responsável do
+projeto. Nenhuma decisão aprovada foi revertida — o addendum regista o que
+mudou de facto no comportamento, com evidência. Commits `938687a`…`6659eaf`
+na branch `feat/knowledge-discovery-v1`.
+
+1. **Esquema v4 da `descoberta.db`.** Coluna `valor` em `candidatos`
+   (migração 3→4). Ancora a identidade estruturada do conhecimento fechado:
+   a `dedupe_key` passa a derivar de campo + valor + condições + exceções
+   normalizados — sem a frase — quando campo e valor estão preenchidos;
+   sem valor, fica a fórmula da afirmação. As chaves pré-v4 não mudam.
+2. **Completude mais conservadora.** Passam a contar como páginas falhadas:
+   a seleção falhada (homepage ilegível/proibida) e cada página indicada
+   pelo lojista recusada pela fronteira ou pelo robots; o truncamento de um
+   bloco (`documento_grande`) e a recusa estrutural `excerto_vazio` — ambos
+   com achados parciais e uso preservados. Exclusões deliberadas (sem
+   relevância, fora do domínio, cap) continuam a não ser falhas.
+3. **Validação estrutural completa da saída do modelo**, em Python:
+   propriedades de topo desconhecidas recusam a saída; todos os tipos
+   fechados (escolha, escala, sim_nao, inteiro, moeda) são validados contra
+   o catálogo; um valor inválido é limpo — nunca cobre campo, nunca gera
+   conflito válido, nunca suprime pergunta.
+4. **Identidade condicional na agregação.** Agrupamento e conflitos fecham
+   por (valor, condições, exceções): duas regras com o mesmo valor e
+   condições diferentes não se fundem nem se contradizem. A escrita do
+   conjunto (candidatos, conflitos, evidências) é uma única transação, com
+   `conflito_com` marcado só depois de todos os ids canónicos persistidos.
+5. **Guarda billable efetiva (§3.19).** O que a decisão já não autorizava
+   passou a estar imposto no código: com fornecedor fora dos dublês, o
+   `--descobrir` recusa antes de qualquer chamada; `FORNECEDOR_IA=falso`
+   continua disponível. Metering: todas as tentativas contam chamada,
+   `.uso` conhecido sobrevive a exceções, e o destino canónico de consumo é
+   aberto antes da primeira chamada.
+6. **Sementes explícitas com tópicos.** Páginas indicadas e homepage
+   derivam tópicos do caminho do URL; a mesma URL com várias origens entra
+   uma vez, com metadados fundidos deterministicamente — é dos tópicos que
+   sai a fatia do catálogo no prompt.
+7. **Bootstrap real.** `--descobrir` arranca do estado produzido pelo
+   `--nova` (sem `loja.toml`): configuração mínima do ambiente e da pasta
+   de estado, sem Graph/Shopify/Mailbox, regime «ensaio» por omissão.
+
+**Verificação do addendum:** `python -m unittest test_descoberta
+test_assistente` — 1232 testes OK (os 1190 anteriores, com dois testes de
+comportamento reescritos para o contrato corrigido, mais 42 de regressão
+dos findings).
