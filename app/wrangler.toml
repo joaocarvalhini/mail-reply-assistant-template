@@ -105,8 +105,6 @@ database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 # Segredos da plataforma — nunca versionados.
 #
 # CREDENTIALS_KEKS
-#   OBRIGATÓRIO DESDE M1.
-#
 #   Formato:
 #     {"<versao>":"<KEK base64 de 32 bytes>"}
 #
@@ -114,9 +112,11 @@ database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 #   As versões antigas têm de ser mantidas enquanto existirem envelopes/jobs
 #   cifrados com elas.
 #
-#   Em M1 cifra o agent token dentro do payload do provisioning job.
-#   Sem este secret, a conclusão do passo "Loja" falha com 500 e nada relativo
-#   ao novo provisioning job é persistido.
+#   Em M1 cifrava o agent token dentro do payload do provisioning job. Desde o
+#   M4 o provisioning NÃO usa este mecanismo: o AGENT_TOKEN é cunhado no claim
+#   e o payload (provisionar/3) não tem envelope. O secret passa a ser exigido
+#   quando as credenciais dos lojistas chegarem (M3, §3.13) — sem ele é essa
+#   escrita que falha com 500, antes de qualquer persistência.
 #
 # Configurar apenas no passo próprio de E3 com Wrangler.
 #

@@ -39,8 +39,8 @@ job criado`:
   respondidos, críticos confirmados); nenhum estado de passo é gravado;
 - `src/desired.js` — revisões monotónicas da desired config, com conflito em
   revisão base velha;
-- `src/provisioning.js` — criação do provisioning job e do agent token, uma só
-  vez, pelo control plane;
+- `src/provisioning.js` — criação do provisioning job, uma só vez, pelo
+  control plane; o AGENT_TOKEN é cunhado no claim (M4), nunca na criação;
 - `content/onboarding-mapa.json` — projeção do mapa onb.* → ficha (gerada por
   `python -m admissao.projecao_app`; nunca editada à mão);
 - `ui/` — o dashboard (React + TypeScript + Vite, §3.5), com package.json e
@@ -50,9 +50,20 @@ job criado`:
 M1 está **code complete**; o elo do Access só fica provado com o Cloudflare
 Zero Trust configurado (E3), que é ação humana externa.
 
-O secret `CREDENTIALS_KEKS` (§3.13) é **obrigatório desde M1**: é com ele que o
-agent token é cifrado dentro do payload do provisioning job. Sem ele a conclusão
-do passo «Loja» falha com 500 e nada é gravado — nunca fica um token em claro.
+O secret `CREDENTIALS_KEKS` (§3.13) deixou de ser usado pelo provisioning no
+M4: o AGENT_TOKEN é cunhado no claim e o payload do job (`provisionar/3`) não
+tem envelope, por isso a criação do job não precisa de KEK. O secret passa a
+ser exigido quando as credenciais dos lojistas chegarem (M3) — sem ele é essa
+escrita que falha com 500, antes de qualquer persistência.
+
+## Follow-ups técnicos conhecidos
+
+- **Relógio do plano da app (LOW-3):** o plano de agente e o provisioning já
+  não consultam a data do sistema — o `relogio` é costura injetada do Worker
+  (`criarWorker({ relogio })`, uma instância por worker, sem estado de módulo).
+  O plano da app ainda pode cair em `new Date()` global (p. ex. o omissão de
+  `agora` em `identity()`/`espelharPerfil()`): não bloqueia M2-A/B e fica
+  registado para quando esse plano for endurecido.
 
 ## Testes
 

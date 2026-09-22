@@ -66,7 +66,7 @@ SHA-256; o valor em claro vive no host.
 | `POST /v1/comandos/<id>/resultado` | agente | resultado do comando; idempotente — reentrega do mesmo resultado não reexecuta (o execution ledger é do runtime, §5). |
 | `GET /v1/credenciais` | agente | `{ "microsoft": { "access_token", "expires_at" }?, "shopify": {...}? }`, `Cache-Control: no-store`. Só material de curta duração, só da loja do token. Cada entrega entra no audit_log — nunca valores. |
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
-| `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — vazio ou `{}`; qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
+| `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — **ausente ou `{}`**; `null`, array, escalar ou qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
 | `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` na própria statement): a guarda de ownership é a escrita, não uma leitura prévia. Id percent-encoded inválido é `400`. |
 | `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos). Idempotente: a reentrega do mesmo resultado confirma sem reexecutar; divergente é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. |
 
@@ -80,25 +80,49 @@ path-qualified, nunca `custom_domain`) é verificada em
 `tests/wrangler-agente.test.js` sobre o `wrangler.toml` versionado: uma rota
 incompatível futura falha em teste, não em produção.
 
-Resposta do claim (M2-B): o job fica `running` com lease de 30 minutos
-(`expires_at`); expirada sem resultado, volta a `pending` e conta tentativa.
-O retry é o de §5: **bounded, com recuo crescente** — entre tentativas o job
-fica `pending` com `available_at` no futuro (5 min depois da 1.ª tentativa,
-15 depois da 2.ª) e o claim não o vê antes disso; esgotadas as 3 tentativas,
-a lease estourada faz a transição terminal para `failed` (visível, com
-`last_error` curto). Uma tentativa nova **recomeça do passo 1**: o claim limpa
-`passo` e `last_error` da tentativa morta — um job novamente `running` nunca
-mostra progresso ou erro obsoletos.
+Resposta do claim (M2-B, M4): o job fica `running` com lease de 30 minutos;
+expirada sem resultado, volta a `pending` e conta tentativa. O retry é o de
+§5: **bounded, com recuo crescente** — entre tentativas o job fica `pending`
+com `available_at` no futuro (5 min depois da 1.ª tentativa, 15 depois da
+2.ª) e o claim não o vê antes disso; esgotadas as 3 tentativas, a lease
+estourada faz a transição terminal para `failed` (visível, com `last_error`
+curto). Uma tentativa nova **recomeça do passo 1**: o claim limpa `passo` e
+`last_error` da tentativa morta — e o sweep também limpa `passo` quando o
+reenfileira, para o dashboard nunca mostrar o progresso de uma tentativa
+morta durante o recuo.
+
+**`expires_at` tem duas semânticas, conforme o estado do job:** num job
+`pending` é o TTL absoluto do provisioning job (7 dias a contar da criação);
+num job `running` é o fim da lease atual. `available_at` é o recuo entre
+tentativas (só em `pending`).
 
 ```json
 { "job": { "id": "...", "tipo": "provisionar", "lease_expira_em": "...",
-           "payload": { "versao": "provisionar/2", "slug": "...", "nome": "...",
+           "payload": { "versao": "provisionar/3", "slug": "...", "nome": "...",
                         "desired_revision": 1, "agent_token": "<em claro, uma vez>" } } }
 ```
 
-O `agent_token` em claro existe só nesta resposta (`Cache-Control: no-store`)
-— é decifrado do envelope no momento da entrega e nunca é persistido nem
-registado em audit.
+**O `agent_token` é cunhado no claim, não na criação do job (M4).** Cada claim
+vencedor gera um token NOVO (CSPRNG), revoga o(s) token(s) ativo(s) anterior(es)
+da loja — tudo no mesmo batch tudo-ou-nada, com guards SQL: quem perde uma
+corrida de claim não revoga nem cria token nenhum — e entrega o plaintext UMA
+vez, nesta resposta (`Cache-Control: no-store`). **Cada nova entrega invalida
+a anterior**: no re-claim do mesmo job (lease perdida), o token do host
+anterior deixa de autenticar imediatamente e a loja fica com exactamente um
+token ativo. A rotação é por claim/entrega — nunca por request normal, e não
+existe bootstrap token nem segundo mecanismo de autenticação. O plaintext
+nunca é persistido em D1, nunca entra em payload, audit, log, erro ou
+dashboard; a única exposição é esta resposta HTTPS ao host vencedor.
+
+O payload persistido do job é `provisionar/3`: só material estrutural
+(versão, slug, nome, revisão) — **não existe `agent_token_envelope`**. Jobs
+`provisionar/2` pendentes (formato antigo, com envelope cifrado) são
+transicionados no claim: o envelope é obsoleto e nem é lido — uma KEK antiga
+em falta ou um envelope corrompido não impedem o claim —, o job é persistido
+em `provisionar/3` sem material secreto antigo e o host recebe só o token
+novo. Um job cujo payload esteja estruturalmente corrompido é marcado
+`failed` com um erro seguro e o claim continua ao candidato seguinte: um job
+venenoso nunca bloqueia o pool.
 
 ## Lease e reporte de utilização (§3.19)
 
@@ -192,49 +216,43 @@ estava a editar; se já não for a atual, é 409 e nada é gravado.
 
 O provisioning job é criado **pelo control plane**, uma só vez, quando o passo
 «Loja» fecha. Nunca pelo browser, nunca pelo host. Nasce `pending`, sem
-`host_id`, no vocabulário de estados de §5. O payload é `provisionar/2`:
-
-```json
-{ "versao": "provisionar/2", "slug": "...", "nome": "...", "desired_revision": 2,
-  "agent_token_envelope": {
-    "ciphertext": "<base64>", "iv": "<base64>",
-    "wrapped_dek": "<base64>", "wrapped_dek_iv": "<base64>", "kek_version": 1 } }
-```
-
-O agent token é gerado aqui porque o control plane é dono do hash. **Em claro,
-nunca é persistido:** na `agent_tokens` fica o SHA-256, e no payload fica um
-envelope com o mecanismo de §3.13 — DEK própria do registo, envelopada com a
-KEK da versão atual. O AAD é `agent-token:<store_id>`: liga o envelope à loja,
-como em §3.13, e o prefixo de propósito impede que o envelope de uma credencial
-da mesma loja seja trocado por este. A `kek_version` viaja no envelope, por isso
-rodar a KEK não invalida jobs já criados.
-
-M2 decifra no momento autorizado da entrega ao host (`decifrarAgentToken()`), e
-o valor em claro existe só em memória e na resposta HTTPS ao provisionador — é
-assim que continua a ser «entregue uma vez no payload» (§7.2) sem ficar no
-disco. O audit regista a criação do job, nunca o token nem o envelope.
+`host_id`, no vocabulário de estados de §5. O payload é `provisionar/3` — só
+material estrutural, **sem envelope nem token**: o AGENT_TOKEN é cunhado no
+claim (ver §«Plano de agente»), por isso a criação do job não precisa de KEK
+e um job pendente lido em fuga não vale nada.
 
 **Recuperação (§11.5).** Um job terminal `failed`/`expired` não condena a
 loja: uma conclusão posterior do passo «Loja» cria um job NOVO — `pending`,
-sem dono, com a revisão que fechou o passo. O job novo traz um agent token
-NOVO e o anterior é **revogado no mesmo batch** (`revogado_em`): nunca há dois
-tokens ativos da mesma loja, e o token de um ciclo morto deixa de autenticar.
-A guarda `WHERE NOT EXISTS` cobre as três escritas do batch (revogação, token,
-job): duas recuperações concorrentes produzem um só job e um só token ativo.
-Um job `pending`, `running` ou `succeeded` bloqueia a criação — reprovisionar
-por cima de trabalho vivo ou de uma loja já provisionada é a ação explícita
-`reprovisionar` do dashboard (§7.4), não um efeito do wizard. O audit regista
-`provisionamento.job_recriado` com o job recuperado e o motivo, nunca o token.
+sem dono, com a revisão que fechou o passo. O token do ciclo morto **não** é
+revogado na criação: a revogação é do claim vencedor do job novo (rotação é
+por entrega), por isso a loja nunca fica sem credencial enquanto há trabalho
+dela a caminho — e a partir da entrega fica com exactamente um token ativo.
+A guarda `WHERE NOT EXISTS` na criação faz duas recuperações concorrentes
+produzirem um só job. Um job `pending`, `running` ou `succeeded` bloqueia a
+criação — reprovisionar por cima de trabalho vivo ou de uma loja já
+provisionada é a ação explícita `reprovisionar` do dashboard (§7.4), não um
+efeito do wizard. O audit regista `provisionamento.job_recriado` com o job
+recuperado e o motivo, nunca o token.
 
 ## Credenciais (§3.13)
 
 Envelope encryption: DEK por registo, `aad` ligado à loja, KEK versionada no
 secret `CREDENTIALS_KEKS` (`{"<versao>": "<base64 32 bytes>"}`; a mais alta é a
-atual). **O secret é obrigatório desde M1**, porque é com ele que o agent token
-do provisioning job é cifrado — sem ele a criação do job falha com 500, antes de
-qualquer escrita. Rotação = `reenvelopar()`, sem tocar na credencial. Revogação =
-`revogarCredencial()`; a entrega seguinte falha. O browser nunca recebe um
-token; o audit regista ação e alvo, nunca valores.
+atual). O provisioning **já não usa** este mecanismo desde o M4 — o AGENT_TOKEN
+é cunhado no claim e o payload do job não tem envelope; o secret passa a ser
+exigido quando as credenciais dos lojistas chegarem (M3), e sem ele é essa
+escrita que falha com 500, antes de qualquer persistência. Rotação =
+`reenvelopar()`, sem tocar na credencial. Revogação = `revogarCredencial()`; a
+entrega seguinte falha. O browser nunca recebe um token; o audit regista ação
+e alvo, nunca valores.
+
+## Registo de hosts (M2-A)
+
+A migration que cria a unicidade de `hosts.nome` (**0002**) tem de estar
+aplicada à APP D1 **antes** do primeiro uso de `scripts/registar-host.mjs` —
+o script recusa o registo por preflight quando o índice `idx_hosts_nome` ainda
+não está na base. Sem a constraint, um registo repetido não falharia no INSERT
+e deixaria um host operacional duplicado.
 
 ## Ajuda contextual (§11.2)
 
