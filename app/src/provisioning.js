@@ -1,18 +1,18 @@
-// Criação do provisioning job (BETA-ARCHITECTURE.md §7.2, §5).
+// Criação do provisioning job (BETA-ARCHITECTURE.md §7.2, §5) e, desde M2-B,
+// o claim atómico, a lease, o progresso por passo e o resultado final.
 //
 // Quem cria o job é o CONTROL PLANE, quando o lojista conclui o passo «Loja»
 // do wizard. Nunca o host, nunca o browser. O job não nomeia host nenhum: o
-// host reclama-o do seu pool, e o claim é atómico e server-side — isso é M2,
-// e nada disso vive aqui.
+// host reclama-o do seu pool, e o claim é atómico e server-side.
 //
 // O agent token é gerado aqui, porque o control plane é dono do hash. Em
 // claro, ele NUNCA é persistido: na `agent_tokens` fica o hash, e no payload
 // do job fica um envelope cifrado com o mecanismo de §3.13 já usado nas
 // credenciais dos lojistas (src/cifra.js) — DEK por registo, envelopada com a
 // KEK versionada da plataforma. O provisionador continua a receber o valor em
-// claro «uma vez, no payload» (§7.2), mas a decifra acontece no momento
-// autorizado da entrega (M2), não no disco. O audit regista a criação do job,
-// nunca o token.
+// claro «uma vez, no payload» (§7.2): a decifra acontece em `reclamarJob()`,
+// no momento autorizado da entrega, e o token existe só em memória e na
+// resposta HTTPS do claim — nunca no audit, nunca numa leitura do dashboard.
 //
 // O que fica gravado, por representação:
 //   agent_tokens.token_hash          SHA-256 do token (é por aqui que ele
@@ -166,4 +166,167 @@ export async function criarJobDeProvisionamento(db, {
     agora,
   });
   return { estado: 'criado', job: await jobDeProvisionamento(db, loja.id) };
+}
+
+// ---------------------------------------------------------------------------
+// M2-B — claim atómico, lease, progresso por passo e resultado final
+// (CONTRATO-API §«Plano de agente»; BETA-ARCHITECTURE §5, §7.2).
+//
+// `expires_at` tem dois significados conforme o estado: num job `pending` é o
+// TTL do job (TTL_JOB_DIAS, a contar da criação); num job `running` é o fim
+// da lease. O sweep resolve as duas passagens de prazo.
+//
+// A lease de 30 minutos cobre uma execução completa do provisionador com
+// folga larga (os passos são locais: pastas, ficheiros, bases, um systemctl).
+// A arquitetura não fixa o número; se a prática mostrar jobs legítimos a
+// estourar a lease, é aqui que se mexe.
+export const LEASE_JOB_MINUTOS = 30;
+
+// O passo é um nome curto e estável que o dashboard pode mostrar tal qual.
+// Alfabeto fechado: nada de markup, espaços ou path separators vindos do host.
+export const PASSO_VALIDO = /^[a-z0-9][a-z0-9_-]{0,59}$/;
+
+// O host é instruído a nunca pôr segredos no erro; o corte de tamanho é a
+// rede de segurança do lado de cá.
+const LIMITE_ERRO = 500;
+
+// Sweep oportunista — corre à entrada de cada operação de provisioning (não
+// há cron no Worker; cada endpoint é o ponto de manutenção):
+//   running com lease estourada → pending outra vez, sem dono. A tentativa já
+//     contou no claim. O expires_at volta a ser TTL de job, para o job
+//     continuar reclamável;
+//   pending com TTL esgotado → expired, e nunca mais é entregue.
+export async function varrerJobsExpirados(db, agora = new Date()) {
+  const iso = agora.toISOString();
+  await db.batch([
+    db.prepare(
+      `UPDATE provisioning_jobs
+       SET estado = 'pending', host_id = NULL, started_at = NULL,
+           last_error = 'lease expirou sem resultado',
+           expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+${TTL_JOB_DIAS} days')
+       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'running' AND expires_at <= ?`,
+    ).bind(iso),
+    db.prepare(
+      `UPDATE provisioning_jobs SET estado = 'expired'
+       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending' AND expires_at <= ?`,
+    ).bind(iso),
+  ]);
+}
+
+// O claim (§7.2): atribuição atómica e server-side de, no máximo, um job
+// pending do pool do host. O pedido não nomeia loja; o payload não nomeia
+// host. Dois hosts a reclamar ao mesmo tempo: o UPDATE condicional é a única
+// porta — um deles grava 0 linhas e volta a tentar com o candidato seguinte.
+//
+// É aqui, e só aqui, que o agent token é decifrado: o valor em claro vai na
+// resposta HTTPS ao provisionador e não fica gravado em lado nenhum deste
+// lado. O audit regista a atribuição — nunca o token nem o envelope.
+export async function reclamarJob(db, { hostId, pool, keystore, agora = new Date() }) {
+  await varrerJobsExpirados(db, agora);
+  const iso = agora.toISOString();
+  const leaseExpira = new Date(agora.getTime() + LEASE_JOB_MINUTOS * 60 * 1000).toISOString();
+
+  let entrega = null;
+  for (let tentativa = 0; tentativa < 3 && !entrega; tentativa++) {
+    const candidato = await db.prepare(
+      `SELECT id, store_id, payload FROM provisioning_jobs
+       WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending' AND pool = ? AND expires_at > ?
+       ORDER BY created_at LIMIT 1`,
+    ).bind(pool, iso).first();
+    if (!candidato) return null;
+
+    // A decifra acontece ANTES de marcar o job: uma KEK em falta ou um
+    // envelope ilegível lança aqui, com o job ainda pending — em vez de
+    // queimar uma lease de 30 minutos por cada claim condenado.
+    const payload = JSON.parse(candidato.payload);
+    const agentToken = await decifrarAgentToken(keystore, candidato.store_id, payload);
+
+    // A porta atómica: se outro host reclamou entretanto, changes = 0 e o
+    // ciclo tenta o candidato seguinte.
+    const r = await db.prepare(
+      `UPDATE provisioning_jobs
+       SET estado = 'running', host_id = ?, started_at = ?, expires_at = ?,
+           attempts = attempts + 1
+       WHERE id = ? AND estado = 'pending'`,
+    ).bind(hostId, iso, leaseExpira, candidato.id).run();
+    if (r.meta.changes === 1) {
+      entrega = { jobId: candidato.id, storeId: candidato.store_id, payload, agentToken };
+    }
+  }
+  if (!entrega) return null;
+
+  await registar(db, {
+    storeId: entrega.storeId,
+    ator: `host:${hostId}`,
+    acao: 'provisionamento.job_atribuido',
+    alvo: entrega.jobId,
+    depois: { pool, lease_expira_em: leaseExpira },
+    agora,
+  });
+  return {
+    job: {
+      id: entrega.jobId,
+      tipo: TIPO_PROVISIONAR,
+      lease_expira_em: leaseExpira,
+      payload: {
+        versao: entrega.payload.versao,
+        slug: entrega.payload.slug,
+        nome: entrega.payload.nome,
+        desired_revision: entrega.payload.desired_revision,
+        agent_token: entrega.agentToken,
+      },
+    },
+  };
+}
+
+// Um job só é visível ao host que o detém: id de job de outro host, ou de um
+// job sem dono, é 404 — indistinguível de inexistente.
+async function jobDoHost(db, jobId, hostId, agora) {
+  await varrerJobsExpirados(db, agora);
+  const job = await db.prepare(
+    `SELECT id, store_id, host_id, estado, passo, last_error
+     FROM provisioning_jobs WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}'`,
+  ).bind(jobId).first();
+  if (!job || job.host_id !== hostId) throw new ErroHttp(404, 'Job não encontrado.');
+  return job;
+}
+
+export async function registarPasso(db, { jobId, hostId, passo, agora = new Date() }) {
+  if (!PASSO_VALIDO.test(passo ?? '')) throw new ErroHttp(400, 'Passo inválido.');
+  const job = await jobDoHost(db, jobId, hostId, agora);
+  if (job.estado !== 'running') throw new ErroHttp(409, 'O job já não está em execução.');
+  await db.prepare('UPDATE provisioning_jobs SET passo = ? WHERE id = ?').bind(passo, jobId).run();
+  return { ok: true, passo };
+}
+
+// Resultado final. A reentrega do MESMO resultado é idempotente: confirma-se
+// sem escrever nada — é o par do execution ledger do lado do host (§5), que
+// reenvia o resultado até ter a confirmação.
+export async function registarResultado(db, {
+  jobId, hostId, estado, erro = null, agora = new Date(),
+}) {
+  if (estado !== 'succeeded' && estado !== 'failed') {
+    throw new ErroHttp(400, 'Resultado inválido.');
+  }
+  const erroLimpo = erro == null ? null : String(erro).slice(0, LIMITE_ERRO);
+  const job = await jobDoHost(db, jobId, hostId, agora);
+  if (job.estado === 'succeeded' || job.estado === 'failed') {
+    if (job.estado === estado && (job.last_error ?? null) === erroLimpo) {
+      return { ok: true, idempotente: true, estado: job.estado };
+    }
+    throw new ErroHttp(409, 'O job já tem um resultado final diferente.');
+  }
+  if (job.estado !== 'running') throw new ErroHttp(409, 'O job já não está em execução.');
+  await db.prepare(
+    'UPDATE provisioning_jobs SET estado = ?, last_error = ?, finished_at = ? WHERE id = ?',
+  ).bind(estado, erroLimpo, agora.toISOString(), jobId).run();
+  await registar(db, {
+    storeId: job.store_id,
+    ator: `host:${hostId}`,
+    acao: 'provisionamento.job_resultado',
+    alvo: jobId,
+    depois: { estado },
+    agora,
+  });
+  return { ok: true, estado };
 }

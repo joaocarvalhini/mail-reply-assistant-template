@@ -39,26 +39,38 @@ async function montar({ comHostname = true } = {}) {
   const agentToken = await criarAgentToken(env.APP_DB, { storeId: 'loja-a' });
   const hostToken = await criarHost(env.APP_DB, { id: 'host-1', pool: 'beta' });
 
-  async function pedir(host, caminho, { metodo = 'GET', bearer, jwt } = {}) {
+  async function pedir(host, caminho, { metodo = 'GET', bearer, jwt, corpo } = {}) {
     const headers = {};
     if (bearer) headers['Authorization'] = `Bearer ${bearer}`;
     if (jwt) headers['Cf-Access-Jwt-Assertion'] = jwt;
+    let texto;
+    if (corpo !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      texto = JSON.stringify(corpo);
+    }
     const resposta = await worker.fetch(
-      new Request(`https://${host}${caminho}`, { method: metodo, headers }), env,
+      new Request(`https://${host}${caminho}`, { method: metodo, headers, body: texto }), env,
     );
     return { estado: resposta.status, texto: await resposta.text() };
   }
   return { env, access, pedir, agentToken, hostToken };
 }
 
-test('hostname de agente: rotas de host autenticam com HOST_TOKEN (501 até M2-B)', async () => {
+test('hostname de agente: rotas de host autenticam com HOST_TOKEN', async () => {
   const { pedir, hostToken } = await montar();
-  for (const caminho of [
-    '/v1/provisioning/claim', '/v1/provisioning/job-1/passo', '/v1/provisioning/job-1/resultado',
-  ]) {
-    const { estado } = await pedir(AGENTE, caminho, { metodo: 'POST', bearer: hostToken });
-    assert.equal(estado, 501, caminho);
-  }
+  // Claim (M2-B): sem jobs pendentes, 204.
+  const claim = await pedir(AGENTE, '/v1/provisioning/claim', { metodo: 'POST', bearer: hostToken });
+  assert.equal(claim.estado, 204);
+  // Passo/resultado (M2-B): autenticado e com corpo válido, mas o job não
+  // existe — 404 indistinguível.
+  const passo = await pedir(AGENTE, '/v1/provisioning/job-1/passo', {
+    metodo: 'POST', bearer: hostToken, corpo: { passo: 'estado' },
+  });
+  assert.equal(passo.estado, 404);
+  const resultado = await pedir(AGENTE, '/v1/provisioning/job-1/resultado', {
+    metodo: 'POST', bearer: hostToken, corpo: { estado: 'succeeded' },
+  });
+  assert.equal(resultado.estado, 404);
 });
 
 test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 até M2-E)', async () => {
@@ -168,12 +180,13 @@ test('nenhuma resposta do plano de agente contém o token apresentado', async ()
 
 test('sem AGENTE_HOSTNAME no env, a omissão é o hostname de produção', async () => {
   const { pedir, hostToken } = await montar({ comHostname: false });
-  // O hostname de produção entra no plano de agente…
+  // O hostname de produção entra no plano de agente… (204: autenticado, sem
+  // jobs — o claim é de M2-B)
   assert.equal(
     (await pedir('agente.mailreplyassistant.com', '/v1/provisioning/claim', {
       metodo: 'POST', bearer: hostToken,
     })).estado,
-    501,
+    204,
   );
   // …e o de teste cai no plano da app, que não conhece /v1/*.
   assert.equal(

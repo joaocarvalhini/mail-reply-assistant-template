@@ -66,9 +66,22 @@ SHA-256; o valor em claro vive no host.
 | `POST /v1/comandos/<id>/resultado` | agente | resultado do comando; idempotente — reentrega do mesmo resultado não reexecuta (o execution ledger é do runtime, §5). |
 | `GET /v1/credenciais` | agente | `{ "microsoft": { "access_token", "expires_at" }?, "shopify": {...}? }`, `Cache-Control: no-store`. Só material de curta duração, só da loja do token. Cada entrega entra no audit_log — nunca valores. |
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
-| `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O pedido não nomeia loja; o payload do job não nomeia host. |
-| `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, estados de §5). |
-| `POST /v1/provisioning/<job>/resultado` | host | resultado final. |
+| `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O pedido não nomeia loja (um corpo que a nomeie é `400`); o payload do job não nomeia host. Resposta `200` (abaixo) ou `204` sem trabalho. |
+| `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`). Só o host dono do job: outro host recebe `404`. |
+| `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos). Idempotente: a reentrega do mesmo resultado confirma sem reexecutar; divergente é `409`. |
+
+Resposta do claim (M2-B): o job fica `running` com lease de 30 minutos
+(`expires_at`); expirada sem resultado, volta a `pending` e conta tentativa.
+
+```json
+{ "job": { "id": "...", "tipo": "provisionar", "lease_expira_em": "...",
+           "payload": { "versao": "provisionar/2", "slug": "...", "nome": "...",
+                        "desired_revision": 1, "agent_token": "<em claro, uma vez>" } } }
+```
+
+O `agent_token` em claro existe só nesta resposta (`Cache-Control: no-store`)
+— é decifrado do envelope no momento da entrega e nunca é persistido nem
+registado em audit.
 
 ## Lease e reporte de utilização (§3.19)
 
