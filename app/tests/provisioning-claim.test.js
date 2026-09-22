@@ -169,6 +169,19 @@ test('o contrato do claim é fechado: nomear loja ou campos arbitrários é 400'
   assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA, corpo: {} })).estado, 204);
 });
 
+// LOW-4 — distinguir «sem corpo» de JSON `null`: `null`, array e escalar são
+// valores JSON fora do contrato e têm de ser 400, não «ausência de corpo».
+test('LOW-4: JSON null, array e escalares no claim são 400; ausência de corpo é permitida', async () => {
+  const m = await montar();
+  await comJob(m);
+  for (const corpo of [null, [], 'texto', 42, true]) {
+    const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA, corpo });
+    assert.equal(r.estado, 400, JSON.stringify(corpo));
+  }
+  // Sem corpo nenhum continua permitido — e o job é entregue.
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).estado, 200);
+});
+
 test('sem trabalho, o claim é 204 com Cache-Control: no-store', async () => {
   const m = await montar();
   const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });

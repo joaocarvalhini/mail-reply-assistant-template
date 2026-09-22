@@ -30,9 +30,15 @@ import { keksDeSegredo } from './cifra.js';
 // contorna, e nada acima do limite é materializado.
 const LIMITE_CORPO = 16 * 1024;
 
+// Corpo AUSENTE é diferente de JSON `null`: o primeiro é «nada foi enviado»
+// (permitido no claim), o segundo é um valor JSON inválido para o contrato
+// (400). Um símbolo sentinela distingue os dois — `JSON.parse('null')`
+// devolve `null`, que era indistinguível de «sem corpo» (LOW-4).
+const CORPO_AUSENTE = Symbol('corpo-ausente');
+
 async function lerJsonOpcional(request) {
   const texto = await lerCorpoLimitado(request, LIMITE_CORPO);
-  if (!texto.trim()) return null;
+  if (!texto.trim()) return CORPO_AUSENTE;
   try {
     return JSON.parse(texto);
   } catch {
@@ -42,17 +48,17 @@ async function lerJsonOpcional(request) {
 
 // POST /v1/provisioning/claim — claim atómico, server-side, no máximo um job
 // do pool do host. O pedido NÃO nomeia loja (§7.2) e o contrato do corpo é
-// FECHADO: vazio ou `{}`. Um corpo que tente nomear loja é rejeitado — um
+// FECHADO: ausente ou `{}`. Um corpo que tente nomear loja é rejeitado — um
 // cliente que o envia está enganado e convém saber-se — e qualquer outro
-// campo arbitrário também: o que não está no contrato não é ignorado em
-// silêncio. Sem trabalho, 204: o provisionador faz polling e "nada" é o caso
-// normal.
+// valor (campos arbitrários, `null`, array, escalar) também: o que não está
+// no contrato não é ignorado em silêncio. Sem trabalho, 204: o provisionador
+// faz polling e "nada" é o caso normal.
 async function claimDeProvisionamento(request, env, autenticacao, _params, agora) {
   const corpo = await lerJsonOpcional(request);
-  if (corpo !== null) {
-    if (typeof corpo !== 'object' || Array.isArray(corpo) || Object.keys(corpo).length > 0) {
-      throw new ErroHttp(400, 'O claim não tem corpo — a atribuição é do control plane.');
-    }
+  if (corpo !== CORPO_AUSENTE
+      && (corpo === null || typeof corpo !== 'object' || Array.isArray(corpo)
+        || Object.keys(corpo).length > 0)) {
+    throw new ErroHttp(400, 'O claim não tem corpo — a atribuição é do control plane.');
   }
   const resultado = await reclamarJob(env.APP_DB, {
     hostId: autenticacao.hostId,
