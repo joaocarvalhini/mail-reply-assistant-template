@@ -9,6 +9,7 @@ export const operations = [
     draft: 'Pode devolver o artigo no prazo de 30 dias. Os portes de devolução ficam a cargo da nossa loja.',
     consequence: 'O rascunho inclui o prazo e os portes assumidos pela loja.',
     next: 'A equipa revê e envia.',
+    attachment: ['Portes assumidos', 'Pela loja', 'Condição incluída no rascunho.'],
   },
   {
     id: 'b', name: 'Loja B', short: 'Devolução pelo cliente',
@@ -19,6 +20,7 @@ export const operations = [
     draft: 'Pode devolver o artigo no prazo de 14 dias. Os portes de devolução ficam a seu cargo.',
     consequence: 'O rascunho muda o prazo e explica o custo para o cliente.',
     next: 'A equipa revê e envia.',
+    attachment: ['Custo a comunicar', 'Pelo cliente', 'Portes de devolução a cargo do cliente.'],
   },
   {
     id: 'c', name: 'Loja C', short: 'Artigo personalizado',
@@ -29,5 +31,6 @@ export const operations = [
     draft: 'Recebemos o seu pedido de devolução. A nossa equipa vai analisar o caso e dar-lhe uma resposta.',
     consequence: 'O caso chega com contexto e uma resposta de retenção. A devolução fica por decidir.',
     next: 'A equipa decide e revê a resposta.',
+    attachment: ['Devolução por decidir', 'Análise humana', 'Artigo personalizado. A equipa avalia o pedido.'],
   },
 ];
