@@ -66,12 +66,29 @@ SHA-256; o valor em claro vive no host.
 | `POST /v1/comandos/<id>/resultado` | agente | resultado do comando; idempotente — reentrega do mesmo resultado não reexecuta (o execution ledger é do runtime, §5). |
 | `GET /v1/credenciais` | agente | `{ "microsoft": { "access_token", "expires_at" }?, "shopify": {...}? }`, `Cache-Control: no-store`. Só material de curta duração, só da loja do token. Cada entrega entra no audit_log — nunca valores. |
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
-| `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O pedido não nomeia loja (um corpo que a nomeie é `400`); o payload do job não nomeia host. Resposta `200` (abaixo) ou `204` sem trabalho. |
-| `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`). Só o host dono do job: outro host recebe `404`. |
-| `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos). Idempotente: a reentrega do mesmo resultado confirma sem reexecutar; divergente é `409`. |
+| `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — vazio ou `{}`; qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
+| `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` na própria statement): a guarda de ownership é a escrita, não uma leitura prévia. Id percent-encoded inválido é `400`. |
+| `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos). Idempotente: a reentrega do mesmo resultado confirma sem reexecutar; divergente é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. |
+
+Corpos do plano de agente têm limite de 16 KB **em bytes, aplicado durante a
+leitura do stream** — um corpo chunked sem `Content-Length` não contorna o
+limite, e um `Content-Length` inválido é `400` (nunca um número estranho
+aceite). No plano da app o limite é 512 KB, com a mesma semântica.
+
+A configuração que impede o hostname de agente de servir a SPA/assets (rota
+path-qualified, nunca `custom_domain`) é verificada em
+`tests/wrangler-agente.test.js` sobre o `wrangler.toml` versionado: uma rota
+incompatível futura falha em teste, não em produção.
 
 Resposta do claim (M2-B): o job fica `running` com lease de 30 minutos
 (`expires_at`); expirada sem resultado, volta a `pending` e conta tentativa.
+O retry é o de §5: **bounded, com recuo crescente** — entre tentativas o job
+fica `pending` com `available_at` no futuro (5 min depois da 1.ª tentativa,
+15 depois da 2.ª) e o claim não o vê antes disso; esgotadas as 3 tentativas,
+a lease estourada faz a transição terminal para `failed` (visível, com
+`last_error` curto). Uma tentativa nova **recomeça do passo 1**: o claim limpa
+`passo` e `last_error` da tentativa morta — um job novamente `running` nunca
+mostra progresso ou erro obsoletos.
 
 ```json
 { "job": { "id": "...", "tipo": "provisionar", "lease_expira_em": "...",
@@ -196,6 +213,18 @@ M2 decifra no momento autorizado da entrega ao host (`decifrarAgentToken()`), e
 o valor em claro existe só em memória e na resposta HTTPS ao provisionador — é
 assim que continua a ser «entregue uma vez no payload» (§7.2) sem ficar no
 disco. O audit regista a criação do job, nunca o token nem o envelope.
+
+**Recuperação (§11.5).** Um job terminal `failed`/`expired` não condena a
+loja: uma conclusão posterior do passo «Loja» cria um job NOVO — `pending`,
+sem dono, com a revisão que fechou o passo. O job novo traz um agent token
+NOVO e o anterior é **revogado no mesmo batch** (`revogado_em`): nunca há dois
+tokens ativos da mesma loja, e o token de um ciclo morto deixa de autenticar.
+A guarda `WHERE NOT EXISTS` cobre as três escritas do batch (revogação, token,
+job): duas recuperações concorrentes produzem um só job e um só token ativo.
+Um job `pending`, `running` ou `succeeded` bloqueia a criação — reprovisionar
+por cima de trabalho vivo ou de uma loja já provisionada é a ação explícita
+`reprovisionar` do dashboard (§7.4), não um efeito do wizard. O audit regista
+`provisionamento.job_recriado` com o job recuperado e o motivo, nunca o token.
 
 ## Credenciais (§3.13)
 

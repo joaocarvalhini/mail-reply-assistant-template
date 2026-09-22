@@ -18,6 +18,11 @@
 // O token em claro vive no host, no ficheiro de ambiente da plataforma
 // (bootstrap G2). Rodar o token = registar um hash novo (novo token) e apagar
 // o antigo da base — operação manual e deliberada, fora deste script.
+//
+// O nome é ÚNICO na base (idx_hosts_nome, migration 0002): correr o script
+// outra vez para o mesmo nome falha no INSERT — e como o token só é impresso
+// depois do INSERT confirmado, uma repetição acidental nunca deixa um segundo
+// host com o mesmo nome nem um token a funcionar sem linha na base.
 
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';

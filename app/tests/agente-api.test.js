@@ -88,7 +88,12 @@ test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 até M2-
   }
 });
 
-test('o hostname de agente nunca serve SPA, assets nem /api/*', async () => {
+// Isto prova o contrato do Worker: no hostname de agente, o CÓDIGO recusa tudo
+// o que está fora de /v1/*. NÃO prova a configuração da Cloudflare (que o
+// hostname não possa servir SPA/assets por outra via) — essa prova é a veri-
+// ficação executável de wrangler.toml em wrangler-agente.test.js, mais o
+// bootstrap de M2-D.
+test('o Worker recusa tudo o que está fora de /v1/* no hostname de agente', async () => {
   const { pedir, access, hostToken } = await montar();
   const jwt = await access.assinar(payloadAccess({ aud: CONFIG_ACCESS.audience }));
   // Sem auth, com bearer e até com um JWT do Access válido: fora de /v1/* é

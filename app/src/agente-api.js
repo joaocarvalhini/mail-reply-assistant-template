@@ -19,23 +19,20 @@
 // gastar uma ida à base — e um oráculo de timing sobre tokens — em caminhos
 // que não existem.
 
-import { erro, json, ErroHttp } from './http.js';
+import { erro, json, decodificarId, lerCorpoLimitado, ErroHttp } from './http.js';
 import { autenticarAgente, autenticarHost, hashDeToken } from './agente.js';
 import { reclamarJob, registarPasso, registarResultado } from './provisioning.js';
 import { keksDeSegredo } from './cifra.js';
 
 // Corpos do plano de agente são pequenos: um passo, um resultado, um claim
-// vazio. 16 KB é folga larga.
+// vazio. 16 KB é folga larga. O limite é aplicado em BYTES durante a leitura
+// do stream (lerCorpoLimitado): um corpo chunked sem Content-Length não o
+// contorna, e nada acima do limite é materializado.
 const LIMITE_CORPO = 16 * 1024;
 
-// O Content-Length nem sempre vem materializado (bodies string em undici,
-// chunked em produção) — o limite aplica-se ao cabeçalho E ao corpo lido.
 async function lerJsonOpcional(request) {
-  const tamanho = Number(request.headers.get('Content-Length') ?? 0);
-  if (tamanho > LIMITE_CORPO) throw new ErroHttp(413, 'Pedido demasiado grande.');
-  const texto = await request.text();
+  const texto = await lerCorpoLimitado(request, LIMITE_CORPO);
   if (!texto.trim()) return null;
-  if (texto.length > LIMITE_CORPO) throw new ErroHttp(413, 'Pedido demasiado grande.');
   try {
     return JSON.parse(texto);
   } catch {
@@ -44,44 +41,54 @@ async function lerJsonOpcional(request) {
 }
 
 // POST /v1/provisioning/claim — claim atómico, server-side, no máximo um job
-// do pool do host. O pedido NÃO nomeia loja (§7.2): um corpo que a nomeie é
-// rejeitado, não ignorado — um cliente que a envia está enganado e convém
-// saber-se. Sem trabalho, 204: o provisionador faz polling e "nada" é o caso
+// do pool do host. O pedido NÃO nomeia loja (§7.2) e o contrato do corpo é
+// FECHADO: vazio ou `{}`. Um corpo que tente nomear loja é rejeitado — um
+// cliente que o envia está enganado e convém saber-se — e qualquer outro
+// campo arbitrário também: o que não está no contrato não é ignorado em
+// silêncio. Sem trabalho, 204: o provisionador faz polling e "nada" é o caso
 // normal.
-async function claimDeProvisionamento(request, env, autenticacao) {
+async function claimDeProvisionamento(request, env, autenticacao, _params, agora) {
   const corpo = await lerJsonOpcional(request);
-  if (corpo && (corpo.store_id != null || corpo.loja != null || corpo.slug != null)) {
-    throw new ErroHttp(400, 'O claim não nomeia loja — a atribuição é do control plane.');
+  if (corpo !== null) {
+    if (typeof corpo !== 'object' || Array.isArray(corpo) || Object.keys(corpo).length > 0) {
+      throw new ErroHttp(400, 'O claim não tem corpo — a atribuição é do control plane.');
+    }
   }
   const resultado = await reclamarJob(env.APP_DB, {
     hostId: autenticacao.hostId,
     pool: autenticacao.pool,
     keystore: keksDeSegredo(env.CREDENTIALS_KEKS),
+    agora,
   });
-  if (!resultado) return new Response(null, { status: 204 });
+  // 204 também é uma resposta do plano de agente: sem Cache-Control, um
+  // intermediário podia cachear «sem trabalho» e atrasar a entrega do job.
+  if (!resultado) {
+    return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+  }
   // A resposta leva o agent token em claro. `json()` marca sempre
   // `Cache-Control: no-store` — esta é a resposta em que isso mais importa.
   return json(resultado);
 }
 
 // POST /v1/provisioning/<job>/passo — progresso por passo nomeado.
-async function passoDeProvisionamento(request, env, autenticacao, [jobId]) {
+async function passoDeProvisionamento(request, env, autenticacao, [jobId], agora) {
   const corpo = await lerJsonOpcional(request);
   if (typeof corpo?.passo !== 'string') throw new ErroHttp(400, 'Passo em falta.');
   return json(await registarPasso(env.APP_DB, {
-    jobId: decodeURIComponent(jobId), hostId: autenticacao.hostId, passo: corpo.passo,
+    jobId: decodificarId(jobId), hostId: autenticacao.hostId, passo: corpo.passo, agora,
   }));
 }
 
 // POST /v1/provisioning/<job>/resultado — resultado final, idempotente.
-async function resultadoDeProvisionamento(request, env, autenticacao, [jobId]) {
+async function resultadoDeProvisionamento(request, env, autenticacao, [jobId], agora) {
   const corpo = await lerJsonOpcional(request);
   if (typeof corpo?.estado !== 'string') throw new ErroHttp(400, 'Resultado em falta.');
   return json(await registarResultado(env.APP_DB, {
-    jobId: decodeURIComponent(jobId),
+    jobId: decodificarId(jobId),
     hostId: autenticacao.hostId,
     estado: corpo.estado,
     erro: corpo.erro ?? null,
+    agora,
   }));
 }
 
@@ -119,10 +126,10 @@ function bearerDe(request) {
 // Uma credencial válida no âmbito errado é 403, não 401: quem a apresenta já
 // a possui, logo o 403 não lhe revela nada que ela não saiba — e a operação
 // fica muito mais fácil de diagnosticar do que um 401 cego.
-async function autenticarNoAmbito(db, request, ambito) {
+async function autenticarNoAmbito(db, request, ambito, agora) {
   try {
     return ambito === 'host'
-      ? await autenticarHost(db, request)
+      ? await autenticarHost(db, request, agora)
       : await autenticarAgente(db, request);
   } catch (falha) {
     if (falha?.estado === 401 && await existeNoOutroAmbito(db, request, ambito)) {
@@ -146,11 +153,13 @@ async function existeNoOutroAmbito(db, request, ambito) {
 
 // O Worker chama isto para qualquer pedido que chegue pelo hostname de
 // agente. Tudo o que não é um /v1/* do contrato é 404 — sem exceções.
-export async function responderPlanoAgente(request, env) {
+// `agora` vem do relógio do Worker (injetaável nos testes): nada neste plano
+// consulta a data do sistema diretamente.
+export async function responderPlanoAgente(request, env, agora = new Date()) {
   const { pathname } = new URL(request.url);
   const rota = pathname.startsWith('/v1/') ? rotaDe(pathname, request.method) : null;
   if (!rota) return erro(404, 'Não encontrado.');
-  const autenticacao = await autenticarNoAmbito(env.APP_DB, request, rota.ambito);
+  const autenticacao = await autenticarNoAmbito(env.APP_DB, request, rota.ambito, agora);
   if (!rota.handler) return erro(501, 'Não implementado.'); // rotas de loja: M2-E
-  return await rota.handler(request, env, autenticacao, rota.params);
+  return await rota.handler(request, env, autenticacao, rota.params, agora);
 }
