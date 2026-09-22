@@ -175,7 +175,10 @@ SECCOES_POR_TOPICO: dict[str, tuple[str, ...]] = {
     "privacidade": (),
 }
 
-_INTEIRO = re.compile(r"-?\d+")
+# Só ASCII, e a comparação é sempre contra a forma inteira: \d do Python
+# aceita dígitos Unicode («٣٠»), e o int() deles também os aceitaria -- o
+# catálogo não. A canonicalização acontece em _valor_de_fechado.
+_INTEIRO = re.compile(r"-?[0-9]+")
 
 # O uso de uma página que não chegou a fazer chamada nenhuma.
 _USO_ZERO = {"entrada": 0, "saida": 0, "cache_escrita": 0, "cache_leitura": 0,
@@ -430,7 +433,11 @@ def _valor_de_fechado(campo: catalogo.Campo, valor: str) -> str:
         alvo = candidatos._normalizar(valor)
         return alvo if alvo in catalogo.SIM_NAO else ""
     if campo.tipo == "inteiro":
-        return valor if _INTEIRO.fullmatch(valor) else ""
+        # ASCII apenas, e na forma canónica: «030» e «30» são o mesmo
+        # inteiro e têm de gravar o mesmo -- sem isto, a mesma quantidade
+        # fingia dois achados distintos na dedupe. Dígitos Unicode não
+        # passam: o int() do Python aceitá-los-ia, o catálogo não.
+        return str(int(valor)) if _INTEIRO.fullmatch(valor) else ""
     if campo.tipo == "moeda":
         return _moeda_canonica(valor)
     return valor

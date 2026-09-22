@@ -147,3 +147,42 @@ na branch `feat/knowledge-discovery-v1`.
 test_assistente` — 1232 testes OK (os 1190 anteriores, com dois testes de
 comportamento reescritos para o contrato corrigido, mais 42 de regressão
 dos findings).
+
+## Addendum — hardening final pós-review (2026-09-22, ronda 2)
+
+**Origem:** segundo review independente (Claude) ao HEAD `87daf32`, que
+confirmou os 11 findings anteriores como corrigidos e o contrato KD-4
+intacto, e abriu 1 MEDIUM e 2 LOW novos. Correção integral pedida pelo
+responsável do projeto; nenhuma decisão aprovada foi revertida e nenhuma
+fronteira de rede ou de fornecedor mudou.
+
+1. **Bootstrap sem herança do ambiente global.** No ramo sem `loja.toml`,
+   o `--descobrir` deixou de ler `REGIME` e `DB_FILE` do ambiente: uma
+   loja sem estrutura operacional nasce sempre em «ensaio» e grava o
+   consumo na `assistente.db` canónica do seu próprio estado -- um `.env`
+   global partilhado não a pode fazer nascer em produção nem escrever o
+   consumo dela na base de outra loja. O caminho normal (com `loja.toml`)
+   continua a ler a configuração própria da loja, incluindo `REGIME` e
+   `DB_FILE` do ambiente dessa instalação.
+2. **Preflight de metering depois da seleção.** A `assistente.db` deixa de
+   ser criada quando a seleção não escolhe página nenhuma (site em baixo,
+   typo): o preflight corre depois dessa guarda e continua
+   obrigatoriamente antes da primeira chamada ao modelo, e o consumo
+   continua a gravar-se em `finally` mesmo com a agregação a falhar.
+3. **Inteiro canonicalizado.** O tipo «inteiro» aceita apenas ASCII
+   (`-?[0-9]+`) e grava a forma canónica (`str(int(...))`): «30» e «030»
+   são o mesmo candidato, sem conflito falso e sem ressuscitar uma
+   rejeição humana; dígitos Unicode («٣٠») são limpos como qualquer valor
+   fora do domínio. Sem limite novo: um inteiro grande é um inteiro.
+
+**Limite conhecido e deliberado (V1):** condições e exceções continuam a
+entrar na identidade como texto normalizado. Duas paráfrases
+semanticamente equivalentes das mesmas condições geram candidatos
+separados; não há matching semântico na V1, de propósito -- preferimos o
+erro conservador (um duplicado visível para revisão humana) à fusão
+semântica livre por LLM.
+
+**Verificação desta ronda:** `python -m unittest test_descoberta
+test_assistente` (458 + 783 testes) e `python -m unittest test_ativacao
+test_onboarding` (157 testes) -- 1398 testes OK, com 9 de regressão
+novos.

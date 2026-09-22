@@ -51,7 +51,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 from datetime import date
 from pathlib import Path
 
@@ -77,7 +76,6 @@ from ia import criar as criar_modelo
 from nucleo import config as configuracao
 from nucleo import registo as registo_n
 from nucleo.config import confirmar_slug
-from nucleo.taxonomia import REGIMES
 from nucleo.texto import definir_loja, saida_utf8
 
 # Os formulários gerados são entregáveis, não código: vivem em entregas/, que
@@ -560,9 +558,13 @@ def _config_para_descoberta(nome: str) -> configuracao.Config:
       estado -- os mesmos sítios de sempre -- sem Graph, sem Shopify e sem
       Mailbox, que esta corrida nunca toca.
 
-    O regime de uma loja sem estrutura operacional é «ensaio» por omissão:
-    ela não pode estar a servir clientes, e o consumo dela não pode entrar
-    na média de produção -- é para isso que o regime existe.
+    O regime de uma loja sem estrutura operacional é «ensaio», sempre, e a
+    base de consumo é a canónica do estado dela -- nenhum dos dois se lê do
+    ambiente: o `.env` é da instalação e pode ser partilhado entre lojas, e
+    um REGIME=producao ou um DB_FILE de outra loja não podem fazer nascer
+    esta em produção nem escrever o consumo dela na base de outra. O que
+    continua a vir do ambiente é o que a corrida precisa e não é desta
+    loja: fornecedor, modelo e os limites de texto.
     """
     if (Path("lojas") / nome / "loja.toml").is_file():
         # A loja entra por --loja; o LOJA_DIR segue-a, para a configuração
@@ -576,9 +578,6 @@ def _config_para_descoberta(nome: str) -> configuracao.Config:
     configuracao.carregar_ambiente()
     definir_loja(nome)
     estado = configuracao.pasta_de_estado(Path("lojas") / nome)
-    regime = (os.environ.get("REGIME") or "ensaio").strip().lower()
-    if regime not in REGIMES:
-        sys.exit(f"REGIME='{regime}' não existe. Use um de: {', '.join(REGIMES)}.")
     return configuracao.Config(
         api_key=configuracao.NAO_PEDIDO,
         tenant_id=configuracao.NAO_PEDIDO,
@@ -591,7 +590,7 @@ def _config_para_descoberta(nome: str) -> configuracao.Config:
         modelo=os.environ.get("MODELO", "claude-sonnet-5").strip(),
         knowledge_dir=Path("lojas") / nome / "knowledge",
         blocklist=Path("lojas") / nome / "blocklist.txt",
-        db=Path(os.environ.get("DB_FILE", str(estado / "assistente.db"))),
+        db=estado / "assistente.db",
         max_body=int(os.environ.get("MAX_BODY_CHARS", "4000")),
         fio_mensagens=int(os.environ.get("THREAD_MESSAGES", "8")),
         fio_chars=int(os.environ.get("THREAD_CHARS", "800")),
@@ -609,7 +608,7 @@ def _config_para_descoberta(nome: str) -> configuracao.Config:
         outra_caixa_verificacao="",
         fornecedor_ia=(os.environ.get("FORNECEDOR_IA")
                        or configuracao.FORNECEDOR_IA_OMISSAO).strip().lower(),
-        regime=regime,
+        regime="ensaio",
         raiz=Path("lojas") / nome,
         estado=estado,
     )
@@ -650,10 +649,12 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
       Com um fornecedor faturável a corrida recusa-se **antes** de qualquer
       chamada -- nenhuma página é pedida ao modelo sem enforcement.
     - **Metering:** o destino canónico do consumo (a `assistente.db` da loja)
-      é aberto -- e criado, se ainda não existir -- antes da primeira chamada.
-      Se não se puder escrever lá, não se gasta nada. E o registo do consumo
-      corre num `finally`: uma falha na agregação, depois das extrações, não
-      pode deixar o gasto por gravar.
+      é aberto -- e criado, se ainda não existir -- depois da seleção e antes
+      da primeira chamada: uma seleção vazia (site em baixo, typo) não cria
+      a base, porque não há trabalho nenhum para meter. Se não se puder
+      escrever lá, não se gasta nada. E o registo do consumo corre num
+      `finally`: uma falha na agregação, depois das extrações, não pode
+      deixar o gasto por gravar.
     """
     f = ficheiro.carregar(nome)
     if cfg is None:
@@ -672,17 +673,6 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
         print("Para desenvolvimento e testes locais, use o fornecedor de")
         print("ensaio: FORNECEDOR_IA=falso. Nada foi chamado nem gravado.")
         return 1
-    # Preflight de metering: o destino canónico do consumo tem de existir e
-    # aceitar escrita ANTES da primeira chamada ao modelo. A base é a do
-    # núcleo -- nenhuma contabilidade paralela se cria aqui.
-    try:
-        registo_n.abrir_db(cfg.db).close()
-    except Exception as erro:
-        print(f"{nome}: não foi possível abrir o registo de consumo da loja "
-              f"em {cfg.db}: {erro}")
-        print("Sem destino de persistência para o consumo, nenhuma chamada")
-        print("ao modelo se faz. Nada foi chamado nem gravado.")
-        return 1
     if modelo is None:
         modelo = criar_modelo(cfg)
 
@@ -694,6 +684,20 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
               + (f" ({selecao.falha})." if selecao.falha else "."))
         print("Sem páginas não há corrida -- nada foi gravado, e nenhuma")
         print("ausência foi provada.")
+        return 1
+
+    # Preflight de metering: o destino canónico do consumo tem de existir e
+    # aceitar escrita ANTES da primeira chamada ao modelo -- e só depois da
+    # seleção: sem páginas não há trabalho, e uma base criada por uma
+    # seleção vazia mente sobre o consumo da loja. A base é a do núcleo --
+    # nenhuma contabilidade paralela se cria aqui.
+    try:
+        registo_n.abrir_db(cfg.db).close()
+    except Exception as erro:
+        print(f"{nome}: não foi possível abrir o registo de consumo da loja "
+              f"em {cfg.db}: {erro}")
+        print("Sem destino de persistência para o consumo, nenhuma chamada")
+        print("ao modelo se faz. Nada foi chamado nem gravado.")
         return 1
 
     rec = recolha.recolher(selecao, buscar=cache)

@@ -4008,6 +4008,28 @@ class ValidacaoDaSaida(BaseExtracao):
         self.assertEqual(len(leitura.achados), 1)
         self.assertEqual(leitura.achados[0].valor, "")
 
+    def test_inteiro_fica_na_forma_canonica(self) -> None:
+        """«030» e «30» são o mesmo inteiro: a validação grava a forma
+        canónica, para a mesma quantidade não fingir dois achados distintos
+        na dedupe. Sem limite arbitrário novo: um inteiro grande é um
+        inteiro."""
+        casos = (("30", "30"), ("030", "30"), ("-05", "-5"), ("0", "0"),
+                 ("9" * 40, "9" * 40))
+        for escrito, esperado in casos:
+            with self.subTest(escrito=escrito):
+                leitura = self._ler(self.resposta(self.achado(
+                    campo="dev.prazo_dias", valor=escrito)))
+                self.assertEqual(leitura.achados[0].valor, esperado)
+
+    def test_inteiro_com_digitos_unicode_e_limpo(self) -> None:
+        """O \\d do Python casa dígitos Unicode e o int() deles também os
+        aceita -- o catálogo não: um inteiro é ASCII ou é limpo, como
+        qualquer valor fora do domínio fechado."""
+        leitura = self._ler(self.resposta(self.achado(
+            campo="dev.prazo_dias", valor="٣٠")))
+        self.assertEqual(len(leitura.achados), 1)
+        self.assertEqual(leitura.achados[0].valor, "")
+
     def test_afirmacao_vazia_ou_desmedida_e_recusada(self) -> None:
         vazia = self._ler(self.resposta(self.achado(afirmacao="  ")))
         self.assertEqual(vazia.recusas[0].motivo, "afirmacao_vazia")
@@ -4592,6 +4614,62 @@ class IdentidadeCondicional(BaseAgregacao):
         self.assertIn("multiplas_fontes", c.sinais_evidencia)
         self.assertEqual({e.url for e in registo.evidencias_de(con, c.id)},
                          {self.URL_A, self.URL_B})
+
+
+class InteiroCanonicoNaAgregacao(BaseAgregacao):
+    """A canonicalização do inteiro protege a identidade estruturada: «30»
+    e «030» chegam da extração como o mesmo valor -- e são o mesmo
+    candidato, sem conflito falso e sem ressuscitar o que uma pessoa já
+    rejeitou."""
+
+    def _extrair(self, valor_escrito: str) -> extracao.Achado:
+        """Um achado de `dev.prazo_dias` pelo caminho real: extração com o
+        modelo de ensaio, com a validação e a canonicalização incluídas."""
+        documento = texto.Documento(
+            url=self.URL_A, titulo="Devoluções",
+            texto="Aceitamos devoluções até 30 dias após a entrega.",
+            sha256="ab" * 32, obtido_em="2026-09-19T10:00:00Z")
+        resposta = json.dumps({"achados": [{
+            "topico": "devolucoes",
+            "afirmacao": "As devoluções são aceites até 30 dias.",
+            "excerto": "devoluções até 30 dias",
+            "natureza": "explicita",
+            "campo": "dev.prazo_dias", "valor": valor_escrito}]},
+            ensure_ascii=False)
+        leitura = extracao.extrair(documento, modelo=ModeloPorScript(resposta))
+        self.assertEqual(len(leitura.achados), 1)
+        return leitura.achados[0]
+
+    def test_mesmo_inteiro_em_grafias_diferentes_e_o_mesmo_candidato(
+            self) -> None:
+        con = self.abrir()
+        escritos1 = self.gravar(con, self._extrair("30"),
+                                corrida=self.corrida(con))
+        escritos2 = self.gravar(con, self._extrair("030"),
+                                corrida=self.corrida(con))
+        self.assertEqual(escritos1[0].valor, "30")
+        self.assertEqual(escritos2[0].valor, "30")
+        self.assertEqual(escritos2[0].id, escritos1[0].id)
+        self.assertEqual(escritos2[0].dedupe_key, escritos1[0].dedupe_key)
+        self.assertEqual(len(registo.listar(con)), 1)
+        # A mesma identidade não é um conflito: «030» não é uma segunda
+        # regra a contradizer a primeira.
+        self.assertEqual(escritos1[0].conflito_com, "")
+
+    def test_rejeicao_sobrevive_a_outra_grafia_do_mesmo_inteiro(self) -> None:
+        con = self.abrir()
+        escritos1 = self.gravar(con, self._extrair("30"),
+                                corrida=self.corrida(con))
+        revisao.rejeitar(con, escritos1[0].id, por="Ana",
+                         nota="já não é assim")
+        escritos2 = self.gravar(con, self._extrair("030"),
+                                corrida=self.corrida(con))
+        self.assertEqual(escritos2[0].id, escritos1[0].id)
+        self.assertEqual(len(registo.listar(con)), 1)
+        depois = registo.obter(con, escritos1[0].id)
+        self.assertEqual(depois.estado, "rejeitado")
+        self.assertEqual(depois.revisto_por, "Ana")
+        self.assertEqual(depois.nota_revisao, "já não é assim")
 
 
 class ConflitoDeterministico(BaseAgregacao):
@@ -5270,6 +5348,51 @@ class GateBillableEMetering(FioDescoberta):
         self.assertEqual(consumo[0][0], "descoberta.extrair")
         self.assertEqual(consumo[0][1], 2)  # duas chamadas, pagas e gravadas
 
+    def test_selecao_vazia_nao_cria_a_base_de_consumo(self) -> None:
+        """Uma seleção vazia -- site em baixo ou com typo -- não é trabalho:
+        o preflight corre só depois da guarda, e sem páginas nenhuma base é
+        criada."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({})
+        servidor.paginas[f"{self.RAIZ}/"] = pagina(b"", estado=500)
+        modelo = ModeloPorScript()  # nenhuma chamada: não há o que ler
+        db = Path(self.tmp.name) / "assistente.db"  # não existe
+        codigo, saida = self._correr(servidor, modelo, cfg=self._cfg(db=db))
+        self.assertEqual(codigo, 1)
+        self.assertIn("seleção não escolheu página nenhuma", saida)
+        self.assertEqual(modelo.chamadas, [])
+        self.assertFalse(db.exists())
+
+    def test_a_base_existe_antes_da_primeira_chamada_ao_modelo(self) -> None:
+        """O preflight corre depois da seleção e antes da primeira chamada:
+        quando o modelo responde, o destino do consumo já existe -- e o
+        gasto fica gravado no fim, como sempre."""
+        self._ficha(**{"qual.website": f"{self.RAIZ}/"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        db = Path(self.tmp.name) / "assistente.db"  # não existe
+
+        class ModeloExigente(ModeloPorScript):
+            def responder(self, **kwargs):
+                if not db.is_file():
+                    raise AssertionError(
+                        "chamada ao modelo sem a base de consumo criada")
+                return super().responder(**kwargs)
+
+        modelo = ModeloExigente('{"achados": []}', '{"achados": []}')
+        codigo, saida = self._correr(servidor, modelo, cfg=self._cfg(db=db))
+        self.assertEqual(codigo, 0, saida)
+        self.assertEqual(len(modelo.chamadas), 2)
+        self.assertTrue(db.exists())
+        con = registo_n.abrir_db(db)
+        try:
+            consumo = registo_n.consumo_por_ferramenta(con)
+        finally:
+            con.close()
+        self.assertEqual(len(consumo), 1)
+        self.assertEqual(consumo[0][1], 2)  # duas chamadas, pagas e gravadas
+
     def test_falha_na_agregacao_nao_perde_o_consumo(self) -> None:
         """A agregação falha **depois** das extrações: as chamadas já foram
         pagas. O registo do consumo corre em finally -- falhar a escrita dos
@@ -5678,6 +5801,113 @@ class BootstrapNovaDescobrir(FioDescoberta):
         self.assertEqual(cfg.mailbox, nucleo.config.CAIXA_NAO_PEDIDA)
         self.assertEqual(cfg.db,
                          self.estado / "loja-bootstrap" / "assistente.db")
+
+    def test_bootstrap_nao_herda_regime_nem_db_do_ambiente_global(self) -> None:
+        """O `.env` global é da instalação e pode ser partilhado entre
+        lojas: com REGIME=producao e um DB_FILE a apontar para a base de
+        outra loja, o bootstrap de uma loja sem estrutura operacional
+        continua a nascer em ensaio e a gravar o consumo na base canónica
+        do seu próprio estado."""
+        env_global = Path(self.tmp.name) / "env-global"
+        db_outra = (Path(self.tmp.name) / "estado" / "outra-loja"
+                    / "assistente.db")
+        env_global.write_text(
+            f"FORNECEDOR_IA=falso\nREGIME=producao\nDB_FILE={db_outra}\n",
+            encoding="utf-8")
+        with patch.dict(os.environ, {"ENV_FILE": str(env_global)}), \
+             patch.object(nucleo.config, "_INJETADAS", set()):
+            for variavel in ("REGIME", "DB_FILE", "MODELO", "LOJA_DIR"):
+                os.environ.pop(variavel, None)
+            cfg = criar_loja._config_para_descoberta("loja-bootstrap")
+        self.assertEqual(cfg.regime, "ensaio")
+        self.assertEqual(cfg.db,
+                         self.estado / "loja-bootstrap" / "assistente.db")
+        self.assertNotEqual(cfg.db, db_outra)
+        self.assertFalse(db_outra.exists())
+
+    def test_com_loja_toml_o_caminho_normal_le_a_configuracao_da_loja(
+            self) -> None:
+        """O contrapeso: com estrutura operacional, a configuração é a
+        normal da instalação -- o REGIME e o DB_FILE do ambiente desta loja
+        valem a sério, e o LOJA_DIR é forçado para esta loja."""
+        nome = "loja-com-toml"
+        pasta = Path("lojas") / nome
+        pasta.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, pasta, ignore_errors=True)
+        (pasta / "loja.toml").write_text(
+            '[loja]\nnome = "Loja Com TOML"\n', encoding="utf-8")
+        db_propria = Path(self.tmp.name) / "db-da-loja.db"
+        env_da_loja = Path(self.tmp.name) / "env-da-loja"
+        env_da_loja.write_text(
+            f"FORNECEDOR_IA=falso\nREGIME=producao\nDB_FILE={db_propria}\n",
+            encoding="utf-8")
+        with patch.dict(os.environ, {"ENV_FILE": str(env_da_loja)}), \
+             patch.object(nucleo.config, "_INJETADAS", set()):
+            for variavel in ("REGIME", "DB_FILE", "MODELO", "LOJA_DIR",
+                             "COMPANY_NAME"):
+                os.environ.pop(variavel, None)
+            cfg = criar_loja._config_para_descoberta(nome)
+        self.assertEqual(cfg.regime, "producao")
+        self.assertEqual(cfg.db, db_propria)
+        self.assertEqual(cfg.raiz, pasta)
+        self.assertEqual(cfg.empresa, "Loja Com TOML")
+
+    def test_descobrir_bootstrap_nunca_escreve_na_db_de_outra_loja(
+            self) -> None:
+        """A prova de ponta a ponta do ramo de bootstrap: com um .env
+        global a apontar o DB_FILE para a base de outra loja, o consumo da
+        corrida fica na assistente.db canónica do estado da loja nova --
+        marcado como ensaio -- e a base da outra não é sequer criada."""
+        nome = "loja-bootstrap-db"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(criar_loja.main(["--nova", nome]), 0)
+        f = ficheiro.carregar(nome)
+        f.campos = {"qual.website": {"estado": "indicado",
+                                     "valor": f"{self.RAIZ}/"}}
+        ficheiro.gravar(f, origem="ensaio")
+
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        buscar_real = web.buscar
+
+        def buscar(url: str, *, tipos):
+            return buscar_real(url, tipos=tipos,
+                               transporte=servidor.transporte,
+                               resolver=resolve_para(PAR_PUBLICO))
+
+        db_outra = (Path(self.tmp.name) / "estado" / "outra-loja"
+                    / "assistente.db")
+        env_global = Path(self.tmp.name) / "env-global"
+        env_global.write_text(
+            f"FORNECEDOR_IA=falso\nREGIME=producao\nDB_FILE={db_outra}\n",
+            encoding="utf-8")
+        saida = io.StringIO()
+        with patch.dict(os.environ, {"ENV_FILE": str(env_global)}), \
+             patch.object(nucleo.config, "_INJETADAS", set()):
+            for variavel in ("REGIME", "DB_FILE", "MODELO", "LOJA_DIR",
+                             "FORNECEDOR_IA"):
+                os.environ.pop(variavel, None)
+            with patch.object(criar_loja.web_d, "buscar", buscar), \
+                 patch.object(criar_loja.web_d, "resolver_dns",
+                              resolve_para(PAR_PUBLICO)), \
+                 contextlib.redirect_stdout(saida):
+                codigo = criar_loja.main(["--descobrir", "--loja", nome])
+        self.assertEqual(codigo, 0, saida.getvalue())
+        self.assertIn("completa", saida.getvalue())
+        # A base da outra loja não foi criada nem tocada...
+        self.assertFalse(db_outra.exists())
+        # ...e o consumo ficou na canónica, marcado como ensaio.
+        db = self.estado / nome / "assistente.db"
+        self.assertTrue(db.is_file())
+        con_c = registo_n.abrir_db(db)
+        self.addCleanup(con_c.close)
+        consumo = registo_n.consumo_por_ferramenta(con_c)
+        self.assertEqual(len(consumo), 1)
+        self.assertEqual(consumo[0][0], "descoberta.extrair")
+        regimes = [l[0] for l in
+                   con_c.execute("SELECT DISTINCT regime FROM consumo")]
+        self.assertEqual(regimes, ["ensaio"])
 
 
 if __name__ == "__main__":
