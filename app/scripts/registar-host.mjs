@@ -23,6 +23,12 @@
 // outra vez para o mesmo nome falha no INSERT — e como o token só é impresso
 // depois do INSERT confirmado, uma repetição acidental nunca deixa um segundo
 // host com o mesmo nome nem um token a funcionar sem linha na base.
+//
+// A migration 0002 tem de estar aplicada ANTES do primeiro registo (LOW-6):
+// sem o índice único, um registo repetido não falharia no INSERT e o script
+// imprimiria um token para um host duplicado. O preflight em registarHost()
+// recusa o registo quando a constraint esperada ainda não está na base — não
+// é um mecanismo de migrations, é só uma verificação de pré-condição.
 
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -55,19 +61,46 @@ export function comandoWrangler(sql, { remote = true, base = 'mail-reply-assista
   return ['d1', 'execute', base, remote ? '--remote' : '--local', '--command', sql];
 }
 
-// `executar` recebe argv do wrangler (sem o 'wrangler' em si) e lança em caso
-// de falha. Injetável para os testes correrem sem wrangler nem Cloudflare.
+// A verificação de pré-condição (LOW-6): pergunta à base se o índice único da
+// migration 0002 já lá está. O output do wrangler inclui o nome do índice
+// quando ele existe.
+export function comandoVerificacaoSchema({ remote = true, base = 'mail-reply-assistant-app' } = {}) {
+  return comandoWrangler(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_hosts_nome'",
+    { remote, base },
+  );
+}
+
+function verificarSchema(executar, { remote }) {
+  const saida = executar(comandoVerificacaoSchema({ remote })) ?? '';
+  if (!String(saida).includes('idx_hosts_nome')) {
+    throw new Error(
+      'A APP D1 ainda não tem idx_hosts_nome (migration 0002). Aplica as '
+      + 'migrations antes de registar hosts — sem a unicidade de hosts.nome '
+      + 'um registo repetido não falha e deixa um host duplicado.',
+    );
+  }
+}
+
+// `executar` recebe argv do wrangler (sem o 'wrangler' em si), devolve o
+// stdout e lança em caso de falha. Injetável para os testes correrem sem
+// wrangler nem Cloudflare.
 export async function registarHost({ nome, pool, remote = true, executar }) {
   const registo = await prepararRegistoHost({ nome, pool });
+  verificarSchema(executar, { remote });
   executar(comandoWrangler(registo.sql, { remote }));
   return registo;
 }
 
 function executarWrangler(argv) {
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  // stdio herdado: o operador vê o progresso/erro do wrangler. O output do
-  // d1 execute nunca contém o token — o SQL só transporta o hash.
-  execFileSync(npx, ['wrangler', ...argv], { stdio: 'inherit' });
+  // stdout capturado: o preflight precisa de ler o resultado. O stderr fica
+  // herdado — o operador vê o erro do wrangler ao vivo — e o output do d1
+  // execute nunca contém o token: o SQL só transporta o hash.
+  return execFileSync(npx, ['wrangler', ...argv], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
 }
 
 function lerArgumentos(argv) {
