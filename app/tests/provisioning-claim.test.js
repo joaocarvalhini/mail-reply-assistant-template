@@ -477,6 +477,51 @@ test('M3: corpo pequeno em stream (sem Content-Length) continua a funcionar', as
   assert.equal(r.estado, 200);
 });
 
+// ── LOW-2 — cada worker fecha sobre o seu próprio relógio ───────────────────
+
+test('LOW-2: dois workers com relógios diferentes não se contaminam', async () => {
+  const m = await montar();
+  const relogioX = new Date(AGORA.getTime() + 60 * MINUTO);
+  const relogioY = new Date(AGORA.getTime() + 24 * 60 * MINUTO);
+  const workerX = criarWorker({ relogio: () => relogioX });
+  const workerY = criarWorker({ relogio: () => relogioY });
+
+  const LOJA_B = { id: 'loja-b', slug: 'loja-b', nome: 'Loja B' };
+  const LOJA_C = { id: 'loja-c', slug: 'loja-c', nome: 'Loja C' };
+  await criarLoja(m.env.APP_DB, LOJA_B);
+  await criarLoja(m.env.APP_DB, LOJA_C);
+  const keystore = keksDeSegredo(m.segredoKeks);
+  for (const loja of [LOJA, LOJA_B, LOJA_C]) {
+    await criarJobDeProvisionamento(m.env.APP_DB, {
+      loja, desiredRevision: 1, ator: 'user-ana', keystore, pool: 'beta', agora: AGORA,
+    });
+  }
+
+  const reclamar = async (worker, bearer) => {
+    const resposta = await worker.fetch(
+      new Request(`https://${AGENTE}/v1/provisioning/claim`, {
+        method: 'POST', headers: { Authorization: `Bearer ${bearer}` },
+      }),
+      m.env,
+    );
+    return { estado: resposta.status, corpo: await resposta.json() };
+  };
+
+  // Intercalado: X, Y, X outra vez — cada worker continua no SEU relógio, sem
+  // estado de módulo partilhado entre instâncias.
+  const deX = await reclamar(workerX, m.hostA);
+  assert.equal(deX.estado, 200);
+  assert.equal(deX.corpo.job.lease_expira_em, leaseDe(relogioX));
+
+  const deY = await reclamar(workerY, m.hostB);
+  assert.equal(deY.estado, 200);
+  assert.equal(deY.corpo.job.lease_expira_em, leaseDe(relogioY));
+
+  const deXOutra = await reclamar(workerX, m.hostA);
+  assert.equal(deXOutra.estado, 200);
+  assert.equal(deXOutra.corpo.job.lease_expira_em, leaseDe(relogioX));
+});
+
 // ── B1 — regressão: a suite não depende da data do sistema ──────────────────
 
 test('B1: o comportamento deriva só do relógio injetado, em qualquer data', async () => {

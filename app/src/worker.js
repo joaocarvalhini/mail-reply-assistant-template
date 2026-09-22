@@ -58,16 +58,17 @@ async function lerJson(request) {
 // falso. `relogio` é a costura do tempo: em produção é a data do sistema; nos
 // testes é um instante fixo, para a suite ser determinística em qualquer data.
 // Fora daqui nada nesta app sabe que o Cloudflare Access existe.
-let buscarJwksDoWorker = null;
-let relogioDoWorker = () => new Date();
-
-function configAccess(env) {
+//
+// Cada `criarWorker()` devolve uma instância que FECHA sobre as suas próprias
+// costuras — sem estado de módulo mutável: dois workers com relógios
+// diferentes podem coexistir e ser intercalados sem se contaminarem (LOW-2).
+function configAccess(env, buscarJwks) {
   const { ACCESS_TEAM_DOMAIN: teamDomain, ACCESS_AUD: audience } = env;
   // Falta de configuração é falha nossa, não do pedido: sai como 500 genérico,
   // sem dizer ao browser o que falta.
   if (!teamDomain || !audience) throw new Error('Access por configurar.');
-  return buscarJwksDoWorker
-    ? { teamDomain, audience, buscar: buscarJwksDoWorker }
+  return buscarJwks
+    ? { teamDomain, audience, buscar: buscarJwks }
     : { teamDomain, audience };
 }
 
@@ -80,16 +81,16 @@ function keystore(env) {
 
 // Toda a rota autenticada começa aqui: JWT do Access → identidade → espelho de
 // perfil (§4). O espelho é idempotente e corre a cada pedido.
-async function autenticar(request, env) {
-  const identidade = await identity(request, configAccess(env));
+async function autenticar(request, env, buscarJwks) {
+  const identidade = await identity(request, configAccess(env, buscarJwks));
   await espelharPerfil(env.APP_DB, identidade);
   return identidade;
 }
 
 // POST /api/claim — a troca do convite. O claim é one-time e atómico; a loja
 // nasce do mesmo consumo (§7.1).
-async function postClaim(request, env) {
-  const identidade = await autenticar(request, env);
+async function postClaim(request, env, buscarJwks) {
+  const identidade = await autenticar(request, env, buscarJwks);
   const { token } = await lerJson(request);
   if (typeof token !== 'string' || !token.trim()) {
     throw new ErroHttp(400, 'Convite em falta.');
@@ -112,14 +113,14 @@ async function postClaim(request, env) {
 
 // GET /api/lojas — só as lojas do utilizador. Quem não tem nenhuma recebe uma
 // lista vazia: não vê ids alheios nem confirma que existem.
-async function getLojas(request, env) {
-  const identidade = await autenticar(request, env);
+async function getLojas(request, env, buscarJwks) {
+  const identidade = await autenticar(request, env, buscarJwks);
   return json({ lojas: await lojasDoUtilizador(env.APP_DB, identidade.id) });
 }
 
 // A loja de uma rota, resolvida SEMPRE por membership.
-async function lojaAutorizada(request, env, storeId) {
-  const identidade = await autenticar(request, env);
+async function lojaAutorizada(request, env, storeId, buscarJwks) {
+  const identidade = await autenticar(request, env, buscarJwks);
   await exigirMembership(env.APP_DB, identidade.id, storeId);
   const loja = await env.APP_DB.prepare(
     'SELECT id, slug, nome, estado, desired_revision, effective_revision FROM stores WHERE id = ?',
@@ -141,8 +142,8 @@ async function onboardingDaLoja(env, storeId) {
 // Sem revisão nenhuma, o passo nasce pré-preenchido com as respostas do
 // onboarding; com revisão, mostra o que está gravado. Em ambos os casos o
 // estado do passo é DERIVADO — nunca uma flag lida da base.
-async function getWizardLoja(request, env, storeId) {
-  const { loja } = await lojaAutorizada(request, env, storeId);
+async function getWizardLoja(request, env, storeId, buscarJwks) {
+  const { loja } = await lojaAutorizada(request, env, storeId, buscarJwks);
   const revisao = await revisaoAtual(env.APP_DB, storeId);
   let payload = revisao?.payload ?? null;
   let porResponder = [];
@@ -163,8 +164,8 @@ async function getWizardLoja(request, env, storeId) {
 // POST /api/lojas/:id/wizard/loja — grava a revisão seguinte e, quando o passo
 // fecha, agenda o provisionamento. O browser manda a revisão que estava a
 // editar; se já não for a atual, é conflito (§3.10).
-async function postWizardLoja(request, env, storeId, agora) {
-  const { identidade, loja } = await lojaAutorizada(request, env, storeId);
+async function postWizardLoja(request, env, storeId, agora, buscarJwks) {
+  const { identidade, loja } = await lojaAutorizada(request, env, storeId, buscarJwks);
   const corpo = await lerJson(request);
   const payload = validarPayload(corpo);
   const base = corpo.base_revision;
@@ -193,44 +194,51 @@ async function postWizardLoja(request, env, storeId, agora) {
 
 const ROTA_WIZARD = /^\/api\/lojas\/([^/]+)\/wizard\/loja$/;
 
-export function criarWorker({ buscarJwks, relogio } = {}) {
-  buscarJwksDoWorker = buscarJwks ?? null;
-  relogioDoWorker = relogio ?? (() => new Date());
-  return worker;
-}
-
 // O hostname do plano de agente (§3.7). Var pública — não é segredo — com a
 // omissão a apontar para produção; os testes sobrepõem-na no env.
 function hostnameAgente(env) {
   return env.AGENTE_HOSTNAME ?? 'agente.mailreplyassistant.com';
 }
 
-const worker = {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const { pathname } = url;
-    const metodo = request.method;
-    const agora = relogioDoWorker();
-    try {
-      // Bifurcação por hostname (M2-A): tudo o que chega por agente.* vai para
-      // o plano de agente e mais nada — nem Access, nem /api/*, nem SPA.
-      if (url.hostname === hostnameAgente(env)) {
-        return await responderPlanoAgente(request, env, agora);
+export function criarWorker({ buscarJwks, relogio } = {}) {
+  const buscarJwksLocal = buscarJwks ?? null;
+  const relogioLocal = relogio ?? (() => new Date());
+  return {
+    async fetch(request, env) {
+      const url = new URL(request.url);
+      const { pathname } = url;
+      const metodo = request.method;
+      const agora = relogioLocal();
+      try {
+        // Bifurcação por hostname (M2-A): tudo o que chega por agente.* vai para
+        // o plano de agente e mais nada — nem Access, nem /api/*, nem SPA.
+        if (url.hostname === hostnameAgente(env)) {
+          return await responderPlanoAgente(request, env, agora);
+        }
+        if (pathname === '/api/claim' && metodo === 'POST') {
+          return await postClaim(request, env, buscarJwksLocal);
+        }
+        if (pathname === '/api/lojas' && metodo === 'GET') {
+          return await getLojas(request, env, buscarJwksLocal);
+        }
+        const wizard = ROTA_WIZARD.exec(pathname);
+        if (wizard) {
+          const storeId = decodificarId(wizard[1]);
+          if (metodo === 'GET') return await getWizardLoja(request, env, storeId, buscarJwksLocal);
+          if (metodo === 'POST') {
+            return await postWizardLoja(request, env, storeId, agora, buscarJwksLocal);
+          }
+          return erro(405, 'Método não permitido.');
+        }
+        return erro(404, 'Não encontrado.');
+      } catch (falha) {
+        return responderErro(falha);
       }
-      if (pathname === '/api/claim' && metodo === 'POST') return await postClaim(request, env);
-      if (pathname === '/api/lojas' && metodo === 'GET') return await getLojas(request, env);
-      const wizard = ROTA_WIZARD.exec(pathname);
-      if (wizard) {
-        const storeId = decodificarId(wizard[1]);
-        if (metodo === 'GET') return await getWizardLoja(request, env, storeId);
-        if (metodo === 'POST') return await postWizardLoja(request, env, storeId, agora);
-        return erro(405, 'Método não permitido.');
-      }
-      return erro(404, 'Não encontrado.');
-    } catch (falha) {
-      return responderErro(falha);
-    }
-  },
-};
+    },
+  };
+}
 
-export default worker;
+// O Worker que o wrangler serve: a instância de omissão, com o relógio do
+// sistema e o JWKS real do Access. Os testes usam criarWorker() para obter
+// instâncias com as suas próprias costuras.
+export default criarWorker();
