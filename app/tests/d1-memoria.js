@@ -25,19 +25,23 @@ export function ficheirosMigracao() {
   return migracoesDe(RAIZ_APP);
 }
 
+// Comentários `--` fora antes de cortar por ';': há prosa com pontos e
+// vírgulas nos cabeçalhos. O SQL das migrations não usa '--' nem ';'
+// dentro de literais.
+function statementsDe(ficheiro) {
+  const sql = readFileSync(ficheiro, 'utf8');
+  const semComentarios = sql.split('\n')
+    .map((linha) => {
+      const i = linha.indexOf('--');
+      return i === -1 ? linha : linha.slice(0, i);
+    })
+    .join('\n');
+  return semComentarios.split(';').map((s) => s.trim()).filter(Boolean);
+}
+
 export function aplicarMigracoes(sqlite, ficheiros = ficheirosMigracao()) {
   for (const ficheiro of ficheiros) {
-    const sql = readFileSync(ficheiro, 'utf8');
-    // Comentários `--` fora antes de cortar por ';': há prosa com pontos e
-    // vírgulas nos cabeçalhos. O SQL das migrations não usa '--' nem ';'
-    // dentro de literais.
-    const semComentarios = sql.split('\n')
-      .map((linha) => {
-        const i = linha.indexOf('--');
-        return i === -1 ? linha : linha.slice(0, i);
-      })
-      .join('\n');
-    for (const statement of semComentarios.split(';').map((s) => s.trim()).filter(Boolean)) {
+    for (const statement of statementsDe(ficheiro)) {
       try {
         sqlite.exec(statement);
       } catch (erro) {
@@ -49,6 +53,20 @@ export function aplicarMigracoes(sqlite, ficheiros = ficheirosMigracao()) {
       }
     }
   }
+}
+
+// Semântica ESTRITA de produção para os testes de migration: qualquer erro
+// aborta e nada é engolido. É com isto que se prova que uma migration falha
+// limpa — sem depender do «duplicate column name» tolerado acima, que existe
+// só para a re-aplicação idempotente da suite.
+export function aplicarFicheiroEstrito(sqlite, ficheiro) {
+  for (const statement of statementsDe(ficheiro)) sqlite.exec(statement);
+}
+
+export function ficheiroMigracao(nome) {
+  const ficheiro = ficheirosMigracao().find((f) => f.endsWith(nome));
+  if (!ficheiro) throw new Error(`migration não encontrada: ${nome}`);
+  return ficheiro;
 }
 
 export function d1Memoria({ migrar = true } = {}) {

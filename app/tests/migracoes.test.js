@@ -3,8 +3,11 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 
-import { aplicarMigracoes, d1Memoria } from './d1-memoria.js';
+import {
+  aplicarFicheiroEstrito, aplicarMigracoes, d1Memoria, ficheiroMigracao,
+} from './d1-memoria.js';
 import { AGORA, criarLoja } from './helpers.js';
 
 const TABELAS = [
@@ -115,4 +118,73 @@ test('provisioning jobs têm o recuo entre tentativas, distinto do TTL', async (
   const colunas = sqlite.prepare('PRAGMA table_info(provisioning_jobs)').all()
     .map((c) => c.name);
   assert.ok(colunas.includes('available_at'));
+});
+
+// ── MEDIUM-1 — a migration 0002 falha limpa, com semântica ESTRITA ──────────
+//
+// O runner de produção não engole «duplicate column name»: se a 0002 falhar a
+// meio, a reexecução tem de funcionar sem SQL manual. Estes testes aplicam a
+// 0002 com aplicarFicheiroEstrito (qualquer erro aborta) sobre bases montadas
+// à mão, cenário a cenário.
+
+const M0001 = ficheiroMigracao('0001_schema.sql');
+const M0002 = ficheiroMigracao('0002_provisioning_retry.sql');
+
+function baseApenas0001() {
+  const sqlite = new DatabaseSync(':memory:');
+  aplicarFicheiroEstrito(sqlite, M0001);
+  return sqlite;
+}
+
+const temColuna = (sqlite, tabela, coluna) =>
+  sqlite.prepare(`PRAGMA table_info(${tabela})`).all().some((c) => c.name === coluna);
+const temIndice = (sqlite, nome) => sqlite.prepare(
+  "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+).get(nome) !== undefined;
+
+test('MEDIUM-1 A: base 0001 normal — o upgrade estrito funciona', () => {
+  const sqlite = baseApenas0001();
+  aplicarFicheiroEstrito(sqlite, M0002);
+  assert.ok(temIndice(sqlite, 'idx_hosts_nome'));
+  assert.ok(temColuna(sqlite, 'provisioning_jobs', 'available_at'));
+});
+
+test('MEDIUM-1 B: hosts.nome duplicado — a migration falha limpa, sem available_at', () => {
+  const sqlite = baseApenas0001();
+  const inserir = (id) => sqlite.prepare(
+    `INSERT INTO hosts (id, nome, pool, token_hash, criado_em)
+     VALUES (?, 'beta-1', 'beta', ?, ?)`,
+  ).run(id, `hash-${id}`, AGORA.toISOString());
+  inserir('host-1');
+  inserir('host-2'); // duplicado, ainda permitido sem o índice
+
+  assert.throws(() => aplicarFicheiroEstrito(sqlite, M0002));
+  // O estado ficou exactamente como antes da migration: o índice único é a
+  // primeira statement, por isso available_at NUNCA chegou a ser criado.
+  assert.ok(!temColuna(sqlite, 'provisioning_jobs', 'available_at'));
+  assert.ok(!temIndice(sqlite, 'idx_hosts_nome'));
+});
+
+test('MEDIUM-1 C/D: corrigidos os duplicados, a reexecução completa sem SQL manual', () => {
+  const sqlite = baseApenas0001();
+  const inserir = (id) => sqlite.prepare(
+    `INSERT INTO hosts (id, nome, pool, token_hash, criado_em)
+     VALUES (?, 'beta-1', 'beta', ?, ?)`,
+  ).run(id, `hash-${id}`, AGORA.toISOString());
+  inserir('host-1');
+  inserir('host-2');
+  assert.throws(() => aplicarFicheiroEstrito(sqlite, M0002));
+
+  sqlite.prepare('UPDATE hosts SET nome = ? WHERE id = ?').run('beta-2', 'host-2');
+  aplicarFicheiroEstrito(sqlite, M0002); // reexecução: funciona de primeira
+  assert.ok(temIndice(sqlite, 'idx_hosts_nome'));
+  assert.ok(temColuna(sqlite, 'provisioning_jobs', 'available_at'));
+  // E a unicidade fica efectiva daqui em diante.
+  assert.throws(() => inserir('host-3'));
+});
+
+test('MEDIUM-1 E: base nova — o schema final está completo e correcto', () => {
+  const { sqlite } = d1Memoria();
+  assert.ok(temIndice(sqlite, 'idx_hosts_nome'));
+  assert.ok(temColuna(sqlite, 'provisioning_jobs', 'available_at'));
 });
