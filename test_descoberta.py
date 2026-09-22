@@ -2926,6 +2926,71 @@ class RankingECap(BasePaginas):
         self.assertIn("2", resumo.detalhe)
 
 
+class TopicosDasSementes(BasePaginas):
+    """Os tópicos de uma página não vêm só da descoberta: uma URL indicada
+    pelo lojista deriva-os do caminho, e uma URL com várias origens funde
+    os metadados das duas. É dos tópicos que sai a fatia do catálogo que a
+    extração vê no prompt."""
+
+    def test_indicada_deriva_os_topicos_do_caminho(self) -> None:
+        servidor = self.servidor("<p>Uma homepage sem ligações.</p>")
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_devolucoes": "https://loja.pt/devolucoes",
+        })
+        indicada = selecao.paginas[0]
+        self.assertEqual(indicada.origem, "indicada")
+        self.assertIn("devolucoes", indicada.topicos)
+        # A fatia do catálogo para o prompt desta corrida inclui os campos
+        # de devoluções -- que era o que se perdia numa indicada.
+        chaves = {c.chave for c in extracao.campos_para(
+            t for p in selecao.paginas for t in p.topicos)}
+        self.assertIn("dev.prazo_dias", chaves)
+
+    def test_indicada_sem_topicos_no_caminho_ganha_os_das_ancoras(self) -> None:
+        """A URL indicada não diz nada no caminho, mas o menu liga-a com uma
+        âncora que diz tudo: os tópicos fundem-se em vez de se perderem com
+        a dedupe, e a origem e o campo da indicada ficam."""
+        servidor = self.servidor('<a href="/pagina-2">Devoluções e trocas</a>')
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_devolucoes": "https://loja.pt/pagina-2",
+        })
+        self.assertEqual(selecao.urls().count("https://loja.pt/pagina-2"), 1)
+        fundida = selecao.paginas[0]
+        self.assertEqual(fundida.origem, "indicada")
+        self.assertEqual(fundida.campo, "font.url_devolucoes")
+        self.assertEqual(set(fundida.topicos), {"devolucoes", "trocas"})
+        self.assertGreater(fundida.pontuacao, 0)
+        self.assertEqual(fundida.texto, "Devoluções e trocas")
+        chaves = {c.chave for c in extracao.campos_para(fundida.topicos)}
+        self.assertIn("dev.prazo_dias", chaves)
+
+    def test_homepage_repetida_no_menu_nao_duplica_nem_muda_de_origem(
+            self) -> None:
+        servidor = self.servidor('<a href="/">Devoluções</a>')
+        selecao = self.selecionar(servidor, {"qual.website": "https://loja.pt/"})
+        self.assertEqual(selecao.urls(), ("https://loja.pt/",))
+        homepage = selecao.paginas[0]
+        self.assertEqual(homepage.origem, "homepage")
+        self.assertEqual(homepage.campo, "qual.website")
+        self.assertEqual(homepage.topicos, ("devolucoes",))
+
+    def test_duas_indicadas_para_o_mesmo_url_ficam_com_o_campo_da_primeira(
+            self) -> None:
+        servidor = self.servidor("")
+        selecao = self.selecionar(servidor, {
+            "qual.website": "https://loja.pt/",
+            "font.url_faq": "https://loja.pt/ajuda",
+            "font.url_envio": "https://loja.pt/ajuda",
+        })
+        self.assertEqual(selecao.urls().count("https://loja.pt/ajuda"), 1)
+        junta, = [p for p in selecao.paginas
+                  if p.url == "https://loja.pt/ajuda"]
+        # As duas são «indicada»: ganha a primeira da tabela de campos.
+        self.assertEqual(junta.campo, "font.url_envio")
+
+
 class Robots(unittest.TestCase):
     """O parser, sozinho: texto a entrar, decisões a sair."""
 
@@ -5112,6 +5177,38 @@ class DescobrirFioInteiro(FioDescoberta):
         estão fora da guarda porque é aqui que se corrompe de propósito."""
         return [linha[0] for linha in
                 con.execute("SELECT id FROM corridas").fetchall()]
+
+
+class TopicosNoPrompt(FioDescoberta):
+    """A fatia do catálogo no prompt sai dos tópicos das páginas escolhidas:
+    uma página de devoluções indicada pelo lojista leva os campos de
+    devoluções para a extração, como levaria se tivesse sido descoberta."""
+
+    def test_pagina_indicada_leva_os_campos_da_seccao_para_o_prompt(
+            self) -> None:
+        # A homepage não liga a lado nenhum: só a indicação do lojista traz
+        # a página de devoluções para a corrida.
+        self._ficha(**{"qual.website": f"{self.RAIZ}/",
+                       "font.url_devolucoes": f"{self.RAIZ}/devolucoes"})
+        servidor = self._servidor({
+            f"{self.RAIZ}/": pagina(
+                b'<html><head><title>Loja</title></head><body><h1>Loja</h1>'
+                b"</body></html>"),
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        modelo = ModeloPorScript('{"achados": []}', '{"achados": []}')
+        codigo, saida = self._correr(servidor, modelo)
+        self.assertEqual(codigo, 0, saida)
+        self.assertIn("completa", saida)
+        # Duas páginas lidas, e o sistema das duas chamadas traz a secção de
+        # devoluções -- antes da correção, a indicada chegava sem tópicos e
+        # o prompt dizia «Nenhum campo do catálogo corresponde a esta
+        # página».
+        self.assertEqual(len(modelo.chamadas), 2)
+        for chamada in modelo.chamadas:
+            self.assertIn("dev.prazo_dias", chamada["sistema"])
+            self.assertIn("dev.aceita", chamada["sistema"])
+            self.assertNotIn("Nenhum campo do catálogo", chamada["sistema"])
 
 
 class GateBillableEMetering(FioDescoberta):

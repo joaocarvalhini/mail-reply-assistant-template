@@ -70,6 +70,15 @@ aparece no texto da âncora. Empates desempatam-se pelo URL mais curto e
 depois por ordem alfabética -- nunca pela ordem em que os `<a>` aparecem na
 página, para que reordenar o menu de uma loja não mude a seleção.
 
+A mesma URL pode chegar por mais do que uma via -- indicada pelo lojista e
+também ligada no menu, por exemplo. Entra uma vez só, e os metadados
+funde-se de forma determinística (`_fundir()`): a origem de maior
+prioridade e o seu campo ficam, os tópicos são a união dos dois lados, a
+pontuação é a maior. É desta união que saem os tópicos de cada página, e é
+deles que depende a fatia do catálogo de campos que a extração vê: uma
+página de devoluções indicada à mão tem de levar os campos de devoluções
+para o prompt como levaria se tivesse sido descoberta.
+
 robots.txt
 ----------
 Desce por `web.buscar()`, como qualquer outra página, e é interpretado a
@@ -234,9 +243,14 @@ PESO_ANCORA = 1
 class Pagina:
     """Uma página escolhida, e porquê.
 
-    `campo` só está preenchido nas que vieram da ficha; `topicos`,
-    `pontuacao` e `texto` só nas descobertas, e existem para a escolha poder
-    ser explicada a uma pessoa sem se voltar a correr nada.
+    `campo` só está preenchido nas que vieram da ficha. `topicos` e
+    `pontuacao` vêm do `relevancia()` sobre o caminho do URL -- nas
+    descobertas também sobre as âncoras -- e `texto` só nas descobertas:
+    existem para a escolha poder ser explicada a uma pessoa sem se voltar a
+    correr nada, e são os tópicos que decidem que fatia do catálogo de
+    campos entra no prompt daquela página. A mesma URL com várias origens
+    (indicada pelo lojista e ligada na homepage, por exemplo) entra uma vez
+    só, com os metadados fundidos -- ver `_fundir()`.
     """
 
     url: str
@@ -515,6 +529,40 @@ def _melhor_texto(textos: Iterable[str]) -> str:
     return min(limpos, key=lambda t: (len(t), t))[:LIMITE_TEXTO]
 
 
+# A ordem canónica dos tópicos é a da tabela: é ela que ordena a união
+# quando duas origens da mesma URL trazem tópicos diferentes.
+_ORDEM_TOPICOS = tuple(t for t, _, _ in TOPICOS)
+
+# Indicada à frente da homepage à frente da descoberta: é a prioridade já
+# usada para ordenar a saída, aplicada a decidir que origem fica quando a
+# mesma URL aparece por duas vias.
+_PRIORIDADE = {origem: i for i, origem in enumerate(ORIGENS)}
+
+
+def _fundir(antiga: Pagina, nova: Pagina) -> Pagina:
+    """A mesma URL com duas origens vira uma página só, sem perder metadados.
+
+    Uma URL indicada pelo lojista que também aparece ligada na homepage (ou
+    a própria homepage, que o menu pode repetir) entrava uma vez e ficava
+    com os metadados de quem chegou primeiro -- e uma indicada chega sem
+    âncoras, o que lhe esvaziava os tópicos que a descoberta lhe teria dado
+    e, com eles, a fatia do catálogo no prompt da extração. A fusão é
+    determinística: a origem e o campo são os de maior prioridade, os
+    tópicos são a união pela ordem da tabela, a pontuação é a maior e o
+    texto é a amostra mais curta, como em toda a seleção.
+    """
+    principal, secundaria = sorted(
+        (antiga, nova), key=lambda p: _PRIORIDADE[p.origem])
+    topicos = tuple(
+        t for t in _ORDEM_TOPICOS
+        if t in set(principal.topicos) | set(secundaria.topicos))
+    return Pagina(
+        principal.url, principal.origem,
+        principal.campo or secundaria.campo, topicos,
+        max(principal.pontuacao, secundaria.pontuacao),
+        _melhor_texto((principal.texto, secundaria.texto)))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # robots.txt, a partir de texto
 # ─────────────────────────────────────────────────────────────────────────────
@@ -692,17 +740,20 @@ def selecionar(
                         CAMPO_HOMEPAGE))
                 autorizados = alargados
                 corpo = _texto_da(resposta)
-                homepage = Pagina(final, "homepage", CAMPO_HOMEPAGE)
+                homepage = Pagina(final, "homepage", CAMPO_HOMEPAGE,
+                                  relevancia(final)[1])
 
     # ── as que o lojista indicou: prioridade sobre tudo o resto ──────────
     escolhidas: list[Pagina] = []
-    vistos: set[str] = set()
+    vistos: dict[str, int] = {}
 
     def acrescentar(pagina: Pagina) -> None:
-        if pagina.url in vistos:
-            return
-        vistos.add(pagina.url)
-        escolhidas.append(pagina)
+        indice = vistos.get(pagina.url)
+        if indice is None:
+            vistos[pagina.url] = len(escolhidas)
+            escolhidas.append(pagina)
+        else:
+            escolhidas[indice] = _fundir(escolhidas[indice], pagina)
 
     for campo in campos_de_url():
         valor = _texto(valores.get(campo))
@@ -710,16 +761,21 @@ def selecionar(
             continue
         alvo = passa(web.canonico(valor) or valor, campo)
         if alvo:
-            acrescentar(Pagina(alvo, "indicada", campo))
+            # Uma indicada não tem âncoras, mas tem o caminho do URL: é dele
+            # que saem os tópicos que trazem a fatia do catálogo para o
+            # prompt da extração desta página.
+            acrescentar(Pagina(alvo, "indicada", campo, relevancia(alvo)[1]))
 
     if homepage is not None:
         acrescentar(homepage)
 
     # ── as descobertas na homepage ───────────────────────────────────────
+    # Todas as ligações são recolhidas, incluindo as que apontam para
+    # páginas já escolhidas: uma indicada que o menu também liga ganha os
+    # tópicos das âncoras em vez de os perder.
     candidatas: dict[str, set[str]] = {}
     for url, texto in ligacoes(corpo, homepage.url if homepage else ""):
-        if url not in vistos:
-            candidatas.setdefault(url, set()).add(texto)
+        candidatas.setdefault(url, set()).add(texto)
 
     classificadas: list[tuple[int, int, str, tuple[str, ...], str]] = []
     sem_relevancia = 0
@@ -727,6 +783,12 @@ def selecionar(
         pontuacao, topicos = relevancia(url, textos)
         if pontuacao <= 0:
             sem_relevancia += 1
+            continue
+        if url in vistos:
+            # Já escolhida e validada: funde os metadados da descoberta sem
+            # gastar outro lugar no limite nem outra ida à fronteira.
+            acrescentar(Pagina(url, "descoberta", "", topicos, pontuacao,
+                               _melhor_texto(textos)))
             continue
         if not do_sitio(url, autorizados):
             # Só as relevantes é que se registam uma a uma: uma ligação para
