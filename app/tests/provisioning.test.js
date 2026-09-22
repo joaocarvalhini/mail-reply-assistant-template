@@ -1,27 +1,28 @@
-// Criação do provisioning job pelo control plane (§7.2, §5). M1 cria o job e
-// mais nada: quem o executa é o `provisionador.py`, e isso é M2.
+// Criação do provisioning job pelo control plane (§7.2, §5) e o contrato do
+// AGENT_TOKEN cunhado no CLAIM (decisão M4, opção A):
 //
-// O agent token nunca é persistido em claro: na `agent_tokens` fica o hash e
-// no payload do job fica o envelope cifrado de §3.13. Os testes abaixo não se
-// contentam com inspecionar o objeto antes do INSERT — procuram o valor bruto
-// na base depois de gravada.
+//   - a criação NÃO gera token nem precisa de keystore: um job `pending` não
+//     carrega segredo nenhum — o payload `provisionar/3` é só material
+//     estrutural (versão, slug, nome, revisão);
+//   - o token só nasce no claim vencedor, com o anterior revogado no mesmo
+//     batch — e os testes não se contentam em inspecionar objetos: procuram
+//     valores na base depois de gravada.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { autenticarAgente, hashDeToken } from '../src/agente.js';
-import { ErroCifra, keksDeSegredo } from '../src/cifra.js';
+import { autenticarAgente } from '../src/agente.js';
 import {
   POOL_PADRAO, TIPO_PROVISIONAR, TTL_JOB_DIAS, VERSAO_PAYLOAD,
-  criarJobDeProvisionamento, decifrarAgentToken, jobDeProvisionamento,
+  criarJobDeProvisionamento, jobDeProvisionamento, reclamarJob,
 } from '../src/provisioning.js';
 import { d1Memoria } from './d1-memoria.js';
-import { AGORA, criarLoja, criarUtilizador, keystoreTeste, pedidoBearer } from './helpers.js';
+import {
+  AGORA, criarHost, criarLoja, criarUtilizador, pedidoBearer,
+} from './helpers.js';
 
 const LOJA = { id: 'loja-a', slug: 'ceramica-do-norte', nome: 'Cerâmica do Norte' };
 const OUTRA = { id: 'loja-b', slug: 'loja-b', nome: 'Loja B' };
-
-const keystoreDe = (versoes = [1]) => keksDeSegredo(JSON.stringify(keystoreTeste(versoes)));
 
 async function cenario() {
   const db = d1Memoria();
@@ -31,10 +32,9 @@ async function cenario() {
   return db;
 }
 
-const criar = (db, { keystore = keystoreDe(), loja = LOJA } = {}) =>
-  criarJobDeProvisionamento(db, {
-    loja, desiredRevision: 1, ator: 'user-ana', keystore, agora: AGORA,
-  });
+const criar = (db, { loja = LOJA } = {}) => criarJobDeProvisionamento(db, {
+  loja, desiredRevision: 1, ator: 'user-ana', agora: AGORA,
+});
 
 // Sempre lido da BASE, nunca do objeto que foi para o INSERT. Com histórico
 // de recuperações, é o payload do job MAIS RECENTE.
@@ -43,6 +43,16 @@ async function payloadGravado(db, storeId = LOJA.id) {
     'SELECT payload FROM provisioning_jobs WHERE store_id = ? ORDER BY rowid DESC LIMIT 1',
   ).bind(storeId).first();
   return JSON.parse(payload);
+}
+
+const tokensAtivos = async (db, storeId = LOJA.id) => (await db.prepare(
+  'SELECT * FROM agent_tokens WHERE store_id = ? AND revogado_em IS NULL',
+).bind(storeId).all()).results;
+
+// Um claim vencedor, como o plano de agente o faria — é assim que os testes
+// de recuperação chegam a um token ativo real.
+async function reclamar(db, { hostId = 'host-1' } = {}) {
+  return reclamarJob(db, { hostId, pool: POOL_PADRAO, agora: AGORA });
 }
 
 test('o passo Loja concluído cria o job, no vocabulário de estados de §5', async () => {
@@ -71,69 +81,32 @@ test('o job nasce sem host: quem o reclama é o host, do seu pool', async () => 
   assert.ok(!('host' in payload) && !('host_id' in payload));
 });
 
-test('o payload traz o material de arranque da loja, com a credencial em envelope', async () => {
+test('o payload é provisionar/3: material estrutural, sem envelope nem token', async () => {
   const db = await cenario();
   await criar(db);
   const payload = await payloadGravado(db);
 
+  assert.deepEqual(
+    Object.keys(payload).sort(),
+    ['desired_revision', 'nome', 'slug', 'versao'],
+  );
   assert.equal(payload.versao, VERSAO_PAYLOAD);
+  assert.equal(payload.versao, 'provisionar/3');
   assert.equal(payload.slug, LOJA.slug);
   assert.equal(payload.nome, LOJA.nome);
   assert.equal(payload.desired_revision, 1);
-  // O campo com o valor em claro deixou de existir.
+  // O formato novo não tem credencial nenhuma dentro do job.
   assert.equal(payload.agent_token, undefined);
-  const envelope = payload.agent_token_envelope;
-  for (const campo of ['ciphertext', 'iv', 'wrapped_dek', 'wrapped_dek_iv']) {
-    assert.equal(typeof envelope[campo], 'string', campo);
-    assert.ok(envelope[campo].length > 0, campo);
-  }
-  assert.equal(envelope.kek_version, 1);
+  assert.equal(payload.agent_token_envelope, undefined);
 });
 
-// ── O token bruto não existe em lado nenhum da base ─────────────────────────
-
-test('o token em claro não aparece em nenhuma coluna da APP D1', async () => {
+test('a criação não gera credencial: agent_tokens fica vazia até ao claim', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
-  await criar(db, { keystore });
-  const token = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
-  assert.ok(token.length >= 40); // 256 bits em base64url
-
-  // Varre TODAS as colunas de texto de TODAS as tabelas, já gravadas.
-  const { results: tabelas } = await db.prepare(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-  ).bind().all();
-  const encontrado = [];
-  for (const { name: tabela } of tabelas) {
-    const { results: colunas } = await db.prepare(`PRAGMA table_info(${tabela})`).bind().all();
-    for (const coluna of colunas) {
-      const { n } = await db.prepare(
-        `SELECT COUNT(*) AS n FROM ${tabela} WHERE CAST(${coluna.name} AS TEXT) LIKE ?`,
-      ).bind(`%${token}%`).first();
-      if (n > 0) encontrado.push(`${tabela}.${coluna.name}`);
-    }
-  }
-  assert.deepEqual(encontrado, [], `token em claro encontrado em: ${encontrado.join(', ')}`);
-});
-
-test('o hash continua em agent_tokens, e é o do token cifrado no payload', async () => {
-  const db = await cenario();
-  const keystore = keystoreDe();
-  await criar(db, { keystore });
-  const token = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
-
-  const linha = await db.prepare('SELECT * FROM agent_tokens WHERE store_id = ?')
-    .bind(LOJA.id).first();
-  assert.equal(linha.token_hash, await hashDeToken(token));
-  assert.notEqual(linha.token_hash, token);
-  assert.equal(linha.revogado_em, null);
-
-  // E é esse token que autentica a loja certa no plano de agente.
-  const autenticacao = await autenticarAgente(db, pedidoBearer(token));
-  assert.deepEqual(
-    { tipo: autenticacao.tipo, storeId: autenticacao.storeId },
-    { tipo: 'agente', storeId: LOJA.id },
-  );
+  await criar(db);
+  const { n } = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
+  assert.equal(n, 0);
+  // E não precisa de keystore — não há parâmetro keystore nem segredo a ler:
+  // criar() acima corre sem nada disso, de propósito.
 });
 
 test('o job devolvido ao dashboard não traz o payload', async () => {
@@ -147,151 +120,56 @@ test('o job devolvido ao dashboard não traz o payload', async () => {
   );
 });
 
-// ── Propriedades do envelope ────────────────────────────────────────────────
+// ── Criação única ───────────────────────────────────────────────────────────
 
-test('o envelope só decifra com a KEK certa e para a loja certa', async () => {
+test('o job é criado uma só vez', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
-  await criar(db, { keystore });
-  const payload = await payloadGravado(db);
-
-  // KEK de outra plataforma.
-  await assert.rejects(decifrarAgentToken(keystoreDe(), LOJA.id, payload), ErroCifra);
-  // Envelope transplantado para outra loja: o AAD é `agent-token:<store_id>`.
-  await assert.rejects(decifrarAgentToken(keystore, OUTRA.id, payload), ErroCifra);
-  // Ciphertext adulterado.
-  const adulterado = {
-    ...payload,
-    agent_token_envelope: { ...payload.agent_token_envelope, ciphertext: 'AAAA' },
-  };
-  await assert.rejects(decifrarAgentToken(keystore, LOJA.id, adulterado), ErroCifra);
-});
-
-test('cada loja tem a sua DEK: dois jobs não partilham envelope', async () => {
-  const db = await cenario();
-  const keystore = keystoreDe();
-  await criar(db, { keystore });
-  await criar(db, { keystore, loja: OUTRA });
-
-  const a = (await payloadGravado(db, LOJA.id)).agent_token_envelope;
-  const b = (await payloadGravado(db, OUTRA.id)).agent_token_envelope;
-  assert.notEqual(a.ciphertext, b.ciphertext);
-  assert.notEqual(a.wrapped_dek, b.wrapped_dek);
-  assert.notEqual(
-    await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db, LOJA.id)),
-    await decifrarAgentToken(keystore, OUTRA.id, await payloadGravado(db, OUTRA.id)),
-  );
-});
-
-test('a kek_version viaja no envelope: rodar a KEK não invalida jobs antigos', async () => {
-  const db = await cenario();
-  const mapa = keystoreTeste([1]);
-  await criar(db, { keystore: keksDeSegredo(JSON.stringify(mapa)) });
-  const payload = await payloadGravado(db);
-  assert.equal(payload.agent_token_envelope.kek_version, 1);
-
-  // Keystore com a versão 2 acrescentada: a 1 continua lá, o job continua legível.
-  const rodado = keksDeSegredo(JSON.stringify({ ...mapa, ...keystoreTeste([2]) }));
-  assert.equal(rodado.versaoAtual, 2);
-  const token = await decifrarAgentToken(rodado, LOJA.id, payload);
-  const linha = await db.prepare('SELECT token_hash FROM agent_tokens WHERE store_id = ?')
-    .bind(LOJA.id).first();
-  assert.equal(linha.token_hash, await hashDeToken(token));
-});
-
-// ── Falhas de cifra: nada persistido ────────────────────────────────────────
-
-test('sem keystore não há job, não há token e não há plaintext', async () => {
-  const db = await cenario();
-  // Direto, sem o helper: o default dele mascararia o keystore em falta.
-  for (const keystore of [undefined, null, { keks: new Map(), versaoAtual: 0 }]) {
-    await assert.rejects(criarJobDeProvisionamento(db, {
-      loja: LOJA, desiredRevision: 1, ator: 'user-ana', keystore, agora: AGORA,
-    }), { estado: 500 });
-  }
-  const jobs = await db.prepare('SELECT COUNT(*) AS n FROM provisioning_jobs').bind().first();
-  const tokens = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
-  assert.equal(jobs.n, 0);
-  assert.equal(tokens.n, 0);
-});
-
-test('keystore inválido é recusado antes de qualquer escrita', async () => {
-  const db = await cenario();
-  assert.throws(() => keksDeSegredo('{"1": "curta-demais"}'), { estado: 500 });
-  assert.throws(() => keksDeSegredo('não é json'), { estado: 500 });
-  assert.throws(() => keksDeSegredo('{}'), { estado: 500 });
-
-  // Uma KEK que existe mas não é a versão atual: a cifra falha e nada fica.
-  const partido = { keks: new Map([[1, new Uint8Array(32)]]), versaoAtual: 7 };
-  await assert.rejects(criar(db, { keystore: partido }), { estado: 500 });
-  const jobs = await db.prepare('SELECT COUNT(*) AS n FROM provisioning_jobs').bind().first();
-  assert.equal(jobs.n, 0);
-});
-
-// ── Criação única, inalterada ───────────────────────────────────────────────
-
-test('o job é criado uma só vez, e o token não se multiplica', async () => {
-  const db = await cenario();
-  const keystore = keystoreDe();
-  const primeira = await criar(db, { keystore });
-  const segunda = await criar(db, { keystore });
+  const primeira = await criar(db);
+  const segunda = await criar(db);
 
   assert.equal(primeira.estado, 'criado');
   assert.equal(segunda.estado, 'ja_existia');
   assert.equal(segunda.job.id, primeira.job.id);
   const jobs = await db.prepare('SELECT COUNT(*) AS n FROM provisioning_jobs').bind().first();
   assert.equal(jobs.n, 1);
-  const tokens = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
-  assert.equal(tokens.n, 1);
-  // E o envelope continua a ser o da primeira: nenhuma credencial órfã nova.
-  const token = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
-  const linha = await db.prepare('SELECT token_hash FROM agent_tokens WHERE store_id = ?')
-    .bind(LOJA.id).first();
-  assert.equal(linha.token_hash, await hashDeToken(token));
 });
 
 // A guarda vive na statement, não numa leitura anterior: quem chega dentro da
 // janela grava zero linhas em vez de criar um segundo job.
-test('conclusão que perde a corrida não cria um segundo job nem um segundo token', async () => {
+test('conclusão que perde a corrida não cria um segundo job', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
   let interferiu = false;
   const dbEmCorrida = {
     ...db,
     async batch(statements) {
       if (!interferiu) {
         interferiu = true;
-        assert.equal((await criar(db, { keystore })).estado, 'criado');
+        assert.equal((await criar(db)).estado, 'criado');
       }
       return db.batch(statements);
     },
   };
 
   const perdedora = await criarJobDeProvisionamento(dbEmCorrida, {
-    loja: LOJA, desiredRevision: 1, ator: 'user-ana', keystore, agora: AGORA,
+    loja: LOJA, desiredRevision: 1, ator: 'user-ana', agora: AGORA,
   });
   assert.ok(interferiu);
   assert.equal(perdedora.estado, 'ja_existia');
   const jobs = await db.prepare('SELECT COUNT(*) AS n FROM provisioning_jobs').bind().first();
   assert.equal(jobs.n, 1);
-  const tokens = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
-  assert.equal(tokens.n, 1);
 });
 
-test('a criação do job entra no audit, sem o token e sem o envelope', async () => {
+test('a criação do job entra no audit, sem segredo nenhum', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
-  const { job } = await criar(db, { keystore });
-  const payload = await payloadGravado(db);
-  const token = await decifrarAgentToken(keystore, LOJA.id, payload);
-
+  const { job } = await criar(db);
   const linha = await db.prepare(
     "SELECT * FROM audit_log WHERE acao = 'provisionamento.job_criado'",
   ).bind().first();
   assert.equal(linha.store_id, LOJA.id);
   assert.equal(linha.alvo, job.id);
-  assert.ok(!linha.depois.includes(token));
-  assert.ok(!linha.depois.includes(payload.agent_token_envelope.ciphertext));
+  // Não há token nem envelope no mundo — e o audit também não os inventa.
+  assert.ok(!linha.depois.includes('agent_token'));
+  assert.ok(!linha.depois.includes('envelope'));
 });
 
 test('sem passo concluído não há job: a loja não tem nada agendado', async () => {
@@ -301,10 +179,11 @@ test('sem passo concluído não há job: a loja não tem nada agendado', async (
 
 // ── B2 — recuperação: um job terminal não condena a loja (§11.5) ────────────
 //
-// Uma conclusão posterior do passo «Loja» cria um job NOVO, com token NOVO e
-// o anterior revogado no mesmo batch. Um job vivo (pending/running/succeeded)
-// continua a bloquear — reprovisionar por cima disso é ação explícita do
-// dashboard, não efeito do wizard.
+// A recuperação cria um job NOVO. O token do ciclo morto NÃO é revogado na
+// criação — a revogação é do claim vencedor do job novo (rotação é por
+// entrega, M4): a loja fica com o token antigo até lá e com exactamente um
+// ativo a partir daí. Um job vivo (pending/running/succeeded) continua a
+// bloquear.
 
 // Põe o job da loja num estado terminal, como o ciclo de vida real faria.
 async function terminarJob(db, estado) {
@@ -315,13 +194,17 @@ async function terminarJob(db, estado) {
 
 test('um job failed volta a provisioning por uma conclusão posterior do wizard', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
-  const { job: primeiro } = await criar(db, { keystore });
-  const tokenAntigo = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
+  await criarHost(db, { id: 'host-1', pool: POOL_PADRAO });
+  const { job: primeiro } = await criar(db);
+
+  // O primeiro ciclo chega a ser entregue: token A fica ativo.
+  const entregaA = await reclamar(db);
+  const tokenA = entregaA.job.payload.agent_token;
+  assert.equal((await tokensAtivos(db)).length, 1);
   await terminarJob(db, 'failed');
 
   const { estado, job: recuperado } = await criarJobDeProvisionamento(db, {
-    loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+    loja: LOJA, desiredRevision: 2, ator: 'user-ana', agora: AGORA,
   });
   assert.equal(estado, 'criado');
   assert.notEqual(recuperado.id, primeiro.id);
@@ -329,22 +212,19 @@ test('um job failed volta a provisioning por uma conclusão posterior do wizard'
   assert.equal(recuperado.desired_revision, 2);
   // «O job da loja» passa a ser o mais recente.
   assert.equal((await jobDeProvisionamento(db, LOJA.id)).id, recuperado.id);
+  // Na criação da recuperação o token A continua ativo — a rotação acontece
+  // no claim do job novo, não aqui.
+  assert.equal((await tokensAtivos(db)).length, 1);
+  assert.equal((await autenticarAgente(db, pedidoBearer(tokenA))).storeId, LOJA.id);
 
-  // Token novo e antigo revogado: UM só ativo por loja, e o antigo já não
-  // autentica — não fica um token de um ciclo morto a valer.
-  const tokenNovo = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
-  assert.notEqual(tokenNovo, tokenAntigo);
-  const tokens = await db.prepare(
-    `SELECT token_hash, revogado_em FROM agent_tokens WHERE store_id = ?
-     ORDER BY criado_em, rowid`,
-  ).bind(LOJA.id).all();
-  assert.equal(tokens.results.length, 2);
-  assert.equal(tokens.results.filter((t) => t.revogado_em === null).length, 1);
-  assert.equal(tokens.results[0].revogado_em, AGORA.toISOString());
-  assert.equal(tokens.results[1].token_hash, await hashDeToken(tokenNovo));
-  await assert.rejects(autenticarAgente(db, pedidoBearer(tokenAntigo)), { estado: 401 });
-  const autenticacao = await autenticarAgente(db, pedidoBearer(tokenNovo));
-  assert.equal(autenticacao.storeId, LOJA.id);
+  // O claim do job novo: token B nasce, token A morre — UM só ativo.
+  const entregaB = await reclamar(db);
+  const tokenB = entregaB.job.payload.agent_token;
+  assert.notEqual(tokenB, tokenA);
+  const ativos = await tokensAtivos(db);
+  assert.equal(ativos.length, 1);
+  await assert.rejects(autenticarAgente(db, pedidoBearer(tokenA)), { estado: 401 });
+  assert.equal((await autenticarAgente(db, pedidoBearer(tokenB))).storeId, LOJA.id);
 
   // O audit regista a recuperação — sem token nem envelope.
   const linha = await db.prepare(
@@ -355,26 +235,19 @@ test('um job failed volta a provisioning por uma conclusão posterior do wizard'
   const depois = JSON.parse(linha.depois);
   assert.equal(depois.recupera_job, primeiro.id);
   assert.equal(depois.motivo, 'failed');
-  assert.ok(!linha.depois.includes(tokenNovo));
-  const envelopeNovo = (await payloadGravado(db)).agent_token_envelope;
-  assert.ok(!linha.depois.includes(envelopeNovo.ciphertext));
+  assert.ok(!linha.depois.includes(tokenB));
 });
 
 test('um job expired recupera da mesma forma', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
-  const { job: primeiro } = await criar(db, { keystore });
+  const { job: primeiro } = await criar(db);
   await terminarJob(db, 'expired');
 
   const { estado, job: recuperado } = await criarJobDeProvisionamento(db, {
-    loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+    loja: LOJA, desiredRevision: 2, ator: 'user-ana', agora: AGORA,
   });
   assert.equal(estado, 'criado');
   assert.notEqual(recuperado.id, primeiro.id);
-  const ativos = await db.prepare(
-    'SELECT COUNT(*) AS n FROM agent_tokens WHERE store_id = ? AND revogado_em IS NULL',
-  ).bind(LOJA.id).first();
-  assert.equal(ativos.n, 1);
   const linha = await db.prepare(
     "SELECT depois FROM audit_log WHERE acao = 'provisionamento.job_recriado'",
   ).bind().first();
@@ -383,28 +256,25 @@ test('um job expired recupera da mesma forma', async () => {
 
 test('um job succeeded NÃO é recriado pelo wizard — rotação é ação explícita', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
-  const { job: primeiro } = await criar(db, { keystore });
+  await criarHost(db, { id: 'host-1', pool: POOL_PADRAO });
+  const { job: primeiro } = await criar(db);
+  const entrega = await reclamar(db);
+  const token = entrega.job.payload.agent_token;
   await terminarJob(db, 'succeeded');
 
-  const { estado, job } = await criar(db, { keystore });
+  const { estado, job } = await criar(db);
   assert.equal(estado, 'ja_existia');
   assert.equal(job.id, primeiro.id);
   const jobs = await db.prepare('SELECT COUNT(*) AS n FROM provisioning_jobs').bind().first();
   assert.equal(jobs.n, 1);
-  const ativos = await db.prepare(
-    'SELECT COUNT(*) AS n FROM agent_tokens WHERE store_id = ? AND revogado_em IS NULL',
-  ).bind(LOJA.id).first();
-  assert.equal(ativos.n, 1);
-  // E o token da loja viva continua a autenticar.
-  const token = await decifrarAgentToken(keystore, LOJA.id, await payloadGravado(db));
+  // E o token da loja viva continua a autenticar — nada o revogou.
+  assert.equal((await tokensAtivos(db)).length, 1);
   assert.equal((await autenticarAgente(db, pedidoBearer(token))).storeId, LOJA.id);
 });
 
-test('duas recuperações concorrentes não duplicam jobs nem tokens', async () => {
+test('duas recuperações concorrentes não duplicam jobs', async () => {
   const db = await cenario();
-  const keystore = keystoreDe();
-  await criar(db, { keystore });
+  await criar(db);
   await terminarJob(db, 'failed');
 
   // A segunda conclusão corre «dentro» do batch da primeira: perde a corrida
@@ -416,29 +286,25 @@ test('duas recuperações concorrentes não duplicam jobs nem tokens', async () 
       if (!interferiu) {
         interferiu = true;
         assert.equal((await criarJobDeProvisionamento(db, {
-          loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+          loja: LOJA, desiredRevision: 2, ator: 'user-ana', agora: AGORA,
         })).estado, 'criado');
       }
       return db.batch(statements);
     },
   };
   const perdedora = await criarJobDeProvisionamento(dbEmCorrida, {
-    loja: LOJA, desiredRevision: 2, ator: 'user-ana', keystore, agora: AGORA,
+    loja: LOJA, desiredRevision: 2, ator: 'user-ana', agora: AGORA,
   });
   assert.ok(interferiu);
   assert.equal(perdedora.estado, 'ja_existia');
 
-  // Um job morto + um vivo; dois tokens, um só ativo.
+  // Um job morto + um vivo; a criação não tocou em credenciais.
   const jobs = await db.prepare(
     'SELECT estado, COUNT(*) AS n FROM provisioning_jobs GROUP BY estado ORDER BY estado',
   ).bind().all();
   assert.deepEqual(jobs.results.map((r) => ({ ...r })), [
     { estado: 'failed', n: 1 }, { estado: 'pending', n: 1 },
   ]);
-  const tokens = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
-  assert.equal(tokens.n, 2);
-  const ativos = await db.prepare(
-    'SELECT COUNT(*) AS n FROM agent_tokens WHERE revogado_em IS NULL',
-  ).bind().first();
-  assert.equal(ativos.n, 1);
+  const { n } = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
+  assert.equal(n, 0);
 });

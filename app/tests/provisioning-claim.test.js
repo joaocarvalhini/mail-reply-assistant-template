@@ -4,15 +4,19 @@
 //   - o claim é server-side e atómico: dois hosts, um job — só um fica com
 //     ele, e o pedido nunca nomeia loja;
 //   - o pool é do host: um host de outro pool não vê o job;
-//   - o agent token é decifrado só na entrega e não fica em audit nem em
-//     leituras do dashboard;
+//   - o AGENT_TOKEN é cunhado na entrega (M4): cada claim vencedor gera um
+//     token NOVO, revoga o ativo anterior da loja e entrega o plaintext só
+//     na resposta HTTPS — nunca em D1, audit, log ou leitura do dashboard;
 //   - a lease expira e o job volta a pending — com recuo crescente — e outro
 //     host retoma do passo 1, sem passo nem erro obsoletos;
 //   - as tentativas têm limite: esgotadas, o job fica failed e visível;
 //   - o resultado final é idempotente: a reentrega não reexecuta nada;
 //   - passo e resultado são escritas CONDICIONAIS (id + host + estado): o
 //     host antigo não corrompe o job depois de perder a lease, e de dois
-//     resultados divergentes só um vence.
+//     resultados divergentes só um vence;
+//   - jobs provisionar/2 são transicionados no claim, sem KEK antiga; um job
+//     com payload estruturalmente inválido falha com erro seguro e NUNCA
+//     bloqueia o pool (HIGH-2).
 //
 // O relógio é injetado (criarWorker({ relogio })) e mutável por cenário: a
 // suite NÃO consulta a data do sistema, por isso é determinística em qualquer
@@ -22,11 +26,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { criarWorker } from '../src/worker.js';
-import { criarJobDeProvisionamento, jobDeProvisionamento } from '../src/provisioning.js';
-import { keksDeSegredo } from '../src/cifra.js';
+import {
+  criarJobDeProvisionamento, jobDeProvisionamento, reclamarJob,
+} from '../src/provisioning.js';
+import { autenticarAgente, hashDeToken } from '../src/agente.js';
 import { d1IntakeMemoria, d1Memoria } from './d1-memoria.js';
 import {
-  AGORA, CONFIG_ACCESS, accessFalso, criarHost, criarLoja, keystoreTeste,
+  AGORA, CONFIG_ACCESS, accessFalso, criarAgentToken, criarHost, criarLoja,
+  pedidoBearer,
 } from './helpers.js';
 
 const AGENTE = 'agente.exemplo';
@@ -36,10 +43,9 @@ const MINUTO = 60 * 1000;
 
 async function montar({ agoraInicial = AGORA } = {}) {
   const access = await accessFalso();
-  // Um só conjunto de KEKs por cenário: o claim decifra com o segredo do env;
-  // o job de teste tem de ser cifrado com as mesmas chaves.
-  const segredoKeks = JSON.stringify(keystoreTeste([1]));
   // Relógio do cenário: instante fixo que os testes avançam explicitamente.
+  // Sem CREDENTIALS_KEKS no env de propósito: desde o M4 o claim não lê
+  // segredo nenhum — o token é cunhado no claim, não decifrado de envelope.
   const cenario = { agora: new Date(agoraInicial) };
   const worker = criarWorker({ buscarJwks: access.buscar, relogio: () => cenario.agora });
   const env = {
@@ -47,7 +53,6 @@ async function montar({ agoraInicial = AGORA } = {}) {
     INTAKE_DB: d1IntakeMemoria(),
     ACCESS_TEAM_DOMAIN: CONFIG_ACCESS.teamDomain,
     ACCESS_AUD: CONFIG_ACCESS.audience,
-    CREDENTIALS_KEKS: segredoKeks,
     AGENTE_HOSTNAME: AGENTE,
   };
   await criarLoja(env.APP_DB, LOJA);
@@ -86,29 +91,32 @@ async function montar({ agoraInicial = AGORA } = {}) {
     return cenario.agora;
   };
   return {
-    env, pedir, json, hostA, hostB, hostGama, segredoKeks, avancar,
+    env, pedir, json, hostA, hostB, hostGama, avancar,
     agora: () => cenario.agora,
   };
 }
 
-async function comJob(m, { agora = m.agora(), pool } = {}) {
+async function comJob(m, { agora = m.agora(), pool, loja = LOJA } = {}) {
   await criarJobDeProvisionamento(m.env.APP_DB, {
-    loja: LOJA, desiredRevision: 1, ator: 'user-ana',
-    keystore: keksDeSegredo(m.segredoKeks), pool: pool ?? 'beta', agora,
+    loja, desiredRevision: 1, ator: 'user-ana', pool: pool ?? 'beta', agora,
   });
 }
 
 const leaseDe = (instante) =>
   new Date(instante.getTime() + 30 * MINUTO).toISOString();
 
-test('o claim entrega um job do pool, com o agent token em claro e sem envelope', async () => {
+test('o claim entrega um job do pool, com o agent token cunhado na entrega', async () => {
   const m = await montar();
   await comJob(m);
+  // Antes do claim não existe credencial nenhuma: o token nasce na entrega.
+  const antes = await m.env.APP_DB.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
+  assert.equal(antes.n, 0);
+
   const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
   assert.equal(r.estado, 200);
   const { job } = m.json(r);
   assert.equal(job.tipo, 'provisionar');
-  assert.equal(job.payload.versao, 'provisionar/2');
+  assert.equal(job.payload.versao, 'provisionar/3');
   assert.equal(job.payload.slug, 'ceramica-do-norte');
   assert.equal(job.payload.desired_revision, 1);
   assert.match(job.payload.agent_token, /^[A-Za-z0-9_-]{43}$/);
@@ -126,13 +134,16 @@ test('o claim entrega um job do pool, com o agent token em claro e sem envelope'
   assert.equal(gravado.passo, null);
   assert.equal(gravado.last_error, null);
 
-  // O token entregue é o que autentica a loja: o hash dele está em
-  // agent_tokens, ligado à loja do job.
-  const { hashDeToken } = await import('../src/agente.js');
+  // O token entregue é o que autentica a loja: o hash dele é a ÚNICA coisa
+  // que ficou gravada, ligada à loja do job, e é a única linha ativa.
   const linha = await m.env.APP_DB.prepare(
     'SELECT store_id FROM agent_tokens WHERE token_hash = ?',
   ).bind(await hashDeToken(job.payload.agent_token)).first();
   assert.equal(linha.store_id, 'loja-a');
+  const ativos = await m.env.APP_DB.prepare(
+    'SELECT COUNT(*) AS n FROM agent_tokens WHERE store_id = ? AND revogado_em IS NULL',
+  ).bind('loja-a').first();
+  assert.equal(ativos.n, 1);
 });
 
 test('dois hosts no mesmo pool: um fica com o job, o outro recebe 204', async () => {
@@ -466,6 +477,274 @@ test('um job com o TTL esgotado não é entregue — fica expired', async () => 
   assert.equal(job.estado, 'expired');
 });
 
+// ── M4 — o AGENT_TOKEN é cunhado no claim: cada entrega invalida a anterior ─
+
+const ativosDaLoja = async (m) => (await m.env.APP_DB.prepare(
+  'SELECT COUNT(*) AS n FROM agent_tokens WHERE store_id = ? AND revogado_em IS NULL',
+).bind('loja-a').first()).n;
+
+test('M4 cenário 1: lease perdida e re-claim — o token A morre, o B é o único ativo', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  const tokenA = job.payload.agent_token;
+  assert.equal((await autenticarAgente(m.env.APP_DB, pedidoBearer(tokenA))).storeId, 'loja-a');
+
+  // Lease estoura; passado o recuo, B reclama o MESMO job. O claim a meio
+  // (204) é o que corre o sweep — o recuo conta desse instante.
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  m.avancar(6);
+  const deB = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
+  assert.equal(deB.estado, 200);
+  assert.equal(m.json(deB).job.id, job.id);
+  const tokenB = m.json(deB).job.payload.agent_token;
+  assert.notEqual(tokenB, tokenA);
+
+  // A deixa de autenticar IMEDIATAMENTE; B autentica; UM só ativo.
+  await assert.rejects(autenticarAgente(m.env.APP_DB, pedidoBearer(tokenA)), { estado: 401 });
+  assert.equal((await autenticarAgente(m.env.APP_DB, pedidoBearer(tokenB))).storeId, 'loja-a');
+  assert.equal(await ativosDaLoja(m), 1);
+  // Sem órfãos: duas linhas no histórico, uma revogada.
+  const total = await m.env.APP_DB.prepare(
+    'SELECT COUNT(*) AS n FROM agent_tokens WHERE store_id = ?',
+  ).bind('loja-a').first();
+  assert.equal(total.n, 2);
+});
+
+test('M4 cenário 2: segunda rotação — A e B inválidos, C válido, um só ativo', async () => {
+  const m = await montar();
+  const hostC = await criarHost(m.env.APP_DB, { id: 'host-c', pool: 'beta' });
+  await comJob(m);
+
+  const deA = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  const tokenA = deA.job.payload.agent_token;
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  m.avancar(6); // recuo de 5 min contado do sweep
+  const deB = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostB }));
+  const tokenB = deB.job.payload.agent_token;
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).estado, 204);
+  m.avancar(16); // recuo de 15 min contado do sweep
+  const rC = await m.pedir('/v1/provisioning/claim', { bearer: hostC });
+  assert.equal(rC.estado, 200);
+  const tokenC = m.json(rC).job.payload.agent_token;
+
+  await assert.rejects(autenticarAgente(m.env.APP_DB, pedidoBearer(tokenA)), { estado: 401 });
+  await assert.rejects(autenticarAgente(m.env.APP_DB, pedidoBearer(tokenB)), { estado: 401 });
+  assert.equal((await autenticarAgente(m.env.APP_DB, pedidoBearer(tokenC))).storeId, 'loja-a');
+  assert.equal(await ativosDaLoja(m), 1);
+});
+
+test('M4 cenário 3: dois claims concorrentes — um só vence, um só token, sem órfãos', async () => {
+  const m = await montar();
+  await comJob(m);
+  const db = m.env.APP_DB;
+
+  // B reclama «dentro» do batch de A: a base real entrega o job a B primeiro;
+  // o batch de A corre a seguir e perde na guarda condicional.
+  let interferiu = false;
+  let batches = 0;
+  m.env.APP_DB = {
+    ...db,
+    async batch(statements) {
+      batches++;
+      // O 1.º batch é o sweep; o 2.º é o do claim.
+      if (!interferiu && batches === 2) {
+        interferiu = true;
+        const deB = await reclamarJob(db, { hostId: 'host-b', pool: 'beta', agora: AGORA });
+        assert.ok(deB, 'B devia ter ganho o job');
+      }
+      return db.batch(statements);
+    },
+  };
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.ok(interferiu);
+  // A perdeu: 204, e nem job nem tokens foram alterados por ele.
+  assert.equal(r.estado, 204);
+  const job = await jobDeProvisionamento(db, 'loja-a');
+  assert.equal(job.estado, 'running');
+  assert.equal(job.host_id, 'host-b');
+  const tokens = await db.prepare('SELECT token_hash, revogado_em FROM agent_tokens').bind().all();
+  assert.equal(tokens.results.length, 1); // só o de B
+  assert.equal(tokens.results[0].revogado_em, null);
+  const atribuicoes = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_atribuido'",
+  ).bind().first();
+  assert.equal(atribuicoes.n, 1); // e só uma atribuição no audit
+});
+
+test('M4 cenário 4: falha do batch deixa tudo coerente — sem revogação parcial', async () => {
+  const m = await montar();
+  await comJob(m);
+  const db = m.env.APP_DB;
+
+  // Um claim normal: token A ativo.
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  const tokenA = job.payload.agent_token;
+  // A lease estoura e o sweep reenfileira (claim de B fica sem trabalho).
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  m.avancar(6);
+
+  // Sabotagem: o INSERT do token novo falha DENTRO do batch — o rollback tem
+  // de repor tudo: job pending, token A ativo, nenhum token novo.
+  m.env.APP_DB = {
+    ...db,
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (sql.includes('INSERT INTO agent_tokens')) {
+        return { ...statement, run: async () => { throw new Error('falha simulada'); } };
+      }
+      return statement;
+    },
+  };
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
+  assert.equal(r.estado, 500);
+  m.env.APP_DB = db;
+
+  const depois = await db.prepare(
+    'SELECT estado, host_id, attempts FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.deepEqual({ ...depois }, { estado: 'pending', host_id: null, attempts: 1 });
+  // Token A intacto e é o único; nenhum token novo ficou órfão.
+  assert.equal((await autenticarAgente(db, pedidoBearer(tokenA))).storeId, 'loja-a');
+  const tokens = await db.prepare('SELECT token_hash, revogado_em FROM agent_tokens').bind().all();
+  assert.equal(tokens.results.length, 1);
+  assert.equal(tokens.results[0].revogado_em, null);
+});
+
+// ── M4 transição — jobs provisionar/2 existentes ────────────────────────────
+
+// Insere um job pendente à mão, no formato e instante pedidos — é assim que
+// se montam cenários de formato antigo ou de payload corrompido.
+async function inserirJobManual(m, { id, payload, criadoEm }) {
+  await m.env.APP_DB.prepare(
+    `INSERT INTO provisioning_jobs
+       (id, store_id, host_id, pool, tipo, estado, payload, desired_revision,
+        created_at, expires_at)
+     VALUES (?, 'loja-a', NULL, 'beta', 'provisionar', 'pending', ?, 1, ?, ?)`,
+  ).bind(
+    id, payload, criadoEm.toISOString(),
+    new Date(criadoEm.getTime() + 7 * 24 * 60 * MINUTO).toISOString(),
+  ).run();
+}
+
+test('M4 transição: um job provisionar/2 é reclamado sem KEK antiga e fica em /3', async () => {
+  const m = await montar();
+  // O env do cenário NÃO tem CREDENTIALS_KEKS — e pior: mete-se lixo no
+  // segredo para provar que o claim nem o lê.
+  m.env.CREDENTIALS_KEKS = 'lixo que ninguém devia conseguir usar';
+  const tokenAntigo = await criarAgentToken(m.env.APP_DB, { storeId: 'loja-a' });
+  const payloadV2 = JSON.stringify({
+    versao: 'provisionar/2',
+    slug: LOJA.slug,
+    nome: LOJA.nome,
+    desired_revision: 1,
+    agent_token_envelope: {
+      ciphertext: 'AAAA', iv: 'AAAA', wrapped_dek: 'AAAA', wrapped_dek_iv: 'AAAA',
+      kek_version: 1,
+    },
+  });
+  await inserirJobManual(m, { id: 'job-v2', payload: payloadV2, criadoEm: AGORA });
+
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.equal(r.estado, 200);
+  const { job } = m.json(r);
+  assert.equal(job.id, 'job-v2');
+  assert.equal(job.payload.versao, 'provisionar/3');
+  assert.equal(job.payload.agent_token_envelope, undefined);
+  const tokenNovo = job.payload.agent_token;
+  assert.notEqual(tokenNovo, tokenAntigo);
+
+  // O job persistido está no formato novo, sem material secreto antigo.
+  const gravado = await m.env.APP_DB.prepare(
+    'SELECT payload FROM provisioning_jobs WHERE id = ?',
+  ).bind('job-v2').first();
+  const persistido = JSON.parse(gravado.payload);
+  assert.equal(persistido.versao, 'provisionar/3');
+  assert.equal(persistido.agent_token_envelope, undefined);
+  assert.ok(!gravado.payload.includes('ciphertext'));
+
+  // O token antigo foi revogado na entrega; o novo autentica; um só ativo.
+  await assert.rejects(autenticarAgente(m.env.APP_DB, pedidoBearer(tokenAntigo)), { estado: 401 });
+  assert.equal((await autenticarAgente(m.env.APP_DB, pedidoBearer(tokenNovo))).storeId, 'loja-a');
+  assert.equal(await ativosDaLoja(m), 1);
+});
+
+test('M4 transição: um envelope v2 corrompido não impede o claim', async () => {
+  const m = await montar();
+  m.env.CREDENTIALS_KEKS = '{"1": "kek-que-ja-nao-serve"}';
+  const payloadV2 = JSON.stringify({
+    versao: 'provisionar/2',
+    slug: LOJA.slug,
+    nome: LOJA.nome,
+    desired_revision: 1,
+    agent_token_envelope: { ciphertext: 12345, lixo: true }, // corrompido
+  });
+  await inserirJobManual(m, { id: 'job-v2-partido', payload: payloadV2, criadoEm: AGORA });
+
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.equal(r.estado, 200);
+  assert.equal(m.json(r).job.payload.versao, 'provisionar/3');
+  assert.match(m.json(r).job.payload.agent_token, /^[A-Za-z0-9_-]{43}$/);
+});
+
+// ── HIGH-2 — um job venenoso nunca bloqueia o pool ──────────────────────────
+
+test('HIGH-2: payloads estruturalmente inválidos falham com erro seguro; o saudável passa', async () => {
+  const m = await montar();
+  const venenos = [
+    ['job-json-partido', 'não é json', 'payload não é JSON válido'],
+    ['job-nao-objeto', '"texto"', 'payload não é um objeto'],
+    ['job-versao-antiga', JSON.stringify({
+      versao: 'provisionar/1', slug: 'x', nome: 'x', desired_revision: 1,
+    }), 'versão de payload não suportada'],
+    ['job-sem-slug', JSON.stringify({
+      versao: 'provisionar/3', nome: 'x', desired_revision: 1,
+    }), 'payload estruturalmente inválido'],
+  ];
+  // Venenosos criados ANTES do saudável: sem o HIGH-2, o primeiro candidato
+  // bloqueava todos os seguintes para sempre (ou dava 500 a cada poll).
+  let criadoEm = new Date(AGORA.getTime() - 10 * MINUTO);
+  for (const [id, payload] of venenos) {
+    await inserirJobManual(m, { id, payload, criadoEm });
+    criadoEm = new Date(criadoEm.getTime() + MINUTO);
+  }
+  // O saudável é inserido à mão também: a criação pelo wizard estaria
+  // bloqueada pela guarda da loja (há jobs pending), e o que está em teste
+  // é o POOL, não a criação.
+  await inserirJobManual(m, {
+    id: 'job-saudavel',
+    payload: JSON.stringify({
+      versao: 'provisionar/3', slug: LOJA.slug, nome: LOJA.nome, desired_revision: 1,
+    }),
+    criadoEm,
+  });
+
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.equal(r.estado, 200); // NUNCA um 500 pelo candidato venenoso
+  const entregue = m.json(r).job;
+  assert.equal(entregue.id, 'job-saudavel');
+
+  // Os quatro ficam failed, com erro seguro — e o claim seguinte já não os vê.
+  for (const [id, , motivo] of venenos) {
+    const job = await m.env.APP_DB.prepare(
+      'SELECT estado, last_error, finished_at FROM provisioning_jobs WHERE id = ?',
+    ).bind(id).first();
+    assert.equal(job.estado, 'failed', id);
+    assert.equal(job.last_error, motivo, id);
+    assert.ok(job.finished_at !== null, id);
+  }
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  // E o audit regista a falha com o motivo — sem conteúdo do payload.
+  const falhas = await m.env.APP_DB.prepare(
+    "SELECT depois FROM audit_log WHERE acao = 'provisionamento.job_falhado'",
+  ).bind().all();
+  assert.equal(falhas.results.length, venenos.length);
+});
+
 // ── M3 — o limite do corpo em bytes, sem depender do Content-Length ─────────
 
 test('M3: corpo acima do limite sem Content-Length é 413', async () => {
@@ -517,10 +796,9 @@ test('LOW-2: dois workers com relógios diferentes não se contaminam', async ()
   const LOJA_C = { id: 'loja-c', slug: 'loja-c', nome: 'Loja C' };
   await criarLoja(m.env.APP_DB, LOJA_B);
   await criarLoja(m.env.APP_DB, LOJA_C);
-  const keystore = keksDeSegredo(m.segredoKeks);
   for (const loja of [LOJA, LOJA_B, LOJA_C]) {
     await criarJobDeProvisionamento(m.env.APP_DB, {
-      loja, desiredRevision: 1, ator: 'user-ana', keystore, pool: 'beta', agora: AGORA,
+      loja, desiredRevision: 1, ator: 'user-ana', pool: 'beta', agora: AGORA,
     });
   }
 
@@ -576,7 +854,7 @@ test('B1: o comportamento deriva só do relógio injetado, em qualquer data', as
   assert.equal(expirado.estado, 'expired');
 });
 
-test('o agent token não fica no audit nem em nenhuma leitura do dashboard', async () => {
+test('o agent token não fica no audit, na base nem em leituras do dashboard', async () => {
   const m = await montar();
   await comJob(m);
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
@@ -594,4 +872,21 @@ test('o agent token não fica no audit nem em nenhuma leitura do dashboard', asy
   const visao = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
   assert.ok(!JSON.stringify(visao).includes(token));
   assert.ok(!('payload' in visao));
+
+  // E o plaintext não existe em NENHUMA coluna de texto da APP D1: varre
+  // todas as tabelas à procura do valor bruto.
+  const { results: tabelas } = await m.env.APP_DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+  ).bind().all();
+  const encontrado = [];
+  for (const { name: tabela } of tabelas) {
+    const { results: colunas } = await m.env.APP_DB.prepare(`PRAGMA table_info(${tabela})`).bind().all();
+    for (const coluna of colunas) {
+      const { n } = await m.env.APP_DB.prepare(
+        `SELECT COUNT(*) AS n FROM ${tabela} WHERE CAST(${coluna.name} AS TEXT) LIKE ?`,
+      ).bind(`%${token}%`).first();
+      if (n > 0) encontrado.push(`${tabela}.${coluna.name}`);
+    }
+  }
+  assert.deepEqual(encontrado, [], `plaintext encontrado em: ${encontrado.join(', ')}`);
 });

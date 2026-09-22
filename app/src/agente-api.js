@@ -22,7 +22,6 @@
 import { erro, json, decodificarId, lerCorpoLimitado, ErroHttp } from './http.js';
 import { autenticarAgente, autenticarHost, hashDeToken } from './agente.js';
 import { reclamarJob, registarPasso, registarResultado } from './provisioning.js';
-import { keksDeSegredo } from './cifra.js';
 
 // Corpos do plano de agente são pequenos: um passo, um resultado, um claim
 // vazio. 16 KB é folga larga. O limite é aplicado em BYTES durante a leitura
@@ -63,7 +62,6 @@ async function claimDeProvisionamento(request, env, autenticacao, _params, agora
   const resultado = await reclamarJob(env.APP_DB, {
     hostId: autenticacao.hostId,
     pool: autenticacao.pool,
-    keystore: keksDeSegredo(env.CREDENTIALS_KEKS),
     agora,
   });
   // 204 também é uma resposta do plano de agente: sem Cache-Control, um

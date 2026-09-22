@@ -36,7 +36,6 @@ import { lerOnboarding, nomeDaLoja, preencherDeOnboarding } from './onboarding.j
 import { estadoDoPasso1, validarPayload } from './wizard.js';
 import { gravarRevisao, revisaoAtual } from './desired.js';
 import { criarJobDeProvisionamento, jobDeProvisionamento } from './provisioning.js';
-import { keksDeSegredo } from './cifra.js';
 import { responderPlanoAgente } from './agente-api.js';
 
 const LIMITE_CORPO = 512 * 1024; // a desired config de uma loja cabe aqui com folga
@@ -70,13 +69,6 @@ function configAccess(env, buscarJwks) {
   return buscarJwks
     ? { teamDomain, audience, buscar: buscarJwks }
     : { teamDomain, audience };
-}
-
-// O keystore de KEKs da plataforma (§3.13), lido do secret. Só é preciso onde
-// se cifra material sensível — em M1, o agent token do provisioning job. Um
-// secret em falta ou mal colado falha aqui, antes de qualquer escrita.
-function keystore(env) {
-  return keksDeSegredo(env.CREDENTIALS_KEKS);
 }
 
 // Toda a rota autenticada começa aqui: JWT do Access → identidade → espelho de
@@ -180,12 +172,11 @@ async function postWizardLoja(request, env, storeId, agora, buscarJwks) {
   // A criação é sempre delegada à função, que é a dona da regra: job vivo
   // (pending/running/succeeded) devolve o que existe — idempotência do
   // wizard — e job terminal (failed/expired) abre o ciclo de recuperação
-  // (§11.5), com token novo e o anterior revogado no mesmo batch.
+  // (§11.5). O agent token não nasce aqui: é cunhado no claim (M4).
   let provisionamento = await jobDeProvisionamento(env.APP_DB, storeId);
   if (passo.completo) {
     const criacao = await criarJobDeProvisionamento(env.APP_DB, {
-      loja, desiredRevision: revision, ator: identidade.id, keystore: keystore(env),
-      agora,
+      loja, desiredRevision: revision, ator: identidade.id, agora,
     });
     provisionamento = criacao.job;
   }

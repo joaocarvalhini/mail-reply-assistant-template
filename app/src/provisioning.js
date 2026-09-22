@@ -5,52 +5,52 @@
 // do wizard. Nunca o host, nunca o browser. O job não nomeia host nenhum: o
 // host reclama-o do seu pool, e o claim é atómico e server-side.
 //
-// O agent token é gerado aqui, porque o control plane é dono do hash. Em
-// claro, ele NUNCA é persistido: na `agent_tokens` fica o hash, e no payload
-// do job fica um envelope cifrado com o mecanismo de §3.13 já usado nas
-// credenciais dos lojistas (src/cifra.js) — DEK por registo, envelopada com a
-// KEK versionada da plataforma. O provisionador continua a receber o valor em
-// claro «uma vez, no payload» (§7.2): a decifra acontece em `reclamarJob()`,
-// no momento autorizado da entrega, e o token existe só em memória e na
-// resposta HTTPS do claim — nunca no audit, nunca numa leitura do dashboard.
+// O AGENT_TOKEN é cunhado no CLAIM, nunca na criação (decisão M4, opção A).
+// Um job `pending` não carrega segredo nenhum: o payload é só material
+// estrutural (versão, slug, nome, revisão), por isso a criação do job não
+// precisa de KEK e um job pendente lido em fuga não vale nada. No claim
+// vencedor o control plane gera um token NOVO (CSPRNG), grava APENAS o hash
+// em `agent_tokens`, revoga o(s) token(s) ativo(s) anterior(es) da loja e
+// entrega o plaintext UMA vez, na resposta HTTPS ao host vencedor — nunca em
+// D1, payload, audit, log, erro ou dashboard. Cada nova entrega invalida a
+// anterior: no re-claim do mesmo job (lease perdida) só o host novo fica com
+// um token válido, e a loja nunca tem dois tokens ativos.
 //
-// O que fica gravado, por representação:
-//   agent_tokens.token_hash          SHA-256 do token (é por aqui que ele
-//                                    autentica depois)
-//   payload.agent_token_envelope     ciphertext + iv + wrapped_dek +
-//                                    wrapped_dek_iv + kek_version
+// Formato do payload: `provisionar/3`, sem envelope. Jobs `provisionar/2`
+// (agent token em envelope cifrado dentro do payload) são TRANSICIONADOS no
+// claim: o envelope é obsoleto e nem é lido — uma KEK antiga em falta ou um
+// envelope corrompido não impedem o claim — e o job é persistido no formato
+// novo, sem material secreto antigo. Um job cujo payload esteja
+// estruturalmente corrompido é marcado `failed` com um erro seguro e o claim
+// continua ao candidato seguinte: um job venenoso nunca bloqueia o pool
+// (HIGH-2).
 //
 // Estados: o vocabulário de §5, sem máquina de estados nova
 // (`pending → running → succeeded | failed | expired`, no CHECK da tabela).
 //
-// Criação única, sem ler-depois-escrever: as statements entram num batch
-// tudo-ou-nada e cada INSERT traz a sua guarda `WHERE NOT EXISTS`. Duas
-// conclusões concorrentes do passo 1 — uma cria o par (token, job), a outra
-// grava zero linhas e devolve o job que já existe.
+// Criação única, sem ler-depois-escrever: o INSERT traz a sua guarda
+// `WHERE NOT EXISTS` — duas conclusões concorrentes do passo 1 produzem um
+// só job, e a que perde fica com o job do vencedor.
 //
 // Recuperação (§11.5: «se uma recuperação só for possível com SQL manual, o
 // desenho está incompleto»): um job terminal `failed`/`expired` não condena a
-// loja. Uma conclusão posterior do passo «Loja» cria um job NOVO — com token
-// NOVO e o anterior revogado no mesmo batch, para nunca haver dois tokens
-// ativos da mesma loja. Um job `pending`, `running` ou `succeeded` continua a
-// bloquear: reprovisionar por cima de trabalho vivo ou de uma loja já
-// provisionada é a ação explícita `reprovisionar` do dashboard, não um
-// efeito colateral do wizard.
+// loja. Uma conclusão posterior do passo «Loja» cria um job NOVO. O token do
+// ciclo morto NÃO é revogado na criação — a revogação é do claim vencedor do
+// job novo (rotação é por entrega): a loja fica com o token antigo até lá e
+// com exactamente um token ativo a partir daí. Um job `pending`, `running` ou
+// `succeeded` continua a bloquear: reprovisionar por cima de trabalho vivo
+// ou de uma loja já provisionada é a ação explícita `reprovisionar` do
+// dashboard, não um efeito colateral do wizard.
 
 import { ErroHttp } from './http.js';
 import { gerarTokenOpaco, hashDeToken } from './agente.js';
-import { cifrar, decifrar, desenveloparDEK, enveloparDEK, gerarDEK } from './cifra.js';
 import { registar } from './audit.js';
 
 export const TIPO_PROVISIONAR = 'provisionar';
 // provisionar/2: o agent token deixou de viajar em claro dentro do payload.
-export const VERSAO_PAYLOAD = 'provisionar/2';
-
-// O AAD segue a convenção de §3.13 — ligado à loja, para um envelope copiado
-// da loja A para a loja B não decifrar — com o propósito no prefixo, para o
-// envelope de uma credencial da MESMA loja também não poder ser trocado por
-// este. Mesmo mecanismo, mesmas funções; só o AAD é que é mais específico.
-export const aadDoAgentToken = (storeId) => `agent-token:${storeId}`;
+// provisionar/3: o agent token deixou de existir no payload — é cunhado no
+// claim (M4); não há envelope nem qualquer material secreto no job.
+export const VERSAO_PAYLOAD = 'provisionar/3';
 
 // O pool por omissão da beta. O pool é do host, não da loja: é por aqui que um
 // host reclama trabalho (§7.2). Uma loja com destino a outro pool é operação,
@@ -75,48 +75,6 @@ export const RECUO_TENTATIVA_MINUTOS = Object.freeze([5, 15]);
 // `expired` abrem o caminho de recuperação.
 const ESTADOS_BLOQUEIAM_NOVO_JOB = `('pending', 'running', 'succeeded')`;
 
-// O envelope do agent token, na mesma forma que `store_credentials` guarda
-// uma credencial (§3.13): DEK própria para este registo, envelopada com a KEK
-// da versão atual. A `kek_version` viaja com o envelope para a rotação de KEK
-// não invalidar jobs já criados.
-function kekAtual(keystore) {
-  const chave = keystore.keks.get(keystore.versaoAtual);
-  if (!chave) throw new ErroHttp(500, 'Keystore de credenciais indisponível.');
-  return chave;
-}
-
-async function cifrarAgentToken(keystore, storeId, token) {
-  const aad = aadDoAgentToken(storeId);
-  const dek = gerarDEK();
-  const { ciphertext, iv } = await cifrar(dek, aad, token);
-  const envelopada = await enveloparDEK(kekAtual(keystore), aad, dek);
-  return {
-    ciphertext,
-    iv,
-    wrapped_dek: envelopada.ciphertext,
-    wrapped_dek_iv: envelopada.iv,
-    kek_version: keystore.versaoAtual,
-  };
-}
-
-// O outro lado do envelope, para M2 usar no momento autorizado da entrega ao
-// host. Vive aqui e não no provisionador para o formato ter um único dono.
-// Quem chama recebe uma string em claro e é responsável por ela não ir parar a
-// logs, ao audit nem a uma resposta de browser.
-// `storeId` vem do `provisioning_jobs.store_id` de quem chama, e é ele que
-// forma o AAD: um envelope transplantado para o job de outra loja não decifra.
-export async function decifrarAgentToken(keystore, storeId, payload) {
-  const envelope = payload?.agent_token_envelope;
-  if (!envelope) throw new ErroHttp(500, 'Job sem credencial de agente.');
-  const chave = keystore?.keks?.get(envelope.kek_version);
-  if (!chave) throw new ErroHttp(500, 'Keystore de credenciais indisponível.');
-  const aad = aadDoAgentToken(storeId);
-  const dek = await desenveloparDEK(chave, aad, {
-    ciphertext: envelope.wrapped_dek, iv: envelope.wrapped_dek_iv,
-  });
-  return decifrar(dek, aad, { ciphertext: envelope.ciphertext, iv: envelope.iv });
-}
-
 // O job mais recente da loja — com histórico de recuperações, «o job da loja»
 // passa a ser o último, não qualquer um. `last_error` é seguro para o
 // dashboard: curto, sem segredos (LIMITE_ERRO) — é o que explica um recomeço
@@ -133,53 +91,36 @@ export async function jobDeProvisionamento(db, storeId) {
 // Cria o job de provisionamento da loja — ou, se o anterior terminou
 // `failed`/`expired`, o job de recuperação que substitui esse ciclo.
 //
-// Devolve { estado: 'criado' | 'ja_existia', job }. O token em claro sai
-// apenas dentro do payload gravado — esta função não o devolve a quem chama,
-// para não haver caminho por onde ele chegue ao browser.
+// Devolve { estado: 'criado' | 'ja_existia', job }. Não gera agent token e
+// não precisa de keystore: o token é cunhado no claim (ver o cabeçalho) e um
+// job `pending` não carrega segredo nenhum.
 export async function criarJobDeProvisionamento(db, {
-  loja, desiredRevision, ator, keystore, pool = POOL_PADRAO, agora = new Date(),
+  loja, desiredRevision, ator, pool = POOL_PADRAO, agora = new Date(),
 }) {
-  if (!keystore?.keks?.size) throw new ErroHttp(500, 'Keystore de credenciais indisponível.');
   const existente = await jobDeProvisionamento(db, loja.id);
   const recuperacao = existente !== null
     && !['pending', 'running', 'succeeded'].includes(existente.estado);
   if (existente && !recuperacao) return { estado: 'ja_existia', job: existente };
 
-  const token = gerarTokenOpaco();
   const jobId = crypto.randomUUID();
   const iso = agora.toISOString();
   const expira = new Date(agora.getTime() + TTL_JOB_DIAS * 24 * 60 * 60 * 1000).toISOString();
-  // A cifra acontece ANTES do batch: uma KEK em falta ou uma falha de cifra
-  // lança aqui, sem nada persistido — nem token, nem job. O batch a seguir
-  // continua a ser tudo-ou-nada.
-  const envelope = await cifrarAgentToken(keystore, loja.id, token);
   const payload = JSON.stringify({
     versao: VERSAO_PAYLOAD,
     slug: loja.slug,
     nome: loja.nome,
     desired_revision: desiredRevision,
-    agent_token_envelope: envelope,
   });
 
-  // A guarda é a mesma nas três escritas: não pode existir um job vivo
-  // (`pending`/`running`/`succeeded`) da loja. Na recuperação, o job morto
-  // não barra — e o token anterior é revogado no MESMO batch, para a loja
-  // nunca ficar com dois tokens ativos (ou um token ativo de um ciclo morto).
+  // A guarda é a mesma de sempre: não pode existir um job vivo
+  // (`pending`/`running`/`succeeded`) da loja. Na recuperação o job morto não
+  // barra — e o token do ciclo morto NÃO é revogado aqui: a revogação é do
+  // claim vencedor do job novo (rotação é por entrega), por isso a loja não
+  // fica sem credencial enquanto o trabalho novo não é entregue.
   const guarda = `NOT EXISTS (SELECT 1 FROM provisioning_jobs
     WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}'
       AND estado IN ${ESTADOS_BLOQUEIAM_NOVO_JOB})`;
-  const resultados = await db.batch([
-    // A revogação traz a MESMA guarda: quem perde a corrida não revoga o
-    // token do vencedor — sem a guarda, o batch do perdedor apagava o token
-    // ativo que o do vencedor acabou de criar.
-    db.prepare(
-      `UPDATE agent_tokens SET revogado_em = ?
-       WHERE store_id = ? AND revogado_em IS NULL AND ${guarda}`,
-    ).bind(iso, loja.id, loja.id),
-    db.prepare(
-      `INSERT INTO agent_tokens (id, store_id, token_hash, criado_em)
-       SELECT ?, ?, ?, ? WHERE ${guarda}`,
-    ).bind(crypto.randomUUID(), loja.id, await hashDeToken(token), iso, loja.id),
+  const [jobGravado] = await db.batch([
     db.prepare(
       `INSERT INTO provisioning_jobs
          (id, store_id, host_id, pool, tipo, estado, payload, desired_revision,
@@ -189,13 +130,10 @@ export async function criarJobDeProvisionamento(db, {
     ).bind(jobId, loja.id, pool, payload, desiredRevision, iso, expira, loja.id),
   ]);
 
-  const [, tokenGravado, jobGravado] = resultados.map((r) => r.meta.changes);
-  if (jobGravado === 0) {
+  if (jobGravado.meta.changes === 0) {
     // Outra conclusão do passo ganhou a corrida: o job dela serve.
     const job = await jobDeProvisionamento(db, loja.id);
     if (job) return { estado: 'ja_existia', job };
-  }
-  if (tokenGravado !== 1 || jobGravado !== 1) {
     throw new ErroHttp(409, 'O provisionamento desta loja não pôde ser agendado.');
   }
 
@@ -285,74 +223,174 @@ export async function varrerJobsExpirados(db, agora = new Date()) {
   ]);
 }
 
+// A análise estrutural do payload — a única validação que o claim faz. Um
+// `provisionar/2` é aceite: o envelope é obsoleto e NEM É LIDO, por isso uma
+// KEK antiga em falta ou um envelope corrompido não impedem o claim. Devolve
+// { ok: true, payload, campos } — o payload canónico no formato novo, é assim
+// que um /2 perde o envelope ao ser reclamado — ou { ok: false, motivo }, com
+// um motivo seguro: descreve a forma, nunca o conteúdo.
+const VERSOES_ACEITES = new Set(['provisionar/2', VERSAO_PAYLOAD]);
+
+function analisarPayload(bruto) {
+  let payload;
+  try {
+    payload = JSON.parse(bruto);
+  } catch {
+    return { ok: false, motivo: 'payload não é JSON válido' };
+  }
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return { ok: false, motivo: 'payload não é um objeto' };
+  }
+  if (!VERSOES_ACEITES.has(payload.versao)) {
+    return { ok: false, motivo: 'versão de payload não suportada' };
+  }
+  if (typeof payload.slug !== 'string' || !payload.slug
+      || typeof payload.nome !== 'string' || !payload.nome
+      || !Number.isSafeInteger(payload.desired_revision) || payload.desired_revision < 0) {
+    return { ok: false, motivo: 'payload estruturalmente inválido' };
+  }
+  return {
+    ok: true,
+    payload: JSON.stringify({
+      versao: VERSAO_PAYLOAD,
+      slug: payload.slug,
+      nome: payload.nome,
+      desired_revision: payload.desired_revision,
+    }),
+    campos: {
+      slug: payload.slug,
+      nome: payload.nome,
+      desired_revision: payload.desired_revision,
+    },
+  };
+}
+
 // O claim (§7.2): atribuição atómica e server-side de, no máximo, um job
 // pending do pool do host — e já fora de recuo. O pedido não nomeia loja; o
 // payload não nomeia host. Dois hosts a reclamar ao mesmo tempo: o UPDATE
 // condicional é a única porta — um deles grava 0 linhas e volta a tentar com
 // o candidato seguinte.
 //
-// É aqui, e só aqui, que o agent token é decifrado: o valor em claro vai na
-// resposta HTTPS ao provisionador e não fica gravado em lado nenhum deste
-// lado. O audit regista a atribuição — nunca o token nem o envelope.
-export async function reclamarJob(db, { hostId, pool, keystore, agora = new Date() }) {
+// É aqui, e só aqui, que o AGENT_TOKEN é cunhado (decisão M4, opção A):
+//   - o token novo é gerado ANTES do batch — CSPRNG e hash são puros, sem
+//     efeitos: se o batch não correr, não fica token órfão nenhum;
+//   - o batch é tudo-ou-nada: job `running` com lease e host, token anterior
+//     da loja revogado e token novo gravado (só o hash) são uma única
+//     unidade coerente — nunca um revogado sozinho, nunca um job running sem
+//     token, nunca um token novo sem job;
+//   - as duas escritas de token trazem a MESMA guarda do job (`EXISTS …
+//     estado='running' AND host_id = eu`): quem perde a corrida não revoga
+//     nem cria token nenhum. Sem read-then-write, sem TOCTOU;
+//   - o plaintext sai UMA vez, na resposta HTTPS ao vencedor — nunca em D1,
+//     audit, log, erro ou dashboard.
+//
+// Um candidato cujo payload não seja utilizável (JSON partido, versão
+// desconhecida, campos estruturais em falta) é marcado `failed` com um erro
+// seguro e o claim continua ao candidato seguinte: um job venenoso nunca
+// bloqueia o pool (HIGH-2).
+export async function reclamarJob(db, { hostId, pool, agora = new Date() }) {
   await varrerJobsExpirados(db, agora);
   const iso = agora.toISOString();
   const leaseExpira = new Date(agora.getTime() + LEASE_JOB_MINUTOS * 60 * 1000).toISOString();
 
-  let entrega = null;
-  for (let tentativa = 0; tentativa < 3 && !entrega; tentativa++) {
+  // Cada iteração entrega um job, mata um venenoso ou perde uma corrida. O
+  // limite é só uma rede: derrotas seguidas significam trabalho a ser
+  // entregue a outros hosts, e «nada para já» (204) é a resposta correcta.
+  for (let tentativa = 0; tentativa < 10; tentativa++) {
     const candidato = await db.prepare(
       `SELECT id, store_id, payload FROM provisioning_jobs
        WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending' AND pool = ?
          AND expires_at > ? AND (available_at IS NULL OR available_at <= ?)
-       ORDER BY created_at LIMIT 1`,
+       ORDER BY created_at, rowid LIMIT 1`,
     ).bind(pool, iso, iso).first();
     if (!candidato) return null;
 
-    // A decifra acontece ANTES de marcar o job: uma KEK em falta ou um
-    // envelope ilegível lança aqui, com o job ainda pending — em vez de
-    // queimar uma lease de 30 minutos por cada claim condenado.
-    const payload = JSON.parse(candidato.payload);
-    const agentToken = await decifrarAgentToken(keystore, candidato.store_id, payload);
-
-    // A porta atómica: se outro host reclamou entretanto, changes = 0 e o
-    // ciclo tenta o candidato seguinte. Uma tentativa nova recomeça do passo
-    // 1 (§7.2): o progresso e o erro da tentativa morta são limpos AQUI, para
-    // um job novamente `running` nunca mostrar passo ou last_error obsoletos.
-    const r = await db.prepare(
-      `UPDATE provisioning_jobs
-       SET estado = 'running', host_id = ?, started_at = ?, expires_at = ?,
-           attempts = attempts + 1, passo = NULL, last_error = NULL
-       WHERE id = ? AND estado = 'pending'`,
-    ).bind(hostId, iso, leaseExpira, candidato.id).run();
-    if (r.meta.changes === 1) {
-      entrega = { jobId: candidato.id, storeId: candidato.store_id, payload, agentToken };
+    const analise = analisarPayload(candidato.payload);
+    if (!analise.ok) {
+      // Job venenoso: falha terminal com erro seguro, fora do caminho dos
+      // saudáveis. A guarda `estado = 'pending'` faz o marcador ser único
+      // mesmo com dois hosts a vê-lo ao mesmo tempo — e nunca é um 500
+      // repetido: na próxima iteração o candidato seguinte é outro.
+      const r = await db.prepare(
+        `UPDATE provisioning_jobs
+         SET estado = 'failed', finished_at = ?, last_error = ?
+         WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending'`,
+      ).bind(iso, analise.motivo, candidato.id).run();
+      if (r.meta.changes === 1) {
+        await registar(db, {
+          storeId: candidato.store_id,
+          ator: `host:${hostId}`,
+          acao: 'provisionamento.job_falhado',
+          alvo: candidato.id,
+          depois: { motivo: analise.motivo },
+          agora,
+        });
+      }
+      continue;
     }
-  }
-  if (!entrega) return null;
 
-  await registar(db, {
-    storeId: entrega.storeId,
-    ator: `host:${hostId}`,
-    acao: 'provisionamento.job_atribuido',
-    alvo: entrega.jobId,
-    depois: { pool, lease_expira_em: leaseExpira },
-    agora,
-  });
-  return {
-    job: {
-      id: entrega.jobId,
-      tipo: TIPO_PROVISIONAR,
-      lease_expira_em: leaseExpira,
-      payload: {
-        versao: entrega.payload.versao,
-        slug: entrega.payload.slug,
-        nome: entrega.payload.nome,
-        desired_revision: entrega.payload.desired_revision,
-        agent_token: entrega.agentToken,
+    const agentToken = gerarTokenOpaco();
+    const tokenHash = await hashDeToken(agentToken);
+
+    // A guarda das escritas de token é o próprio job entregue a ESTE host:
+    // quem perde a corrida grava zero linhas nas três statements.
+    const entregueA = `EXISTS (SELECT 1 FROM provisioning_jobs
+      WHERE id = ? AND estado = 'running' AND host_id = ?)`;
+    const [jobAtualizado, , tokenGravado] = await db.batch([
+      // A porta atómica: se outro host reclamou entretanto, changes = 0 e o
+      // ciclo tenta o candidato seguinte. Uma tentativa nova recomeça do
+      // passo 1 (§7.2): o progresso e o erro da tentativa morta são limpos
+      // AQUI, e o payload fica persistido no formato novo — para um /2, é
+      // nesta escrita que o envelope obsoleto sai do job.
+      db.prepare(
+        `UPDATE provisioning_jobs
+         SET estado = 'running', host_id = ?, started_at = ?, expires_at = ?,
+             attempts = attempts + 1, passo = NULL, last_error = NULL, payload = ?
+         WHERE id = ? AND estado = 'pending'`,
+      ).bind(hostId, iso, leaseExpira, analise.payload, candidato.id),
+      db.prepare(
+        `UPDATE agent_tokens SET revogado_em = ?
+         WHERE store_id = ? AND revogado_em IS NULL AND ${entregueA}`,
+      ).bind(iso, candidato.store_id, candidato.id, hostId),
+      db.prepare(
+        `INSERT INTO agent_tokens (id, store_id, token_hash, criado_em)
+         SELECT ?, ?, ?, ? WHERE ${entregueA}`,
+      ).bind(crypto.randomUUID(), candidato.store_id, tokenHash, iso, candidato.id, hostId),
+    ]);
+
+    if (jobAtualizado.meta.changes === 0) continue; // perdeu a corrida
+    if (tokenGravado.meta.changes !== 1) {
+      // Incoerente por construção — a guarda viu o job running deste host na
+      // mesma transação. Falhar alto: nunca devolver uma entrega sem token
+      // gravado correspondente.
+      throw new ErroHttp(500, 'A entrega do job não pôde ser concluída.');
+    }
+
+    // O audit regista a atribuição — nunca o token.
+    await registar(db, {
+      storeId: candidato.store_id,
+      ator: `host:${hostId}`,
+      acao: 'provisionamento.job_atribuido',
+      alvo: candidato.id,
+      depois: { pool, lease_expira_em: leaseExpira },
+      agora,
+    });
+    return {
+      job: {
+        id: candidato.id,
+        tipo: TIPO_PROVISIONAR,
+        lease_expira_em: leaseExpira,
+        payload: {
+          versao: VERSAO_PAYLOAD,
+          slug: analise.campos.slug,
+          nome: analise.campos.nome,
+          desired_revision: analise.campos.desired_revision,
+          agent_token: agentToken,
+        },
       },
-    },
-  };
+    };
+  }
+  return null;
 }
 
 // A classificação de uma escrita recusada pela guarda condicional. A guarda
