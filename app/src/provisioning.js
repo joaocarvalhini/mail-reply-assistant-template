@@ -118,9 +118,11 @@ export async function decifrarAgentToken(keystore, storeId, payload) {
 }
 
 // O job mais recente da loja — com histórico de recuperações, «o job da loja»
-// passa a ser o último, não qualquer um.
+// passa a ser o último, não qualquer um. `last_error` é seguro para o
+// dashboard: curto, sem segredos (LIMITE_ERRO) — é o que explica um recomeço
+// por recuo ou um falhanço terminal.
 const SELECT_JOB = `SELECT id, store_id, host_id, pool, tipo, estado, passo, desired_revision,
-         created_at, expires_at
+         created_at, expires_at, last_error
   FROM provisioning_jobs WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}'
   ORDER BY created_at DESC, rowid DESC LIMIT 1`;
 
@@ -251,7 +253,10 @@ const RECUO_CASE = `CASE attempts ${RECUO_TENTATIVA_MINUTOS
 //     visível (§5: «depois fica failed e visível»);
 //   running com lease estourada → pending outra vez, sem dono, com o recuo da
 //     tentativa seguinte em available_at. A tentativa já contou no claim. O
-//     expires_at volta a ser TTL de job, para o job continuar reclamável;
+//     expires_at volta a ser TTL de job, para o job continuar reclamável; o
+//     passo da tentativa morta é limpo AQUI — durante o recuo (5/15 min) o
+//     dashboard não pode mostrar o progresso de quem já perdeu a lease, só o
+//     last_error a explicar o recomeço (LOW-1);
 //   pending com TTL esgotado → expired, e nunca mais é entregue.
 export async function varrerJobsExpirados(db, agora = new Date()) {
   const iso = agora.toISOString();
@@ -266,6 +271,7 @@ export async function varrerJobsExpirados(db, agora = new Date()) {
     db.prepare(
       `UPDATE provisioning_jobs
        SET estado = 'pending', host_id = NULL, started_at = NULL,
+           passo = NULL,
            last_error = 'lease expirou sem resultado',
            expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+${TTL_JOB_DIAS} days'),
            available_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?, ${RECUO_CASE})

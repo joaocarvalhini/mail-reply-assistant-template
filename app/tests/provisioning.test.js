@@ -142,8 +142,8 @@ test('o job devolvido ao dashboard não traz o payload', async () => {
   assert.equal(job.payload, undefined);
   assert.deepEqual(
     Object.keys(job).sort(),
-    ['created_at', 'desired_revision', 'estado', 'expires_at', 'host_id', 'id', 'passo', 'pool',
-      'store_id', 'tipo'],
+    ['created_at', 'desired_revision', 'estado', 'expires_at', 'host_id', 'id', 'last_error',
+      'passo', 'pool', 'store_id', 'tipo'],
   );
 });
 

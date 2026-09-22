@@ -392,13 +392,27 @@ test('M1: a lease expirada volta a pending com recuo crescente, e o limite falha
 
   // Tentativa 1 (host A) — lease estoura: recomeço só passado o 1.º recuo.
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  // LOW-1: a tentativa morta chega a ter progresso; durante o recuo o
+  // dashboard não o pode mostrar — passo limpo, só o last_error explica.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo: { passo: 'env' } }))
+      .estado,
+    200,
+  );
   m.avancar(31);
   assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
   const depoisDoPrimeiro = await m.env.APP_DB.prepare(
-    'SELECT attempts, available_at, estado FROM provisioning_jobs WHERE id = ?',
+    'SELECT attempts, available_at, estado, passo, last_error, host_id FROM provisioning_jobs WHERE id = ?',
   ).bind(job.id).first();
   assert.equal(depoisDoPrimeiro.attempts, 1);
   assert.equal(depoisDoPrimeiro.estado, 'pending');
+  assert.equal(depoisDoPrimeiro.passo, null); // LOW-1
+  assert.equal(depoisDoPrimeiro.host_id, null);
+  assert.equal(depoisDoPrimeiro.last_error, 'lease expirou sem resultado');
+  // E a leitura do dashboard durante o recuo mostra o mesmo: sem passo morto.
+  const visao = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
+  assert.equal(visao.passo, null);
+  assert.equal(visao.last_error, 'lease expirou sem resultado');
   assert.equal(
     depoisDoPrimeiro.available_at,
     new Date(AGORA.getTime() + 36 * MINUTO).toISOString(), // 31 + 5 min de recuo
