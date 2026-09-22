@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -76,7 +77,8 @@ from ia import criar as criar_modelo
 from nucleo import config as configuracao
 from nucleo import registo as registo_n
 from nucleo.config import confirmar_slug
-from nucleo.texto import saida_utf8
+from nucleo.taxonomia import REGIMES
+from nucleo.texto import definir_loja, saida_utf8
 
 # Os formulários gerados são entregáveis, não código: vivem em entregas/, que
 # o .gitignore já exclui por inteiro.
@@ -542,17 +544,88 @@ def _somar_uso(total: dict, parte: dict) -> None:
         total[chave] += int(parte.get(chave, 0))
 
 
+def _config_para_descoberta(nome: str) -> configuracao.Config:
+    """A configuração de uma corrida de descoberta, a partir do que existe.
+
+    Duas situações legítimas:
+
+    - A loja já tem estrutura operacional (`lojas/<nome>/loja.toml`): a
+      configuração é a normal da instalação, com os segredos que a
+      descoberta não usa dispensados -- Graph, Shopify e MAILBOX não servem
+      para ler páginas públicas.
+    - A loja acabou de nascer pelo `--nova`: a ficha já vive em
+      `estado/<nome>/`, mas ainda não há loja.toml nenhum, e exigi-lo aqui
+      obrigava a gerar a estrutura operacional inteira só para descobrir
+      conhecimento. A configuração mínima vem do ambiente e da pasta de
+      estado -- os mesmos sítios de sempre -- sem Graph, sem Shopify e sem
+      Mailbox, que esta corrida nunca toca.
+
+    O regime de uma loja sem estrutura operacional é «ensaio» por omissão:
+    ela não pode estar a servir clientes, e o consumo dela não pode entrar
+    na média de produção -- é para isso que o regime existe.
+    """
+    if (Path("lojas") / nome / "loja.toml").is_file():
+        # A loja entra por --loja; o LOJA_DIR segue-a, para a configuração
+        # desta corrida ser a desta loja e não a do ambiente que por acaso
+        # estiver definido.
+        os.environ["LOJA_DIR"] = str(Path("lojas") / nome)
+        return configuracao.carregar_config(
+            True,
+            configuracao.SEGREDOS_DO_GRAPH + configuracao.SEGREDOS_DA_SHOPIFY
+            + ("MAILBOX",))
+    configuracao.carregar_ambiente()
+    definir_loja(nome)
+    estado = configuracao.pasta_de_estado(Path("lojas") / nome)
+    regime = (os.environ.get("REGIME") or "ensaio").strip().lower()
+    if regime not in REGIMES:
+        sys.exit(f"REGIME='{regime}' não existe. Use um de: {', '.join(REGIMES)}.")
+    return configuracao.Config(
+        api_key=configuracao.NAO_PEDIDO,
+        tenant_id=configuracao.NAO_PEDIDO,
+        client_id=configuracao.NAO_PEDIDO,
+        client_secret=configuracao.NAO_PEDIDO,
+        shopify_store=configuracao.NAO_PEDIDO,
+        shopify_client_id=configuracao.NAO_PEDIDO,
+        shopify_client_secret=configuracao.NAO_PEDIDO,
+        mailbox=configuracao.CAIXA_NAO_PEDIDA,
+        modelo=os.environ.get("MODELO", "claude-sonnet-5").strip(),
+        knowledge_dir=Path("lojas") / nome / "knowledge",
+        blocklist=Path("lojas") / nome / "blocklist.txt",
+        db=Path(os.environ.get("DB_FILE", str(estado / "assistente.db"))),
+        max_body=int(os.environ.get("MAX_BODY_CHARS", "4000")),
+        fio_mensagens=int(os.environ.get("THREAD_MESSAGES", "8")),
+        fio_chars=int(os.environ.get("THREAD_CHARS", "800")),
+        dry_run=True,
+        empresa=nome,
+        assinatura="",
+        cat_rascunho="",
+        cat_humano="",
+        aviso="",
+        resolver_identidade=True,
+        pre_rascunhos=True,
+        registo_compromissos=True,
+        respostas_parciais=True,
+        processar_imagens=True,
+        outra_caixa_verificacao="",
+        fornecedor_ia=(os.environ.get("FORNECEDOR_IA")
+                       or configuracao.FORNECEDOR_IA_OMISSAO).strip().lower(),
+        regime=regime,
+        raiz=Path("lojas") / nome,
+        estado=estado,
+    )
+
+
 def _descobrir(nome: str, *, cfg=None, modelo=None,
-               buscar=web_d.buscar,
-               resolver=web_d.resolver_dns) -> int:
+               buscar=None, resolver=None) -> int:
     """Uma corrida de descoberta inteira: seleção, recolha, extração,
     agregação e -- só com a corrida completa -- perguntas ao lojista.
 
     O `cfg` e o `modelo` são injetáveis como o `buscar` e o `resolver` dos
     outros passos: os testes correm o fio inteiro sem rede nem credenciais.
-    Sem eles, a configuração vem do `.env` desta instalação -- a descoberta é
-    a única ação desta ferramenta que precisa dele, porque é a única que
-    chama o modelo.
+    Sem eles, a configuração vem do ambiente desta instalação -- ver
+    `_config_para_descoberta()`: uma loja que só tem o estado do `--nova`
+    (sem loja.toml) descobre na mesma, sem estrutura operacional gerada
+    antes de tempo.
 
     A unidade de chamada é a página: um documento, uma chamada (ou uma por
     pedaço, se a página for grande), nunca duas páginas no mesmo pedido. Uma
@@ -584,14 +657,12 @@ def _descobrir(nome: str, *, cfg=None, modelo=None,
     """
     f = ficheiro.carregar(nome)
     if cfg is None:
-        # A loja entra por --loja; o LOJA_DIR segue-a, para a configuração
-        # desta corrida ser a desta loja e não a do ambiente que por acaso
-        # estiver definido.
-        os.environ["LOJA_DIR"] = str(Path("lojas") / nome)
-        cfg = configuracao.carregar_config(
-            True,
-            configuracao.SEGREDOS_DO_GRAPH + configuracao.SEGREDOS_DA_SHOPIFY
-            + ("MAILBOX",))
+        cfg = _config_para_descoberta(nome)
+    # Resolvidos aqui dentro, e não como omissões na assinatura: uma omissão
+    # fica congelada na definição e um `main()` a sério não a pode trocar
+    # -- e é o `main()` que os testes de ponta a ponta correm.
+    buscar = buscar or web_d.buscar
+    resolver = resolver or web_d.resolver_dns
     if cfg.fornecedor_ia not in _IA_DUBLES:
         print(f"{nome}: a descoberta com FORNECEDOR_IA={cfg.fornecedor_ia!r} "
               "faz chamadas faturáveis ao modelo, e o enforcement de crédito")

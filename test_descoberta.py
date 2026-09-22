@@ -22,6 +22,7 @@ import hashlib
 import io
 import ipaddress
 import json
+import os
 import shutil
 import sqlite3
 import unittest
@@ -5583,6 +5584,100 @@ class Reentrancia(FioDescoberta):
         self.assertEqual(depois.estado, "rejeitado")
         self.assertEqual(depois.revisto_por, "Ana Ramos")
         self.assertEqual(len(registo.evidencias_de(con, facto.id)), 2)
+
+
+class BootstrapNovaDescobrir(FioDescoberta):
+    """O arranque real, de ponta a ponta: `--nova` seguido de `--descobrir`,
+    sem cfg nem modelo injetados. O que se substitui é só a resposta da
+    rede (transporte e DNS), como em todo este ficheiro -- o fornecedor é
+    o de ensaio a sério, escolhido pelo `criar_modelo()` a partir do
+    ambiente, e a configuração é a mínima, derivada do estado que o
+    `--nova` produz: ficha em estado/, sem lojas/<nome> nem loja.toml."""
+
+    def test_nova_seguido_de_descobrir_sem_estrutura_operacional(self) -> None:
+        nome = "loja-bootstrap"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(criar_loja.main(["--nova", nome]), 0)
+        # O --nova não gera estrutura operacional: nem a pasta da loja.
+        self.assertFalse((Path("lojas") / nome).exists())
+        # A ficha é respondida como o formulário a responderia.
+        f = ficheiro.carregar(nome)
+        f.campos = {"qual.website": {"estado": "indicado",
+                                     "valor": f"{self.RAIZ}/"}}
+        ficheiro.gravar(f, origem="ensaio")
+
+        servidor = self._servidor({
+            f"{self.RAIZ}/devolucoes": pagina(self.DEVOLUCOES.encode("utf-8")),
+        })
+        buscar_real = web.buscar
+
+        def buscar(url: str, *, tipos):
+            return buscar_real(url, tipos=tipos,
+                               transporte=servidor.transporte,
+                               resolver=resolve_para(PAR_PUBLICO))
+
+        # Um ENV_FILE vazio isola o teste do .env da máquina; as omissões
+        # que se querem provar (REGIME, MODELO, DB_FILE) são retiradas do
+        # ambiente para o default ser mesmo o do código.
+        env_vazio = Path(self.tmp.name) / "env-vazio"
+        env_vazio.write_text("", encoding="utf-8")
+        saida = io.StringIO()
+        with patch.dict(os.environ,
+                        {"FORNECEDOR_IA": "falso", "ENV_FILE": str(env_vazio)}):
+            for variavel in ("REGIME", "MODELO", "DB_FILE"):
+                os.environ.pop(variavel, None)
+            with patch.object(criar_loja.web_d, "buscar", buscar), \
+                 patch.object(criar_loja.web_d, "resolver_dns",
+                              resolve_para(PAR_PUBLICO)), \
+                 contextlib.redirect_stdout(saida):
+                codigo = criar_loja.main(["--descobrir", "--loja", nome])
+        self.assertEqual(codigo, 0, saida.getvalue())
+        self.assertIn("completa", saida.getvalue())
+
+        # A corrida aconteceu mesmo e ficou gravada na base da loja, com o
+        # fornecedor de ensaio escolhido pelo ambiente.
+        con = registo.abrir_db(registo.caminho_da_loja(nome))
+        self.addCleanup(con.close)
+        corridas = [registo.corrida(con, linha[0]) for linha in
+                    con.execute("SELECT id FROM corridas").fetchall()]
+        self.assertEqual(len(corridas), 1)
+        corrida = corridas[0]
+        self.assertEqual(corrida.estado, "completa")
+        self.assertEqual(corrida.fornecedor, "falso")
+        self.assertEqual((corrida.paginas_pedidas,
+                          corrida.paginas_processadas), (2, 2))
+
+        # E o consumo foi parar à assistente.db canónica do estado desta
+        # loja -- criada pelo preflight de metering, sem ledger paralelo --
+        # marcada como ensaio: uma loja do --nova não está em produção.
+        db = self.estado / nome / "assistente.db"
+        self.assertTrue(db.is_file())
+        con_c = registo_n.abrir_db(db)
+        self.addCleanup(con_c.close)
+        consumo = registo_n.consumo_por_ferramenta(con_c)
+        self.assertEqual(len(consumo), 1)
+        self.assertEqual(consumo[0][0], "descoberta.extrair")
+        regimes = [l[0] for l in
+                   con_c.execute("SELECT DISTINCT regime FROM consumo")]
+        self.assertEqual(regimes, ["ensaio"])
+
+    def test_config_minima_nao_exige_segredos_nem_operacional(self) -> None:
+        """A configuração mínima vem do ambiente e da pasta de estado:
+        segredos dispensados com o valor reconhecível, db no sítio canónico
+        e fornecedor lido do ambiente."""
+        env_vazio = Path(self.tmp.name) / "env-vazio"
+        env_vazio.write_text("", encoding="utf-8")
+        with patch.dict(os.environ,
+                        {"FORNECEDOR_IA": "falso", "ENV_FILE": str(env_vazio)}):
+            for variavel in ("REGIME", "MODELO", "DB_FILE"):
+                os.environ.pop(variavel, None)
+            cfg = criar_loja._config_para_descoberta("loja-bootstrap")
+        self.assertEqual(cfg.fornecedor_ia, "falso")
+        self.assertEqual(cfg.regime, "ensaio")
+        self.assertEqual(cfg.api_key, nucleo.config.NAO_PEDIDO)
+        self.assertEqual(cfg.mailbox, nucleo.config.CAIXA_NAO_PEDIDA)
+        self.assertEqual(cfg.db,
+                         self.estado / "loja-bootstrap" / "assistente.db")
 
 
 if __name__ == "__main__":
