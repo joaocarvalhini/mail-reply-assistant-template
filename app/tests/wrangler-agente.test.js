@@ -12,11 +12,14 @@
 // O guard é FAIL-CLOSED (tests/rotas-wrangler.js): as três sintaxes TOML
 // válidas de routes são analisadas — inline tables, [[routes]] e strings — e
 // qualquer forma que o analisador não entenda FALHA o teste. Nunca uma
-// análise vazia a deixar passar.
+// análise vazia a deixar passar. A chave `route` SINGULAR (forma que o
+// wrangler aceita mas o guard não suporta) falha em qualquer secção, e o
+// path só é seguro na forma canónica exata `/v1/*` — casing exato, sem
+// segmentos ambíguos nem percent-encoding.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 import {
   HOSTNAME_AGENTE, analisarRotas, violacoesDoPlanoAgente,
@@ -192,6 +195,99 @@ test('FAIL CLOSED: hostname com etiqueta vazia ou path ambíguo é violação', 
       violacoesDoPlanoAgente(analisarRotas(toml)).length,
       1,
       `forma não canónica passou como segura: ${pattern}`,
+    );
+  }
+});
+
+// ── M1 — a chave `route` SINGULAR é forma NÃO suportada: fail-closed ────────
+//
+// O wrangler aceita `route` (string ou inline table) no topo e dentro de
+// [env.X], mas o guard só compreende integralmente a forma canónica `routes`.
+// O que não se consegue provar canónico e seguro é violação: qualquer
+// `route` singular FALHA a análise — nunca fica por ler em silêncio.
+
+test('M1: route singular — string ou inline table, no topo ou em [env.X] — FALHA FECHADO', () => {
+  const inseguros = [
+    `route = "${HOSTNAME_AGENTE}/*"\n`,
+    `route = { pattern = "${HOSTNAME_AGENTE}", custom_domain = true }\n`,
+    `[env.prod]\nroute = "${HOSTNAME_AGENTE}/*"\n`,
+    `[env.prod]\nroute = { pattern = "${HOSTNAME_AGENTE}", custom_domain = true }\n`,
+    // routes seguro + route inseguro a coexistir: o route singular não pode
+    // ficar por analisar só porque há um routes válido ao lado.
+    `routes = [{ pattern = "${HOSTNAME_AGENTE}/v1/*" }]\nroute = "${HOSTNAME_AGENTE}/*"\n`,
+    `[env.prod]\nroutes = ["${HOSTNAME_AGENTE}/v1/*"]\nroute = { pattern = "${HOSTNAME_AGENTE}" }\n`,
+    // whitespace razoável à volta do `=`.
+    `route  =  "${HOSTNAME_AGENTE}/*"\n`,
+    // tabelas [route] / [[route]].
+    `[route]\npattern = "${HOSTNAME_AGENTE}"\n`,
+    `[[route]]\npattern = "${HOSTNAME_AGENTE}"\n`,
+  ];
+  for (const toml of inseguros) {
+    assert.throws(() => analisarRotas(toml), /route singular não suportada/, toml);
+  }
+});
+
+test('M1: comentário com a palavra route não é falso positivo', () => {
+  const toml = `# route = "${HOSTNAME_AGENTE}/*" — comentário, não configuração
+routes = [{ pattern = "${HOSTNAME_AGENTE}/v1/*" }]
+`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), []);
+});
+
+test('M1: uma chave estrangeira que contém route não é route singular', () => {
+  // A deteção exige fronteira de chave: `my_route`/`xroute` são outras chaves.
+  const toml = `routes = [{ pattern = "${HOSTNAME_AGENTE}/v1/*" }]
+my_route = "não é a chave route do wrangler"
+`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), []);
+});
+
+// ── L1 — o path só é seguro na forma canónica exata `/v1/*` ─────────────────
+//
+// Sem normalização silenciosa: casing diferente, segmentos `.`/`..`, `//` e
+// percent-encoding dependem da interpretação da plataforma — o que não se
+// prova canónico é violação, mesmo quando «quer dizer» /v1/*.
+
+test('L1: /v1/* canónico passa; qualquer desvio de casing ou de forma FALHA', () => {
+  const seguro = `routes = ["${HOSTNAME_AGENTE}/v1/*"]\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(seguro)), []);
+
+  const naoCanonicos = [
+    `${HOSTNAME_AGENTE}/V1/*`, // o hostname é case-insensitive, o path canónico não é
+    `${HOSTNAME_AGENTE}/v1/../*`,
+    `${HOSTNAME_AGENTE}/v1/./*`,
+    `${HOSTNAME_AGENTE}/v1//*`,
+    `${HOSTNAME_AGENTE}/v1/%2e%2e/*`,
+    `${HOSTNAME_AGENTE}/v1%2f*`,
+    `${HOSTNAME_AGENTE}/%76%31/*`, // «v1» percent-encoded
+    `${HOSTNAME_AGENTE}/v1/%2A`,
+    `${HOSTNAME_AGENTE}/v1`, // sem wildcard
+    `${HOSTNAME_AGENTE}/v1/*x`,
+  ];
+  for (const pattern of naoCanonicos) {
+    const toml = `routes = ["${pattern}"]\n`;
+    assert.equal(
+      violacoesDoPlanoAgente(analisarRotas(toml)).length,
+      1,
+      `path não canónico passou como seguro: ${pattern}`,
+    );
+  }
+});
+
+// ── I4 — wrangler.json / wrangler.jsonc sem suporte do guard FALHAM ─────────
+//
+// O guard só sabe ler wrangler.toml. Uma migração silenciosa para o formato
+// JSON deixava o guard cego às rotas — a presença do ficheiro tem de falhar
+// aqui, com mensagem clara, e não em produção. A verificação é pelos paths
+// exatos da configuração real da app: fixtures noutros diretórios não podem
+// ser falsos positivos.
+
+test('I4: wrangler.json/wrangler.jsonc na configuração real FALHAM — formato não suportado pelo guard', () => {
+  for (const nome of ['wrangler.json', 'wrangler.jsonc']) {
+    assert.ok(
+      !existsSync(new URL(`../${nome}`, import.meta.url)),
+      `${nome} presente em app/: configuração Wrangler não suportada pelo guard — `
+      + 'usar o wrangler.toml canónico ou atualizar o guard (tests/rotas-wrangler.js) primeiro',
     );
   }
 });

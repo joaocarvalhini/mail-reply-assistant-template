@@ -12,6 +12,13 @@
 // Chaves desconhecidas, valores fora de string/booleano, arrays por fechar e
 // qualquer outra menção a uma chave `routes` são falha de análise — é assim
 // que uma configuração futura incompatível falha em teste, não em produção.
+//
+// A chave `route` SINGULAR — que o wrangler também aceita, como string ou
+// inline table, no topo ou dentro de `[env.X]` — é uma forma NÃO suportada
+// (M1 do hardening final): o contrato operacional tem UMA forma canónica
+// (`routes`) que este guard compreende integralmente, e o que não se consegue
+// provar canónico e seguro é violação. Qualquer `route` singular falha a
+// análise, em qualquer secção — nunca é ignorado em silêncio.
 
 export const HOSTNAME_AGENTE = 'agente.mailreplyassistant.com';
 
@@ -174,6 +181,15 @@ export function analisarRotas(toml) {
     if (/(^|[^\w"'-])routes\s*=/.test(linha) || /^\[\[?routes/.test(linha)) {
       throw new Error(`forma de routes não suportada pelo analisador: ${linha}`);
     }
+
+    // A chave `route` SINGULAR (string ou inline table, no topo ou dentro de
+    // [env.X]) é uma forma que o wrangler aceita mas este guard NÃO suporta:
+    // fail-closed, nunca ignorada em silêncio — uma configuração assim falha
+    // em teste, não passa com as rotas por analisar. O mesmo para tabelas
+    // [route] / [[route]].
+    if (/(^|[^\w"'-])route\s*=/.test(linha) || /^\[\[?route(\.|\])/.test(linha)) {
+      throw new Error(`chave route singular não suportada pelo analisador — usar a forma canónica routes: ${linha}`);
+    }
   }
   if (!encontrou) throw new Error('wrangler.toml sem secção routes');
   return rotas;
@@ -196,21 +212,23 @@ export function analisarRotas(toml) {
 //
 // FORMA CANÓNICA obrigatória, sem tentativa de normalização: um hostname com
 // etiqueta vazia (`agente.mailreplyassistant.com.`, `agente..mailreply...`)
-// e um path com segmentos ambíguos (`/v1/../*`, `//`, `%`, `?`) dependem de
-// como a plataforma os normaliza — e como não conseguimos provar essa
-// interpretação, são violação mesmo quando o glob não cobriria o hostname.
+// depende de como a plataforma o normaliza — e como não conseguimos provar
+// essa interpretação, é violação mesmo quando o glob não cobriria o hostname.
 const HOSTNAME_ANALISAVEL = /^[a-z0-9.*-]+$/;
 
-// O path provavelmente confinado a /v1/*: alfabeto fechado (nada que exija
-// descodificação — sem `%`, `?`, `#` ou `\`), sem «..» nem «//».
-const PATH_PROVAVEL = /^\/v1\/[a-z0-9._~*-]*(\/[a-z0-9._~*-]*)*$/i;
+// O path canónico é UM SÓ, com casing exato: `/v1/*`. Não há família
+// alternativa nem normalização silenciosa — `/V1/*` (o matching do hostname é
+// case-insensitive, o do path não é), segmentos `.`/`..`, `//` e formas
+// percent-encoded (`%2e`, `%2f`, `%76`) dependem de como a plataforma os
+// interpreta, e o que não se consegue provar canónico é violação (fail-closed).
+const PATH_CANONICO = '/v1/*';
 
 function hostnameCanonico(host) {
   return host !== '' && !host.split('.').some((etiqueta) => etiqueta === '');
 }
 
 function pathProvavelSeguro(resto) {
-  return PATH_PROVAVEL.test(resto) && !resto.includes('..') && !resto.includes('//');
+  return resto === PATH_CANONICO;
 }
 
 // Glob → regex ancorada: `*` → `.*`, todo o resto escapado literalmente.
