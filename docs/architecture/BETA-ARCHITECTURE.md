@@ -1279,12 +1279,28 @@ mesmo command_id + claim_nonce NOVO
   o control plane rejeita-a (a guarda do resultado exige o `claim_nonce` da
   tentativa ativa) e o runtime não a confunde com trabalho seu.
 
+  **404/409 encerram a tentativa.** Nos pedidos de passo/resultado de uma
+  tentativa conhecida: `2xx` = aceite/confirmação; `404` ou `409` = a
+  tentativa está morta — o job voltou a `pending` e outro host o reclamou,
+  ou o mesmo host ganhou tentativa nova com nonce diferente, ou a tentativa
+  já não corresponde ao estado atual. O host marca `(command_id,
+  claim_nonce)` como stale no ledger local, **não** reenvia indefinidamente e
+  **não** reexecuta essa tentativa; nova execução só após novo claim com
+  nonce novo. A reentrega do MESMO resultado persistido com o MESMO nonce
+  continua válida enquanto a tentativa vive (até ACK); depois de 404/409 por
+  perda de ownership/tentativa não há ACK possível — a tentativa finaliza
+  localmente como stale.
+
   A **APP D1 continua source of truth** da existência e do estado do comando. O
   ledger local é apenas mecanismo de execução e idempotência do runtime, não uma
   segunda autoridade sobre comandos.
 - **Bounded.** Todo o comando tem um limite de trabalho e de tempo. Um `replay`
   sobre «tudo» é um comando com âmbito explícito, não um convite.
-- **Auditáveis.** Emissão e resultado entram no `audit_log`.
+- **Auditáveis.** Emissão e resultado entram no `audit_log`. As transições
+  terminais que o próprio sistema produz — o sweep a falhar um job por
+  esgotamento de tentativas ou a expirar um job por TTL — gravam o
+  respetivo audit na MESMA unidade tudo-ou-nada da transição: nunca um
+  terminal sem audit, nunca dois audits da mesma transição.
 - **Um só vocabulário.** Os provisioning jobs (7.2) e todos os processos longos
   usam estes mesmos estados e estes mesmos campos. Não se inventa uma máquina de
   estados por processo.
@@ -1299,6 +1315,13 @@ mesmo command_id + claim_nonce NOVO
   também são protegidos pela ordem das revisões, com a semântica de 3.10:
   `<` → `STALE` (recusa), `==` → `ALREADY_APPLIED` (no-op bem sucedido, reporta o
   estado efetivo), `>` → aplica.
+
+**Gate M2-E (aberto).** A identidade da tentativa `(command_id, claim_nonce)`
+está congelada, mas a ENTREGA do `claim_nonce` aos comandos de loja não está
+definida nos contratos de M2-A/B: `GET /v1/comandos` marca `running` sem uma
+resposta de claim que carregue o nonce (7.2 só o entrega para provisioning
+jobs). É decisão de desenho de M2-E — não se inventa aqui uma API nem um
+nonce novo. M2-E continua bloqueado até M2-A/B estarem congelados.
 
 ---
 
@@ -1401,7 +1424,10 @@ O `claim_nonce` identifica a tentativa: sem ele o passo e o resultado são
 recusados, e uma mensagem atrasada de uma tentativa anterior — mesmo do mesmo
 host — nunca atua sobre a tentativa nova. O execution ledger do host (secção
 5) é keyed por `(job_id, claim_nonce)`: mesmo nonce, reenvia o resultado
-persistido; nonce novo, recomeça do passo 1.
+persistido; nonce novo, recomeça do passo 1. Um `404` ou `409` no passo ou no
+resultado encerra a tentativa (semântica completa em 5): o host marca
+`(job_id, claim_nonce)` como stale localmente, não reexecuta essa tentativa e
+só volta ao job depois de um claim novo com nonce novo.
 
 Só HTTPS outbound. Nenhuma porta nova. O control plane continua sem conseguir
 ligar ao host.

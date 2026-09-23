@@ -1615,3 +1615,33 @@ test('M2-C contrato: o execution ledger documentado é keyed por (job_id, claim_
   // Mesmo job + mesmo nonce = não reexecutar, reenviar o resultado persistido.
   assert.ok(doc.includes('mesmo command_id + MESMO claim_nonce outra vez'));
 });
+
+// ── Contrato congelado (hardening final M2-A/B) — semântica stale, riscos ───
+
+test('contrato: 404/409 encerram a tentativa; claim perdido e gate M2-E documentados', () => {
+  const contrato = readFileSync(new URL('../CONTRATO-API.md', import.meta.url), 'utf8');
+  const arquitetura = readFileSync(
+    new URL('../../docs/architecture/BETA-ARCHITECTURE.md', import.meta.url),
+    'utf8',
+  );
+
+  // 404/409 = tentativa morta: marca stale local, não reexecuta, novo nonce =
+  // nova execução. Congelado nos DOIS documentos.
+  for (const [nome, doc] of [['CONTRATO-API', contrato], ['BETA-ARCHITECTURE', arquitetura]]) {
+    assert.ok(doc.includes('404/409 encerram a tentativa'), `${nome}: semântica 404/409 ausente`);
+    assert.ok(doc.includes('stale'), `${nome}: marcação stale ausente`);
+  }
+  // A reentrega idempotente do MESMO (job, nonce) sobrevive até ACK; depois do
+  // 404/409 não há ACK possível.
+  assert.ok(contrato.includes('não há ACK possível'), 'CONTRATO-API: regra do ACK ausente');
+
+  // Risco aceite: resposta de claim perdida (degradação, não bypass).
+  assert.ok(contrato.includes('Risco aceite — resposta de claim perdida'), 'claim perdido não documentado');
+  // Limites da redação: o control plane não recupera codificações arbitrárias.
+  assert.ok(contrato.includes('Limites da redação'), 'limites da redação não documentados');
+  // Gate M2-E: a entrega do claim_nonce aos comandos é decisão aberta de M2-E.
+  assert.ok(arquitetura.includes('Gate M2-E (aberto)'), 'gate M2-E não registado');
+  assert.ok(contrato.includes('Nota de gate (M2-E)'), 'gate M2-E não registado no contrato');
+  // Wrangler fail-closed: route singular e wrangler.json/jsonc.
+  assert.ok(contrato.includes('wrangler.json'), 'guard wrangler.json/jsonc não documentado');
+});

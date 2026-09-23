@@ -66,6 +66,12 @@ SHA-256; o valor em claro vive no host.
 | `POST /v1/comandos/<id>/resultado` | agente | resultado do comando; idempotente — reentrega do mesmo resultado não reexecuta (o execution ledger é do runtime, §5). |
 | `GET /v1/credenciais` | agente | `{ "microsoft": { "access_token", "expires_at" }?, "shopify": {...}? }`, `Cache-Control: no-store`. Só material de curta duração, só da loja do token. Cada entrega entra no audit_log — nunca valores. |
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
+
+Nota de gate (M2-E): para os comandos de loja, a identidade da tentativa
+(`command_id`, `claim_nonce`) e a forma como o `claim_nonce` chega ao host
+estão por definir — os endpoints acima não têm resposta de claim que
+entregue o nonce. É decisão de desenho de M2-E, bloqueado até M2-A/B estarem
+congelados; não se inventa aqui uma API nem um nonce novo (ver §5).
 | `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — **ausente ou `{}`**; `null`, array, escalar ou qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
 | `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`, **mais `claim_nonce` obrigatório no corpo** — a identidade da tentativa, recebida no claim; em falta é `400`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` + `claim_nonce` na própria statement): a guarda de ownership e de tentativa é a escrita, não uma leitura prévia. Um nonce de tentativa morta — mesmo do mesmo host — é `409` e nunca altera o passo da tentativa ativa. Id percent-encoded inválido é `400`. |
 | `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos, **mais `claim_nonce` obrigatório no corpo**). Idempotente **por tentativa** (`job_id` + `claim_nonce`): a reentrega do mesmo resultado com o mesmo nonce confirma sem reexecutar; divergente na mesma tentativa é `409`; um nonce de tentativa anterior nunca fecha a tentativa ativa nem é tratado como retry idempotente — é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. O job terminal **fica com o `claim_nonce` gravado** — é contra ele que a reentrega é reconhecida; o sweep só o limpa quando a tentativa morre sem resultado aceite. O `erro` é truncado a 500 caracteres e qualquer sequência com a FORMA de um token (base64url, **43 ou mais caracteres, sem fronteiras de palavra** — colado a outro texto também é redigido) é redigida **antes** do truncamento — o control plane só conhece o hash, por isso a redação é pela forma, e um host que inclua o seu próprio `AGENT_TOKEN` numa mensagem de erro não o vê em D1 nem no dashboard. |
@@ -78,7 +84,16 @@ aceite). No plano da app o limite é 512 KB, com a mesma semântica.
 A configuração que impede o hostname de agente de servir a SPA/assets (rota
 path-qualified, nunca `custom_domain`) é verificada em
 `tests/wrangler-agente.test.js` sobre o `wrangler.toml` versionado: uma rota
-incompatível futura falha em teste, não em produção.
+incompatível futura falha em teste, não em produção. O guard é fail-closed:
+a chave `route` SINGULAR — string ou inline table, no topo ou dentro de
+`[env.X]`, forma que o wrangler aceita mas o guard não suporta — FALHA o
+teste, porque o contrato operacional tem uma única forma canónica (`routes`)
+que o guard compreende integralmente; e o path só conta como confinado na
+forma canónica exata `/v1/*` (casing exato, sem segmentos ambíguos nem
+percent-encoding — o que não se prova canónico é violação, sem normalização
+silenciosa). A presença de `wrangler.json`/`wrangler.jsonc` — configuração
+que o guard não sabe ler — falha igualmente: não pode haver uma migração
+silenciosa de formato que deixe o guard cego às rotas.
 
 Resposta do claim (M2-B, M4): o job fica `running` com lease de 30 minutos;
 expirada sem resultado, volta a `pending` e conta tentativa. O retry é o de
@@ -116,6 +131,21 @@ tentativa nova, e retries HTTP da MESMA tentativa usam o mesmo nonce recebido
 no claim. O execution ledger do runtime (§5) é keyed por
 (`job_id`, `claim_nonce`), nunca só por `job_id`.
 
+**404/409 encerram a tentativa.** Nos pedidos de passo e de resultado de uma
+tentativa que o host conhece (`job_id` + `claim_nonce`): `2xx` é aceite ou
+confirmação; `404` ou `409` significam que essa tentativa está morta — o job
+voltou a `pending` e foi reclamado por outro host (404), ou o mesmo host
+ganhou uma tentativa nova com nonce diferente, ou a tentativa já não
+corresponde ao estado atual (409). O host **não** continua a reenviar
+indefinidamente: marca localmente `(job_id, claim_nonce)` como tentativa
+encerrada/stale, **não** reexecuta essa mesma tentativa, e só volta a
+executar o job depois de um claim novo com nonce novo. Enquanto a tentativa
+continua viva no control plane, a reentrega do mesmo resultado persistido
+com o mesmo nonce é idempotente (até ACK); depois de um 404/409 por perda de
+ownership/tentativa não há ACK possível para essa tentativa — finaliza-se
+localmente como stale. (O ledger que grava esta marcação é M2-C; aqui fica
+congelada a semântica.)
+
 **O `agent_token` é cunhado no claim, não na criação do job (M4).** Cada claim
 vencedor gera um token NOVO (CSPRNG), revoga o(s) token(s) ativo(s) anterior(es)
 da loja — tudo no mesmo batch tudo-ou-nada: job `running` com lease, revogação,
@@ -135,6 +165,19 @@ exactamente um token ativo. A rotação é por claim/entrega — nunca por reque
 normal, e não existe bootstrap token nem segundo mecanismo de autenticação. O
 plaintext nunca é persistido em D1, nunca entra em payload, audit, log, erro ou
 dashboard; a única exposição é esta resposta HTTPS ao host vencedor.
+
+**Risco aceite — resposta de claim perdida (M2-A/B).** Se o claim vence, o
+control plane grava a tentativa e o token, mas a resposta se perde antes de
+chegar ao host: o retry imediato não recupera a mesma entrega (o job já não
+está `pending`), a lease expira, o recuo decorre e o job volta a ser
+entregue como tentativa nova — e o token nunca recebido fica revogado
+quando a tentativa nova vence. É degradação de disponibilidade/latência (na
+prática, ~lease de 30 min + recuo inicial de 5 min até nova entrega,
+conforme clocks/sweep; perdas sucessivas podem levar o job a `failed`,
+visível e recuperável), **não** é bypass de segurança. O ledger de M2-C não
+consegue resolver retroativamente uma resposta de claim nunca recebida;
+resolver isto a 100% exigiria um mecanismo de idempotência no próprio
+claim, fora do scope atual — fica registado como risco aceite da beta.
 
 O payload persistido do job é `provisionar/3`: só material estrutural
 (versão, slug, nome, revisão) — **não existe `agent_token_envelope`**. Jobs
@@ -161,6 +204,23 @@ reenvia — e nunca há dois audits da mesma aceitação. O `store_id` para o
 conteúdo do audit é lido antes do batch (coluna imutável, como no claim); a
 autorização continua a ser só a guarda condicional. O retry idempotente não
 duplica audit: confirma sem escrever nada.
+
+As transições terminais que o **próprio sistema** produz — o sweep a falhar
+um job por esgotamento de tentativas (`provisionamento.job_falhado`) ou a
+expirar um job por TTL (`provisionamento.job_expirado`) — gravam o
+respetivo audit **no mesmo batch** da transição, com a mesma disciplina:
+guarda da transição recém-gravada + `NOT EXISTS` por (ação, alvo). Nunca um
+terminal sem audit; retry do sweep ou duas instâncias a varrer ao mesmo
+tempo não duplicam.
+
+**Limites da redação.** A redação atua pela FORMA
+(`[A-Za-z0-9_-]{43,}`, sem fronteiras de palavra) antes do truncamento. Não
+é um redator universal: codificações arbitrárias (base64 com padding, hex,
+compressão+base64), um token deliberadamente fragmentado (ex.: cortado com
+espaços) ou truncagem feita pelo próprio host antes do envio **não** são
+recuperáveis genericamente pelo control plane. A responsabilidade primária
+é do host: nunca enviar segredos em `erro`, logs ou telemetria — a redação
+do control plane é a rede de segurança, não a autorização.
 
 ## Lease e reporte de utilização (§3.19)
 
@@ -271,6 +331,13 @@ criação — reprovisionar por cima de trabalho vivo ou de uma loja já
 provisionada é a ação explícita `reprovisionar` do dashboard (§7.4), não um
 efeito do wizard. O audit regista `provisionamento.job_recriado` com o job
 recuperado e o motivo, nunca o token.
+
+Nota de revisão (M2-A/B): quando um job falha por **esgotamento** de
+tentativas, o token da última tentativa **não** é revogado pelo sweep — a
+rotação/revogação é do próximo claim vencedor (o job de recuperação), por
+isso a loja pode ficar com esse token ativo até lá. É o comportamento
+decidido (rotação é por entrega), não um esquecimento; a janela termina com
+a entrega seguinte.
 
 ## Credenciais (§3.13)
 
