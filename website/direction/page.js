@@ -4,6 +4,7 @@ import { operations } from './content.js';
 
 const arrow = '<span aria-hidden="true">↗</span>';
 const cta = (className = '') => `<button class="button ${className}" type="button" data-lead-open>Avaliar a minha loja ${arrow}</button>`;
+const heroActions = placement => `<div class="hero-actions hero-actions-${placement}">${cta()}<a class="text-link" href="#operacoes">Ver a diferença <span aria-hidden="true">↓</span></a></div>`;
 
 export function renderOperation(operation) {
   return `<div class="rule-sheet">
@@ -37,8 +38,8 @@ export function renderDirection() {
       <div class="hero-copy">
         <p class="eyebrow"><span class="small-mark" aria-hidden="true"></span>Atendimento por email para e-commerce</p>
         <h1 id="hero-title">A sua loja já tem uma<br> <em>forma própria</em> de responder.</h1>
-        <p class="hero-description">O Mail Reply Assistant reúne contexto, aplica as regras da sua loja<br class="desktop-break"> e prepara o trabalho. A sua equipa revê, decide e envia.</p>
-        <div class="hero-actions">${cta()}<a class="text-link" href="#operacoes">Ver a diferença <span aria-hidden="true">↓</span></a></div>
+        <p class="hero-description">O Mail Reply Assistant lê a caixa de apoio, reúne o contexto de cada pedido e aplica as regras da sua loja. Prepara o trabalho como rascunho — e é a sua equipa que revê, decide e envia.</p>
+        ${heroActions('intro')}
       </div>
       <div class="hero-case" aria-label="Exemplo conceptual: do email ao rascunho preparado">
         <div class="incoming-note">
@@ -50,9 +51,9 @@ export function renderDirection() {
         <figure class="case-object" id="case-object" data-renderer="paper">
           <div class="envelope-fallback" aria-hidden="true">
             <div class="envelope-back"></div><div class="envelope-flap"></div>
-            <div class="envelope-context"><span>ENCOMENDA</span><strong>Entregue há 8 dias</strong></div>
-            <div class="envelope-letter"><span>DEVOLUÇÃO / LOJA A</span><strong>Contexto reunido.<br>Resposta preparada.</strong><p>30 dias para devolver.<br>Portes a cargo da loja.</p><b>POR REVER PELA EQUIPA</b></div>
-            <div class="envelope-front"></div><div class="envelope-fold"></div><span class="envelope-label">MRA / 001</span>
+            <div class="envelope-context"></div>
+            <div class="envelope-letter"><span>DEVOLUÇÃO / LOJA A</span><strong>Contexto reunido.<br>Resposta preparada.</strong></div>
+            <div class="envelope-front"></div><div class="envelope-fold"></div><span class="envelope-label">POR REVER</span>
           </div>
           <div id="case-webgl" aria-hidden="true"></div>
           <div class="case-rule-slip" aria-hidden="true"><span>POLÍTICA APLICÁVEL</span><strong>30 dias</strong><span>Portes pela loja</span></div>
@@ -63,6 +64,7 @@ export function renderDirection() {
           <h2>Já há trabalho feito<br>antes de responder.</h2>
           <p class="hero-rule">Regra desta loja<span>30 dias · portes pagos pela loja</span></p>
           <p class="delivery-status">Rascunho preparado <span aria-hidden="true">↳</span><strong>A equipa revê e envia.</strong></p>
+          ${heroActions('case')}
         </div>
         <p class="case-caption">Exemplo conceptual · dados e regras fictícios</p>
       </div>
