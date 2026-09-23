@@ -10,6 +10,48 @@
 
 **Leitura:** as orientações abaixo são decisões criativas; exemplos identificados são conceptuais; questões abertas permanecem para fases seguintes. As referências ao produto e à prova seguem o Master Brief, sem constituírem nova verificação técnica ou medição. As oportunidades aí abertas ficam decididas apenas no âmbito explicitado aqui.
 
+## 0. Reframe «Produto a trabalhar» — 23/09/2026
+
+**Proveniência:** decisões do utilizador, decisor humano, na sessão de 23/09/2026, depois de rejeitar
+visualmente o Bloco 2 (`d77cadd`: «demasiado seco», «editorial/institucional», «não parece um produto
+tecnológico»). Âmbito: direção visual e narrativa do Website V3. Não altera produto, claims nem roadmap
+do Master Brief.
+
+- **D1 — aprovado:** «produto antes da metáfora; envelope 3D sai do Hero e do V3; papel/correspondência +
+  motor tecnológico; nova arquitetura narrativa».
+- **D2 — aprovado, opção A:** «Respostas por email, preparadas com os dados e as regras da sua loja.»,
+  com a categoria «Atendimento ao cliente para lojas online».
+- **D3 — aprovado:** paleta «Tinta de Processo» (papel/tinta; lima para dados encontrados; magenta para
+  regras da loja e CTA) e Mona Sans + Newsreader.
+- **D4 — pendente:** a métrica 137/182 não entra no Hero. No código, «enviado tal e qual» significa
+  semelhança ≥ 90 % (`medir_deriva.py:91, 222`), e o site V2 diz «sem qualquer alteração». A formulação
+  pública está por decidir.
+- **D5 — por decidir antes de R3/R4:**
+  - desde 01/09/2026 não chega resumo de contexto à pessoa na escalação
+    (`docs/case-study/tripat3s/05-reliability/escalation.md`), por isso «com contexto reunido»
+    (Master Brief §6.1 e §20A, §6 abaixo) diverge do código;
+  - o prompt fixa «você» (`nucleo/prompt.py:341`), apesar de o Master Brief §3 listar «tratamento
+    (você/tu)» como configurável.
+
+**Esta secção substitui**, no seu âmbito:
+
+- §5: o envelope deixa de ser protagonista. Passa a ativo secundário: um marcador 2D de correspondência.
+- §9: deixa de haver base clara com um único acento. Passa a haver papel/tinta, com a tinta como
+  superfície do motor, e duas cores semânticas: lima para dado encontrado, magenta para regra da loja e
+  ação principal.
+- §10: a tipografia passa a Mona Sans para produto, sistema e títulos (condensada para dados), e
+  Newsreader para correspondência.
+- §12: a sequência passa a ser Hero (o que é, o que faz, produto a trabalhar) → custo do trabalho antes
+  da resposta → registo de prova → personalização (A/B/C) → controlo → implementação →
+  integrações/limites/FAQ → CTA.
+- §13: o Hero abre pela categoria. «A sua loja já tem uma forma própria de responder.» passa a título da
+  personalização.
+
+A ideia-mãe da §1 mantém-se como o «porquê é diferente».
+
+A execução visual continua sujeita a revisão humana. O R1 (Sistema + Hero) está registado em
+[DIRECTION-PROTOTYPE.md](DIRECTION-PROTOTYPE.md). R2–R5 não estão implementados.
+
 ## 1. Uma ideia-mãe
 
 **Personalização Operacional é a única identidade principal.**

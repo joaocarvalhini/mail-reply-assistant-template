@@ -1,16 +1,24 @@
 # Mail Reply Assistant — website comercial
 
-## Protótipo de Direção V3 — Fase 2
+## Protótipo de Direção V3 — reframe R1
 
-O protótipo visual está em **`v3.html`** (`/dist/v3.html` no build), separado da
-homepage atual. Inclui apenas Header, Hero, primeira transição e demonstração
-«A mesma pergunta. Três operações diferentes». A direção aprovada é
-Personalização Operacional; a execução visual continua experimental, por rever
-por uma pessoa. A descrição do V2 nas secções seguintes refere-se a `index.html`.
+O protótipo visual está em **`v3.html`** (`/dist/v3.html` no build), separado da homepage atual.
 
-Código em `direction/`, com HTML pré-renderizado pelo build existente. Reutiliza
-Three.js local e o formulário/controlador de avaliação existentes. Os exemplos
-das três lojas são fictícios. Não muda Pages Functions, D1, onboarding ou APIs.
+**R1 (Sistema + Hero, 23/09/2026):**
+
+- Header e Hero com o sistema «Tinta de Processo»: papel/tinta, lima para dados encontrados, magenta
+  para regras da loja e CTA.
+- Fontes Mona Sans + Newsreader.
+- «O Caso»: um email de cliente preparado com os dados da encomenda e as regras da loja, até à revisão
+  da equipa.
+- A demonstração «A mesma pergunta. Três operações diferentes» continua abaixo e ainda não foi migrada.
+
+As decisões D1–D3 estão em `docs/website-v3/CREATIVE-DIRECTION.md` §0. A execução visual continua por
+rever por uma pessoa. A descrição do V2 nas secções seguintes refere-se a `index.html`.
+
+Código em `direction/` (`page.js`, `content.js`, `case.js`, `main.js`, `prototype.css`), com HTML
+pré-renderizado pelo build existente. O V3 não usa Three.js. Reutiliza o formulário/controlador de
+avaliação existente. Os exemplos são fictícios. Não muda Pages Functions, D1, onboarding nem APIs.
 
 QA do protótipo: `node tests/direction-browser.cjs`, com as mesmas variáveis
 `MRA_PLAYWRIGHT_PATH` / `MRA_BROWSER_PATH` / `MRA_CDP_URL` do harness existente.
@@ -204,6 +212,11 @@ Os dois campos de dados usam Canvas 2D, sem biblioteca adicional: 48 elementos p
 - **Mantida da primeira passagem:** Three.js **0.180.0**, módulos minificados alojados em `vendor/`, licença MIT em `vendor/LICENSE-Three.txt`. Sem CDN em runtime.
 - **Novas dependências nesta passagem: nenhuma.** Atmosfera, trajetórias, máscaras e interações usam APIs do browser e CSS.
 - **Mantida:** fonte Manrope variável local, com licença em `assets/fonts/`.
+- **V3:**
+  - Mona Sans 2.001: ficheiro original, só compressão WOFF2, para manter o nome reservado «Mona».
+  - Newsreader 1.003: subset latino.
+  - Ambas OFL-1.1, locais em `assets/fonts/`, com as licenças `OFL-MonaSans.txt` e `OFL-Newsreader.txt`.
+  - Não há pedidos externos.
 - Build e testes unitários usam apenas Node.js. Não foi introduzido React, Next.js, Tailwind, GSAP ou outro framework na stack estática.
 - QA opcional usa Playwright, instalado pelo ambiente de teste. A execução desta entrega usou 1.62.1 e Chrome. O produto não depende de Playwright.
 
