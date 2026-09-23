@@ -29,6 +29,7 @@ import test from 'node:test';
 import { criarWorker } from '../src/worker.js';
 import {
   criarJobDeProvisionamento, jobDeProvisionamento, reclamarJob,
+  varrerJobsExpirados, MAX_TENTATIVAS_JOB,
 } from '../src/provisioning.js';
 import { autenticarAgente, hashDeToken } from '../src/agente.js';
 import { d1IntakeMemoria, d1Memoria } from './d1-memoria.js';
@@ -540,6 +541,147 @@ test('um job com o TTL esgotado não é entregue — fica expired', async () => 
   assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).estado, 204);
   const job = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
   assert.equal(job.estado, 'expired');
+});
+
+// ── L3 — o sweep grava o audit terminal na MESMA unidade da transição ──────
+//
+// Nunca um terminal sem audit (mesmo batch tudo-ou-nada: uma falha de
+// telemetria faz rollback da transição) e nunca dois audits da mesma
+// transição: retry do sweep, ou duas instâncias a varrer ao mesmo tempo, não
+// duplicam — quem perde a corrida grava zero linhas.
+
+// Sobe um job ao limite de tentativas com a lease estourada, para o sweep o
+// falhar: três claims com lease estourada entre eles (a linha do tempo M1).
+async function jobNoLimite(m) {
+  const db = m.env.APP_DB;
+  let t = AGORA;
+  const r1 = await reclamarJob(db, { hostId: 'host-a', pool: 'beta', agora: t });
+  assert.ok(r1);
+  t = new Date(t.getTime() + 31 * MINUTO);
+  await varrerJobsExpirados(db, t); // lease estourada → pending, recuo 5
+  t = new Date(t.getTime() + 6 * MINUTO);
+  assert.ok(await reclamarJob(db, { hostId: 'host-a', pool: 'beta', agora: t }));
+  t = new Date(t.getTime() + 31 * MINUTO);
+  await varrerJobsExpirados(db, t); // → pending, recuo 15
+  t = new Date(t.getTime() + 16 * MINUTO);
+  assert.ok(await reclamarJob(db, { hostId: 'host-a', pool: 'beta', agora: t }));
+  t = new Date(t.getTime() + 31 * MINUTO); // lease da 3.ª estourada
+  return { db, jobId: r1.job.id, t };
+}
+
+const auditsDoSweep = (db, acao, alvo) => db.prepare(
+  'SELECT COUNT(*) AS n FROM audit_log WHERE acao = ? AND alvo = ?',
+).bind(acao, alvo).first().then((r) => r.n);
+
+test('L3: esgotamento — terminal e audit são uma unidade; retry do sweep não duplica', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { db, jobId, t } = await jobNoLimite(m);
+
+  await varrerJobsExpirados(db, t);
+  const job = await db.prepare(
+    'SELECT estado, attempts, last_error, finished_at, claim_nonce FROM provisioning_jobs WHERE id = ?',
+  ).bind(jobId).first();
+  assert.deepEqual(
+    {
+      estado: job.estado, attempts: job.attempts, last_error: job.last_error,
+      finished_at: job.finished_at, claim_nonce: job.claim_nonce,
+    },
+    {
+      estado: 'failed', attempts: 3, last_error: 'tentativas esgotadas sem resultado',
+      finished_at: t.toISOString(), claim_nonce: null,
+    },
+  );
+  assert.equal(await auditsDoSweep(db, 'provisionamento.job_falhado', jobId), 1);
+
+  // Retry do sweep — no mesmo instante e mais tarde — não duplica o audit.
+  await varrerJobsExpirados(db, t);
+  await varrerJobsExpirados(db, new Date(t.getTime() + 60 * MINUTO));
+  assert.equal(await auditsDoSweep(db, 'provisionamento.job_falhado', jobId), 1);
+});
+
+test('L3: duas instâncias a varrer ao mesmo tempo — uma só transição, um só audit', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { db, jobId, t } = await jobNoLimite(m);
+
+  // B corre o sweep «dentro» do batch de A: B ganha a transição E o audit; A
+  // grava zero linhas — nem transição nem audit. Sem a guarda de transição +
+  // NOT EXISTS, o audit de A duplicava o de B (mesmo padrão do HIGH-2).
+  let interferiu = false;
+  m.env.APP_DB = {
+    ...db,
+    async batch(statements) {
+      if (!interferiu) {
+        interferiu = true;
+        await varrerJobsExpirados(db, t);
+      }
+      return db.batch(statements);
+    },
+  };
+  await varrerJobsExpirados(m.env.APP_DB, t);
+  assert.ok(interferiu);
+
+  const job = await db.prepare('SELECT estado FROM provisioning_jobs WHERE id = ?')
+    .bind(jobId).first();
+  assert.equal(job.estado, 'failed');
+  assert.equal(await auditsDoSweep(db, 'provisionamento.job_falhado', jobId), 1);
+});
+
+test('L3: se o audit do sweep falha, a transição terminal faz rollback — nunca um terminal sem audit', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { db, jobId, t } = await jobNoLimite(m);
+
+  // Sabotagem: o INSERT de audit falha DENTRO do batch do sweep. O rollback
+  // tem de repor tudo — o job continua running, sem terminal e sem audit a
+  // meio.
+  m.env.APP_DB = {
+    ...db,
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (sql.includes('INSERT INTO audit_log')) {
+        return { ...statement, run: async () => { throw new Error('audit em baixo (simulado)'); } };
+      }
+      return statement;
+    },
+  };
+  await assert.rejects(() => varrerJobsExpirados(m.env.APP_DB, t), /audit em baixo/);
+  m.env.APP_DB = db;
+
+  const aindaVivo = await db.prepare(
+    'SELECT estado, finished_at FROM provisioning_jobs WHERE id = ?',
+  ).bind(jobId).first();
+  assert.deepEqual({ ...aindaVivo }, { estado: 'running', finished_at: null });
+  assert.equal(await auditsDoSweep(db, 'provisionamento.job_falhado', jobId), 0);
+
+  // Sem a sabotagem, o sweep fecha o job E grava o audit na mesma unidade.
+  await varrerJobsExpirados(db, t);
+  const final = await db.prepare('SELECT estado FROM provisioning_jobs WHERE id = ?')
+    .bind(jobId).first();
+  assert.equal(final.estado, 'failed');
+  assert.equal(await auditsDoSweep(db, 'provisionamento.job_falhado', jobId), 1);
+});
+
+test('L3: TTL esgotado — expired com exatamente um audit; retries e re-sweeps não duplicam', async () => {
+  const m = await montar();
+  // Criado há 8 dias: o TTL de 7 dias já passou no relógio do cenário.
+  await comJob(m, { agora: new Date(AGORA.getTime() - 8 * 24 * 60 * MINUTO) });
+  const db = m.env.APP_DB;
+  const jobId = (await jobDeProvisionamento(db, 'loja-a')).id;
+
+  await varrerJobsExpirados(db, AGORA);
+  const job = await db.prepare('SELECT estado FROM provisioning_jobs WHERE id = ?')
+    .bind(jobId).first();
+  assert.equal(job.estado, 'expired');
+  assert.equal(await auditsDoSweep(db, 'provisionamento.job_expirado', jobId), 1);
+
+  // Retry no mesmo instante e mais tarde: o audit continua UM (o NOT EXISTS
+  // fecha a porta a re-auditar o passado). A concorrência entre instâncias
+  // está provada no teste intercalado do esgotamento acima.
+  await varrerJobsExpirados(db, AGORA);
+  await varrerJobsExpirados(db, new Date(AGORA.getTime() + 5 * 24 * 60 * MINUTO));
+  assert.equal(await auditsDoSweep(db, 'provisionamento.job_expirado', jobId), 1);
 });
 
 // ── M4 — o AGENT_TOKEN é cunhado no claim: cada entrega invalida a anterior ─

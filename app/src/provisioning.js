@@ -230,12 +230,33 @@ const RECUO_CASE = `CASE attempts ${RECUO_TENTATIVA_MINUTOS
 //     nonce morto não pode autorizar escritas contra a tentativa seguinte;
 //   pending com TTL esgotado → expired, e nunca mais é entregue.
 //
+// As transições TERMINAIS (failed por esgotamento, expired por TTL) levam o
+// respetivo audit NO MESMO batch — a regra «emissão e resultado entram no
+// audit_log» (§5) vale para as transições que o PRÓPRIO sistema produz, não
+// só para as que o host envia. O audit é um INSERT ... SELECT condicionado ao
+// estado que a transição acabou de gravar (finished_at/last_error/nonce do
+// esgotamento; expired com TTL vencido) MAIS um NOT EXISTS por (acao, alvo):
+//   - nunca um terminal sem audit — uma falha de telemetria faz rollback do
+//     batch inteiro, a transição incluída;
+//   - nunca dois audits da mesma transição — retry do sweep ou duas
+//     instâncias a varrer ao mesmo tempo: quem perde a corrida grava zero
+//     linhas (o NOT EXISTS vê o audit do vencedor);
+//   - o id do audit é determinístico (`<job>:esgotado` / `<job>:expirado`) —
+//     uma colisão de PK seria falha alta com rollback, nunca duplicado.
+// A taxonomia é a existente: `provisionamento.job_falhado` (o mesmo evento do
+// job venenoso — um job só falha uma vez) e `provisionamento.job_expirado`.
+//
 // Onde o nonce NÃO é limpo: no fecho terminal pelo resultado da própria
 // tentativa (registarResultado) — aí o claim_nonce fica gravado no job
 // terminal, porque é ele que identifica a tentativa cuja reentrega do MESMO
 // resultado é idempotente (§«idempotência por tentativa»).
 export async function varrerJobsExpirados(db, agora = new Date()) {
   const iso = agora.toISOString();
+  const depoisEsgotado = JSON.stringify({
+    motivo: 'tentativas esgotadas sem resultado',
+    attempts: MAX_TENTATIVAS_JOB,
+  });
+  const depoisExpirado = JSON.stringify({ motivo: 'TTL do job esgotado sem claim' });
   await db.batch([
     db.prepare(
       `UPDATE provisioning_jobs
@@ -259,6 +280,33 @@ export async function varrerJobsExpirados(db, agora = new Date()) {
       `UPDATE provisioning_jobs SET estado = 'expired'
        WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending' AND expires_at <= ?`,
     ).bind(iso),
+    // Audit do esgotamento, na MESMA unidade: só os jobs que ESTE batch acabou
+    // de fechar (finished_at do sweep, erro do esgotamento, nonce limpo) e
+    // ainda sem audit — o NOT EXISTS fecha a porta ao retry e ao loser.
+    db.prepare(
+      `INSERT INTO audit_log (id, store_id, ator, acao, alvo, antes, depois, em)
+       SELECT j.id || ':esgotado', j.store_id, 'sweep', 'provisionamento.job_falhado',
+              j.id, NULL, ?, ?
+       FROM provisioning_jobs AS j
+       WHERE j.tipo = '${TIPO_PROVISIONAR}' AND j.estado = 'failed'
+         AND j.finished_at = ? AND j.last_error = 'tentativas esgotadas sem resultado'
+         AND j.claim_nonce IS NULL
+         AND NOT EXISTS (SELECT 1 FROM audit_log AS a
+                         WHERE a.acao = 'provisionamento.job_falhado' AND a.alvo = j.id)`,
+    ).bind(depoisEsgotado, iso, iso),
+    // Audit do expired, na MESMA unidade: o NOT EXISTS é o que torna o sweep
+    // idempotente — jobs expired há muito voltam a casaar em varriduras
+    // posteriores e nunca são re-auditados.
+    db.prepare(
+      `INSERT INTO audit_log (id, store_id, ator, acao, alvo, antes, depois, em)
+       SELECT j.id || ':expirado', j.store_id, 'sweep', 'provisionamento.job_expirado',
+              j.id, NULL, ?, ?
+       FROM provisioning_jobs AS j
+       WHERE j.tipo = '${TIPO_PROVISIONAR}' AND j.estado = 'expired'
+         AND j.expires_at <= ?
+         AND NOT EXISTS (SELECT 1 FROM audit_log AS a
+                         WHERE a.acao = 'provisionamento.job_expirado' AND a.alvo = j.id)`,
+    ).bind(depoisExpirado, iso, iso),
   ]);
 }
 
