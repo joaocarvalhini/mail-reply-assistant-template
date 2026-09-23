@@ -104,6 +104,71 @@ test('um wildcard que cubra o hostname de agente fora de /v1/* FALHA', () => {
   assert.equal(violacoesDoPlanoAgente(analisarRotas(toml)).length, 1);
 });
 
+// ── MEDIUM — wildcards em QUALQUER posição do hostname contam como o hostname
+//
+// O Cloudflare permite `*` em posições gerais do hostname, e `*` casa qualquer
+// sequência (incluindo pontos): estes patterns cobrem todos
+// agente.mailreplyassistant.com e têm de falhar fora de /v1/*.
+
+test('wildcards em posição prefixo, sufixo e meio do hostname FALHAM fora de /v1/*', () => {
+  const perigosos = [
+    '*mailreplyassistant.com/*',
+    '*agente.mailreplyassistant.com/*',
+    'agente.*/*',
+    '*.com/*',
+    'agente.mailreplyassistant.*/*',
+    'a*.mailreplyassistant.com/*',
+    'agente.mailreplyassistant.c*/*',
+    '*.mailreplyassistant.com*',
+  ];
+  for (const pattern of perigosos) {
+    const toml = `routes = ["${pattern}"]\n`;
+    assert.equal(
+      violacoesDoPlanoAgente(analisarRotas(toml)).length,
+      1,
+      `pattern que cobre o hostname de agente passou como seguro: ${pattern}`,
+    );
+  }
+});
+
+test('um wildcard que cobre o hostname DENTRO de /v1/* passa', () => {
+  for (const pattern of [
+    '*.mailreplyassistant.com/v1/*',
+    'agente.mailreplyassistant.com/v1/*',
+  ]) {
+    const toml = `routes = ["${pattern}"]\n`;
+    assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), [], pattern);
+  }
+});
+
+test('path quase-/v1 não passa: /v1 exato e /v1x/* FALHAM', () => {
+  for (const pattern of [
+    'agente.mailreplyassistant.com/v1',
+    'agente.mailreplyassistant.com/v1x/*',
+    'agente.mailreplyassistant.com/v1*',
+  ]) {
+    const toml = `routes = ["${pattern}"]\n`;
+    assert.equal(violacoesDoPlanoAgente(analisarRotas(toml)).length, 1, pattern);
+  }
+});
+
+test('case não contorna: hostname de agente em maiúsculas é coberto', () => {
+  const toml = 'routes = ["AGENTE.MailReplyAssistant.com/*"]\n';
+  assert.equal(violacoesDoPlanoAgente(analisarRotas(toml)).length, 1);
+});
+
+test('FAIL CLOSED: whitespace ou alfabeto desconhecido no pattern é violação', () => {
+  const suspeitos = [
+    'agente.mailreplyassistant.com/v1/* ', // espaço a seguir ao path «seguro»
+    'agente.mailreplyassistant.com /v1/*', // espaço no hostname
+    'agente!.mailreplyassistant.com/v1/*', // carácter fora do alfabeto
+  ];
+  for (const pattern of suspeitos) {
+    const toml = `routes = ["${pattern}"]\n`;
+    assert.equal(violacoesDoPlanoAgente(analisarRotas(toml)).length, 1, pattern);
+  }
+});
+
 test('run_worker_first cobre /v1/* e /api/*', () => {
   const linha = /run_worker_first\s*=\s*\[([^\]]*)\]/.exec(TOML);
   assert.ok(linha, 'wrangler.toml sem run_worker_first');

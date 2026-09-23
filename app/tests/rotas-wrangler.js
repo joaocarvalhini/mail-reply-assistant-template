@@ -182,6 +182,27 @@ export function analisarRotas(toml) {
 // As violações do contrato do plano de agente: o hostname de agente nunca pode
 // ser servido como hostname inteiro (custom_domain ou rota sem path) — só pode
 // aparecer path-qualified em /v1/*. Um wildcard que o cubra conta como ele.
+//
+// O matching do hostname é GLOB, com a semântica mais abrangente que o
+// Cloudflare permite: `*` casa qualquer sequência, EM QUALQUER POSIÇÃO e
+// incluindo pontos — `*mailreplyassistant.com`, `*agente.mailreplyassistant.com`,
+// `agente.*` e `*.com` cobrem todos `agente.mailreplyassistant.com`. Um
+// `startsWith("*.")` deixava estes patterns passar como seguros.
+//
+// FAIL-CLOSED nas duas frentes: um pattern com whitespace, com esquema, ou
+// com caracteres fora do alfabeto que sabemos interpretar num hostname é
+// VIOLAÇÃO — não se consegue provar que não cobre o hostname de agente, e o
+// que não se prova seguro falha, nunca passa.
+const HOSTNAME_ANALISAVEL = /^[a-z0-9.*-]+$/;
+
+// Glob → regex ancorada: `*` → `.*`, todo o resto escapado literalmente.
+function globHostname(host) {
+  const escapado = host.split('*')
+    .map((parte) => parte.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*');
+  return new RegExp(`^${escapado}$`, 'i');
+}
+
 export function violacoesDoPlanoAgente(rotas, hostname = HOSTNAME_AGENTE) {
   const alvo = hostname.toLowerCase();
   const violacoes = [];
@@ -191,11 +212,18 @@ export function violacoesDoPlanoAgente(rotas, hostname = HOSTNAME_AGENTE) {
       violacoes.push(`rota com esquema não reconhecida: ${pattern}`);
       continue;
     }
+    if (/\s/.test(pattern)) {
+      violacoes.push(`rota com whitespace não se consegue provar segura: ${pattern}`);
+      continue;
+    }
     const barra = pattern.indexOf('/');
     const host = (barra === -1 ? pattern : pattern.slice(0, barra)).toLowerCase();
     const resto = barra === -1 ? '' : pattern.slice(barra);
-    const cobreAgente = host === alvo
-      || (host.startsWith('*.') && alvo.endsWith(host.slice(1)));
+    if (!HOSTNAME_ANALISAVEL.test(host)) {
+      violacoes.push(`hostname de rota fora do alfabeto analisável — não se consegue provar que não cobre ${hostname}: ${pattern}`);
+      continue;
+    }
+    const cobreAgente = globHostname(host).test(alvo);
     if (!cobreAgente) continue;
     if (rota.customDomain) {
       violacoes.push(`${pattern} como custom_domain serviria a SPA/assets no plano de agente`);
