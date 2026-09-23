@@ -10,6 +10,10 @@ deploy):
 - `migrations/0001_schema.sql` — schema da APP D1 (stores, memberships,
   claims, hosts, provisioning_jobs, commands, store_credentials, integrations,
   desired_config_revisions, knowledge_versions, audit_log, usage_ledger);
+- `migrations/0002_provisioning_retry.sql` — unicidade operacional de
+  `hosts.nome` e recuo entre tentativas (`available_at`);
+- `migrations/0003_claim_nonce.sql` — `claim_nonce`: identidade única por
+  entrega de claim (as escritas de token exigem igualdade exata do nonce);
 - `src/identity.js` — fronteira de identidade sobre Cloudflare Access;
 - `src/autorizacao.js` — autorização por membership;
 - `src/agente.js` — auth bearer do plano de agente (agent token / host token);
@@ -40,7 +44,10 @@ job criado`:
 - `src/desired.js` — revisões monotónicas da desired config, com conflito em
   revisão base velha;
 - `src/provisioning.js` — criação do provisioning job, uma só vez, pelo
-  control plane; o AGENT_TOKEN é cunhado no claim (M4), nunca na criação;
+  control plane; o AGENT_TOKEN é cunhado no claim (M4), nunca na criação; cada
+  entrega de claim é identificada por um `claim_nonce` único (migration 0003) —
+  as escritas de token e o audit da atribuição exigem igualdade exata desse
+  nonce, por isso dois claims concorrentes do MESMO host não se invalidam;
 - `content/onboarding-mapa.json` — projeção do mapa onb.* → ficha (gerada por
   `python -m admissao.projecao_app`; nunca editada à mão);
 - `ui/` — o dashboard (React + TypeScript + Vite, §3.5), com package.json e
@@ -65,7 +72,43 @@ escrita que falha com 500, antes de qualquer persistência.
   `agora` em `identity()`/`espelharPerfil()`): não bloqueia M2-A/B e fica
   registado para quando esse plano for endurecido.
 
-## Testes
+## Migrations e recuperação operacional (APP D1)
+
+As migrations vivem em `migrations/` e aplicam-se pelo wrangler, que regista
+as aplicadas em `d1_migrations`. A 0002 tem uma propriedade importante: a
+única statement que pode falhar por dados existentes (o índice único
+`idx_hosts_nome`) corre PRIMEIRO — se falhar, a base fica exatamente como
+estava e a reexecução completa depois de corrigidos os duplicados, sem SQL
+manual (prova: `tests/migracoes.test.js`, MEDIUM-1 B/C/D).
+
+Uma base que sofreu uma execução PARCIAL da versão antiga da 0002 (a que
+corria o `ALTER TABLE` antes do índice) não tem essa garantia — fica com
+`available_at` criado mas a migration por registar, e a reexecução morre em
+«duplicate column name». A recuperação é MANUAL e só acontece antes da
+aplicação futura à D1 real (nunca foi aplicada):
+
+1. **Inspecionar o estado**, sem escrever nada:
+   `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_hosts_nome';`
+   `PRAGMA table_info(provisioning_jobs);` — ver se `available_at` existe;
+   `SELECT * FROM d1_migrations;` — ver se a 0002 ficou registada.
+2. **Identificar o estado parcial**: `idx_hosts_nome` ausente +
+   `available_at` presente + 0002 por registar = execução parcial antiga.
+3. **Resolver hosts duplicados** antes de mais nada — é a única falha de
+   dados possível: listar os nomes repetidos
+   (`SELECT nome, COUNT(*) FROM hosts GROUP BY nome HAVING COUNT(*) > 1;`)
+   e renomear/rever os hosts operacionais afetados.
+4. **Recuperar de forma segura**: apagar a coluna parcial
+   (`ALTER TABLE provisioning_jobs DROP COLUMN available_at;` — SQLite ≥ 3.35)
+   e reexecutar a migration completa; o wrangler regista-a em
+   `d1_migrations` só depois de todas as statements passarem.
+5. **Verificar o resultado**: índice presente, coluna presente, migration
+   registada, e `INSERT` de nome duplicado recusado.
+
+A 0003 (`claim_nonce`) não tem dados que a possam fazer falhar — é um
+`ALTER TABLE ADD COLUMN` simples, idempotente na re-aplicação manual (o
+«duplicate column name» é a prova de que a coluna já lá está).
+
+
 
 ```
 cd app && npm test          # node --test, sem dependências

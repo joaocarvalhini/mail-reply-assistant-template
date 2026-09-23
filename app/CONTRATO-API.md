@@ -68,7 +68,7 @@ SHA-256; o valor em claro vive no host.
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
 | `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — **ausente ou `{}`**; `null`, array, escalar ou qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
 | `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` na própria statement): a guarda de ownership é a escrita, não uma leitura prévia. Id percent-encoded inválido é `400`. |
-| `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos). Idempotente: a reentrega do mesmo resultado confirma sem reexecutar; divergente é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. |
+| `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos). Idempotente: a reentrega do mesmo resultado confirma sem reexecutar; divergente é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. O `erro` é truncado a 500 caracteres e qualquer sequência com a FORMA de um token (base64url, 43 caracteres) é redigida antes de persistir — o control plane só conhece o hash, por isso a redação é pela forma, e um host que inclua o seu próprio `AGENT_TOKEN` numa mensagem de erro não o vê em D1 nem no dashboard. |
 
 Corpos do plano de agente têm limite de 16 KB **em bytes, aplicado durante a
 leitura do stream** — um corpo chunked sem `Content-Length` não contorna o
@@ -104,14 +104,22 @@ tentativas (só em `pending`).
 
 **O `agent_token` é cunhado no claim, não na criação do job (M4).** Cada claim
 vencedor gera um token NOVO (CSPRNG), revoga o(s) token(s) ativo(s) anterior(es)
-da loja — tudo no mesmo batch tudo-ou-nada, com guards SQL: quem perde uma
-corrida de claim não revoga nem cria token nenhum — e entrega o plaintext UMA
-vez, nesta resposta (`Cache-Control: no-store`). **Cada nova entrega invalida
-a anterior**: no re-claim do mesmo job (lease perdida), o token do host
-anterior deixa de autenticar imediatamente e a loja fica com exactamente um
-token ativo. A rotação é por claim/entrega — nunca por request normal, e não
-existe bootstrap token nem segundo mecanismo de autenticação. O plaintext
-nunca é persistido em D1, nunca entra em payload, audit, log, erro ou
+da loja — tudo no mesmo batch tudo-ou-nada: job `running` com lease, revogação,
+token novo (só o hash) e o audit da atribuição são UMA unidade, e uma falha em
+qualquer uma das quatro escritas (incluindo telemetria/audit) faz rollback da
+entrega inteira em vez de deixar um estado a meio. A identidade da entrega é um
+`claim_nonce` (UUID) gerado por tentativa e gravado só pelo statement que ganha
+a transição `pending -> running`; as escritas de token e o audit exigem
+igualdade exata desse nonce — `host_id` não chega, porque dois claims
+concorrentes do MESMO host deixam o job running com o mesmo `host_id`. Quem
+perde uma corrida de claim — mesmo do mesmo host, mesmo no mesmo milissegundo —
+grava zero linhas em todas as statements: não revoga nem cria token nenhum. O
+plaintext sai UMA vez, nesta resposta (`Cache-Control: no-store`). **Cada nova
+entrega invalida a anterior**: no re-claim do mesmo job (lease perdida), o
+token do host anterior deixa de autenticar imediatamente e a loja fica com
+exactamente um token ativo. A rotação é por claim/entrega — nunca por request
+normal, e não existe bootstrap token nem segundo mecanismo de autenticação. O
+plaintext nunca é persistido em D1, nunca entra em payload, audit, log, erro ou
 dashboard; a única exposição é esta resposta HTTPS ao host vencedor.
 
 O payload persistido do job é `provisionar/3`: só material estrutural
@@ -123,6 +131,15 @@ em `provisionar/3` sem material secreto antigo e o host recebe só o token
 novo. Um job cujo payload esteja estruturalmente corrompido é marcado
 `failed` com um erro seguro e o claim continua ao candidato seguinte: um job
 venenoso nunca bloqueia o pool.
+
+Nota de auditoria (decisão M2-B): o audit da **atribuição** vai dentro do
+batch do claim — é a única escrita cuja falha depois do commit destruiria uma
+entrega (o host ficava sem a credencial que lhe foi revogada). O audit do
+**resultado** final fica depois do commit de propósito: aí uma falha de
+telemetria devolve `500`, o host reenvia o resultado e a reentrega é
+confirmada na via idempotente — nenhuma credencial fica em risco, e incluir o
+INSERT no batch exigiria uma subquery para o `store_id` sem ganho de
+segurança.
 
 ## Lease e reporte de utilização (§3.19)
 
