@@ -1235,12 +1235,17 @@ Três notas para evitar leituras erradas:
 - **Idempotentes.** Reentregar um comando devolve o resultado anterior; não
   executa outra vez. Reentrega nunca produz erro por já ter sido aplicada.
   Guardar só os ids não chega para isso — é preciso guardar o **resultado**.
-  Congela-se por isso um **execution ledger** local no runtime, uma linha por
-  `command_id`, com no mínimo:
+  Congela-se por isso um **execution ledger** local no runtime, **uma linha
+  por tentativa de execução**, identificada por `(command_id, claim_nonce)` —
+  NÃO apenas por `command_id`. O `claim_nonce` é o identificador oficial da
+  tentativa, gerado pelo control plane em cada claim vencedor e devolvido ao
+  host na resposta do claim (7.2; para provisioning jobs é o `claim_nonce` da
+  APP D1). Cada linha tem no mínimo:
 
 | Campo | Notas |
 |---|---|
-| `command_id` | chave primária do ledger |
+| `command_id` | o id do comando/job |
+| `claim_nonce` | a tentativa — **a chave primária do ledger é o par `(command_id, claim_nonce)`** |
 | `status` | `running` \| `succeeded` \| `failed` |
 | `finished_at` | |
 | `result_summary` e/ou `result_ref` | suficiente para **reenviar** o resultado sem reexecutar |
@@ -1248,22 +1253,31 @@ Três notas para evitar leituras erradas:
   Sem PII e sem segredos — o ledger guarda o mínimo necessário para reenviar,
   não o material de trabalho.
 
-  Semântica:
+  Semântica (por TENTATIVA, não por job):
 
 ```
-command_id nunca visto
+(command_id, claim_nonce) nunca visto
   → executar
   → persistir o resultado no ledger local ANTES de confirmar ao control plane
-  → POST do resultado
+  → POST do resultado (com o claim_nonce da tentativa)
 
-mesmo command_id outra vez
+mesmo command_id + MESMO claim_nonce outra vez
   → NÃO executar
   → reenviar o resultado já persistido
+
+mesmo command_id + claim_nonce NOVO
+  → é uma NOVA tentativa (lease perdida, re-claim)
+  → recomeçar do passo 1
+  → NÃO reutilizar o resultado da tentativa anterior
 ```
 
   A ordem «persistir antes de confirmar» é o que cobre o caso em que a execução
-  terminou mas o POST do resultado se perdeu: na reentrega o comando já está no
-  ledger, não volta a correr, e o resultado real é reenviado.
+  terminou mas o POST do resultado se perdeu: na reentrega a tentativa já está
+  no ledger, não volta a correr, e o resultado real é reenviado. E a chave por
+  tentativa é o que cobre o caso simétrico: uma mensagem atrasada da tentativa
+  anterior — mesmo do mesmo host — não é retry idempotente da tentativa nova;
+  o control plane rejeita-a (a guarda do resultado exige o `claim_nonce` da
+  tentativa ativa) e o runtime não a confunde com trabalho seu.
 
   A **APP D1 continua source of truth** da existência e do estado do comando. O
   ledger local é apenas mecanismo de execução e idempotência do runtime, não uma
@@ -1377,10 +1391,17 @@ Um agente **por host**, distinto do `sincronizar.py`, que é **por loja**. A raz
 ```
 systemd: provisionador.timer  (host-level)
   → POST  https://agente.<dominio>/v1/provisioning/claim     (Bearer <HOST_TOKEN>)
+        ← job + agent_token (uma vez) + claim_nonce (identidade da tentativa)
   → executa os passos, idempotentes, um a um
-  → POST  https://agente.<dominio>/v1/provisioning/<job>/passo       (progresso)
-  → POST  https://agente.<dominio>/v1/provisioning/<job>/resultado
+  → POST  https://agente.<dominio>/v1/provisioning/<job>/passo       (progresso + claim_nonce)
+  → POST  https://agente.<dominio>/v1/provisioning/<job>/resultado   (resultado + claim_nonce)
 ```
+
+O `claim_nonce` identifica a tentativa: sem ele o passo e o resultado são
+recusados, e uma mensagem atrasada de uma tentativa anterior — mesmo do mesmo
+host — nunca atua sobre a tentativa nova. O execution ledger do host (secção
+5) é keyed por `(job_id, claim_nonce)`: mesmo nonce, reenvia o resultado
+persistido; nonce novo, recomeça do passo 1.
 
 Só HTTPS outbound. Nenhuma porta nova. O control plane continua sem conseguir
 ligar ao host.
@@ -1427,7 +1448,7 @@ Fase 1. É isso que dá ao dashboard estado real de uma loja que ainda não est�
 | Objeto | Source of truth | Projeção |
 |---|---|---|
 | Existência do provisioning job e o seu estado | APP D1 `provisioning_jobs` | — |
-| Execução e idempotência | ledger local no host (o mesmo da secção 5) | — |
+| Execução e idempotência | ledger local no host (o mesmo da secção 5), keyed por `(job_id, claim_nonce)` — uma linha por tentativa | — |
 | Existência real da loja no disco | host (`estado/<loja>/loja.txt`, `lojas/<loja>/`) | APP D1 `store_runtime_state` |
 | Registo de hosts | APP D1 `hosts` | — |
 

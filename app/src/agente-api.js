@@ -74,24 +74,40 @@ async function claimDeProvisionamento(request, env, autenticacao, _params, agora
   return json(resultado);
 }
 
-// POST /v1/provisioning/<job>/passo — progresso por passo nomeado.
+// POST /v1/provisioning/<job>/passo — progresso por passo nomeado. O corpo
+// traz o `claim_nonce` recebido no claim: é a identidade da tentativa, sem
+// ela a escrita não é sequer tentada (400).
 async function passoDeProvisionamento(request, env, autenticacao, [jobId], agora) {
   const corpo = await lerJsonOpcional(request);
   if (typeof corpo?.passo !== 'string') throw new ErroHttp(400, 'Passo em falta.');
+  if (typeof corpo?.claim_nonce !== 'string' || !corpo.claim_nonce) {
+    throw new ErroHttp(400, 'claim_nonce em falta — a tentativa identifica-se pelo nonce do claim.');
+  }
   return json(await registarPasso(env.APP_DB, {
-    jobId: decodificarId(jobId), hostId: autenticacao.hostId, passo: corpo.passo, agora,
+    jobId: decodificarId(jobId),
+    hostId: autenticacao.hostId,
+    passo: corpo.passo,
+    claimNonce: corpo.claim_nonce,
+    agora,
   }));
 }
 
-// POST /v1/provisioning/<job>/resultado — resultado final, idempotente.
+// POST /v1/provisioning/<job>/resultado — resultado final, idempotente POR
+// TENTATIVA ((job_id, claim_nonce)): a reentrega do mesmo resultado com o
+// mesmo nonce confirma sem reexecutar; um nonce de tentativa morta nunca
+// fecha a tentativa ativa.
 async function resultadoDeProvisionamento(request, env, autenticacao, [jobId], agora) {
   const corpo = await lerJsonOpcional(request);
   if (typeof corpo?.estado !== 'string') throw new ErroHttp(400, 'Resultado em falta.');
+  if (typeof corpo?.claim_nonce !== 'string' || !corpo.claim_nonce) {
+    throw new ErroHttp(400, 'claim_nonce em falta — a tentativa identifica-se pelo nonce do claim.');
+  }
   return json(await registarResultado(env.APP_DB, {
     jobId: decodificarId(jobId),
     hostId: autenticacao.hostId,
     estado: corpo.estado,
     erro: corpo.erro ?? null,
+    claimNonce: corpo.claim_nonce,
     agora,
   }));
 }

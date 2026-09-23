@@ -15,10 +15,13 @@
 // D1, payload, audit, log, erro ou dashboard. Cada nova entrega invalida a
 // anterior: no re-claim do mesmo job (lease perdida) só o host novo fica com
 // um token válido, e a loja nunca tem dois tokens ativos. Cada entrega é
-// identificada por um `claim_nonce` único (migration 0003): as escritas de
-// token e o audit da atribuição só correm se as autorizar a MESMA entrega que
-// ganhou o job — dois claims concorrentes do mesmo host não se invalidam
-// (ver reclamarJob).
+// identificada por um `claim_nonce` único (migration 0003), que é O
+// IDENTIFICADOR OFICIAL DA TENTATIVA: as escritas de token e o audit da
+// atribuição só correm se as autorizar a MESMA entrega que ganhou o job —
+// dois claims concorrentes do mesmo host não se invalidam (ver reclamarJob) —
+// e o passo e o resultado exigem o nonce da tentativa, por isso uma mensagem
+// atrasada da tentativa anterior (mesmo do MESMO host) nunca atua sobre a
+// tentativa nova (ver registarPasso/registarResultado).
 //
 // Formato do payload: `provisionar/3`, sem envelope. Jobs `provisionar/2`
 // (agent token em envelope cifrado dentro do payload) são TRANSICIONADOS no
@@ -48,7 +51,7 @@
 
 import { ErroHttp } from './http.js';
 import { gerarTokenOpaco, hashDeToken } from './agente.js';
-import { registoStatement, registar } from './audit.js';
+import { registoStatement } from './audit.js';
 import { REDIGIDO } from './segredos.js';
 
 export const TIPO_PROVISIONAR = 'provisionar';
@@ -193,13 +196,17 @@ const LIMITE_ERRO = 500;
 // Um AGENT_TOKEN/HOST_TOKEN em claro tem sempre esta forma (base64url sem
 // padding, 32 bytes → 43 caracteres). O control plane NUNCA conhece o valor
 // em claro — só o hash — por isso não pode redigir «a credencial conhecida»;
-// redige pela FORMA: qualquer sequência isolada de 43 caracteres do alfabeto
-// base64url é tratada como credencial e substituída antes de persistir. É o
-// mínimo seguro para a propriedade «plaintext nunca em D1/dashboard» mesmo
-// quando o host inclui o seu próprio token numa mensagem de erro — acidente
-// ou não. Falso positivo (uma string legítima de 43 caracteres redigida) é
-// aceitável num campo de erro; falso negativo não é.
-const SEGREDO_EM_TEXTO = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+// redige pela FORMA: QUALQUER sequência de 43+ caracteres do alfabeto
+// base64url é tratada como credencial e substituída antes de persistir. Sem
+// fronteiras de palavra: um token colado a outro texto (`Bearer<token>`,
+// `x<token>`, `<token>x`, dois tokens colados) é um segredo na mesma, e a
+// versão com fronteiras deixava esses casos passar (falso negativo provado
+// em review). É o mínimo seguro para a propriedade «plaintext nunca em
+// D1/dashboard» mesmo quando o host inclui o seu próprio token numa mensagem
+// de erro — acidente ou não. Falsos positivos conservadores (uma string
+// legítima comprida redigida, ou o texto colado ao token ir atrás) são
+// aceitáveis num campo de erro; falso negativo não é.
+const SEGREDO_EM_TEXTO = /[A-Za-z0-9_-]{43,}/g;
 
 // O recuo de cada tentativa, em formato de modificador SQLite — construído a
 // partir da constante, para não haver valores espalhados.
@@ -210,14 +217,23 @@ const RECUO_CASE = `CASE attempts ${RECUO_TENTATIVA_MINUTOS
 // Sweep oportunista — corre à entrada de cada operação de provisioning (não
 // há cron no Worker; cada endpoint é o ponto de manutenção):
 //   running com lease estourada e tentativas esgotadas → failed, terminal e
-//     visível (§5: «depois fica failed e visível»);
+//     visível (§5: «depois fica failed e visível»). O claim_nonce é limpo:
+//     a tentativa morreu SEM resultado aceite, por isso o nonce deixa de
+//     identificar tentativa válida nenhuma — um resultado tardio dessa
+//     tentativa é conflito, nunca fecho idempotente;
 //   running com lease estourada → pending outra vez, sem dono, com o recuo da
 //     tentativa seguinte em available_at. A tentativa já contou no claim. O
 //     expires_at volta a ser TTL de job, para o job continuar reclamável; o
-//     passo da tentativa morta é limpo AQUI — durante o recuo (5/15 min) o
-//     dashboard não pode mostrar o progresso de quem já perdeu a lease, só o
-//     last_error a explicar o recomeço (LOW-1);
+//     passo e o claim_nonce da tentativa morta são limpos AQUI — durante o
+//     recuo (5/15 min) o dashboard não pode mostrar o progresso de quem já
+//     perdeu a lease, só o last_error a explicar o recomeço (LOW-1), e o
+//     nonce morto não pode autorizar escritas contra a tentativa seguinte;
 //   pending com TTL esgotado → expired, e nunca mais é entregue.
+//
+// Onde o nonce NÃO é limpo: no fecho terminal pelo resultado da própria
+// tentativa (registarResultado) — aí o claim_nonce fica gravado no job
+// terminal, porque é ele que identifica a tentativa cuja reentrega do MESMO
+// resultado é idempotente (§«idempotência por tentativa»).
 export async function varrerJobsExpirados(db, agora = new Date()) {
   const iso = agora.toISOString();
   await db.batch([
@@ -341,10 +357,17 @@ export async function reclamarJob(db, { hostId, pool, agora = new Date() }) {
       // saudáveis. A guarda `estado = 'pending'` faz o marcador ser único
       // mesmo com dois hosts a vê-lo ao mesmo tempo — e nunca é um 500
       // repetido: na próxima iteração o candidato seguinte é outro. O audit
-      // da falha vai no MESMO batch, com guarda no `finished_at` que esta
-      // tentativa escreve: quem perde a corrida do marcador não duplica o
-      // registo — e uma falha do audit faz rollback do marcador em vez de um
-      // 500 com o job já falhado.
+      // da falha vai no MESMO batch e é no máximo UM por job: a guarda exige
+      // a transição que esta tentativa escreveu (`failed` com o `finished_at`
+      // dela) E a inexistência de um `job_falhado` para este alvo — dois
+      // hosts no mesmo milissegundo veem ambos o timestamp, mas só o primeiro
+      // batch a commitar grava o audit (o `NOT EXISTS` fecha a porta ao
+      // segundo). Quem perde a corrida do marcador não duplica o registo — e
+      // uma falha do audit faz rollback do marcador em vez de um 500 com o
+      // job já falhado.
+      // Quem perdeu a corrida do marcador vê `changes = 0` na sua statement
+      // — sabe que não foi ele a falhar o job, e o audit do vencedor já está
+      // garantido pelo NOT EXISTS. Não há nada mais a fazer com este job.
       await db.batch([
         db.prepare(
           `UPDATE provisioning_jobs
@@ -359,8 +382,10 @@ export async function reclamarJob(db, { hostId, pool, agora = new Date() }) {
           depois: { motivo: analise.motivo },
           agora,
           guarda: `EXISTS (SELECT 1 FROM provisioning_jobs
-            WHERE id = ? AND estado = 'failed' AND finished_at = ?)`,
-          guardaArgs: [candidato.id, iso],
+            WHERE id = ? AND estado = 'failed' AND finished_at = ?)
+            AND NOT EXISTS (SELECT 1 FROM audit_log
+              WHERE acao = 'provisionamento.job_falhado' AND alvo = ?)`,
+          guardaArgs: [candidato.id, iso, candidato.id],
         }),
       ]);
       continue;
@@ -428,6 +453,11 @@ export async function reclamarJob(db, { hostId, pool, agora = new Date() }) {
         id: candidato.id,
         tipo: TIPO_PROVISIONAR,
         lease_expira_em: leaseExpira,
+        // A identidade DESTA tentativa. Não é credencial — a autenticação
+        // continua a ser só o HOST_TOKEN — mas passo e resultado só são
+        // aceites com ele: é o que impede uma mensagem atrasada de uma
+        // tentativa anterior (mesmo deste host) de atuar sobre esta.
+        claim_nonce: nonce,
         payload: {
           versao: VERSAO_PAYLOAD,
           slug: analise.campos.slug,
@@ -442,39 +472,51 @@ export async function reclamarJob(db, { hostId, pool, agora = new Date() }) {
 }
 
 // A classificação de uma escrita recusada pela guarda condicional. A guarda
-// é o UPDATE (id + host_id + estado esperado); esta leitura é SÓ para
-// traduzir o insucesso na semântica 404/409 do contrato — nunca foi porta de
-// concorrência. Um job só é visível ao host que o detém: id de job de outro
-// host, ou de um job sem dono, é 404 — indistinguível de inexistente.
-async function falhaDeEscrita(db, jobId, hostId) {
+// é o UPDATE (id + host_id + estado='running' + claim_nonce); esta leitura é
+// SÓ para traduzir o insucesso na semântica 404/409 do contrato — nunca foi
+// porta de concorrência. Um job só é visível ao host que o detém: id de job
+// de outro host, ou de um job sem dono, é 404 — indistinguível de
+// inexistente. Dono certo com nonce que já não é o da tentativa ativa é 409:
+// a mensagem veio de uma tentativa morta e nunca pode atuar sobre a nova.
+async function falhaDeEscrita(db, jobId, hostId, claimNonce) {
   const job = await db.prepare(
-    `SELECT host_id, estado FROM provisioning_jobs
+    `SELECT host_id, estado, claim_nonce FROM provisioning_jobs
      WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}'`,
   ).bind(jobId).first();
   if (!job || job.host_id !== hostId) throw new ErroHttp(404, 'Job não encontrado.');
+  if (job.estado === 'running' && job.claim_nonce !== claimNonce) {
+    throw new ErroHttp(409, 'A tentativa deste claim_nonce já não está ativa.');
+  }
   throw new ErroHttp(409, 'O job já não está em execução.');
 }
 
-export async function registarPasso(db, { jobId, hostId, passo, agora = new Date() }) {
+export async function registarPasso(db, { jobId, hostId, passo, claimNonce, agora = new Date() }) {
   if (!PASSO_VALIDO.test(passo ?? '')) throw new ErroHttp(400, 'Passo inválido.');
   await varrerJobsExpirados(db, agora);
-  // A própria escrita é a guarda de ownership e de estado: se a lease expirou
-  // e outro host reclamou o job, este UPDATE grava zero linhas — o host antigo
-  // não corrompe o progresso do dono atual, mesmo que tenha validado tudo
-  // antes da lease morrer.
+  // A própria escrita é a guarda ATÓMICA de ownership, estado E tentativa —
+  // id + host_id + running + claim_nonce na mesma statement, sem
+  // read-then-write: se a lease expirou e o job foi reclamado outra vez,
+  // mesmo pelo MESMO host (nonce novo), este UPDATE grava zero linhas e uma
+  // mensagem atrasada da tentativa anterior nunca altera o progresso da
+  // tentativa ativa. Retries HTTP da MESMA tentativa trazem o mesmo nonce e
+  // passam normalmente.
   const r = await db.prepare(
     `UPDATE provisioning_jobs SET passo = ?
-     WHERE id = ? AND host_id = ? AND estado = 'running'`,
-  ).bind(passo, jobId, hostId).run();
-  if (r.meta.changes === 0) return falhaDeEscrita(db, jobId, hostId);
+     WHERE id = ? AND host_id = ? AND estado = 'running' AND claim_nonce = ?`,
+  ).bind(passo, jobId, hostId, claimNonce).run();
+  if (r.meta.changes === 0) return falhaDeEscrita(db, jobId, hostId, claimNonce);
   return { ok: true, passo };
 }
 
-// Resultado final. A reentrega do MESMO resultado é idempotente: confirma-se
-// sem escrever nada — é o par do execution ledger do lado do host (§5), que
-// reenvia o resultado até ter a confirmação.
+// Resultado final. A identidade da tentativa é (job_id, claim_nonce): só o
+// nonce entregue no claim desta tentativa fecha o job — um resultado
+// atrasado de uma tentativa anterior (mesmo host, nonce velho) nunca fecha a
+// tentativa nova. A reentrega do MESMO resultado DA MESMA TENTATIVA é
+// idempotente: confirma-se sem escrever nada — é o par do execution ledger
+// do lado do host (§5), que reenvia o resultado até ter a confirmação. Um
+// nonce antigo NUNCA é tratado como retry idempotente da tentativa nova.
 export async function registarResultado(db, {
-  jobId, hostId, estado, erro = null, agora = new Date(),
+  jobId, hostId, estado, erro = null, claimNonce, agora = new Date(),
 }) {
   if (estado !== 'succeeded' && estado !== 'failed') {
     throw new ErroHttp(400, 'Resultado inválido.');
@@ -486,43 +528,62 @@ export async function registarResultado(db, {
     ? null
     : String(erro).replace(SEGREDO_EM_TEXTO, REDIGIDO).slice(0, LIMITE_ERRO);
   await varrerJobsExpirados(db, agora);
-  // Como no passo: a escrita condicional é a única porta. Dois resultados
-  // divergentes em corrida — o mesmo host a reenviar, ou o host antigo contra
-  // o novo dono — só um grava; o outro cai na classificação e recebe 409/404.
-  const r = await db.prepare(
-    `UPDATE provisioning_jobs SET estado = ?, last_error = ?, finished_at = ?
-     WHERE id = ? AND host_id = ? AND estado = 'running'`,
-  ).bind(estado, erroLimpo, agora.toISOString(), jobId, hostId).run();
-  if (r.meta.changes === 1) {
-    const job = await db.prepare(
-      'SELECT store_id FROM provisioning_jobs WHERE id = ?',
-    ).bind(jobId).first();
-    // O audit do resultado fica DEPOIS do commit de propósito — ao contrário
-    // do claim, aqui uma falha de audit não põe credencial nenhuma em risco:
-    // o host reenvia o resultado e a reentrega é confirmada na via idempotente.
-    // Incluí-lo no batch exigiria um INSERT com subquery para o store_id, sem
-    // ganho de segurança (decisão registada no CONTRATO-API).
-    await registar(db, {
-      storeId: job.store_id,
-      ator: `host:${hostId}`,
-      acao: 'provisionamento.job_resultado',
-      alvo: jobId,
-      depois: { estado },
-      agora,
-    });
-    return { ok: true, estado };
-  }
+  const iso = agora.toISOString();
+
+  // O store_id é lido ANTES do batch para o CONTEÚDO do audit — não é
+  // autorização (a autorização é a guarda do UPDATE lá dentro): a coluna é
+  // imutável durante a vida do job, como no claim.
+  const paraAudit = await db.prepare(
+    'SELECT store_id FROM provisioning_jobs WHERE id = ?',
+  ).bind(jobId).first();
+  // A transição terminal e o audit da primeira aceitação são UMA unidade
+  // tudo-ou-nada (§«Auditáveis»: emissão e resultado entram no audit_log). O
+  // audit tem a MESMA guarda da transição — o estado terminal, o host, o
+  // nonce e o finished_at que esta escrita grava — mais um NOT EXISTS contra
+  // duplicados: se a telemetria falhar, o batch inteiro faz rollback, o job
+  // fica running e o host reenvia; se duas entregas idênticas correrem em
+  // paralelo, só a primeira grava o audit. Nunca um terminal sem audit da
+  // aceitação, nunca dois audits da mesma aceitação. O job terminal fica com
+  // o claim_nonce gravado DE PROPÓSITO: é a identidade da tentativa que o
+  // fechou, contra a qual a reentrega do mesmo resultado é reconhecida.
+  const [fechado] = await db.batch([
+    db.prepare(
+      `UPDATE provisioning_jobs SET estado = ?, last_error = ?, finished_at = ?
+       WHERE id = ? AND host_id = ? AND estado = 'running' AND claim_nonce = ?`,
+    ).bind(estado, erroLimpo, iso, jobId, hostId, claimNonce),
+    ...(paraAudit
+      ? [registoStatement(db, {
+        storeId: paraAudit.store_id,
+        ator: `host:${hostId}`,
+        acao: 'provisionamento.job_resultado',
+        alvo: jobId,
+        depois: { estado },
+        agora,
+        guarda: `EXISTS (SELECT 1 FROM provisioning_jobs
+          WHERE id = ? AND estado = ? AND host_id = ? AND claim_nonce = ?
+            AND finished_at = ?)
+          AND NOT EXISTS (SELECT 1 FROM audit_log
+            WHERE acao = 'provisionamento.job_resultado' AND alvo = ?)`,
+        guardaArgs: [jobId, estado, hostId, claimNonce, iso, jobId],
+      })]
+      : []),
+  ]);
+  if (fechado.meta.changes === 1) return { ok: true, estado };
 
   const job = await db.prepare(
-    `SELECT host_id, estado, last_error FROM provisioning_jobs
+    `SELECT host_id, estado, last_error, claim_nonce FROM provisioning_jobs
      WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}'`,
   ).bind(jobId).first();
   if (!job || job.host_id !== hostId) throw new ErroHttp(404, 'Job não encontrado.');
-  if (job.estado === 'succeeded' || job.estado === 'failed') {
+  // Idempotência POR TENTATIVA: só um terminal fechado pelo MESMO nonce pode
+  // ser retry da mesma entrega. Com nonce diferente — tentativa morta, ou
+  // tentativa nova depois de um terminal — é conflito, nunca confirmação.
+  if ((job.estado === 'succeeded' || job.estado === 'failed')
+      && job.claim_nonce === claimNonce) {
     if (job.estado === estado && (job.last_error ?? null) === erroLimpo) {
       return { ok: true, idempotente: true, estado: job.estado };
     }
     throw new ErroHttp(409, 'O job já tem um resultado final diferente.');
   }
-  throw new ErroHttp(409, 'O job já não está em execução.');
+  throw new ErroHttp(409, 'O job já não está em execução nesta tentativa.');
 }

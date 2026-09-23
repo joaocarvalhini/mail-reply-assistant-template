@@ -67,8 +67,8 @@ SHA-256; o valor em claro vive no host.
 | `GET /v1/credenciais` | agente | `{ "microsoft": { "access_token", "expires_at" }?, "shopify": {...}? }`, `Cache-Control: no-store`. Só material de curta duração, só da loja do token. Cada entrega entra no audit_log — nunca valores. |
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
 | `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — **ausente ou `{}`**; `null`, array, escalar ou qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
-| `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` na própria statement): a guarda de ownership é a escrita, não uma leitura prévia. Id percent-encoded inválido é `400`. |
-| `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos). Idempotente: a reentrega do mesmo resultado confirma sem reexecutar; divergente é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. O `erro` é truncado a 500 caracteres e qualquer sequência com a FORMA de um token (base64url, 43 caracteres) é redigida antes de persistir — o control plane só conhece o hash, por isso a redação é pela forma, e um host que inclua o seu próprio `AGENT_TOKEN` numa mensagem de erro não o vê em D1 nem no dashboard. |
+| `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`, **mais `claim_nonce` obrigatório no corpo** — a identidade da tentativa, recebida no claim; em falta é `400`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` + `claim_nonce` na própria statement): a guarda de ownership e de tentativa é a escrita, não uma leitura prévia. Um nonce de tentativa morta — mesmo do mesmo host — é `409` e nunca altera o passo da tentativa ativa. Id percent-encoded inválido é `400`. |
+| `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos, **mais `claim_nonce` obrigatório no corpo**). Idempotente **por tentativa** (`job_id` + `claim_nonce`): a reentrega do mesmo resultado com o mesmo nonce confirma sem reexecutar; divergente na mesma tentativa é `409`; um nonce de tentativa anterior nunca fecha a tentativa ativa nem é tratado como retry idempotente — é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. O job terminal **fica com o `claim_nonce` gravado** — é contra ele que a reentrega é reconhecida; o sweep só o limpa quando a tentativa morre sem resultado aceite. O `erro` é truncado a 500 caracteres e qualquer sequência com a FORMA de um token (base64url, **43 ou mais caracteres, sem fronteiras de palavra** — colado a outro texto também é redigido) é redigida **antes** do truncamento — o control plane só conhece o hash, por isso a redação é pela forma, e um host que inclua o seu próprio `AGENT_TOKEN` numa mensagem de erro não o vê em D1 nem no dashboard. |
 
 Corpos do plano de agente têm limite de 16 KB **em bytes, aplicado durante a
 leitura do stream** — um corpo chunked sem `Content-Length` não contorna o
@@ -98,9 +98,23 @@ tentativas (só em `pending`).
 
 ```json
 { "job": { "id": "...", "tipo": "provisionar", "lease_expira_em": "...",
+           "claim_nonce": "<uuid desta tentativa>",
            "payload": { "versao": "provisionar/3", "slug": "...", "nome": "...",
                         "desired_revision": 1, "agent_token": "<em claro, uma vez>" } } }
 ```
+
+**O `claim_nonce` é o identificador oficial da tentativa** (decisão fechada no
+hardening M2-A/M2-B). Cada claim vencedor gera um nonce único, devolvido aqui
+juntamente com o job e o token. **Não é credencial** — a autenticação continua
+a ser exclusivamente o `HOST_TOKEN` — e por isso pode viajar no protocolo
+host/control-plane; não aparece no dashboard, em URLs, em logs desnecessários
+nem no audit como segredo. O host devolve-o no corpo do POST de passo e do
+POST de resultado; o servidor só aceita essas escritas quando `id` +
+`estado = 'running'` + `host_id` do autenticado + `claim_nonce` batem todos —
+uma mensagem atrasada da tentativa anterior do MESMO host nunca atua sobre a
+tentativa nova, e retries HTTP da MESMA tentativa usam o mesmo nonce recebido
+no claim. O execution ledger do runtime (§5) é keyed por
+(`job_id`, `claim_nonce`), nunca só por `job_id`.
 
 **O `agent_token` é cunhado no claim, não na criação do job (M4).** Cada claim
 vencedor gera um token NOVO (CSPRNG), revoga o(s) token(s) ativo(s) anterior(es)
@@ -132,14 +146,21 @@ novo. Um job cujo payload esteja estruturalmente corrompido é marcado
 `failed` com um erro seguro e o claim continua ao candidato seguinte: um job
 venenoso nunca bloqueia o pool.
 
-Nota de auditoria (decisão M2-B): o audit da **atribuição** vai dentro do
-batch do claim — é a única escrita cuja falha depois do commit destruiria uma
-entrega (o host ficava sem a credencial que lhe foi revogada). O audit do
-**resultado** final fica depois do commit de propósito: aí uma falha de
-telemetria devolve `500`, o host reenvia o resultado e a reentrega é
-confirmada na via idempotente — nenhuma credencial fica em risco, e incluir o
-INSERT no batch exigiria uma subquery para o `store_id` sem ganho de
-segurança.
+Nota de auditoria (decisão M2-B, revista no hardening final): o audit da
+**atribuição** vai dentro do batch do claim — é a escrita cuja falha depois do
+commit destruiria uma entrega (o host ficava sem a credencial que lhe foi
+revogada). O audit do **resultado** também vai DENTRO do batch da transição
+terminal: a regra «emissão e resultado entram no audit_log» exige que um
+terminal aceite tenha SEMPRE o seu audit, e a versão pós-commit podia deixar
+um job terminal sem audit se a telemetria falhasse depois do UPDATE (o retry
+idempotente confirmava sem o recriar). A guarda do audit é a mesma da
+transição (estado terminal + host + `claim_nonce` + `finished_at` que a
+escrita grava) mais um `NOT EXISTS` contra duplicados: uma falha de
+telemetria faz rollback da transição inteira — o job fica `running` e o host
+reenvia — e nunca há dois audits da mesma aceitação. O `store_id` para o
+conteúdo do audit é lido antes do batch (coluna imutável, como no claim); a
+autorização continua a ser só a guarda condicional. O retry idempotente não
+duplica audit: confirma sem escrever nada.
 
 ## Lease e reporte de utilização (§3.19)
 

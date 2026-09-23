@@ -46,8 +46,11 @@ job criado`:
 - `src/provisioning.js` — criação do provisioning job, uma só vez, pelo
   control plane; o AGENT_TOKEN é cunhado no claim (M4), nunca na criação; cada
   entrega de claim é identificada por um `claim_nonce` único (migration 0003) —
-  as escritas de token e o audit da atribuição exigem igualdade exata desse
-  nonce, por isso dois claims concorrentes do MESMO host não se invalidam;
+  é o identificador oficial da tentativa: as escritas de token e o audit da
+  atribuição exigem igualdade exata desse nonce (dois claims concorrentes do
+  MESMO host não se invalidam), e o passo e o resultado também o exigem (uma
+  mensagem atrasada de uma tentativa anterior nunca atua sobre a tentativa
+  nova);
 - `content/onboarding-mapa.json` — projeção do mapa onb.* → ficha (gerada por
   `python -m admissao.projecao_app`; nunca editada à mão);
 - `ui/` — o dashboard (React + TypeScript + Vite, §3.5), com package.json e
@@ -105,8 +108,22 @@ aplicação futura à D1 real (nunca foi aplicada):
    registada, e `INSERT` de nome duplicado recusado.
 
 A 0003 (`claim_nonce`) não tem dados que a possam fazer falhar — é um
-`ALTER TABLE ADD COLUMN` simples, idempotente na re-aplicação manual (o
-«duplicate column name» é a prova de que a coluna já lá está).
+`ALTER TABLE ADD COLUMN` simples. **Não é idempotente sob execução SQL
+estrita**: reexecutada manualmente falha com «duplicate column name» (o
+SQLite não tem `ADD COLUMN IF NOT EXISTS`). É segura operacionalmente porque
+o wrangler não re-aplica migrations já registadas em `d1_migrations`; só o
+runner de migrations dos testes tolera esse erro exato, para a re-aplicação
+da suite não falhar. Não contar com «idempotente na re-aplicação manual».
+
+**Ordem operacional de deploy (0003 e seguintes):**
+
+1. aplicar as migrations necessárias à APP D1;
+2. confirmar o schema (`PRAGMA table_info(provisioning_jobs);` — a coluna
+   `claim_nonce` tem de lá estar);
+3. só depois fazer deploy do código que referencia `claim_nonce`.
+
+Se o código subir antes da 0003, **o provisioning quebra**: o claim, o passo
+e o resultado referenciam a coluna em todas as statements de escrita.
 
 
 

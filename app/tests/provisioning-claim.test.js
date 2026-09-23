@@ -23,6 +23,7 @@
 // data futura (há uma regressão explícita no fim do ficheiro).
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { criarWorker } from '../src/worker.js';
@@ -123,9 +124,15 @@ test('o claim entrega um job do pool, com o agent token cunhado na entrega', asy
   assert.ok(!r.texto.includes('envelope'));
   // A lease deriva do relógio do cenário, não da data do sistema.
   assert.equal(job.lease_expira_em, leaseDe(AGORA));
+  // A identidade da tentativa vem na resposta: um nonce único por claim
+  // vencedor (UUID CSPRNG). Não é credencial — mas passo e resultado exigem-no.
+  assert.match(
+    job.claim_nonce,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
 
   const gravado = await m.env.APP_DB.prepare(
-    'SELECT estado, host_id, attempts, started_at, passo, last_error FROM provisioning_jobs WHERE id = ?',
+    'SELECT estado, host_id, attempts, started_at, passo, last_error, claim_nonce FROM provisioning_jobs WHERE id = ?',
   ).bind(job.id).first();
   assert.equal(gravado.estado, 'running');
   assert.equal(gravado.host_id, 'host-a');
@@ -133,6 +140,7 @@ test('o claim entrega um job do pool, com o agent token cunhado na entrega', asy
   assert.equal(gravado.started_at, AGORA.toISOString());
   assert.equal(gravado.passo, null);
   assert.equal(gravado.last_error, null);
+  assert.equal(gravado.claim_nonce, job.claim_nonce);
 
   // O token entregue é o que autentica a loja: o hash dele é a ÚNICA coisa
   // que ficou gravada, ligada à loja do job, e é a única linha ativa.
@@ -206,7 +214,7 @@ test('o passo regista progresso; outro host não o falsifica', async () => {
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
 
   const r = await m.pedir(`/v1/provisioning/${job.id}/passo`, {
-    bearer: m.hostA, corpo: { passo: 'estado' },
+    bearer: m.hostA, corpo: { passo: 'estado', claim_nonce: job.claim_nonce },
   });
   assert.equal(r.estado, 200);
   const gravado = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
@@ -214,12 +222,38 @@ test('o passo regista progresso; outro host não o falsifica', async () => {
 
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
-      bearer: m.hostB, corpo: { passo: 'bases' },
+      bearer: m.hostB, corpo: { passo: 'bases', claim_nonce: job.claim_nonce },
     })).estado,
     404,
   );
   const depois = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
   assert.equal(depois.passo, 'estado');
+});
+
+test('o passo exige o claim_nonce da tentativa: sem ele é 400, antes de qualquer guarda', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  for (const corpo of [
+    { passo: 'estado' }, // sem nonce
+    { passo: 'estado', claim_nonce: 42 }, // tipo errado
+    { passo: 'estado', claim_nonce: '' }, // vazio
+  ]) {
+    assert.equal(
+      (await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo })).estado,
+      400,
+      JSON.stringify(corpo),
+    );
+  }
+  // E o nonce errado — com o job running e o host certo — é 409, não escrita.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+      bearer: m.hostA, corpo: { passo: 'estado', claim_nonce: crypto.randomUUID() },
+    })).estado,
+    409,
+  );
+  const intacto = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
+  assert.equal(intacto.passo, null);
 });
 
 test('o passo tem alfabeto fechado', async () => {
@@ -228,8 +262,9 @@ test('o passo tem alfabeto fechado', async () => {
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
   for (const passo of ['../etc', 'Com Espaço', 'passo!<script>', '']) {
     assert.equal(
-      (await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo: { passo } }))
-        .estado,
+      (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+        bearer: m.hostA, corpo: { passo, claim_nonce: job.claim_nonce },
+      })).estado,
       400,
       JSON.stringify(passo),
     );
@@ -241,7 +276,10 @@ test('id percent-encoded inválido é 400, não 500', async () => {
   await comJob(m);
   for (const caminho of ['/v1/provisioning/%ZZ/passo', '/v1/provisioning/%ZZ/resultado']) {
     const r = await m.pedir(caminho, {
-      bearer: m.hostA, corpo: caminho.endsWith('passo') ? { passo: 'env' } : { estado: 'succeeded' },
+      bearer: m.hostA,
+      corpo: caminho.endsWith('passo')
+        ? { passo: 'env', claim_nonce: 'n-1' }
+        : { estado: 'succeeded', claim_nonce: 'n-1' },
     });
     assert.equal(r.estado, 400, caminho);
     assert.ok(!r.texto.includes('URIError'), caminho);
@@ -254,19 +292,22 @@ test('o resultado final grava, e a reentrega é idempotente', async () => {
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
 
   const r = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-    bearer: m.hostA, corpo: { estado: 'succeeded' },
+    bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
   });
   assert.equal(r.estado, 200);
   assert.equal(m.json(r).estado, 'succeeded');
   const final = await m.env.APP_DB.prepare(
-    'SELECT estado, finished_at FROM provisioning_jobs WHERE id = ?',
+    'SELECT estado, finished_at, claim_nonce FROM provisioning_jobs WHERE id = ?',
   ).bind(job.id).first();
   assert.equal(final.estado, 'succeeded');
   assert.equal(final.finished_at, AGORA.toISOString());
+  // O terminal fechado pelo resultado da tentativa GUARDA o nonce: é contra
+  // ele que a reentrega idempotente é reconhecida.
+  assert.equal(final.claim_nonce, job.claim_nonce);
 
   // Reentrega idêntica: 200, sem escrever nada.
   const replay = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-    bearer: m.hostA, corpo: { estado: 'succeeded' },
+    bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
   });
   assert.equal(replay.estado, 200);
   assert.equal(m.json(replay).idempotente, true);
@@ -275,10 +316,18 @@ test('o resultado final grava, e a reentrega é idempotente', async () => {
   ).bind(job.id).first();
   assert.equal(igual.finished_at, final.finished_at);
 
-  // Reentrega divergente: conflito.
+  // Reentrega divergente (mesma tentativa): conflito.
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-      bearer: m.hostA, corpo: { estado: 'failed', erro: 'outro desfecho' },
+      bearer: m.hostA,
+      corpo: { estado: 'failed', erro: 'outro desfecho', claim_nonce: job.claim_nonce },
+    })).estado,
+    409,
+  );
+  // E um nonce que não é o da tentativa NUNCA é retry idempotente: 409.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: crypto.randomUUID() },
     })).estado,
     409,
   );
@@ -290,13 +339,20 @@ test('o resultado de outro host é 404; estado fora do vocabulário é 400', asy
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-      bearer: m.hostB, corpo: { estado: 'succeeded' },
+      bearer: m.hostB, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
     })).estado,
     404,
   );
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-      bearer: m.hostA, corpo: { estado: 'concluido' },
+      bearer: m.hostA, corpo: { estado: 'concluido', claim_nonce: job.claim_nonce },
+    })).estado,
+    400,
+  );
+  // Sem claim_nonce nem chega à guarda: 400.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'succeeded' },
     })).estado,
     400,
   );
@@ -309,8 +365,9 @@ test('H1: host A valida, a lease expira, host B reclama — A já não escreve n
   await comJob(m);
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
   assert.equal(
-    (await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo: { passo: 'env' } }))
-      .estado,
+    (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+      bearer: m.hostA, corpo: { passo: 'env', claim_nonce: job.claim_nonce },
+    })).estado,
     200,
   );
 
@@ -319,7 +376,7 @@ test('H1: host A valida, a lease expira, host B reclama — A já não escreve n
   m.avancar(31);
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
-      bearer: m.hostA, corpo: { passo: 'bases' },
+      bearer: m.hostA, corpo: { passo: 'bases', claim_nonce: job.claim_nonce },
     })).estado,
     404,
   );
@@ -334,20 +391,23 @@ test('H1: host A valida, a lease expira, host B reclama — A já não escreve n
   m.avancar(6);
   const deB = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
   assert.equal(deB.estado, 200);
-  assert.equal(m.json(deB).job.id, job.id);
+  const jobB = m.json(deB).job;
+  assert.equal(jobB.id, job.id);
+  // Tentativa nova, nonce novo: a identidade da tentativa mudou.
+  assert.notEqual(jobB.claim_nonce, job.claim_nonce);
 
   // A, com o job que validou na mão, tenta escrever: passo e resultado são
-  // recusados — a escrita condicional (id + host + running) é a guarda, e o
-  // progresso de B não é corrompido.
+  // recusados — a escrita condicional (id + host + running + nonce) é a
+  // guarda, e o progresso de B não é corrompido.
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
-      bearer: m.hostA, corpo: { passo: 'token' },
+      bearer: m.hostA, corpo: { passo: 'token', claim_nonce: job.claim_nonce },
     })).estado,
     404,
   );
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-      bearer: m.hostA, corpo: { estado: 'succeeded' },
+      bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
     })).estado,
     404,
   );
@@ -361,7 +421,7 @@ test('H1: host A valida, a lease expira, host B reclama — A já não escreve n
 
   // E o resultado legítimo do dono atual vence: é o de B que fica gravado.
   const deBResultado = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-    bearer: m.hostB, corpo: { estado: 'failed', erro: 'falhou no host b' },
+    bearer: m.hostB, corpo: { estado: 'failed', erro: 'falhou no host b', claim_nonce: jobB.claim_nonce },
   });
   assert.equal(deBResultado.estado, 200);
   const final = await m.env.APP_DB.prepare(
@@ -379,13 +439,14 @@ test('H1: dois resultados divergentes — só um vence, o outro é 409', async (
   // recebe 409 — o estado final é o do vencedor.
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-      bearer: m.hostA, corpo: { estado: 'succeeded' },
+      bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
     })).estado,
     200,
   );
   assert.equal(
     (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-      bearer: m.hostA, corpo: { estado: 'failed', erro: 'tarde demais' },
+      bearer: m.hostA,
+      corpo: { estado: 'failed', erro: 'tarde demais', claim_nonce: job.claim_nonce },
     })).estado,
     409,
   );
@@ -406,19 +467,23 @@ test('M1: a lease expirada volta a pending com recuo crescente, e o limite falha
   // LOW-1: a tentativa morta chega a ter progresso; durante o recuo o
   // dashboard não o pode mostrar — passo limpo, só o last_error explica.
   assert.equal(
-    (await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo: { passo: 'env' } }))
-      .estado,
+    (await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+      bearer: m.hostA, corpo: { passo: 'env', claim_nonce: job.claim_nonce },
+    })).estado,
     200,
   );
   m.avancar(31);
   assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
   const depoisDoPrimeiro = await m.env.APP_DB.prepare(
-    'SELECT attempts, available_at, estado, passo, last_error, host_id FROM provisioning_jobs WHERE id = ?',
+    'SELECT attempts, available_at, estado, passo, last_error, host_id, claim_nonce FROM provisioning_jobs WHERE id = ?',
   ).bind(job.id).first();
   assert.equal(depoisDoPrimeiro.attempts, 1);
   assert.equal(depoisDoPrimeiro.estado, 'pending');
   assert.equal(depoisDoPrimeiro.passo, null); // LOW-1
   assert.equal(depoisDoPrimeiro.host_id, null);
+  // A tentativa morreu sem resultado: o nonce deixa de identificar tentativa
+  // válida e é limpo — não pode autorizar escritas contra a próxima.
+  assert.equal(depoisDoPrimeiro.claim_nonce, null);
   assert.equal(depoisDoPrimeiro.last_error, 'lease expirou sem resultado');
   // E a leitura do dashboard durante o recuo mostra o mesmo: sem passo morto.
   const visao = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
@@ -799,7 +864,7 @@ test('LOW: um AGENT_TOKEN incluído no erro do host é redigido — plaintext nu
 
   const r = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
     bearer: m.hostA,
-    corpo: { estado: 'failed', erro: `falhou com credencial ${token} no host` },
+    corpo: { estado: 'failed', erro: `falhou com credencial ${token} no host`, claim_nonce: job.claim_nonce },
   });
   assert.equal(r.estado, 200);
 
@@ -820,10 +885,60 @@ test('LOW: um AGENT_TOKEN incluído no erro do host é redigido — plaintext nu
   // feita sobre o valor já redigido.
   const replay = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
     bearer: m.hostA,
-    corpo: { estado: 'failed', erro: `falhou com credencial ${token} no host` },
+    corpo: { estado: 'failed', erro: `falhou com credencial ${token} no host`, claim_nonce: job.claim_nonce },
   });
   assert.equal(replay.estado, 200);
   assert.equal(m.json(replay).idempotente, true);
+});
+
+// A redação é por FORMA e sem fronteiras de palavra: qualquer sequência
+// base64url de 43+ caracteres é redigida ANTES do truncamento. Cada caso
+// monta um job novo (o anterior fecha `failed` e abre recuperação) e prova
+// que o token não persiste em claro — falsos positivos conservadores (texto
+// colado redigido junto) são aceites de propósito.
+test('LOW: last_error adversarial — token colado, encapsulado ou a atravessar o limite nunca persiste', async () => {
+  const m = await montar();
+  // Um token com a forma real, para todos os casos (o valor não precisa de
+  // existir na base — a redação é pela forma).
+  const token = 'A'.repeat(43);
+  const casos = [
+    ['sozinho', token],
+    ['Bearer colado', `Bearer${token}`],
+    ['prefixo colado', `x${token}`],
+    ['sufixo colado', `${token}x`],
+    ['sufixo com separador base64url', `${token}-bak`],
+    ['rótulo colado', `AGENT_TOKEN_${token}`],
+    ['dois tokens colados', `${token}${'B'.repeat(43)}`],
+    ['percent-encoding antes', `%3D${token}`],
+    ['JSON/repr', `{"erro":"falhou ${token} ao gravar"}`],
+    // No limite de 500, o corte pode levar parte do próprio marcador — o
+    // invariante é o token (e qualquer fragmento dele) nunca persistir.
+    ['a atravessar o limite de 500', `${'á'.repeat(495)}${token}`, false],
+    ['dentro do limite', `${'á'.repeat(400)}${token}${'á'.repeat(57)}`],
+  ];
+  for (const [nome, erro, esperaRedigido = true] of casos) {
+    await comJob(m);
+    const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+    assert.equal(r.estado, 200, nome);
+    const { job } = m.json(r);
+    const res = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA,
+      corpo: { estado: 'failed', erro, claim_nonce: job.claim_nonce },
+    });
+    assert.equal(res.estado, 200, nome);
+    const gravado = await m.env.APP_DB.prepare(
+      'SELECT last_error FROM provisioning_jobs WHERE id = ?',
+    ).bind(job.id).first();
+    assert.ok(!gravado.last_error.includes(token), `${nome}: token persistiu em claro`);
+    // Nem um fragmento inicial do token — o corte de 500 não pode salvar um
+    // pedaço de credencial.
+    assert.ok(
+      !gravado.last_error.includes(token.slice(0, 8)),
+      `${nome}: fragmento do token persistiu`,
+    );
+    assert.ok(gravado.last_error.includes('[redigido]') || !esperaRedigido, nome);
+    assert.ok(gravado.last_error.length <= 500, nome);
+  }
 });
 
 // ── M4 transição — jobs provisionar/2 existentes ────────────────────────────
@@ -986,7 +1101,9 @@ test('M3: corpo pequeno em stream (sem Content-Length) continua a funcionar', as
     bearer: m.hostA,
     corpoStream: new ReadableStream({
       start(controlador) {
-        controlador.enqueue(new TextEncoder().encode(JSON.stringify({ passo: 'env' })));
+        controlador.enqueue(new TextEncoder().encode(
+          JSON.stringify({ passo: 'env', claim_nonce: job.claim_nonce }),
+        ));
         controlador.close();
       },
     }),
@@ -1069,9 +1186,11 @@ test('o agent token não fica no audit, na base nem em leituras do dashboard', a
   const m = await montar();
   await comJob(m);
   const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
-  await m.pedir(`/v1/provisioning/${job.id}/passo`, { bearer: m.hostA, corpo: { passo: 'token' } });
+  await m.pedir(`/v1/provisioning/${job.id}/passo`, {
+    bearer: m.hostA, corpo: { passo: 'token', claim_nonce: job.claim_nonce },
+  });
   await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
-    bearer: m.hostA, corpo: { estado: 'succeeded' },
+    bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
   });
   const token = job.payload.agent_token;
 
@@ -1079,10 +1198,11 @@ test('o agent token não fica no audit, na base nem em leituras do dashboard', a
   assert.ok(auditoria.results.length >= 2);
   assert.ok(!JSON.stringify(auditoria.results).includes(token));
 
-  // A leitura do dashboard nunca traz payload nem token.
+  // A leitura do dashboard nunca traz payload, token nem claim_nonce.
   const visao = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
   assert.ok(!JSON.stringify(visao).includes(token));
   assert.ok(!('payload' in visao));
+  assert.ok(!('claim_nonce' in visao));
 
   // E o plaintext não existe em NENHUMA coluna de texto da APP D1: varre
   // todas as tabelas à procura do valor bruto.
@@ -1100,4 +1220,256 @@ test('o agent token não fica no audit, na base nem em leituras do dashboard', a
     }
   }
   assert.deepEqual(encontrado, [], `plaintext encontrado em: ${encontrado.join(', ')}`);
+});
+
+// ── HIGH — ATTEMPT IDENTITY: o claim_nonce é o identificador da tentativa ───
+//
+// O cenário do reviewer: o MESMO host ganha a tentativa 1 (nonce N1), a lease
+// expira, o MESMO host ganha a tentativa 2 (nonce N2). Mensagens atrasadas de
+// N1 nunca podem atuar sobre N2 — e o resultado legítimo de N2 é aceite.
+
+test('HIGH: passo/resultado atrasados da tentativa 1 (mesmo host) nunca atuam sobre a tentativa 2', async () => {
+  const m = await montar();
+  await comJob(m);
+
+  // Tentativa 1 — host A, nonce N1.
+  const deA1 = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).job;
+  const n1 = deA1.claim_nonce;
+
+  // A lease expira; o sweep reenfileira (nonce limpo) e o MESMO host ganha a
+  // tentativa 2 — nonce N2, diferente.
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  m.avancar(6);
+  const deA2 = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA })).job;
+  const n2 = deA2.claim_nonce;
+  assert.equal(deA2.id, deA1.id);
+  assert.notEqual(n2, n1);
+
+  // Passo atrasado de N1: rejeitado (409), e não altera o passo de N2.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${deA1.id}/passo`, {
+      bearer: m.hostA, corpo: { passo: 'env', claim_nonce: n1 },
+    })).estado,
+    409,
+  );
+  let intacto = await m.env.APP_DB.prepare(
+    'SELECT estado, passo, claim_nonce, attempts FROM provisioning_jobs WHERE id = ?',
+  ).bind(deA1.id).first();
+  assert.deepEqual(
+    { estado: intacto.estado, passo: intacto.passo, claim_nonce: intacto.claim_nonce },
+    { estado: 'running', passo: null, claim_nonce: n2 },
+  );
+
+  // O passo de N2 passa normalmente.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${deA1.id}/passo`, {
+      bearer: m.hostA, corpo: { passo: 'env', claim_nonce: n2 },
+    })).estado,
+    200,
+  );
+
+  // Resultado succeeded atrasado de N1: rejeitado; N2 continua running.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${deA1.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: n1 },
+    })).estado,
+    409,
+  );
+  // Resultado failed atrasado de N1: idem.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${deA1.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'failed', erro: 'velho', claim_nonce: n1 },
+    })).estado,
+    409,
+  );
+  intacto = await m.env.APP_DB.prepare(
+    'SELECT estado, passo, claim_nonce FROM provisioning_jobs WHERE id = ?',
+  ).bind(deA1.id).first();
+  assert.deepEqual(
+    { estado: intacto.estado, passo: intacto.passo, claim_nonce: intacto.claim_nonce },
+    { estado: 'running', passo: 'env', claim_nonce: n2 },
+  );
+
+  // O resultado REAL da tentativa 2 é aceite — é isto que o desenho antigo
+  // quebrava (o resultado de N2 recebia 409 depois do de N1 fechar o job).
+  const leg = await m.pedir(`/v1/provisioning/${deA1.id}/resultado`, {
+    bearer: m.hostA, corpo: { estado: 'failed', erro: 'falhou de verdade', claim_nonce: n2 },
+  });
+  assert.equal(leg.estado, 200);
+
+  // O terminal fica com o nonce da tentativa que o fechou.
+  const final = await m.env.APP_DB.prepare(
+    'SELECT estado, last_error, claim_nonce FROM provisioning_jobs WHERE id = ?',
+  ).bind(deA1.id).first();
+  assert.deepEqual(
+    { estado: final.estado, last_error: final.last_error, claim_nonce: final.claim_nonce },
+    { estado: 'failed', last_error: 'falhou de verdade', claim_nonce: n2 },
+  );
+
+  // Nem o MESMO conteúdo do resultado aceite é idempotente com o nonce velho:
+  // idempotência é por (job, nonce), nunca por job.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${deA1.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'failed', erro: 'falhou de verdade', claim_nonce: n1 },
+    })).estado,
+    409,
+  );
+});
+
+test('HIGH: idempotência por tentativa — mesmo (job, nonce) reenvia; mesmo nonce divergente é conflito', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+
+  const erroBruto = 'falhou no passo das bases';
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'failed', erro: erroBruto, claim_nonce: job.claim_nonce },
+    })).estado,
+    200,
+  );
+  // Retry HTTP da MESMA tentativa, mesmo resultado: idempotente.
+  const replay = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+    bearer: m.hostA, corpo: { estado: 'failed', erro: erroBruto, claim_nonce: job.claim_nonce },
+  });
+  assert.equal(replay.estado, 200);
+  assert.equal(m.json(replay).idempotente, true);
+  // Mesma tentativa, resultado diferente: conflito.
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
+    })).estado,
+    409,
+  );
+  assert.equal(
+    (await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+      bearer: m.hostA,
+      corpo: { estado: 'failed', erro: 'outro erro', claim_nonce: job.claim_nonce },
+    })).estado,
+    409,
+  );
+});
+
+// ── HIGH-2 concorrência — um job venenoso falha exatamente uma vez ──────────
+
+test('HIGH-2: dois hosts marcam o mesmo job venenoso no mesmo instante — um só audit terminal', async () => {
+  const m = await montar();
+  await inserirJobManual(m, {
+    id: 'job-venenoso', payload: 'não é json', criadoEm: AGORA,
+  });
+  const db = m.env.APP_DB;
+
+  // B vê o venenoso «dentro» do batch do marcador de A e marca-o primeiro,
+  // no MESMO instante (mesmo finished_at). Sem a guarda de transição real +
+  // NOT EXISTS, o audit de A duplicava o de B.
+  let interferiu = false;
+  let batches = 0;
+  m.env.APP_DB = {
+    ...db,
+    async batch(statements) {
+      batches++;
+      // O 1.º batch é o sweep; o 2.º é o marcador de job venenoso.
+      if (!interferiu && batches === 2) {
+        interferiu = true;
+        const deB = await reclamarJob(db, { hostId: 'host-b', pool: 'beta', agora: AGORA });
+        assert.equal(deB, null); // B marcou o venenoso e não havia mais nada
+      }
+      return db.batch(statements);
+    },
+  };
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.ok(interferiu);
+  assert.equal(r.estado, 204); // A perdeu o marcador e não havia mais nada
+
+  const job = await db.prepare(
+    'SELECT estado, last_error FROM provisioning_jobs WHERE id = ?',
+  ).bind('job-venenoso').first();
+  assert.equal(job.estado, 'failed');
+  assert.equal(job.last_error, 'payload não é JSON válido');
+  // Exatamente UM audit terminal — o do vencedor da corrida.
+  const falhas = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_falhado' AND alvo = ?",
+  ).bind('job-venenoso').first();
+  assert.equal(falhas.n, 1);
+});
+
+// ── Audit do resultado — terminal e audit são uma unidade tudo-ou-nada ──────
+
+test('audit do resultado: se o audit falha, o terminal faz rollback; o retry fecha com exatamente um audit', async () => {
+  const m = await montar();
+  await comJob(m);
+  const db = m.env.APP_DB;
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+
+  // Sabotagem: o INSERT de audit falha DENTRO do batch do resultado. O
+  // rollback tem de repor tudo: o job continua running e não fica audit a
+  // meio — nunca um terminal sem audit da aceitação.
+  m.env.APP_DB = {
+    ...db,
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (sql.includes('INSERT INTO audit_log')) {
+        return { ...statement, run: async () => { throw new Error('audit em baixo (simulado)'); } };
+      }
+      return statement;
+    },
+  };
+  const falhou = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+    bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
+  });
+  assert.equal(falhou.estado, 500);
+  m.env.APP_DB = db;
+
+  const aindaVivo = await db.prepare(
+    'SELECT estado, finished_at FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.deepEqual({ ...aindaVivo }, { estado: 'running', finished_at: null });
+  const semAudit = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_resultado' AND alvo = ?",
+  ).bind(job.id).first();
+  assert.equal(semAudit.n, 0);
+
+  // O retry (sem sabotagem) fecha o job E grava o audit na mesma unidade.
+  const retry = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+    bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
+  });
+  assert.equal(retry.estado, 200);
+  const final = await db.prepare(
+    'SELECT estado FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.equal(final.estado, 'succeeded');
+  const umAudit = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_resultado' AND alvo = ?",
+  ).bind(job.id).first();
+  assert.equal(umAudit.n, 1);
+
+  // E a reentrega idempotente NÃO duplica o audit.
+  const idem = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+    bearer: m.hostA, corpo: { estado: 'succeeded', claim_nonce: job.claim_nonce },
+  });
+  assert.equal(idem.estado, 200);
+  assert.equal(m.json(idem).idempotente, true);
+  const continuaUm = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_resultado' AND alvo = ?",
+  ).bind(job.id).first();
+  assert.equal(continuaUm.n, 1);
+});
+
+// ── M2-C (contrato congelado) — o execution ledger é keyed por tentativa ────
+
+test('M2-C contrato: o execution ledger documentado é keyed por (job_id, claim_nonce)', () => {
+  const doc = readFileSync(
+    new URL('../../docs/architecture/BETA-ARCHITECTURE.md', import.meta.url),
+    'utf8',
+  );
+  // Uma linha por tentativa de execução, não por job: a identidade da
+  // tentativa é o par (command_id, claim_nonce).
+  assert.ok(doc.includes('(command_id, claim_nonce)'), 'ledger por tentativa não documentado');
+  // Mesmo job + nonce novo = tentativa nova: recomeça do passo 1, sem
+  // reutilizar o resultado anterior.
+  assert.ok(doc.includes('mesmo command_id + claim_nonce NOVO'));
+  assert.ok(doc.includes('recomeçar do passo 1'));
+  // Mesmo job + mesmo nonce = não reexecutar, reenviar o resultado persistido.
+  assert.ok(doc.includes('mesmo command_id + MESMO claim_nonce outra vez'));
 });

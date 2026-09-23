@@ -61,16 +61,22 @@ test('hostname de agente: rotas de host autenticam com HOST_TOKEN', async () => 
   // Claim (M2-B): sem jobs pendentes, 204.
   const claim = await pedir(AGENTE, '/v1/provisioning/claim', { metodo: 'POST', bearer: hostToken });
   assert.equal(claim.estado, 204);
-  // Passo/resultado (M2-B): autenticado e com corpo válido, mas o job não
+  // Passo/resultado (M2-B): autenticado e com corpo válido (inclui o
+  // claim_nonce, obrigatório desde o hardening final), mas o job não
   // existe — 404 indistinguível.
   const passo = await pedir(AGENTE, '/v1/provisioning/job-1/passo', {
-    metodo: 'POST', bearer: hostToken, corpo: { passo: 'estado' },
+    metodo: 'POST', bearer: hostToken, corpo: { passo: 'estado', claim_nonce: 'n-1' },
   });
   assert.equal(passo.estado, 404);
   const resultado = await pedir(AGENTE, '/v1/provisioning/job-1/resultado', {
-    metodo: 'POST', bearer: hostToken, corpo: { estado: 'succeeded' },
+    metodo: 'POST', bearer: hostToken, corpo: { estado: 'succeeded', claim_nonce: 'n-1' },
   });
   assert.equal(resultado.estado, 404);
+  // Sem claim_nonce o pedido nem chega à guarda: 400.
+  const semNonce = await pedir(AGENTE, '/v1/provisioning/job-1/passo', {
+    metodo: 'POST', bearer: hostToken, corpo: { passo: 'estado' },
+  });
+  assert.equal(semNonce.estado, 400);
 });
 
 test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 até M2-E)', async () => {
