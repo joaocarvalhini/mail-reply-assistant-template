@@ -12,12 +12,30 @@
 -- SÓ pelo statement que ganha a transição pending -> running e exigido, com
 -- igualdade exata, pelas escritas de token e pelo audit da atribuição dessa
 -- mesma entrega. O perdedor de uma corrida — mesmo do mesmo host, mesmo no
--- mesmo milissegundo — grava zero linhas em TODAS as statements. NULL em
--- qualquer outro estado: o sweep limpa-o quando a entrega morre (lease
--- estourada) e quando o job falha terminalmente.
+-- mesmo milissegundo — grava zero linhas em TODAS as statements.
 --
--- Idempotência: como na 0002, o ALTER TABLE não tem IF NOT EXISTS em SQLite;
--- em re-aplicação manual a statement falha com «duplicate column name» e o
--- runner de migrations dos testes (tests/d1-memoria.js) ignora exactamente
--- esse erro. O wrangler não re-aplica migrations registadas.
+-- O claim_nonce é O IDENTIFICADOR OFICIAL DA TENTATIVA (decisão M2-A/M2-B
+-- hardening final): o POST de passo e o POST de resultado exigem-no, e o
+-- servidor só os aceita com (id + host_id + estado='running' + claim_nonce)
+-- — uma mensagem atrasada da tentativa anterior, mesmo do MESMO host, nunca
+-- atua sobre a tentativa nova.
+--
+-- Ciclo de vida: o nonce vive em `running` e nos estados TERMINAIS fechados
+-- pelo resultado da própria tentativa (succeeded/failed via
+-- registarResultado) — aí fica gravado DE PROPÓSITO, porque é contra ele que
+-- a reentrega do MESMO resultado da MESMA tentativa é reconhecida como
+-- idempotente. É limpo (NULL) só quando a tentativa morre sem resultado
+-- aceite: o sweep limpa-o ao reenfileirar o job (lease estourada -> pending,
+-- o nonce morto não pode autorizar escritas contra a tentativa seguinte) e
+-- ao falhá-lo terminalmente por tentativas esgotadas.
+--
+-- Idempotência: NÃO é idempotente sob execução SQL estrita — o ALTER TABLE
+-- não tem IF NOT EXISTS em SQLite e a re-aplicação manual falha com
+-- «duplicate column name». É segura operacionalmente porque o runner real
+-- (wrangler) não re-aplica migrations já registadas em d1_migrations; o
+-- runner de migrations DOS TESTES (tests/d1-memoria.js) tolera exactamente
+-- esse erro, só para a re-aplicação da suite não falhar. Ordem de deploy
+-- obrigatória (runbook no app/README.md): aplicar a migration e confirmar o
+-- schema ANTES de fazer deploy do código que referencia claim_nonce — se o
+-- código subir primeiro, o provisioning quebra.
 ALTER TABLE provisioning_jobs ADD COLUMN claim_nonce TEXT;

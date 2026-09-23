@@ -1,5 +1,8 @@
-// Migrations da APP D1: aplicam numa base vazia, são idempotentes, e a
-// re-aplicação não corrompe estado.
+// Migrations da APP D1: aplicam numa base vazia e a re-aplicação não corrompe
+// estado. A re-aplicação é tolerada SÓ pelo runner da suite (o «duplicate
+// column name» dos ALTER TABLE é engolido em tests/d1-memoria.js); sob
+// execução SQL estrita as migrations NÃO são idempotentes — em produção é o
+// registo em d1_migrations que impede a re-aplicação, não o SQL.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -190,7 +193,7 @@ test('MEDIUM-1 E: base nova — o schema final está completo e correcto', () =>
   assert.ok(temColuna(sqlite, 'provisioning_jobs', 'available_at'));
 });
 
-// ── 0003 — claim_nonce: identidade única por entrega de claim ───────────────
+// ── 0003 — claim_nonce: identidade oficial da tentativa de claim ────────────
 
 test('a 0003 acrescenta claim_nonce a provisioning_jobs no upgrade estrito', () => {
   const sqlite = baseApenas0001();
@@ -199,9 +202,21 @@ test('a 0003 acrescenta claim_nonce a provisioning_jobs no upgrade estrito', () 
   assert.ok(temColuna(sqlite, 'provisioning_jobs', 'claim_nonce'));
 });
 
-test('a 0003 é idempotente na re-aplicação tolerada da suite', () => {
+test('a 0003 NÃO é idempotente sob execução SQL estrita — «duplicate column» na re-aplicação', () => {
+  const sqlite = baseApenas0001();
+  aplicarFicheiroEstrito(sqlite, M0002);
+  aplicarFicheiroEstrito(sqlite, M0003);
+  // ALTER TABLE ADD COLUMN não tem IF NOT EXISTS: a re-aplicação manual
+  // FALHA. É segura operacionalmente porque o runner real (wrangler) não
+  // re-aplica migrations já registadas em d1_migrations — não porque o SQL
+  // seja reexecutável. Ordem de deploy obrigatória no runbook do README:
+  // migration primeiro, código que referencia claim_nonce depois.
+  assert.throws(() => aplicarFicheiroEstrito(sqlite, M0003), /duplicate column name/i);
+});
+
+test('a re-aplicação tolerada da suite mantém o schema (só o runner de testes tolera o duplicado)', () => {
   const { sqlite } = d1Memoria();
   assert.ok(temColuna(sqlite, 'provisioning_jobs', 'claim_nonce'));
-  aplicarMigracoes(sqlite); // re-aplicação: «duplicate column name» é tolerado
+  aplicarMigracoes(sqlite); // re-aplicação: «duplicate column name» é tolerado SÓ aqui
   assert.ok(temColuna(sqlite, 'provisioning_jobs', 'claim_nonce'));
 });
