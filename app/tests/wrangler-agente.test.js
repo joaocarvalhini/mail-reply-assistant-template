@@ -169,6 +169,33 @@ test('FAIL CLOSED: whitespace ou alfabeto desconhecido no pattern é violação'
   }
 });
 
+// ── Formas NÃO canónicas: sem prova de interpretação segura, é violação ─────
+//
+// O guard declara fail-closed: se o hostname ou o path não estiverem numa
+// forma canónica que o analisador consiga PROVAR segura, é violação — mesmo
+// que não se prove explorabilidade real no Cloudflare. Nunca se normaliza um
+// padrão estranho para o tornar seguro.
+
+test('FAIL CLOSED: hostname com etiqueta vazia ou path ambíguo é violação', () => {
+  const suspeitos = [
+    'agente.mailreplyassistant.com.', // FQDN com ponto final — interpretação por provar
+    'agente.mailreplyassistant.com./*', // idem, com path
+    'agente..mailreplyassistant.com/*', // etiqueta vazia no meio
+    'agente.mailreplyassistant.com/v1/../*', // «..» no path
+    'agente.mailreplyassistant.com/v1//*', // segmento vazio
+    'agente.mailreplyassistant.com/v1/%2e%2e/*', // percent-encoding no path
+    '/v1/../*', // sem hostname nenhum
+  ];
+  for (const pattern of suspeitos) {
+    const toml = `routes = ["${pattern}"]\n`;
+    assert.equal(
+      violacoesDoPlanoAgente(analisarRotas(toml)).length,
+      1,
+      `forma não canónica passou como segura: ${pattern}`,
+    );
+  }
+});
+
 test('run_worker_first cobre /v1/* e /api/*', () => {
   const linha = /run_worker_first\s*=\s*\[([^\]]*)\]/.exec(TOML);
   assert.ok(linha, 'wrangler.toml sem run_worker_first');

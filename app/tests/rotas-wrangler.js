@@ -193,7 +193,25 @@ export function analisarRotas(toml) {
 // com caracteres fora do alfabeto que sabemos interpretar num hostname é
 // VIOLAÇÃO — não se consegue provar que não cobre o hostname de agente, e o
 // que não se prova seguro falha, nunca passa.
+//
+// FORMA CANÓNICA obrigatória, sem tentativa de normalização: um hostname com
+// etiqueta vazia (`agente.mailreplyassistant.com.`, `agente..mailreply...`)
+// e um path com segmentos ambíguos (`/v1/../*`, `//`, `%`, `?`) dependem de
+// como a plataforma os normaliza — e como não conseguimos provar essa
+// interpretação, são violação mesmo quando o glob não cobriria o hostname.
 const HOSTNAME_ANALISAVEL = /^[a-z0-9.*-]+$/;
+
+// O path provavelmente confinado a /v1/*: alfabeto fechado (nada que exija
+// descodificação — sem `%`, `?`, `#` ou `\`), sem «..» nem «//».
+const PATH_PROVAVEL = /^\/v1\/[a-z0-9._~*-]*(\/[a-z0-9._~*-]*)*$/i;
+
+function hostnameCanonico(host) {
+  return host !== '' && !host.split('.').some((etiqueta) => etiqueta === '');
+}
+
+function pathProvavelSeguro(resto) {
+  return PATH_PROVAVEL.test(resto) && !resto.includes('..') && !resto.includes('//');
+}
 
 // Glob → regex ancorada: `*` → `.*`, todo o resto escapado literalmente.
 function globHostname(host) {
@@ -223,11 +241,15 @@ export function violacoesDoPlanoAgente(rotas, hostname = HOSTNAME_AGENTE) {
       violacoes.push(`hostname de rota fora do alfabeto analisável — não se consegue provar que não cobre ${hostname}: ${pattern}`);
       continue;
     }
+    if (!hostnameCanonico(host)) {
+      violacoes.push(`hostname de rota fora da forma canónica (etiqueta vazia) — não se consegue provar que não cobre ${hostname}: ${pattern}`);
+      continue;
+    }
     const cobreAgente = globHostname(host).test(alvo);
     if (!cobreAgente) continue;
     if (rota.customDomain) {
       violacoes.push(`${pattern} como custom_domain serviria a SPA/assets no plano de agente`);
-    } else if (!resto.startsWith('/v1/')) {
+    } else if (!pathProvavelSeguro(resto)) {
       violacoes.push(`rota do plano de agente tem de ser path-qualified (${hostname}/v1/*): ${pattern}`);
     }
   }
