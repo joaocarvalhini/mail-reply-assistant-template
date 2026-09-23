@@ -1,4 +1,4 @@
-/* Direction prototype: values preserved from 2ee8d50; not a final brand system. */
+/* Direction prototype: execution tokens, not a final brand system. */
 @font-face {
   font-family: Manrope;
   src: url('../assets/fonts/manrope-variable.ttf') format('truetype');
@@ -12,6 +12,8 @@
   --paper: #f3f2ed;
   --sheet: #fffef9;
   --mineral: #e7e6de;
+  --envelope-body: #9a9d90;
+  --envelope-fold: #c3c6b8;
   --ink: #292d29;
   --muted: #62665e;
   --line: #cccec3;
@@ -35,7 +37,8 @@
   --interaction-duration: .18s;
   color-scheme: light;
   scroll-behavior: smooth;
-  scroll-padding-top: 100px;
+  --header-height: 87px;
+  scroll-padding-top: calc(var(--header-height) + 16px);
 }
 
 /* Base, typography and controls */
@@ -252,22 +255,32 @@ h1 br {
 
 /* Header */
 .site-header {
-  position: relative;
+  position: sticky;
+  top: 0;
+  background: var(--paper);
   z-index: 5;
   margin: 0 auto;
-  max-width: var(--page-max);
-  padding-right: var(--page-gutter);
-  padding-left: var(--page-gutter);
+  padding-right: max(var(--page-gutter), calc((100vw - var(--page-max))/2 + var(--page-gutter)));
+  padding-left: max(var(--page-gutter), calc((100vw - var(--page-max))/2 + var(--page-gutter)));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid transparent;
   gap: 24px;
   padding-top: 21px;
   padding-bottom: 21px;
 }
 
+.site-header.is-scrolled {
+  border-bottom-color: var(--line);
+}
+
+:where(a, button, [tabindex]) {
+  scroll-margin-top: calc(var(--header-height) + 16px);
+}
+
 .wordmark {
+  min-height: 44px;
   position: relative;
   font-size: 19px;
   font-weight: 750;
@@ -301,6 +314,7 @@ h1 br {
 }
 
 .nav-link {
+  min-height: 44px;
   font-weight: 650;
   padding: 10px 0;
   font-size: 14px;
@@ -324,11 +338,8 @@ h1 br {
 }
 
 .hero-copy {
-  display: grid;
-  grid-template-columns: 1fr 1.4fr 1fr;
-  column-gap: 30px;
-  padding: 34px 0 22px;
-  text-align: left;
+  padding: 28px 0 0;
+  text-align: center;
 }
 
 .hero .eyebrow {
@@ -342,29 +353,31 @@ h1 br {
 
 .hero-description {
   color: var(--muted);
-  grid-column: 1;
-  font-size: 14px;
-  line-height: 1.8;
-  max-width: 340px;
-  align-self: center;
+  font-size: 16px;
+  line-height: 1.75;
+  max-width: 760px;
+  margin: 0 auto;
+  text-wrap: pretty;
 }
 
 .hero-actions {
-  grid-column: 3;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
   gap: 10px;
-  margin: 0;
-  padding-left: 18px;
+  margin: 20px 0 0;
+}
+
+.hero-actions-intro {
+  display: none;
 }
 
 .hero h1 {
   grid-column: 1/-1;
   text-align: center;
   font-size: clamp(46px,4.6vw,72px);
-  margin: 19px 0 35px;
+  margin: 19px 0 22px;
   line-height: 1.07;
   letter-spacing: -.055em;
 }
@@ -386,7 +399,7 @@ h1 br {
 }
 
 .hero-actions .text-link {
-  min-height: 37px;
+  min-height: 44px;
 }
 
 /* Case and envelope */
@@ -394,9 +407,9 @@ h1 br {
   position: relative;
   display: grid;
   align-items: center;
-  grid-template-columns: 1fr 1.4fr 1fr;
-  min-height: 306px;
-  margin: 22px 0 0;
+  grid-template-columns: .85fr 1.65fr 1fr;
+  min-height: 358px;
+  margin: 72px 0 0;
   padding: 22px 3% 38px;
   border: 0;
   background: #e1e3d8;
@@ -433,7 +446,7 @@ h1 br {
   line-height: 1.28;
   font-size: 24px;
   font-weight: 600;
-  margin: 21px 0 16px;
+  margin: 14px 0;
 }
 
 .hero-rule {
@@ -480,7 +493,7 @@ h1 br {
   position: relative;
   align-self: stretch;
   isolation: isolate;
-  min-height: 280px;
+  min-height: 308px;
   z-index: 2;
 }
 
@@ -505,7 +518,7 @@ h1 br {
 #case-webgl {
   position: absolute;
   pointer-events: none;
-  inset: -150px -26px 24px;
+  inset: -90px -12px 24px;
 }
 
 #case-webgl canvas {
@@ -518,18 +531,18 @@ h1 br {
   --lift: 0px;
   position: absolute;
   left: 50%;
-  top: -14px;
-  width: 320px;
+  top: 46px;
+  width: min(320px, 86%);
   height: 208px;
-  transform: translateX(-50%) rotate(-7deg);
+  transform: translateX(-50%) rotate(-5deg);
   filter: drop-shadow(5px 16px 12px #30352b29);
 }
 
 .envelope-back {
   position: absolute;
   inset: 0;
-  background: #c9c9bd;
-  border: 1px solid #bcbdb1;
+  background: var(--envelope-body);
+  border: 1px solid #8e9283;
 }
 
 .envelope-flap {
@@ -538,7 +551,7 @@ h1 br {
   bottom: auto;
   left: 0px;
   clip-path: polygon(0 100%,50% 0,100% 100%);
-  background: #d5d5c9;
+  background: var(--envelope-fold);
   height: 109px;
   top: -107px;
 }
@@ -550,47 +563,31 @@ h1 br {
   border: 1px solid #dcddd4;
   transform: translateY(var(--lift));
   box-shadow: 2px 4px 7px #292d2914;
-  height: 265px;
-  bottom: 36px;
-  left: 20px;
-  right: 20px;
-  padding: 19px 21px;
+  height: 290px;
+  bottom: 32px;
+  left: 16px;
+  right: 16px;
+  padding: 17px 16px;
 }
 
 .envelope-letter>span {
   font-weight: 700;
-  letter-spacing: 1px;
-  font-size: 9px;
+  letter-spacing: .04em;
+  font-size: 10px;
 }
 
 .envelope-letter strong {
   display: block;
   margin-top: 13px;
-  font: 600 22px/1.25 var(--font);
-  letter-spacing: -.05em;
-}
-
-.envelope-letter p {
-  line-height: 1.7;
-  margin-top: 13px;
-  font-size: 11px;
-}
-
-.envelope-letter b {
-  display: block;
-  font-weight: 700;
-  color: var(--accent);
-  border-top: 1px solid var(--line);
-  margin-top: 12px;
-  padding-top: 9px;
-  font-size: 9px;
+  font: 600 20px/1.3 var(--font);
+  letter-spacing: -.04em;
 }
 
 .envelope-front {
   position: absolute;
   z-index: 2;
   inset: 0;
-  background: #dbdcd0;
+  background: var(--envelope-body);
   clip-path: polygon(0 0,50% 57%,100% 0,100% 100%,0 100%);
 }
 
@@ -598,7 +595,7 @@ h1 br {
   position: absolute;
   z-index: 3;
   inset: 0;
-  background: #d2d3c6;
+  background: var(--envelope-fold);
   clip-path: polygon(0 100%,50% 45%,100% 100%);
   border-bottom: 1px solid #b3b6a8;
 }
@@ -606,7 +603,8 @@ h1 br {
 .envelope-label {
   position: absolute;
   z-index: 4;
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 700;
   left: 22px;
   bottom: 20px;
   background: var(--accent);
@@ -641,13 +639,14 @@ h1 br {
 .case-rule-slip {
   position: absolute;
   z-index: 2;
-  right: 1%;
+  right: 3%;
   bottom: 42px;
-  transform: rotate(5deg);
-  background: var(--accent);
-  color: var(--sheet);
-  padding: 13px 17px 15px;
-  width: 157px;
+  transform: rotate(4deg);
+  background: var(--rule-surface);
+  border-top: 3px solid var(--accent);
+  color: var(--ink);
+  padding: 10px 12px;
+  width: 143px;
   box-shadow: var(--raised-shadow);
 }
 
@@ -660,7 +659,7 @@ h1 br {
 
 .case-rule-slip>strong {
   display: block;
-  font-size: 27px;
+  font-size: 24px;
   line-height: 1.1;
   letter-spacing: -.055em;
   margin: 7px 0;
@@ -671,20 +670,11 @@ h1 br {
   bottom: 47px;
   left: 34px;
   right: 3px;
-  height: 257px;
+  height: 280px;
   background: #dcded2;
   transform: rotate(5deg);
   padding: 15px;
   box-shadow: 1px 2px 2px #292d2920;
-}
-
-.envelope-context>span {
-  font-size: 8px;
-  display: block;
-}
-
-.envelope-context>strong {
-  font-size: 11px;
 }
 
 /* Transition and shared process sheet */
@@ -1518,23 +1508,23 @@ dialog .choice input {
    intentional. The 801-899px grid placement bridges the original 800px layout. */
 @media (min-width: 1600px) {
   .hero-copy {
-    padding-top: 44px;
+    padding-top: 36px;
   }
 
   .hero-case {
-    min-height: 330px;
+    min-height: 358px;
   }
 
   .case-object {
-    min-height: 300px;
+    min-height: 308px;
   }
 
   .hero h1 {
-    margin-bottom: 45px;
+    margin-bottom: 22px;
   }
 
   #case-webgl {
-    top: -164px;
+    top: -90px;
   }
 
   .case-rule-slip {
@@ -1545,27 +1535,26 @@ dialog .choice input {
 
 @media (max-height: 720px) and (min-width: 900px) {
   .hero-copy {
-    padding-top: 22px;
-    padding-bottom: 6px;
+    padding-top: 12px;
   }
 
   .hero h1 {
-    font-size: 55px;
-    margin: 13px 0 25px;
+    font-size: 48px;
+    margin: 12px 0 16px;
   }
 
   .hero-case {
-    margin-top: 17px;
-    min-height: 273px;
+    margin-top: 58px;
+    min-height: 306px;
     padding-top: 14px;
   }
 
   .case-object {
-    min-height: 247px;
+    min-height: 272px;
   }
 
   #case-webgl {
-    top: -125px;
+    top: -70px;
   }
 
   .incoming-detail {
@@ -1579,6 +1568,21 @@ dialog .choice input {
   .delivery-note h2 {
     margin-top: 14px;
     font-size: 22px;
+  }
+
+  .delivery-note .hero-rule {
+    display: none;
+  }
+
+  .envelope-fallback {
+    top: 58px;
+    width: min(280px, 86%);
+    height: 174px;
+  }
+
+  .envelope-letter,
+  .envelope-context {
+    height: 244px;
   }
 }
 
@@ -1605,7 +1609,7 @@ dialog .choice input {
   }
 
   .hero-case {
-    grid-template-columns: 1fr 1.2fr 1fr;
+    grid-template-columns: .75fr 1.45fr 1fr;
     padding-left: 2%;
     padding-right: 2%;
   }
@@ -1639,13 +1643,9 @@ dialog .choice input {
     font-size: 45px;
   }
 
-  .hero-copy {
-    column-gap: 20px;
-    grid-template-columns: 1fr 1.2fr 1fr;
-  }
-
   .hero-description {
-    font-size: 13px;
+    font-size: 15px;
+    max-width: 700px;
   }
 
   .hero-actions {
@@ -1673,18 +1673,18 @@ dialog .choice input {
   }
 
   #case-webgl {
-    inset: -120px -33px 34px;
+    inset: -70px -16px 34px;
   }
 
   .case-rule-slip {
-    width: 136px;
-    right: -8%;
+    width: 133px;
+    right: 0;
     bottom: 43px;
     padding: 11px 13px;
   }
 
   .case-rule-slip>strong {
-    font-size: 25px;
+    font-size: 23px;
   }
 
   .case-object figcaption {
@@ -1759,7 +1759,7 @@ dialog .choice input {
   }
 
   .hero-description {
-    max-width: 550px;
+    max-width: 640px;
     font-size: 15px;
   }
 
@@ -1771,6 +1771,14 @@ dialog .choice input {
     margin-top: 20px;
   }
 
+  .hero-actions-intro {
+    display: flex;
+  }
+
+  .hero-actions-case {
+    display: none;
+  }
+
   .hero-actions .button {
     font-size: 14px;
   }
@@ -1780,7 +1788,7 @@ dialog .choice input {
   }
 
   .hero-case {
-    margin-top: 65px;
+    margin-top: 58px;
     grid-template-columns: 1fr 1.2fr;
     padding-top: 23px;
     gap: 0 28px;
@@ -1827,7 +1835,7 @@ dialog .choice input {
 
   .envelope-fallback {
     top: 55px;
-    transform: translateX(-50%) rotate(-7deg) scale(.83);
+    transform: translateX(-50%) rotate(-5deg);
   }
 
   .case-rule-slip {
@@ -2062,7 +2070,7 @@ dialog .choice input {
 
 @media (max-width: 620px) {
   :root {
-    scroll-padding-top: 22px;
+    --header-height: 81px;
   }
 
   .site-header {
@@ -2089,7 +2097,7 @@ dialog .choice input {
   }
 
   .header-cta {
-    min-height: 42px;
+    min-height: 44px;
     font-size: 11px;
     padding: 10px 12px;
     gap: 11px;
@@ -2105,7 +2113,7 @@ dialog .choice input {
 
   .hero-copy {
     text-align: left;
-    padding: 27px 0 20px;
+    padding: 23px 0 12px;
   }
 
   .hero .eyebrow {
@@ -2132,8 +2140,8 @@ dialog .choice input {
   }
 
   .hero-description {
-    font-size: 14px;
-    line-height: 1.75;
+    font-size: 15px;
+    line-height: 1.7;
   }
 
   .hero-actions {
@@ -2187,13 +2195,31 @@ dialog .choice input {
   }
 
   .case-object {
-    min-height: 301px;
-    margin: 17px -10px 0;
+    min-height: 348px;
+    margin: 24px -10px 0;
   }
 
   .envelope-fallback {
-    top: 67px;
-    transform: translateX(-50%) rotate(-7deg) scale(.81);
+    top: 119px;
+    width: min(320px, 90%);
+    height: 190px;
+    transform: translateX(-50%) rotate(-5deg);
+  }
+
+  .envelope-letter {
+    height: 250px;
+    padding: 14px 12px;
+    left: 12px;
+    right: 12px;
+  }
+
+  .envelope-letter strong {
+    font-size: 19px;
+    margin-top: 10px;
+  }
+
+  .envelope-context {
+    height: 240px;
   }
 
   .case-object figcaption {
@@ -2476,17 +2502,17 @@ dialog .choice input {
 
   .case-rule-slip {
     width: 133px;
-    right: -2px;
-    bottom: 45px;
+    right: 0;
+    bottom: 30px;
     padding: 10px 13px;
   }
 
   .case-rule-slip>span {
-    font-size: 9px;
+    font-size: 10px;
   }
 
   .case-rule-slip>strong {
-    font-size: 25px;
+    font-size: 23px;
   }
 
   .context-sequence li>span {
@@ -2731,18 +2757,27 @@ dialog .choice input {
   }
 
   .envelope-fallback {
-    transform: translateX(-50%) rotate(-7deg) scale(.7);
-    top: 53px;
+    top: 119px;
+  }
+
+  .envelope-letter strong {
+    font-size: 17px;
+  }
+
+  .envelope-label {
+    left: 12px;
+    bottom: 24px;
+    padding: 4px 6px;
   }
 
   .case-rule-slip {
     right: -5px;
     width: 122px;
-    bottom: 51px;
+    bottom: 30px;
   }
 
   .case-object {
-    min-height: 280px;
+    min-height: 348px;
   }
 
   .rule-sheet {
@@ -2776,9 +2811,5 @@ dialog .choice input {
   *::after {
     animation: none !important;
     transition: none !important;
-  }
-
-  .envelope-letter {
-    transform: translateY(-12px);
   }
 }

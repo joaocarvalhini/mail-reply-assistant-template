@@ -10,6 +10,86 @@ mobile e reduced-motion. A intenção normativa mantém-se no
 [Master Brief](MASTER-BRAND-PRODUCT-BRIEF.md) e na
 [Creative Direction](CREATIVE-DIRECTION.md).
 
+## Bloco 2 — Hero e envelope signature — 23/09/2026
+
+**Âmbito e proveniência:** pedido do utilizador, decisor humano nesta sessão,
+de 23/09/2026: «IMPLEMENTAÇÃO — WEBSITE V3 / BLOCO 2», «A direção está aprovada»
+e «Este bloco termina no Hero/Header/envelope». Baseline técnica obrigatória:
+`0a9da245dd4a4039489a9953f0d17de6fd15e1df`, branch
+`feat/website-v3-direction-prototype`, sem upstream e com working tree inicial
+limpa. A aprovação anterior refere-se à direção e ao Bloco 1; esta execução
+do Bloco 2 requer revisão visual humana. Os registos de setembro abaixo
+descrevem as rondas anteriores, não a composição atual do Hero.
+
+**Implementação atual:** headline preservada. A subheadline foi substituída
+literalmente pela indicada no pedido:
+
+> O Mail Reply Assistant lê a caixa de apoio, reúne o contexto de cada pedido e aplica as regras da sua loja. Prepara o trabalho como rascunho — e é a sua equipa que revê, decide e envia.
+
+A explicação está centrada sob a headline. O caso ocupa a faixa seguinte, com
+mais largura para o envelope; o CTA «Avaliar a minha loja» acompanha o trabalho
+entregue à equipa. Abaixo de 900 px, o CTA aparece imediatamente após a
+explicação. Só um destes dois posicionamentos do CTA do Hero fica visível e
+focável em cada breakpoint. O CTA do Header continua disponível.
+
+O 3D lê os tokens CSS `--envelope-body: #9a9d90` e
+`--envelope-fold: #c3c6b8`, também usados pelo fallback. São tokens de execução,
+não um Brand System aprovado. O slip usa papel com acento terracota e menor
+peso visual. A carta concentra-se em contexto/resposta preparada; a regra
+permanece no slip, evitando linhas parcialmente tapadas pelas abas. O carimbo
+«POR REVER» tem espaço próprio. O fallback adapta largura e tipografia sem
+encolher continuamente o objeto. A entrada 3D dura 420 ms; a extração por scroll
+mantém-se curta, sem loop em repouso.
+
+O Header é sticky, com fundo opaco de papel e uma linha de separação após
+8 px de scroll. A altura medida alimenta o afastamento das âncoras e do foco.
+Não acrescenta navegação, blur ou vidro. A demonstração das três operações,
+o controlador do formulário, contratos e endpoint mantêm-se inalterados.
+
+**QA executado neste bloco:** `npm.cmd test` passou (157/157),
+`npm.cmd run build` passou (51 ficheiros, duas entradas pré-renderizadas),
+e `node website/tests/direction-browser.cjs` passou no build local em
+`http://127.0.0.1:4173/dist/v3.html`. Browser plugin indisponível; usado Playwright
+com Chrome headless já instalado, sem novas dependências.
+
+- Desktop: 1920×1080, 1600×900, 1440×900, 1280×900, 1100×900, 1024×900,
+  900×900; alturas baixas: 1920×720, 1440×650, 1024×720 e 900×720.
+- Tablet/mobile: 899×900, 800×900, 768×1024, 620×900, 390×844, 375×812,
+  360×800, 320×780 e 390×650.
+- As 20 dimensões passaram também em reduced-motion: estado estático completo,
+  sem animações ativas e sem download de Three.js. Abaixo de 900 px, o modo
+  normal também não descarrega Three.js.
+- Verificados overflow, carta/carimbo/regra desobstruídos no fallback, targets
+  de Header/Hero ≥44 px, sticky, âncoras, hover, foco visível, abertura por
+  teclado dos dois posicionamentos de CTA, Escape e restituição de foco.
+  Mantidos os testes A/B/C, resize, entrada e scroll intermédio/inverso,
+  falha do módulo, perda real do contexto WebGL, toque e HTML sem JavaScript.
+- Formulário existente: submissão mock 202, sem lead real. Zero erros
+  inesperados e zero pedidos externos registados no harness.
+- WebGL: **266 triângulos, 10 draw calls**; DPR 1 no contexto principal e
+  **1,5 num contexto de dispositivo DPR 2**. Contadores estáveis em repouso.
+  O harness passou a impor os limites de 300 triângulos / 12 draw calls.
+
+Evidência local fora do repositório: `%TEMP%/mra-block2/final-5/report.json`
+(`passed: true`), `hero-1440x900.png`, `hero-390x844.png`,
+`fallback-390x844.png`, `focus-*`, `reduced-*`, `hero-dpr-1.5.png` e
+`motion-frames.json`. A pasta `baseline/` conserva a ronda anterior à edição;
+as pastas intermédias conservam iterações e falhas de QA. O teste aguarda que
+o scroll nativo de foco termine antes de ativar outra âncora suave, e mede
+repouso antes das screenshots que podem provocar resize do renderer.
+
+**Autocrítica do implementador, não aprovação:** envelope dominante, CTA ligado
+ao trabalho entregue, composição intencional e identidade preservada. Não
+foram introduzidos padrões genéricos AI/SaaS. Mobile mantém a subheadline,
+a carta simplificada, a regra e o carimbo legíveis. Avaliação visual direta
+incluiu obrigatoriamente 1440×900 e 390×844, além dos limites responsivos.
+
+**Limites e estado:** Chrome com viewports emulados; não testado em dispositivos
+físicos, Safari/Firefox ou rede móvel. A hierarquia visual continua sujeita a
+revisão humana. Sem alterações ao V2, backend, D1 ou Functions; sem merge,
+push, deploy ou avanço ao Bloco 3.
+**READY FOR VISUAL REVIEW — BLOCK 2.**
+
 ## Abrir e reproduzir
 
 Na raiz do repositório, servir apenas a pasta pública:

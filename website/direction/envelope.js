@@ -1,7 +1,7 @@
 import * as T from '../vendor/three.module.min.js';
 
 // One procedural paper carrier. No ambient loop: draw only during entry,
-// meaningful scroll extraction or resize. Budget: <1k triangles, DPR <=1.5.
+// meaningful scroll extraction or resize. Budget: <=300 triangles, <=12 calls, DPR <=1.5.
 export function mountEnvelope(host, figure, onFailure) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
@@ -35,7 +35,9 @@ export function mountEnvelope(host, figure, onFailure) {
     materials.push(mat);
     return mat;
   };
-  const body = material('#b4b7ac'), fold = material('#d0d2c7'), lower = material('#c4c7ba');
+  const tokens = getComputedStyle(figure);
+  const body = material(tokens.getPropertyValue('--envelope-body').trim());
+  const fold = material(tokens.getPropertyValue('--envelope-fold').trim());
   function polygon(points, mat, z, parent = root) {
     const shape = new T.Shape();
     shape.moveTo(...points[0]);
@@ -62,34 +64,30 @@ export function mountEnvelope(host, figure, onFailure) {
   canvas.width = 1100; canvas.height = 950;
   const ink = canvas.getContext('2d');
   ink.fillStyle = '#fffef9'; ink.fillRect(0, 0, canvas.width, canvas.height);
-  ink.fillStyle = '#62665e'; ink.font = '600 27px Manrope, Arial';
+  ink.fillStyle = '#62665e'; ink.font = '600 32px Manrope, Arial';
   ink.fillText('DEVOLUÇÃO / LOJA A', 82, 93);
   ink.strokeStyle = '#d9dbd0'; ink.lineWidth = 2;
   ink.beginPath(); ink.moveTo(82, 127); ink.lineTo(1018, 127); ink.stroke();
   ink.fillStyle = '#292d29'; ink.font = '600 60px Manrope, Arial';
-  ink.fillText('Contexto reunido.', 82, 236);
-  ink.fillText('Resposta preparada.', 82, 311);
-  ink.font = '34px Manrope, Arial';
-  ink.fillText('30 dias para devolver.', 82, 410);
-  ink.fillText('Portes a cargo da loja.', 82, 468);
-  ink.strokeStyle = '#d9dbd0'; ink.beginPath(); ink.moveTo(82, 529); ink.lineTo(1018, 529); ink.stroke();
-  ink.fillStyle = '#a33e26'; ink.font = '700 26px Manrope, Arial';
-  ink.fillText('POR REVER PELA EQUIPA', 82, 590);
+  ink.fillText('Contexto reunido.', 82, 218);
+  ink.fillText('Resposta preparada.', 82, 293);
   const texture = new T.CanvasTexture(canvas); texture.colorSpace = T.SRGBColorSpace; textures.push(texture);
   const faceMaterial = new T.MeshBasicMaterial({ map: texture, toneMapped: false }); materials.push(faceMaterial);
   const faceGeometry = new T.PlaneGeometry(3.94, 3.38); geometries.push(faceGeometry);
   const face = new T.Mesh(faceGeometry, faceMaterial); face.position.z = -.009; letter.add(face);
   polygon([[-2.25, -1.4], [.05, -.14], [-2.25, 1.2]], fold, .13);
   polygon([[2.25, -1.4], [2.25, 1.2], [-.05, -.14]], body, .14);
-  polygon([[-2.25, -1.4], [2.25, -1.4], [0, -.04]], lower, .20);
+  polygon([[-2.25, -1.4], [2.25, -1.4], [0, -.04]], fold, .20);
   const stampCanvas = document.createElement('canvas'); stampCanvas.width = 512; stampCanvas.height = 128;
   const stampInk = stampCanvas.getContext('2d');
   stampInk.fillStyle = '#a33e26'; stampInk.fillRect(0, 0, 512, 128);
-  stampInk.fillStyle = '#fffef9'; stampInk.font = '600 42px Manrope, Arial'; stampInk.fillText('POR REVER', 35, 81);
+  stampInk.fillStyle = '#fffef9'; stampInk.font = '700 48px Manrope, Arial';
+  stampInk.textAlign = 'center'; stampInk.textBaseline = 'middle';
+  stampInk.fillText('POR REVER', 256, 64);
   const stampTexture = new T.CanvasTexture(stampCanvas); stampTexture.colorSpace = T.SRGBColorSpace; textures.push(stampTexture);
   const stampGeometry = new T.PlaneGeometry(1.32, .33); geometries.push(stampGeometry);
   const stampMaterial = new T.MeshBasicMaterial({ map: stampTexture, toneMapped: false }); materials.push(stampMaterial);
-  const stamp = new T.Mesh(stampGeometry, stampMaterial); stamp.position.set(-1.33, -1.04, .26); root.add(stamp);
+  const stamp = new T.Mesh(stampGeometry, stampMaterial); stamp.position.set(-1.22, -1.02, .29); root.add(stamp);
   const shadowGeometry = new T.PlaneGeometry(20, 20); geometries.push(shadowGeometry);
   const shadowMaterial = new T.ShadowMaterial({ opacity: .055 }); materials.push(shadowMaterial);
   const shadow = new T.Mesh(shadowGeometry, shadowMaterial); shadow.position.z = -.62; shadow.receiveShadow = true; scene.add(shadow);
@@ -102,12 +100,12 @@ export function mountEnvelope(host, figure, onFailure) {
     if (!entryComplete && now - lastPaint < 1000 / 60) { request(); return; }
     lastPaint = now;
     if (start === null) start = now;
-    entry = entryComplete ? 1 : clamp((now - start) / 1000);
+    entry = entryComplete ? 1 : clamp((now - start) / 420);
     const ease = 1 - (1 - entry) ** 3;
     const bounds = figure.getBoundingClientRect();
     const scroll = clamp((innerHeight * .56 - bounds.top) / (innerHeight * .65));
     // The sheet rises to reveal preparation and stops, still in its carrier.
-    letter.position.y = .45 + .31 * ease + .35 * scroll;
+    letter.position.y = .72 + .22 * ease + .24 * scroll;
     context.position.x = .14 + .10 * ease + .13 * scroll;
     renderer.render(scene, camera);
     figure.dataset.renderer = 'webgl';
@@ -125,8 +123,10 @@ export function mountEnvelope(host, figure, onFailure) {
     const { width, height } = host.getBoundingClientRect();
     if (!width || !height) return;
     const ratio = width / height;
-    camera.left = -2.65 * ratio; camera.right = 2.65 * ratio;
-    camera.top = 2.65; camera.bottom = -2.65; camera.updateProjectionMatrix();
+    // Preserve the whole stamp and folded silhouette in narrow desktop columns.
+    const halfHeight = Math.max(2.65, 2.7 / ratio);
+    camera.left = -halfHeight * ratio; camera.right = halfHeight * ratio;
+    camera.top = halfHeight; camera.bottom = -halfHeight; camera.updateProjectionMatrix();
     renderer.setSize(width, height, false); request();
   }
   function visibility() {

@@ -6,6 +6,16 @@ const app = document.querySelector('#direction-app');
 if (!app.hasChildNodes()) app.innerHTML = renderDirection();
 mountLeadForm();
 
+// Solid paper header; separation only once content passes underneath it.
+const header = document.querySelector('.site-header');
+function updateHeader() { header.classList.toggle('is-scrolled', scrollY > 8); }
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--header-height', `${header.offsetHeight}px`);
+}).observe(header);
+window.addEventListener('scroll', updateHeader, { passive: true });
+window.addEventListener('pageshow', updateHeader);
+updateHeader();
+
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const desktop = matchMedia('(min-width: 900px)');
 const tabs = [...document.querySelectorAll('[role="tab"][data-store]')];
