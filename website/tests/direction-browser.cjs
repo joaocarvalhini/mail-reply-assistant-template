@@ -34,11 +34,15 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
     const result = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }));
     assert.ok(result.document <= result.viewport, JSON.stringify(result));
   }
+  // «O Caso» plays once, when it is on screen. «waiting» is only a resting state
+  // while the case has not been reached; on screen, wait for the finished entry.
   async function settle() {
     await page.evaluate(() => document.fonts.ready);
-    if (await page.evaluate(() => innerWidth >= 900 && !matchMedia('(prefers-reduced-motion: reduce)').matches)) {
-      await page.waitForFunction(() => document.querySelector('#case-object').dataset.entry === 'settled');
-    }
+    await page.waitForFunction(() => {
+      const figure = document.querySelector('#caso'), state = figure.dataset.caseState;
+      if (state === 'ready') return true;
+      return state === 'waiting' && figure.querySelector('.caso-painel').getBoundingClientRect().top > innerHeight * .88;
+    });
   }
   async function scrollTo(selector) {
     await page.locator(selector).evaluate(element => window.scrollTo({ top: element.getBoundingClientRect().top + scrollY - document.querySelector('.site-header').offsetHeight - 16, behavior: 'instant' }));
@@ -57,25 +61,36 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
       requestAnimationFrame(sample);
     }));
   }
-  async function fallbackLegibility() {
-    await scrollTo('.envelope-letter');
-    const result = await page.evaluate(() => {
-      const letter = document.querySelector('.envelope-letter');
-      const stamp = document.querySelector('.envelope-label');
-      const slip = document.querySelector('.case-rule-slip');
-      const caption = document.querySelector('.case-object figcaption').getBoundingClientRect();
-      const envelope = document.querySelector('.envelope-fallback').getBoundingClientRect();
-      const visibleText = element => {
-        const range = document.createRange(); range.selectNodeContents(element);
-        return [...range.getClientRects()].filter(r => r.width && r.height).every(r => {
-          const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-          return hit && element.contains(hit) && r.left >= 0 && r.right <= innerWidth;
-        });
-      };
-      return { letter: [...letter.children].every(visibleText), stamp: visibleText(stamp),
-        slip: [...slip.children].every(visibleText), captionClear: envelope.bottom + 6 <= caption.top };
+  // Every visible text of the case is whole, unobscured and at least 12px, in two
+  // passes (top and bottom of the case) because phones need a scroll to see it all.
+  async function caseLegibility() {
+    await scrollTo('#caso');
+    await page.waitForFunction(() => document.querySelector('#caso').dataset.caseState === 'ready');
+    await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))));
+    const inspect = () => page.evaluate(() => {
+      const problems = [];
+      const header = document.querySelector('.site-header').getBoundingClientRect().bottom;
+      const walker = document.createTreeWalker(document.querySelector('#caso'), NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode, element = node.parentElement, label = node.textContent.trim().slice(0, 24);
+        if (!label || element.closest('.sr-only') || !element.getClientRects().length) continue;
+        if (!element.closest('[aria-hidden="true"]') && parseFloat(getComputedStyle(element).fontSize) < 12) problems.push('small: ' + label);
+        const range = document.createRange(); range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (!rect.width || !rect.height) continue;
+          if (rect.left < -.5 || rect.right > innerWidth + .5) problems.push('clipped: ' + label);
+          if (rect.top < header || rect.bottom > innerHeight) continue;
+          const hit = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+          if (!hit || !(element.contains(hit) || hit.contains(element))) problems.push('covered: ' + label);
+        }
+      }
+      return problems;
     });
-    assert.deepEqual(result, { letter: true, stamp: true, slip: true, captionClear: true }, 'Fallback text is whole and unobscured');
+    const top = await inspect();
+    await page.locator('#caso').evaluate(element => window.scrollTo({ top: element.getBoundingClientRect().bottom + scrollY - innerHeight + 8, behavior: 'instant' }));
+    await page.waitForTimeout(80);
+    const bottom = await inspect();
+    assert.deepEqual([...top, ...bottom], [], 'Case text is whole, unobscured and >=12px');
   }
   try {
     for (const [width, height] of viewports) {
@@ -83,14 +98,7 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
       await page.setViewportSize({ width, height }); await page.goto(base);
       await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); await settle();
       await overflow();
-      const hero = await page.locator('#case-object').evaluate(element => ({ ...element.dataset }));
-      if (hero.renderer === 'paper') {
-        const space = await page.evaluate(() => ({
-          envelope: document.querySelector('.envelope-fallback').getBoundingClientRect().bottom,
-          caption: document.querySelector('.case-object figcaption').getBoundingClientRect().top,
-        }));
-        assert.ok(space.envelope + 6 <= space.caption, 'Envelope clears caption: ' + JSON.stringify(space));
-      }
+      const hero = await page.locator('#caso').evaluate(element => ({ ...element.dataset, motion: document.documentElement.dataset.caseMotion }));
       const cta = await page.locator('.hero-actions [data-lead-open]:visible').boundingBox();
       const resources = await page.evaluate(() => {
         const all = performance.getEntriesByType('resource');
@@ -98,22 +106,18 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
           count: all.length,
           decodedBytes: all.reduce((sum, resource) => sum + resource.decodedBodySize, 0),
           javascriptBytes: all.filter(resource => /\.js(?:$|\?)/.test(resource.name)).reduce((sum, resource) => sum + resource.decodedBodySize, 0),
+          fontBytes: all.filter(resource => /\.woff2(?:$|\?)/.test(resource.name)).reduce((sum, resource) => sum + resource.decodedBodySize, 0),
         };
       });
       assert.ok(cta.y + cta.height <= height, 'Hero CTA above the fold: ' + key);
-      if (width < 900) assert.ok(!requests.slice(before).some(url => url.includes('/vendor/three')), 'No mobile Three download');
-      if (width >= 900) {
-        assert.ok(Number(hero.triangles) <= 300); assert.ok(Number(hero.drawCalls) <= 12); assert.ok(Number(hero.dpr) <= 1.5);
-        const frames = Number(hero.webglFrames); await page.waitForTimeout(250);
-        assert.equal(Number(await page.locator('#case-object').getAttribute('data-webgl-frames')), frames, 'No ambient rendering');
-      }
+      assert.ok(!requests.slice(before).some(url => url.includes('/vendor/three')), 'No Three.js on V3: ' + key);
+      assert.ok(resources.javascriptBytes < 120000, 'JavaScript budget: ' + JSON.stringify(resources));
       await shot('hero-' + key); await shot('full-' + key, true);
-      if (width < 900) { await fallbackLegibility(); await shot('fallback-' + key); }
       const targets = await page.locator('.site-header a:visible, .site-header button:visible, .hero-actions a:visible, .hero-actions button:visible').evaluateAll(elements => elements.map(el => ({ text: el.textContent, height: el.getBoundingClientRect().height })));
       assert.ok(targets.every(target => target.height >= 44), 'Header/Hero targets >=44px: ' + JSON.stringify(targets));
-      await scrollTo('.transition'); await overflow(); await shot('transition-' + key);
+      await caseLegibility(); await shot('case-' + key);
+      await scrollTo('.signature'); await overflow(); await shot('signature-' + key);
       assert.ok(await page.locator('.site-header').evaluate(el => Math.abs(el.getBoundingClientRect().top) < 1 && el.classList.contains('is-scrolled')), 'Header remains sticky with scroll separation');
-      await scrollTo('.signature'); await shot('signature-' + key);
       await scrollTo('.store-tabs'); await shot('store-a-' + key);
       const common = await page.locator('.common-question').innerText();
       for (const id of ['b', 'c', 'a']) {
@@ -175,39 +179,37 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
       console.log('V3 viewport passed: ' + key);
     }
 
+    report.checks.push('Case text whole, unobscured and >=12px; no Three.js and JavaScript under budget at every viewport');
     report.checks.push('Distinct operational attachments in A/B/C; reply remains unobscured in all viewports');
     report.checks.push('Sticky header, anchors, visible keyboard focus, Hero/header dialog open and return focus; targets >=44px');
-    // Entry + scroll sampling includes intermediate poses and reverse motion.
+    // Entry: no flash of the final state, readable intermediate states, then stillness.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(() => {
-      window.directionFrames = [];
+      window.caseFrames = [];
       function sample() {
-        const figure = document.querySelector('#case-object');
-        if (figure) window.directionFrames.push({ t: performance.now(), y: scrollY, ...figure.dataset });
-        if (!window.stopDirectionFrames) requestAnimationFrame(sample);
+        const figure = document.querySelector('#caso'), draft = document.querySelector('.caso-rascunho');
+        if (figure && draft) window.caseFrames.push({ t: performance.now(), state: figure.dataset.caseState, motion: document.documentElement.dataset.caseMotion, draft: getComputedStyle(draft).opacity });
+        if (!window.stopCaseFrames) requestAnimationFrame(sample);
       }
       requestAnimationFrame(sample);
     });
     await page.goto(base);
-    await page.waitForFunction(() => document.querySelector('#case-object').dataset.entry === 'preparing');
-    await shot('entry-start'); await page.waitForTimeout(180); await shot('entry-middle'); await settle(); await shot('entry-end');
-    for (const y of [90,180,300,430,600,430,300,180,90,0]) {
-      await page.evaluate(y => scrollTo({ top: y, behavior: 'instant' }), y); await page.waitForTimeout(80); await shot('scroll-' + y);
-    }
-    const frames = await page.evaluate(() => { window.stopDirectionFrames = true; return window.directionFrames; });
-    assert.ok(frames.filter(frame => frame.entry === 'preparing').length > 5, 'Intermediate entry states');
-    assert.ok(new Set(frames.filter(frame => frame.letterY).map(frame => frame.letterY)).size > 10, 'Sheet changes pose');
+    await page.waitForFunction(() => ['reading', 'context', 'rule', 'draft'].includes(document.querySelector('#caso').dataset.caseState));
+    await shot('entry-start'); await page.waitForTimeout(900); await shot('entry-middle'); await settle(); await shot('entry-end');
+    const frames = await page.evaluate(() => { window.stopCaseFrames = true; return window.caseFrames; });
+    assert.equal(frames[0].draft, '0', 'No flash of the prepared draft before the entry');
+    assert.ok(new Set(frames.map(frame => frame.state).filter(state => !['ready', 'waiting'].includes(state))).size >= 3, 'Intermediate case states');
+    assert.equal(frames.at(-1).state, 'ready');
+    assert.equal(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length), 0, 'The case is still after its entry');
     fs.writeFileSync(path.join(output, 'motion-frames.json'), JSON.stringify(frames, null, 2));
     await scrollTo('.store-tabs'); await page.locator('#store-b').click(); await page.waitForTimeout(75); await shot('store-change-middle');
-    report.checks.push('Entry, intermediate/reverse scroll, tab transition, no ambient render');
+    report.checks.push('Case entry without flash, intermediate states, no animation at rest, tab transition');
 
-    // Resize after a mounted renderer and change the accessibility setting live.
+    // Resize and change the accessibility setting live.
     await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForFunction(() => !document.querySelector('#case-webgl canvas'));
-    await page.setViewportSize({ width: 1440, height: 900 }); await settle();
+    await page.setViewportSize({ width: 390, height: 844 }); await overflow();
+    await page.setViewportSize({ width: 1440, height: 900 }); await overflow();
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.waitForFunction(() => !document.querySelector('#case-webgl canvas'));
     await shot('reduced-desktop'); await scrollTo('.store-tabs'); await page.locator('#store-c').click();
     assert.equal(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length), 0);
     await shot('reduced-decision');
@@ -216,12 +218,13 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
       const start = requests.length; await page.goto(base); await page.waitForTimeout(150);
       await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
       assert.ok(!requests.slice(start).some(url => url.includes('/vendor/three')));
+      assert.equal(await page.locator('#caso').getAttribute('data-case-state'), 'ready', 'Reduced motion shows the final case at once');
       await overflow(); await shot('reduced-hero-' + width + 'x' + height);
-      await fallbackLegibility(); await shot('reduced-fallback-' + width + 'x' + height);
+      await caseLegibility(); await shot('reduced-case-' + width + 'x' + height);
       assert.equal(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length), 0);
     }
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    report.checks.push('Live resize, reduced motion at desktop/mobile, no WebGL download when reduced');
+    report.checks.push('Live resize, reduced motion at desktop/mobile: complete static case, no animation, no Three.js');
 
     await page.locator('.hero-actions .text-link:visible').click();
     await page.waitForFunction(() => Math.abs(document.querySelector('.signature').getBoundingClientRect().top - document.querySelector('.site-header').offsetHeight - 16) < 3);
@@ -242,40 +245,29 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
     assert.equal(payload.email, 'teste@example.com');
     await page.keyboard.press('Escape'); report.checks.push('Existing lead flow, mocked 202, no real submission');
 
-    // Independent contexts: failed WebGL and no JavaScript retain the explanation.
+    // Independent contexts: a failed case module, a dense screen and no JavaScript keep the explanation.
     const fallback = await browser.newContext({ viewport: { width: 1440, height: 900 } }); contexts.push(fallback);
     const fallbackPage = await fallback.newPage();
-    await fallbackPage.route('**/direction/envelope.js', route => route.abort());
-    await fallbackPage.goto(base); await fallbackPage.waitForTimeout(250);
-    assert.equal(await fallbackPage.locator('#case-object').getAttribute('data-renderer'), 'paper');
+    await fallbackPage.route('**/direction/case.js', route => route.abort());
+    await fallbackPage.goto(base);
+    await fallbackPage.waitForFunction(() => document.documentElement.dataset.caseMotion === 'final', null, { timeout: 3500 });
+    assert.equal(await fallbackPage.locator('.caso-rascunho').evaluate(el => getComputedStyle(el).opacity), '1', 'Failed module shows the complete case');
     await fallbackPage.locator('#store-c').click();
     assert.match(await fallbackPage.locator('.prepared-sheet').innerText(), /Decisão da equipa/);
     await fallbackPage.screenshot({ path: path.join(output, 'module-fallback.png'), fullPage: true });
-    await fallbackPage.unroute('**/direction/envelope.js');
-    await fallbackPage.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); await fallbackPage.reload();
-    await fallbackPage.waitForFunction(() => document.querySelector('#case-object').dataset.renderer === 'webgl');
-    await fallbackPage.evaluate(() => {
-      const canvas = document.querySelector('#case-webgl canvas');
-      canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext();
-    });
-    await fallbackPage.waitForFunction(() => document.querySelector('#case-object').dataset.renderer === 'paper');
-    await fallbackPage.screenshot({ path: path.join(output, 'context-loss.png') });
     const highDpr = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 }); contexts.push(highDpr);
     const highDprPage = await highDpr.newPage(); await highDprPage.goto(base);
-    await highDprPage.waitForFunction(() => document.querySelector('#case-object').dataset.entry === 'settled');
-    report.highDpr = await highDprPage.locator('#case-object').evaluate(el => ({ ...el.dataset }));
-    assert.equal(Number(report.highDpr.dpr), 1.5);
-    assert.ok(Number(report.highDpr.triangles) <= 300 && Number(report.highDpr.drawCalls) <= 12);
-    await highDprPage.waitForTimeout(250);
-    assert.equal(await highDprPage.locator('#case-object').getAttribute('data-webgl-frames'), report.highDpr.webglFrames);
-    await highDprPage.screenshot({ path: path.join(output, 'hero-dpr-1.5.png') });
-    report.checks.push('Device DPR 2 is capped at 1.5; <=300 triangles / <=12 calls; idle frames stable');
+    await highDprPage.waitForFunction(() => document.querySelector('#caso').dataset.caseState === 'ready');
+    await highDprPage.screenshot({ path: path.join(output, 'hero-dpr-2.png') });
     const nojs = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } }); contexts.push(nojs);
     const nojsPage = await nojs.newPage(); await nojsPage.goto(base);
-    assert.match(await nojsPage.locator('#hero-title').innerText(), /forma própria/);
+    const title = await nojsPage.locator('#hero-title').innerText();
+    assert.match(title, /dados/); assert.match(title, /regras/);
+    const caseText = await nojsPage.locator('#caso').innerText();
+    assert.match(caseText, /12 out\./); assert.match(caseText, /Pronto para revisão/);
     assert.match(await nojsPage.locator('#operation-panel').innerText(), /30 dias/);
     await nojsPage.screenshot({ path: path.join(output, 'no-javascript.png'), fullPage: true });
-    report.checks.push('Failed module, real WebGL context loss, prerendered no-JS content');
+    report.checks.push('Failed case module, DPR 2 capture, prerendered no-JS content');
     const touch = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }); contexts.push(touch);
     const touchPage = await touch.newPage(); await touchPage.goto(base);
     await touchPage.locator('#store-c').tap();

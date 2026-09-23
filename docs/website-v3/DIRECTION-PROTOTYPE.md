@@ -10,7 +10,129 @@ mobile e reduced-motion. A intenção normativa mantém-se no
 [Master Brief](MASTER-BRAND-PRODUCT-BRIEF.md) e na
 [Creative Direction](CREATIVE-DIRECTION.md).
 
-## Bloco 2 — Hero e envelope signature — 23/09/2026
+## R1 — Sistema + Hero, reframe «Produto a trabalhar» — 23/09/2026
+
+**Proveniência:** o utilizador (decisor humano) pediu nesta sessão de 23/09/2026: «IMPLEMENTAR o
+primeiro bloco criativo desta nova direção na própria branch: R1 — SISTEMA + HERO». D1–D3 estão
+aprovadas e registadas na [Creative Direction §0](CREATIVE-DIRECTION.md). D4 continua pendente, por
+isso não há métrica no Hero. D5 não foi necessária: o R1 só usa factos verificados no código. HEAD
+inicial: `d77cadd`. A secção A/B/C abaixo do Hero continua por migrar (R3). Só herdou os tokens
+neutros e as fontes novas.
+
+**O que mudou:**
+
+- **`v3.html`**
+  - Script de pre-paint (`mraCaseBoot`, o mesmo padrão do V2): marca `data-case-motion="pending"` só
+    com motion permitido, com timeout de 3 s.
+  - Preload das duas fontes.
+  - Title e description novos.
+- **`direction/page.js`**
+  - Header com wordmark provisório, «À medida da loja» e o CTA.
+  - Hero com a categoria, o H1 aprovado (D2) e a subheadline do brief.
+  - Link «Ver a diferença entre lojas» e a linha «Funciona hoje com Microsoft 365 / Outlook e Shopify,
+    só em leitura.».
+  - `renderCase()`: «O Caso».
+- **`direction/content.js`:** fixture `heroCase`, com dados fictícios e coerentes.
+- **`direction/case.js`** (novo): entrada finita. Carregado por import dinâmico em `main.js`; se falhar,
+  mostra o estado final.
+- **Removidos:** `direction/envelope.js`, a montagem WebGL e a transição dos 8 passos. O V3 deixou de
+  descarregar Three.js; o V2 mantém-no.
+
+**«O Caso»:**
+
+- Painel em tinta (o motor) com dois papéis (a correspondência).
+- O email da cliente, em Newsreader. O nº de encomenda leva marcador lima; a pergunta, sublinhado
+  pontilhado de leitura.
+- A lista «O que o sistema verificou»: `○` Pedido · `●` Encomenda #1042 com correspondência exata
+  (Shopify, leitura) · `●` entregue a 12 set. · `§` regra da loja (30 dias, portes pela loja) · `=`
+  prazo até 12 out. (entrega + regra).
+- Um fio de 1 px liga o email aos nós e entra no rascunho.
+- O rascunho abre com a primeira linha real por defeito (`--- rascunho automático · rever e apagar esta
+  linha ---`). As frases vindas de dados levam lima e `●`; as vindas da regra, magenta e `§`.
+- Trilho da equipa: etiqueta «Rascunho preparado» · «Pronto para revisão» · «Enviar» é da sua equipa.
+- Legenda: exemplo ilustrativo; na caixa aparecem o rascunho na conversa e uma etiqueta.
+
+**Factos usados**, verificados no código a 23/09/2026:
+
+- Shopify só leitura (`scopes = "read_orders"`), sem artigos.
+- Prazo = entrega + `prazo_devolucao_dias`, calculado em Python (`comercio/shopify.py:396-403`).
+- Correspondência `exata/alta` antes de revelar dados.
+- Na caixa, só `createReply` e categorias; nunca `Mail.Send` (`README.md:219-222`).
+- Prefixo do rascunho em `nucleo/config.py:606`.
+- Não existe classificação de intenção. O «Pedido» é uma leitura, não uma etiqueta.
+
+**Motion:**
+
+- Uma única entrada, ≤ 2,4 s (×0,8 abaixo de 980 px):
+  1. o email é marcado;
+  2. o fio desce pelas verificações, pela ordem do trabalho;
+  3. a regra encaixa e o prazo resolve;
+  4. o rascunho chega e as marcas de origem desenham-se;
+  5. «A preparar o caso» passa a «Pronto para revisão».
+- Estados: `waiting → reading → context → rule → draft → ready`. Depois fica quieto.
+- Em mobile, a entrada dispara quando o Caso entra no ecrã.
+- Reduced-motion, sem JS e módulo falhado mostram o estado final completo. Não há salto de layout.
+
+**Sistema D3:**
+
+- **Tokens:** tinta `#121116`, papel `#f6f5f1`, folha `#fffefa`, grafite `#55535c`, lima `#d2f34b` (texto
+  `#3f5200`), magenta `#d61f69` (texto pequeno `#a8154f`, sobre tinta `#ff6aa6`).
+- **Fontes:**
+  - Mona Sans 2.001: build `googlefonts/variable/MonaSans[wdth,wght].ttf` do repositório oficial
+    (commit `c4b79dcfa8e7`), só compressão WOFF2. Pela OFL FAQ 2.2.1, mantém o nome reservado «Mona».
+    170 704 bytes.
+  - Newsreader 1.003: subset latino servido pelo Google Fonts (sem RFN). 132 000 bytes.
+  - Licenças: `assets/fonts/OFL-*.txt`.
+  - O subset do Google Fonts da Mona Sans foi rejeitado: perde 88 caracteres, features e metadados de
+    licença, por isso não é equivalente (OFL FAQ 2.7/2.8).
+- **Peso medido:** 21 recursos; 429 407 bytes descodificados; JavaScript 70 015; fontes 302 704. Os
+  valores são iguais em desktop e mobile.
+  - Desktop: antes cerca de 1,02 MB, com 792 kB de JavaScript. Desce.
+  - Mobile: antes 291 kB. Sobe cerca de 138 kB, por causa das fontes.
+  - O teto de 250 KB para fontes, estimado no brief, não foi cumprido por causa do RFN.
+
+**QA executado:**
+
+- `npm.cmd test`: 157/157 passaram.
+- `npm.cmd run build`: 55 ficheiros, duas entradas pré-renderizadas.
+- `node tests/direction-browser.cjs`: passou nos 20 viewports, de 320 a 1920 px, incluindo alturas
+  baixas. Sem overflow; CTA acima da dobra; alvos ≥ 44 px.
+  - Texto do Caso inteiro, desobstruído e ≥ 12 px, em duas passagens.
+  - Sem Three.js; JavaScript < 120 kB.
+  - Entrada sem flash, com ≥ 3 estados intermédios e sem animação em repouso.
+  - Reduced-motion nos 20 viewports.
+  - Módulo `case.js` bloqueado, captura em DPR 2, sem JS, toque, teclado, âncoras, diálogo de avaliação
+    com mock 202.
+  - Zero erros e zero pedidos externos.
+- `node tests/browser.cjs` (regressão do V2): passou nos 9 viewports.
+- **Contraste medido no DOM:**
+  - 1440×900: 0 falhas AA em 59 nós de texto.
+  - 390×844: 0 falhas AA em 58 nós de texto.
+  - Mínimo: CTA branco sobre magenta, 4,93:1.
+
+As 157 verificações unitárias não cobrem o V3; a cobertura do V3 está no harness.
+
+Evidência local, ignorada pelo Git: `website/qa/v3-r1/` (`report.json` com `passed: true`,
+`hero-*`, `case-*`, `reduced-*`, `entry-*`, `motion-frames.json`, `no-javascript.png`,
+`module-fallback.png`, `hero-dpr-2.png`) e `website/qa/v3-r1-regression/`.
+
+**Autocrítica do implementador, não aprovação:** o produto aparece no primeiro ecrã em desktop e em
+mobile. A 390×844 veem-se o email e três verificações. As duas vozes tipográficas distinguem-se. A cor
+só aparece com significado.
+
+Riscos:
+
+- «Enviar» é ilustrativo, mas pode ser lido como botão.
+- O conteúdo A/B/C herdado contrasta com o Hero até R3, e a Loja C ainda diz «contexto reunido» (D5).
+- A Mona Sans tem uma associação moderada ao GitHub.
+
+Não houve teste com visitantes, Safari, Firefox ou dispositivos físicos.
+**READY FOR HUMAN VISUAL REVIEW — R1.**
+
+## Bloco 2 — Hero e envelope signature — 23/09/2026 (substituído pelo R1)
+
+Rejeitado visualmente pelo utilizador em 23/09/2026. O registo seguinte é histórico. O envelope e o
+WebGL descritos já não existem no V3.
 
 **Âmbito e proveniência:** pedido do utilizador, decisor humano nesta sessão,
 de 23/09/2026: «IMPLEMENTAÇÃO — WEBSITE V3 / BLOCO 2», «A direção está aprovada»

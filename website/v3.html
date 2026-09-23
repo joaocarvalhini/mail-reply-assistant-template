@@ -3,12 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f3f2ed">
+  <script>
+  // Decide before the first paint whether «O Caso» plays its finite entry.
+  // Without motion preference, JavaScript or a working module, the full case stays visible.
+  window.mraCaseBoot = (() => {
+    const root = document.documentElement;
+    if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return null;
+    root.dataset.caseMotion = 'pending';
+    return { timer: setTimeout(() => { if (root.dataset.caseMotion === 'pending') root.dataset.caseMotion = 'final'; }, 3000) };
+  })();
+  </script>
+  <meta name="theme-color" content="#f6f5f1">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="description" content="Atendimento por email preparado à medida da operação da sua loja. A equipa mantém o controlo.">
-  <title>Mail Reply Assistant — A operação da sua loja, posta a trabalhar</title>
+  <meta name="description" content="Respostas por email preparadas com os dados das encomendas e as regras da sua loja. A sua equipa revê, decide e envia.">
+  <title>Mail Reply Assistant — Respostas por email, preparadas com as regras da sua loja</title>
   <link rel="icon" href="data:,">
-  <link rel="preload" href="assets/fonts/manrope-variable.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="assets/fonts/mona-sans-variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/newsreader-variable-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="direction/prototype.css">
 </head>
 <body>

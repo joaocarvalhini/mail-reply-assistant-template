@@ -5,6 +5,12 @@ import { mountLeadForm } from '../components/lead-form.js';
 const app = document.querySelector('#direction-app');
 if (!app.hasChildNodes()) app.innerHTML = renderDirection();
 mountLeadForm();
+// The case animation is optional: if its module fails, the complete case is shown
+// and the rest of the page keeps working.
+import('./case.js').then(({ mountCase }) => mountCase(), () => {
+  clearTimeout(window.mraCaseBoot?.timer);
+  document.documentElement.dataset.caseMotion = 'final';
+});
 
 // Solid paper header; separation only once content passes underneath it.
 const header = document.querySelector('.site-header');
@@ -17,7 +23,6 @@ window.addEventListener('pageshow', updateHeader);
 updateHeader();
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const desktop = matchMedia('(min-width: 900px)');
 const tabs = [...document.querySelectorAll('[role="tab"][data-store]')];
 const panel = document.querySelector('#operation-panel');
 let current = operations[0].id;
@@ -64,34 +69,4 @@ tabs.forEach((tab, index) => {
   });
 });
 
-const figure = document.querySelector('#case-object');
-const host = document.querySelector('#case-webgl');
-let scene = null, pending = false, failed = false, generation = 0, pageActive = true;
-function eligible() {
-  const bounds = figure.getBoundingClientRect();
-  return pageActive && !document.hidden && desktop.matches && !reduced.matches && bounds.bottom > 0 && bounds.top < innerHeight + 150;
-}
-function release() { generation++; scene?.dispose(); scene = null; }
-async function adapt() {
-  if (!desktop.matches || reduced.matches || !pageActive) { release(); return; }
-  if (pending || scene || failed || !eligible()) return;
-  pending = true;
-  const requestGeneration = generation;
-  try {
-    const [{ mountEnvelope }] = await Promise.all([import('./envelope.js'), document.fonts.ready]);
-    if (requestGeneration !== generation || !eligible()) return;
-    scene = mountEnvelope(host, figure, () => { failed = true; scene = null; });
-  } catch {
-    failed = true; host.replaceChildren(); figure.dataset.renderer = 'paper';
-  } finally {
-    pending = false;
-    if (requestGeneration !== generation && eligible()) adapt();
-  }
-}
-desktop.addEventListener('change', adapt);
-reduced.addEventListener('change', () => { animations.forEach(animation => animation.cancel()); adapt(); });
-window.addEventListener('scroll', adapt, { passive: true });
-document.addEventListener('visibilitychange', adapt);
-window.addEventListener('pagehide', () => { pageActive = false; release(); });
-window.addEventListener('pageshow', () => { pageActive = true; adapt(); });
-adapt();
+reduced.addEventListener('change', () => animations.forEach(animation => animation.cancel()));
