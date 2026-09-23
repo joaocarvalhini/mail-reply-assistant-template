@@ -14,7 +14,11 @@
 // entrega o plaintext UMA vez, na resposta HTTPS ao host vencedor — nunca em
 // D1, payload, audit, log, erro ou dashboard. Cada nova entrega invalida a
 // anterior: no re-claim do mesmo job (lease perdida) só o host novo fica com
-// um token válido, e a loja nunca tem dois tokens ativos.
+// um token válido, e a loja nunca tem dois tokens ativos. Cada entrega é
+// identificada por um `claim_nonce` único (migration 0003): as escritas de
+// token e o audit da atribuição só correm se as autorizar a MESMA entrega que
+// ganhou o job — dois claims concorrentes do mesmo host não se invalidam
+// (ver reclamarJob).
 //
 // Formato do payload: `provisionar/3`, sem envelope. Jobs `provisionar/2`
 // (agent token em envelope cifrado dentro do payload) são TRANSICIONADOS no
@@ -44,7 +48,8 @@
 
 import { ErroHttp } from './http.js';
 import { gerarTokenOpaco, hashDeToken } from './agente.js';
-import { registar } from './audit.js';
+import { registoStatement, registar } from './audit.js';
+import { REDIGIDO } from './segredos.js';
 
 export const TIPO_PROVISIONAR = 'provisionar';
 // provisionar/2: o agent token deixou de viajar em claro dentro do payload.
@@ -120,6 +125,10 @@ export async function criarJobDeProvisionamento(db, {
   const guarda = `NOT EXISTS (SELECT 1 FROM provisioning_jobs
     WHERE store_id = ? AND tipo = '${TIPO_PROVISIONAR}'
       AND estado IN ${ESTADOS_BLOQUEIAM_NOVO_JOB})`;
+  // O audit entra no MESMO batch que o INSERT, com a guarda inversa
+  // (`EXISTS` do id que acabámos de tentar gravar): se a guarda do INSERT
+  // recusou — outra conclusão ganhou a corrida — o audit grava zero linhas.
+  // Nunca há commit sem audit nem audit sem commit (ver reclamarJob).
   const [jobGravado] = await db.batch([
     db.prepare(
       `INSERT INTO provisioning_jobs
@@ -128,6 +137,24 @@ export async function criarJobDeProvisionamento(db, {
        SELECT ?, ?, NULL, ?, '${TIPO_PROVISIONAR}', 'pending', ?, ?, ?, ?
        WHERE ${guarda}`,
     ).bind(jobId, loja.id, pool, payload, desiredRevision, iso, expira, loja.id),
+    registoStatement(db, {
+      storeId: loja.id,
+      ator,
+      acao: recuperacao ? 'provisionamento.job_recriado' : 'provisionamento.job_criado',
+      alvo: jobId,
+      depois: recuperacao
+        ? {
+          pool,
+          desired_revision: desiredRevision,
+          tipo: TIPO_PROVISIONAR,
+          recupera_job: existente.id,
+          motivo: existente.estado,
+        }
+        : { pool, desired_revision: desiredRevision, tipo: TIPO_PROVISIONAR },
+      agora,
+      guarda: `EXISTS (SELECT 1 FROM provisioning_jobs WHERE id = ?)`,
+      guardaArgs: [jobId],
+    }),
   ]);
 
   if (jobGravado.meta.changes === 0) {
@@ -137,22 +164,6 @@ export async function criarJobDeProvisionamento(db, {
     throw new ErroHttp(409, 'O provisionamento desta loja não pôde ser agendado.');
   }
 
-  await registar(db, {
-    storeId: loja.id,
-    ator,
-    acao: recuperacao ? 'provisionamento.job_recriado' : 'provisionamento.job_criado',
-    alvo: jobId,
-    depois: recuperacao
-      ? {
-        pool,
-        desired_revision: desiredRevision,
-        tipo: TIPO_PROVISIONAR,
-        recupera_job: existente.id,
-        motivo: existente.estado,
-      }
-      : { pool, desired_revision: desiredRevision, tipo: TIPO_PROVISIONAR },
-    agora,
-  });
   return { estado: 'criado', job: await jobDeProvisionamento(db, loja.id) };
 }
 
@@ -179,6 +190,17 @@ export const PASSO_VALIDO = /^[a-z0-9][a-z0-9_-]{0,59}$/;
 // rede de segurança do lado de cá.
 const LIMITE_ERRO = 500;
 
+// Um AGENT_TOKEN/HOST_TOKEN em claro tem sempre esta forma (base64url sem
+// padding, 32 bytes → 43 caracteres). O control plane NUNCA conhece o valor
+// em claro — só o hash — por isso não pode redigir «a credencial conhecida»;
+// redige pela FORMA: qualquer sequência isolada de 43 caracteres do alfabeto
+// base64url é tratada como credencial e substituída antes de persistir. É o
+// mínimo seguro para a propriedade «plaintext nunca em D1/dashboard» mesmo
+// quando o host inclui o seu próprio token numa mensagem de erro — acidente
+// ou não. Falso positivo (uma string legítima de 43 caracteres redigida) é
+// aceitável num campo de erro; falso negativo não é.
+const SEGREDO_EM_TEXTO = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+
 // O recuo de cada tentativa, em formato de modificador SQLite — construído a
 // partir da constante, para não haver valores espalhados.
 const RECUO_CASE = `CASE attempts ${RECUO_TENTATIVA_MINUTOS
@@ -202,14 +224,15 @@ export async function varrerJobsExpirados(db, agora = new Date()) {
     db.prepare(
       `UPDATE provisioning_jobs
        SET estado = 'failed', finished_at = ?,
-           last_error = 'tentativas esgotadas sem resultado'
+           last_error = 'tentativas esgotadas sem resultado',
+           claim_nonce = NULL
        WHERE tipo = '${TIPO_PROVISIONAR}' AND estado = 'running'
          AND expires_at <= ? AND attempts >= ?`,
     ).bind(iso, iso, MAX_TENTATIVAS_JOB),
     db.prepare(
       `UPDATE provisioning_jobs
        SET estado = 'pending', host_id = NULL, started_at = NULL,
-           passo = NULL,
+           claim_nonce = NULL, passo = NULL,
            last_error = 'lease expirou sem resultado',
            expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+${TTL_JOB_DIAS} days'),
            available_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?, ${RECUO_CASE})
@@ -275,12 +298,19 @@ function analisarPayload(bruto) {
 //   - o token novo é gerado ANTES do batch — CSPRNG e hash são puros, sem
 //     efeitos: se o batch não correr, não fica token órfão nenhum;
 //   - o batch é tudo-ou-nada: job `running` com lease e host, token anterior
-//     da loja revogado e token novo gravado (só o hash) são uma única
-//     unidade coerente — nunca um revogado sozinho, nunca um job running sem
-//     token, nunca um token novo sem job;
-//   - as duas escritas de token trazem a MESMA guarda do job (`EXISTS …
-//     estado='running' AND host_id = eu`): quem perde a corrida não revoga
-//     nem cria token nenhum. Sem read-then-write, sem TOCTOU;
+//     da loja revogado, token novo gravado (só o hash) e audit da atribuição
+//     são uma única unidade coerente — nunca um revogado sozinho, nunca um
+//     job running sem token, nunca um token novo sem job, nunca um commit sem
+//     audit;
+//   - a identidade da entrega é um `claim_nonce` (UUID CSPRNG) gerado por
+//     tentativa e gravado SÓ pelo statement que ganha a transição
+//     `pending -> running`. As escritas de token e o audit exigem igualdade
+//     exata desse nonce — `host_id` não chega: dois claims concorrentes do
+//     MESMO host deixam o job running com o mesmo host_id, e sem o nonce o
+//     perdedor revogaria o token do vencedor e gravaria um token nunca
+//     entregue (`started_at` isolado também não chega: dois claims podem
+//     ocorrer no mesmo milissegundo). Quem perde a corrida grava zero linhas
+//     em TODAS as statements. Sem read-then-write, sem TOCTOU;
 //   - o plaintext sai UMA vez, na resposta HTTPS ao vencedor — nunca em D1,
 //     audit, log, erro ou dashboard.
 //
@@ -310,32 +340,43 @@ export async function reclamarJob(db, { hostId, pool, agora = new Date() }) {
       // Job venenoso: falha terminal com erro seguro, fora do caminho dos
       // saudáveis. A guarda `estado = 'pending'` faz o marcador ser único
       // mesmo com dois hosts a vê-lo ao mesmo tempo — e nunca é um 500
-      // repetido: na próxima iteração o candidato seguinte é outro.
-      const r = await db.prepare(
-        `UPDATE provisioning_jobs
-         SET estado = 'failed', finished_at = ?, last_error = ?
-         WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending'`,
-      ).bind(iso, analise.motivo, candidato.id).run();
-      if (r.meta.changes === 1) {
-        await registar(db, {
+      // repetido: na próxima iteração o candidato seguinte é outro. O audit
+      // da falha vai no MESMO batch, com guarda no `finished_at` que esta
+      // tentativa escreve: quem perde a corrida do marcador não duplica o
+      // registo — e uma falha do audit faz rollback do marcador em vez de um
+      // 500 com o job já falhado.
+      await db.batch([
+        db.prepare(
+          `UPDATE provisioning_jobs
+           SET estado = 'failed', finished_at = ?, last_error = ?
+           WHERE id = ? AND tipo = '${TIPO_PROVISIONAR}' AND estado = 'pending'`,
+        ).bind(iso, analise.motivo, candidato.id),
+        registoStatement(db, {
           storeId: candidato.store_id,
           ator: `host:${hostId}`,
           acao: 'provisionamento.job_falhado',
           alvo: candidato.id,
           depois: { motivo: analise.motivo },
           agora,
-        });
-      }
+          guarda: `EXISTS (SELECT 1 FROM provisioning_jobs
+            WHERE id = ? AND estado = 'failed' AND finished_at = ?)`,
+          guardaArgs: [candidato.id, iso],
+        }),
+      ]);
       continue;
     }
 
     const agentToken = gerarTokenOpaco();
     const tokenHash = await hashDeToken(agentToken);
-
-    // A guarda das escritas de token é o próprio job entregue a ESTE host:
-    // quem perde a corrida grava zero linhas nas três statements.
+    // A identidade desta entrega: um nonce novo por tentativa. Só o statement
+    // que ganha a transição `pending -> running` o grava; as escritas de token
+    // e o audit da atribuição exigem igualdade exata dele. Dois claims do MESMO
+    // host — ou no mesmo milissegundo — têm nonces diferentes: o perdedor
+    // grava zero linhas nas quatro statements, nem revoga nem cria token nem
+    // audita.
+    const nonce = crypto.randomUUID();
     const entregueA = `EXISTS (SELECT 1 FROM provisioning_jobs
-      WHERE id = ? AND estado = 'running' AND host_id = ?)`;
+      WHERE id = ? AND estado = 'running' AND host_id = ? AND claim_nonce = ?)`;
     const [jobAtualizado, , tokenGravado] = await db.batch([
       // A porta atómica: se outro host reclamou entretanto, changes = 0 e o
       // ciclo tenta o candidato seguinte. Uma tentativa nova recomeça do
@@ -345,36 +386,43 @@ export async function reclamarJob(db, { hostId, pool, agora = new Date() }) {
       db.prepare(
         `UPDATE provisioning_jobs
          SET estado = 'running', host_id = ?, started_at = ?, expires_at = ?,
-             attempts = attempts + 1, passo = NULL, last_error = NULL, payload = ?
+             attempts = attempts + 1, passo = NULL, last_error = NULL, payload = ?,
+             claim_nonce = ?
          WHERE id = ? AND estado = 'pending'`,
-      ).bind(hostId, iso, leaseExpira, analise.payload, candidato.id),
+      ).bind(hostId, iso, leaseExpira, analise.payload, nonce, candidato.id),
       db.prepare(
         `UPDATE agent_tokens SET revogado_em = ?
          WHERE store_id = ? AND revogado_em IS NULL AND ${entregueA}`,
-      ).bind(iso, candidato.store_id, candidato.id, hostId),
+      ).bind(iso, candidato.store_id, candidato.id, hostId, nonce),
       db.prepare(
         `INSERT INTO agent_tokens (id, store_id, token_hash, criado_em)
          SELECT ?, ?, ?, ? WHERE ${entregueA}`,
-      ).bind(crypto.randomUUID(), candidato.store_id, tokenHash, iso, candidato.id, hostId),
+      ).bind(crypto.randomUUID(), candidato.store_id, tokenHash, iso, candidato.id, hostId, nonce),
+      // O audit da atribuição — nunca o token — fecha o batch, com a MESMA
+      // guarda de entrega: ou a entrega toda commita com o registo, ou nada
+      // commita. Uma falha de audit faz rollback da entrega (o job fica
+      // pending, o token anterior continua ativo) em vez de um 500 depois do
+      // commit, que faria o host perder a credencial.
+      registoStatement(db, {
+        storeId: candidato.store_id,
+        ator: `host:${hostId}`,
+        acao: 'provisionamento.job_atribuido',
+        alvo: candidato.id,
+        depois: { pool, lease_expira_em: leaseExpira },
+        agora,
+        guarda: entregueA,
+        guardaArgs: [candidato.id, hostId, nonce],
+      }),
     ]);
 
     if (jobAtualizado.meta.changes === 0) continue; // perdeu a corrida
     if (tokenGravado.meta.changes !== 1) {
-      // Incoerente por construção — a guarda viu o job running deste host na
-      // mesma transação. Falhar alto: nunca devolver uma entrega sem token
-      // gravado correspondente.
+      // Incoerente por construção — a guarda viu o job running deste host e
+      // deste nonce na mesma transação. Falhar alto: nunca devolver uma
+      // entrega sem token gravado correspondente.
       throw new ErroHttp(500, 'A entrega do job não pôde ser concluída.');
     }
 
-    // O audit regista a atribuição — nunca o token.
-    await registar(db, {
-      storeId: candidato.store_id,
-      ator: `host:${hostId}`,
-      acao: 'provisionamento.job_atribuido',
-      alvo: candidato.id,
-      depois: { pool, lease_expira_em: leaseExpira },
-      agora,
-    });
     return {
       job: {
         id: candidato.id,
@@ -431,7 +479,12 @@ export async function registarResultado(db, {
   if (estado !== 'succeeded' && estado !== 'failed') {
     throw new ErroHttp(400, 'Resultado inválido.');
   }
-  const erroLimpo = erro == null ? null : String(erro).slice(0, LIMITE_ERRO);
+  // A redação vem ANTES do corte: um token a atravessar o limite de 500
+  // caracteres também fica redigido. A comparação de idempotência usa o valor
+  // já limpo, por isso a reentrega do mesmo erro bruto continua idempotente.
+  const erroLimpo = erro == null
+    ? null
+    : String(erro).replace(SEGREDO_EM_TEXTO, REDIGIDO).slice(0, LIMITE_ERRO);
   await varrerJobsExpirados(db, agora);
   // Como no passo: a escrita condicional é a única porta. Dois resultados
   // divergentes em corrida — o mesmo host a reenviar, ou o host antigo contra
@@ -444,6 +497,11 @@ export async function registarResultado(db, {
     const job = await db.prepare(
       'SELECT store_id FROM provisioning_jobs WHERE id = ?',
     ).bind(jobId).first();
+    // O audit do resultado fica DEPOIS do commit de propósito — ao contrário
+    // do claim, aqui uma falha de audit não põe credencial nenhuma em risco:
+    // o host reenvia o resultado e a reentrega é confirmada na via idempotente.
+    // Incluí-lo no batch exigiria um INSERT com subquery para o store_id, sem
+    // ganho de segurança (decisão registada no CONTRATO-API).
     await registar(db, {
       storeId: job.store_id,
       ator: `host:${hostId}`,

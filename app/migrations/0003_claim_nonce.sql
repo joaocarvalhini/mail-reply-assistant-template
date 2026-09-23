@@ -1,0 +1,23 @@
+-- APP D1 — M2-B hardening final: identidade única por entrega de claim.
+--
+-- BLOCKER pós-review: a guarda das escritas de token identificava a entrega
+-- vencedora por (job, estado='running', host_id). Dois claims CONCORRENTES DO
+-- MESMO host sobre o mesmo job faziam passar a guarda do perdedor — o job
+-- ficava running com o MESMO host_id — e o perdedor revogava o token do
+-- vencedor e gravava um token que nunca foi entregue: a loja ficava sem
+-- credencial válida conhecida. `started_at` isolado também não chega: dois
+-- claims podem ocorrer no mesmo milissegundo.
+--
+-- claim_nonce é um UUID (CSPRNG) gerado por cada tentativa de claim, gravado
+-- SÓ pelo statement que ganha a transição pending -> running e exigido, com
+-- igualdade exata, pelas escritas de token e pelo audit da atribuição dessa
+-- mesma entrega. O perdedor de uma corrida — mesmo do mesmo host, mesmo no
+-- mesmo milissegundo — grava zero linhas em TODAS as statements. NULL em
+-- qualquer outro estado: o sweep limpa-o quando a entrega morre (lease
+-- estourada) e quando o job falha terminalmente.
+--
+-- Idempotência: como na 0002, o ALTER TABLE não tem IF NOT EXISTS em SQLite;
+-- em re-aplicação manual a statement falha com «duplicate column name» e o
+-- runner de migrations dos testes (tests/d1-memoria.js) ignora exactamente
+-- esse erro. O wrangler não re-aplica migrations registadas.
+ALTER TABLE provisioning_jobs ADD COLUMN claim_nonce TEXT;

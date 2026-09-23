@@ -615,6 +615,217 @@ test('M4 cenário 4: falha do batch deixa tudo coerente — sem revogação parc
   assert.equal(tokens.results[0].revogado_em, null);
 });
 
+// ── BLOCKER — claims concorrentes do MESMO host ─────────────────────────────
+//
+// A guarda de entrega é o claim_nonce: dois claims do mesmo host deixam o job
+// running com o MESMO host_id, e só o nonce distingue o vencedor. O perdedor
+// não pode revogar o token do vencedor nem gravar um token nunca entregue.
+
+test('BLOCKER: dois claims concorrentes do MESMO host — o perdedor não toca nos tokens', async () => {
+  const m = await montar();
+  await comJob(m);
+  const db = m.env.APP_DB;
+
+  // O segundo claim do MESMO host corre «dentro» do batch do primeiro: a base
+  // real entrega o job ao segundo; o batch do primeiro corre a seguir e perde
+  // a transição — e sem o nonce a guarda antiga (id + running + host_id)
+  // deixava o primeiro revogar o token do segundo.
+  let interferiu = false;
+  let batches = 0;
+  let tokenEntregue = null;
+  m.env.APP_DB = {
+    ...db,
+    async batch(statements) {
+      batches++;
+      // O 1.º batch é o sweep; o 2.º é o do claim.
+      if (!interferiu && batches === 2) {
+        interferiu = true;
+        const segundo = await reclamarJob(db, { hostId: 'host-a', pool: 'beta', agora: AGORA });
+        assert.ok(segundo, 'o segundo claim devia ter ganho o job');
+        tokenEntregue = segundo.job.payload.agent_token;
+      }
+      return db.batch(statements);
+    },
+  };
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.ok(interferiu);
+  assert.equal(r.estado, 204); // o primeiro perdeu — nem resposta de entrega
+
+  // O token ENTREGUE ao segundo claim do mesmo host continua válido: é o
+  // único ativo, nenhum órfão ficou gravado, e só uma atribuição foi auditada.
+  assert.equal((await autenticarAgente(db, pedidoBearer(tokenEntregue))).storeId, 'loja-a');
+  assert.equal(await ativosDaLoja(m), 1);
+  const tokens = await db.prepare('SELECT token_hash, revogado_em FROM agent_tokens').bind().all();
+  assert.equal(tokens.results.length, 1);
+  assert.equal(tokens.results[0].revogado_em, null);
+  const atribuicoes = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_atribuido'",
+  ).bind().first();
+  assert.equal(atribuicoes.n, 1);
+});
+
+test('BLOCKER: três claims concorrentes do MESMO host — uma só entrega, zero órfãos', async () => {
+  const m = await montar();
+  await comJob(m);
+  const db = m.env.APP_DB;
+
+  // Três em voo: o 1.º é o pedido HTTP; dentro do batch dele correm o 2.º e o
+  // 3.º. O 2.º ganha; o 3.º e o 1.º perdem.
+  let interferiu = false;
+  let batches = 0;
+  let tokenEntregue = null;
+  m.env.APP_DB = {
+    ...db,
+    async batch(statements) {
+      batches++;
+      if (!interferiu && batches === 2) {
+        interferiu = true;
+        const segundo = await reclamarJob(db, { hostId: 'host-a', pool: 'beta', agora: AGORA });
+        assert.ok(segundo, 'o 2.º claim devia ter ganho o job');
+        tokenEntregue = segundo.job.payload.agent_token;
+        const terceiro = await reclamarJob(db, { hostId: 'host-a', pool: 'beta', agora: AGORA });
+        assert.equal(terceiro, null); // 3.º perde: já não há nada pending
+      }
+      return db.batch(statements);
+    },
+  };
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.ok(interferiu);
+  assert.equal(r.estado, 204);
+
+  assert.equal((await autenticarAgente(db, pedidoBearer(tokenEntregue))).storeId, 'loja-a');
+  assert.equal(await ativosDaLoja(m), 1);
+  const tokens = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
+  assert.equal(tokens.n, 1); // zero tokens órfãos
+  const atribuicoes = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_atribuido'",
+  ).bind().first();
+  assert.equal(atribuicoes.n, 1);
+});
+
+test('BLOCKER: retry por timeout do MESMO host não invalida a credencial do primeiro claim', async () => {
+  const m = await montar();
+  await comJob(m);
+  const db = m.env.APP_DB;
+
+  // O primeiro claim está «em voo» (o host não chegou a ver a resposta); o
+  // host repete por timeout. Dentro do batch do RETRY corre o primeiro — é
+  // ele que ganha e recebe T1; o retry perde e recebe 204. O retry não pode
+  // ter revogado T1: é a credencial que o host vai usar.
+  let interferiu = false;
+  let batches = 0;
+  let tokenDoPrimeiro = null;
+  m.env.APP_DB = {
+    ...db,
+    async batch(statements) {
+      batches++;
+      if (!interferiu && batches === 2) {
+        interferiu = true;
+        const primeiro = await reclamarJob(db, { hostId: 'host-a', pool: 'beta', agora: AGORA });
+        assert.ok(primeiro, 'o primeiro claim devia ter ganho o job');
+        tokenDoPrimeiro = primeiro.job.payload.agent_token;
+      }
+      return db.batch(statements);
+    },
+  };
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostA });
+  assert.ok(interferiu);
+  assert.equal(r.estado, 204); // o retry perdeu — e não invalidou nada
+
+  assert.equal((await autenticarAgente(db, pedidoBearer(tokenDoPrimeiro))).storeId, 'loja-a');
+  assert.equal(await ativosDaLoja(m), 1);
+  const tokens = await db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').bind().first();
+  assert.equal(tokens.n, 1);
+});
+
+// ── Audit — a atribuição commita com a entrega ou não commita nada ──────────
+
+test('audit: uma falha do INSERT de audit faz rollback da entrega — a credencial anterior sobrevive', async () => {
+  const m = await montar();
+  await comJob(m);
+  const db = m.env.APP_DB;
+
+  // Um claim normal: token A ativo.
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  const tokenA = job.payload.agent_token;
+  m.avancar(31);
+  assert.equal((await m.pedir('/v1/provisioning/claim', { bearer: m.hostB })).estado, 204);
+  m.avancar(6);
+
+  // Sabotagem: o audit da atribuição falha DENTRO do batch do claim. Com o
+  // audit na mesma unidade tudo-ou-nada, a entrega INTEIRA faz rollback: o
+  // job volta a pending, o token A continua ativo, nenhum token novo fica
+  // órfão, nenhum audit fica a meio. O host recebe 500 e repete o claim — a
+  // loja nunca fica sem credencial válida conhecida por causa de telemetria.
+  m.env.APP_DB = {
+    ...db,
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (sql.includes('INSERT INTO audit_log')) {
+        return { ...statement, run: async () => { throw new Error('audit em baixo (simulado)'); } };
+      }
+      return statement;
+    },
+  };
+  const r = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
+  assert.equal(r.estado, 500);
+  m.env.APP_DB = db;
+
+  const depois = await db.prepare(
+    'SELECT estado, host_id, attempts FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.deepEqual({ ...depois }, { estado: 'pending', host_id: null, attempts: 1 });
+  assert.equal((await autenticarAgente(db, pedidoBearer(tokenA))).storeId, 'loja-a');
+  const tokens = await db.prepare('SELECT token_hash, revogado_em FROM agent_tokens').bind().all();
+  assert.equal(tokens.results.length, 1);
+  assert.equal(tokens.results[0].revogado_em, null);
+  const atribuicoes = await db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE acao = 'provisionamento.job_atribuido'",
+  ).bind().first();
+  assert.equal(atribuicoes.n, 1); // só a do primeiro claim; a falhada não ficou
+
+  // E a tentativa seguinte, sem a sabotagem, entrega normalmente.
+  const deB = await m.pedir('/v1/provisioning/claim', { bearer: m.hostB });
+  assert.equal(deB.estado, 200);
+});
+
+// ── LOW — last_error nunca guarda um segredo em claro ───────────────────────
+
+test('LOW: um AGENT_TOKEN incluído no erro do host é redigido — plaintext nunca em D1/dashboard/audit', async () => {
+  const m = await montar();
+  await comJob(m);
+  const { job } = m.json(await m.pedir('/v1/provisioning/claim', { bearer: m.hostA }));
+  const token = job.payload.agent_token;
+
+  const r = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+    bearer: m.hostA,
+    corpo: { estado: 'failed', erro: `falhou com credencial ${token} no host` },
+  });
+  assert.equal(r.estado, 200);
+
+  // O last_error persistido não contém o token — contém a redação.
+  const gravado = await m.env.APP_DB.prepare(
+    'SELECT last_error FROM provisioning_jobs WHERE id = ?',
+  ).bind(job.id).first();
+  assert.ok(!gravado.last_error.includes(token));
+  assert.ok(gravado.last_error.includes('[redigido]'));
+
+  // Nem o dashboard, nem o audit o veem.
+  const visao = await jobDeProvisionamento(m.env.APP_DB, 'loja-a');
+  assert.ok(!JSON.stringify(visao).includes(token));
+  const auditoria = await m.env.APP_DB.prepare('SELECT * FROM audit_log').bind().all();
+  assert.ok(!JSON.stringify(auditoria.results).includes(token));
+
+  // E a reentrega do MESMO erro bruto continua idempotente: a comparação é
+  // feita sobre o valor já redigido.
+  const replay = await m.pedir(`/v1/provisioning/${job.id}/resultado`, {
+    bearer: m.hostA,
+    corpo: { estado: 'failed', erro: `falhou com credencial ${token} no host` },
+  });
+  assert.equal(replay.estado, 200);
+  assert.equal(m.json(replay).idempotente, true);
+});
+
 // ── M4 transição — jobs provisionar/2 existentes ────────────────────────────
 
 // Insere um job pendente à mão, no formato e instante pedidos — é assim que

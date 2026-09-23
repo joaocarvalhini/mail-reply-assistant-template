@@ -129,6 +129,7 @@ test('provisioning jobs têm o recuo entre tentativas, distinto do TTL', async (
 
 const M0001 = ficheiroMigracao('0001_schema.sql');
 const M0002 = ficheiroMigracao('0002_provisioning_retry.sql');
+const M0003 = ficheiroMigracao('0003_claim_nonce.sql');
 
 function baseApenas0001() {
   const sqlite = new DatabaseSync(':memory:');
@@ -187,4 +188,20 @@ test('MEDIUM-1 E: base nova — o schema final está completo e correcto', () =>
   const { sqlite } = d1Memoria();
   assert.ok(temIndice(sqlite, 'idx_hosts_nome'));
   assert.ok(temColuna(sqlite, 'provisioning_jobs', 'available_at'));
+});
+
+// ── 0003 — claim_nonce: identidade única por entrega de claim ───────────────
+
+test('a 0003 acrescenta claim_nonce a provisioning_jobs no upgrade estrito', () => {
+  const sqlite = baseApenas0001();
+  aplicarFicheiroEstrito(sqlite, M0002);
+  aplicarFicheiroEstrito(sqlite, M0003);
+  assert.ok(temColuna(sqlite, 'provisioning_jobs', 'claim_nonce'));
+});
+
+test('a 0003 é idempotente na re-aplicação tolerada da suite', () => {
+  const { sqlite } = d1Memoria();
+  assert.ok(temColuna(sqlite, 'provisioning_jobs', 'claim_nonce'));
+  aplicarMigracoes(sqlite); // re-aplicação: «duplicate column name» é tolerado
+  assert.ok(temColuna(sqlite, 'provisioning_jobs', 'claim_nonce'));
 });
