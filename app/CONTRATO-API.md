@@ -66,15 +66,15 @@ SHA-256; o valor em claro vive no host.
 | `POST /v1/comandos/<id>/resultado` | agente | resultado do comando; idempotente — reentrega do mesmo resultado não reexecuta (o execution ledger é do runtime, §5). |
 | `GET /v1/credenciais` | agente | `{ "microsoft": { "access_token", "expires_at" }?, "shopify": {...}? }`, `Cache-Control: no-store`. Só material de curta duração, só da loja do token. Cada entrega entra no audit_log — nunca valores. |
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
-
-Nota de gate (M2-E): para os comandos de loja, a identidade da tentativa
-(`command_id`, `claim_nonce`) e a forma como o `claim_nonce` chega ao host
-estão por definir — os endpoints acima não têm resposta de claim que
-entregue o nonce. É decisão de desenho de M2-E, bloqueado até M2-A/B estarem
-congelados; não se inventa aqui uma API nem um nonce novo (ver §5).
 | `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — **ausente ou `{}`**; `null`, array, escalar ou qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
 | `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`, **mais `claim_nonce` obrigatório no corpo** — a identidade da tentativa, recebida no claim; em falta é `400`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` + `claim_nonce` na própria statement): a guarda de ownership e de tentativa é a escrita, não uma leitura prévia. Um nonce de tentativa morta — mesmo do mesmo host — é `409` e nunca altera o passo da tentativa ativa. Id percent-encoded inválido é `400`. |
 | `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos, **mais `claim_nonce` obrigatório no corpo**). Idempotente **por tentativa** (`job_id` + `claim_nonce`): a reentrega do mesmo resultado com o mesmo nonce confirma sem reexecutar; divergente na mesma tentativa é `409`; um nonce de tentativa anterior nunca fecha a tentativa ativa nem é tratado como retry idempotente — é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. O job terminal **fica com o `claim_nonce` gravado** — é contra ele que a reentrega é reconhecida; o sweep só o limpa quando a tentativa morre sem resultado aceite. O `erro` é truncado a 500 caracteres e qualquer sequência com a FORMA de um token (base64url, **43 ou mais caracteres, sem fronteiras de palavra** — colado a outro texto também é redigido) é redigida **antes** do truncamento — o control plane só conhece o hash, por isso a redação é pela forma, e um host que inclua o seu próprio `AGENT_TOKEN` numa mensagem de erro não o vê em D1 nem no dashboard. |
+
+Nota de gate (M2-E): para os comandos de loja, a identidade da tentativa
+(`command_id`, `claim_nonce`) e a forma como o `claim_nonce` chega ao host
+estão por definir — os endpoints de comandos acima não têm resposta de claim
+que entregue o nonce. É decisão de desenho de M2-E, bloqueado até M2-A/B
+estarem congelados; não se inventa aqui uma API nem um nonce novo (ver §5).
 
 Corpos do plano de agente têm limite de 16 KB **em bytes, aplicado durante a
 leitura do stream** — um corpo chunked sem `Content-Length` não contorna o
@@ -88,8 +88,14 @@ incompatível futura falha em teste, não em produção. O guard é fail-closed:
 a chave `route` SINGULAR — string ou inline table, no topo ou dentro de
 `[env.X]`, forma que o wrangler aceita mas o guard não suporta — FALHA o
 teste, porque o contrato operacional tem uma única forma canónica (`routes`)
-que o guard compreende integralmente; e o path só conta como confinado na
-forma canónica exata `/v1/*` (casing exato, sem segmentos ambíguos nem
+que o guard compreende integralmente. A deteção é estrutural: cabeçalhos
+`[...]`/`[[...]]` e chaves (também dentro de inline tables) são lidos como
+caminhos de chave TOML — whitespace, segmentos entre aspas e chaves
+pontuadas incluídos — e qualquer segmento `route` falha; um segmento
+`routes` só é aceite nas formas canónicas `routes = [...]` (chave nua) e
+`[[routes]]` exato, que o guard lê e valida. `[env.X.route]`, `[ route ]`,
+`"route" =` ou `[[env.X.routes]]` falham todos. E o path só conta como
+confinado na forma canónica exata `/v1/*` (casing exato, sem segmentos ambíguos nem
 percent-encoding — o que não se prova canónico é violação, sem normalização
 silenciosa). A presença de `wrangler.json`/`wrangler.jsonc` — configuração
 que o guard não sabe ler — falha igualmente: não pode haver uma migração
@@ -337,7 +343,9 @@ tentativas, o token da última tentativa **não** é revogado pelo sweep — a
 rotação/revogação é do próximo claim vencedor (o job de recuperação), por
 isso a loja pode ficar com esse token ativo até lá. É o comportamento
 decidido (rotação é por entrega), não um esquecimento; a janela termina com
-a entrega seguinte.
+a entrega seguinte — o próximo claim vencedor. Não há fecho automático: se
+nunca houver recuperação (nenhum job novo reclamado para a loja), o token
+continua ativo segundo esta política.
 
 ## Credenciais (§3.13)
 
