@@ -10,6 +10,230 @@ mobile e reduced-motion. A intenção normativa mantém-se no
 [Master Brief](MASTER-BRAND-PRODUCT-BRIEF.md) e na
 [Creative Direction](CREATIVE-DIRECTION.md).
 
+## C1 — Claridade, «O caso por dentro» — 24/09/2026
+
+**Proveniência:** pedido do utilizador (decisor humano) nesta sessão, 24/09/2026: «Implementar o primeiro
+protótipo visual da direção: CLARIDADE — C1 «O caso por dentro»», no âmbito das decisões P1 (Claridade
+**aprovada para protótipo**, não como identidade final) e P2 (direção verbal para teste) de
+[PRODUCT-VISION-WEBSITE.md](../product/PRODUCT-VISION-WEBSITE.md) §P. HEAD inicial: `c273761`. Âmbito:
+identidade visual, Hero e «Quando pára». Não altera o R1 nem aprova paleta, fontes ou copy finais.
+
+**Ficheiros:**
+
+- Entrada nova `website/claridade.html` (`/dist/claridade.html`), pré-renderizada pelo build.
+- Código em `website/claridade/`: `content.js`, `page.js`, `case.js`, `provenance.js`, `stops.js`,
+  `main.js`, `claridade.css`.
+- Alterações ao build (`scripts/build.mjs`): acrescentar `claridade` à lista de entradas e pré-renderizar.
+- O R1 (`v3.html`, `direction/`) ficou intacto.
+- Reutiliza `renderLeadDialog()` e `mountLeadForm()`.
+- Fonte nova: Atkinson Hyperlegible Next 2.001. É o subset latino do Google Fonts, sem RFN, com
+  `OFL-AtkinsonHyperlegibleNext.txt`.
+
+**Execução (experimental, para revisão):**
+
+- **Composição:**
+  - categoria;
+  - H1 P2 em duas linhas;
+  - subtítulo e CTA na mesma banda;
+  - por baixo, um só objeto em largura total: papel do email → janela → papel da resposta.
+  - O objeto pousa numa linha magenta full-bleed, com «Tudo até à decisão.» e «‖ Pronto para revisão ·
+    Enviar é da sua equipa».
+  - Em 1440×900, o caso e a linha cabem no primeiro ecrã.
+- **Janela:** um instrumento com bezel mineral e uma caixa de luz rebaixada.
+  - Está apagada até o sistema olhar e acende com luz quente vinda de cima à esquerda.
+  - A luz cai nas arestas dos papéis que lhe estão voltadas e no «chão» por baixo da linha.
+- **Materiais:**
+  - lente: vidro claro sobre a luz, com aresta escura e topo aceso;
+  - cristal: laje biselada com brilho diagonal e face inferior; o selo «Confirmada · Ana R. · 15 ago.»
+    tem um mini-trilho magenta;
+  - névoa: grão ≤ 4 %, contorno tracejado e halo difuso, com texto nítido. Só aparece em «Quando pára»;
+  - sólido: a linha e o CTA.
+- **Magenta:** reservado a `[data-decisao]` (CTA, linha, selo e marca ‖), verificado no DOM.
+- **Tipografia:**
+  - Atkinson Hyperlegible Next para o sistema. Tem numerais inequívocos em #1042, datas e horas, e é
+    mais humana do que Source Sans 3 e Mona Sans, que foram comparadas a 1440×900 (`typography-*.png`).
+  - Newsreader para a correspondência.
+  - Controlos de revisão: `?voz=mona` e `?titulo=d2`.
+- **Motion:** ≤ 2,4 s (medido: 2396 ms), ×0,8 abaixo de 980 px.
+  - Estados: `reading → verifying → applying → composing → ready`.
+  - Sequência: ler (luz sobre as palavras) → verificar (a caixa acende e a luz passa pelas lâminas) →
+    aplicar (o cristal assenta e o selo desenha-se) → calcular → compor (os valores viajam da origem para
+    a frase marcada) → parar (a linha acende uma vez).
+  - Wheel, tecla, toque, clique ou scroll real interrompem e mostram o estado final. Depois, nada se mexe.
+- **«Porque diz isto?»:**
+  - cada frase marcada é `role="button"`, com `aria-describedby` para a camada de origem;
+  - hover e foco pré-visualizam; clique, toque, Enter e Espaço fixam; Escape limpa;
+  - a camada acende as frases que produziu.
+- **«Quando pára»:** o mesmo objeto, com dois estados numa tablist.
+  - **Identidade:** a encomenda fica em névoa e não se revela nenhum dado. A resposta pede o email e o
+    telefone da compra.
+  - **Ação na encomenda:** a resposta de retenção diz «se conseguimos». A linha diz «Reembolsar e enviar
+    são da sua equipa».
+  - Sem JS, os dois estados aparecem em sequência.
+- **Mobile:** o mesmo objeto em corte vertical, com estratos contíguos. Entre 980 e 1279 px, as camadas
+  passam a chave + fonte sobre o valor.
+
+**Factos usados** (verificados em `main` a 24/09/2026):
+
+- `media` não revela e pede o email e o telefone (`identity-resolution.md`);
+- etiquetas «Identidade» e «Ação na encomenda» (`nucleo/taxonomia.py`);
+- a resposta de retenção nunca promete o resultado (`escalation.md`);
+- o resto vem dos factos do R1.
+
+Não há métricas nem claims de estado-alvo.
+
+**QA executado:**
+
+- `npm.cmd test`: 163/163 (157 existentes + 6 novos em `tests/claridade.test.js`).
+- `npm.cmd run build`: 3 entradas pré-renderizadas.
+- `node tests/claridade-browser.cjs`: passou.
+  - Viewports: os 20 do harness V3, de 320 a 1920 px.
+  - Layout: sem overflow; CTA acima da dobra; linha no primeiro ecrã em desktop ≥ 900 px de altura; alvos
+    ≥ 44 px.
+  - Texto do caso e das duas paragens inteiro, desobstruído e ≥ 12 px.
+  - Contraste AA medido no DOM:
+    - mínimo 4,67:1 a 1440×900 e 390×844;
+    - 4,93:1 com reduced-transparency.
+  - Auditoria magenta: todo o magenta está em elementos de decisão.
+  - Entrada: sem flash, com 4 estados intermédios e nada a correr em repouso. A interrupção por wheel e
+    por clique funciona.
+  - Proveniência testada com hover, Tab, Enter, Escape e toque.
+  - Tabs por teclado e toque.
+  - Reduced-motion nos 20 viewports.
+  - Reduced-transparency e forced-colors.
+  - Sem JS, com `case.js` bloqueado e em DPR 2.
+  - Diálogo com mock 202.
+  - Zero erros e zero pedidos externos.
+- Peso a 1440×900:
+  - 23 recursos, 302 572 bytes descodificados;
+  - JavaScript: 83 641 bytes no total, dos quais 34 745 do protótipo;
+  - fontes: 165 996 bytes.
+- Regressão R1 (`tests/direction-browser.cjs`, 20 viewports) e V2 (`tests/browser.cjs`, 9 viewports):
+  passaram.
+
+Evidência local, ignorada pelo Git: `website/qa/claridade-c1/` (`report.json` com `passed: true`,
+`hero-*`, `entry-*`, `stops-*`, `provenance-*`, `reduced-*`, `forced-colors-*`, `typography-*`,
+`control-d2-*`, `no-javascript.png`, `module-fallback.png`, `hero-dpr-2.png`, `motion-frames.json`),
+`qa/claridade-c1-regression-r1/` e `qa/claridade-c1-regression-v2/`.
+
+**Nota de ambiente:** nesta máquina, o Chrome reporta `prefers-reduced-transparency: reduce`
+(provavelmente a definição de transparência do Windows).
+
+- O harness revê os materiais com `no-preference` via CDP e verifica o fallback opaco à parte.
+- Um revisor nesta máquina pode ver, por defeito, o fallback opaco. Os materiais continuam distintos,
+  mas sem a translucidez.
+
+**Autocrítica do implementador, não aprovação:**
+
+- O caso é o produto e não há split.
+- A luz tem causa.
+- O selo, a identidade provada, a névoa sem dados e a linha «Enviar é da sua equipa» só fazem sentido
+  para o MRA.
+
+Riscos:
+
+- A composição «título por cima + objeto por baixo» continua próxima de uma convenção.
+- A materialidade é subtil a 1× e pode ler-se como UI limpa em ecrãs de baixa qualidade.
+- A Atkinson tem zeros cortados, também em «30 dias».
+- A banda do «chão» sob a linha pode ler-se como rodapé.
+- Não houve teste de 5 segundos com pessoas, nem Safari, Firefox ou dispositivos físicos.
+
+**READY FOR HUMAN VISUAL REVIEW — C1.**
+
+### C1 — Refinamento final de art direction — 24/09/2026
+
+**Proveniência:** revisão visual humana do C1, comunicada pelo utilizador (decisor humano) nesta sessão
+a 24/09/2026.
+
+- Excerto: «A DIREÇÃO ESTÁ APROVADA PARA CONTINUAR. Não quero outra direção. Não quero outro conceito.
+  […] Quero agora uma PASSAGEM FINAL DE ART DIRECTION / VISUAL REFINEMENT.»
+- Âmbito: refinamento visual do C1, sem mudar conceito, produto, claims nem R1.
+- Não é aprovação para produção.
+- O registo P1 em [PRODUCT-VISION-WEBSITE.md](../product/PRODUCT-VISION-WEBSITE.md) §P continua a dizer que
+  Claridade não substitui a D3 enquanto essa decisão não for registada. **Esta passagem não a regista.**
+
+**Alterações:**
+
+- **CTA:**
+  - o do hero é o único sólido enquanto está no ecrã;
+  - o do header fica discreto (tinta com um mini-trilho magenta) e passa a sólido quando o do hero sai
+    de vista (IntersectionObserver);
+  - sai o link «Quando pára» do header; o hero mantém «Quando pára ↓».
+- **Centro da janela:** as filas iguais dão lugar a quatro formas de conhecimento.
+  - Leitura ○: uma nota sobre a luz.
+  - Lente ●: uma só lente com os dados verificados em tamanho ampliado (#1042, 12 set.), com a legenda
+    «Shopify · só leitura».
+  - Cristal §: pousado por cima da lente, com o selo.
+  - Leitura de cálculo =: «12 set. + 30 dias → até 12 out.». Os tokens herdam o material da camada de onde
+    vieram (lente e cristal), e o cálculo é «calculado em código».
+  - A etiqueta «Por dentro do caso · Exemplo ilustrativo · dados fictícios» está gravada no bezel.
+- **Linha e chão:**
+  - sem a banda cinzenta por baixo, a página continua no mesmo fundo;
+  - a linha tem 6 px, com o brilho da janela onde esta pousa;
+  - por baixo, do lado da equipa: «‖ Pronto para revisão · Enviar é da sua equipa» e «Na sua caixa: …».
+- **«Tudo até à decisão.»:** em Atkinson bold, pousada na linha sob o email, com «decisão.» no pigmento da
+  linha. Comparada com Newsreader itálico e com uma versão mista; a sans venceu por ler como assinatura, não
+  como citação.
+- **Stack line:** passa a metadado do objeto, por baixo da linha.
+- **Copy:** o subtítulo termina em «Quem envia é a sua equipa.». No hero, o link é «Quando pára ↓».
+- **Mobile 390×844:**
+  - H1 em três linhas, o CTA e o link na mesma linha;
+  - o email começa a cerca de 51 % da altura e a lente com #1042 e 12 set. já aparece no primeiro ecrã
+    (antes: só o topo do email);
+  - os estratos continuam contíguos.
+- **«Quando pára»:** não foi redesenhado. Só herdou as formas novas da janela; a ordem causa → decisão foi
+  preservada.
+
+**QA executado:**
+
+- `npm.cmd test`: 165/165 (+2 testes: as formas da janela; um CTA por lugar e a stack line com o objeto).
+- `npm.cmd run build`: passou.
+- `tests/claridade-browser.cjs`: passou nos 20 viewports, com novas asserções:
+  - hierarquia do CTA em todos os viewports;
+  - produto iniciado no primeiro ecrã mobile e tablet;
+  - decisão da equipa visível a partir de 1280×900;
+  - lente translúcida por defeito;
+  - todos os preenchimentos opacos com reduced-transparency.
+- Contraste AA no DOM:
+  - 0 falhas;
+  - o único texto abaixo de 4,5:1 é «decisão.», com 3,97:1, que é texto grande (28,8 px bold, limite
+    3:1).
+- JavaScript do protótipo: 39 719 bytes, no limite de 40 kB.
+- Zero erros e zero pedidos externos.
+- Regressões R1 (20 viewports) e V2 (9 viewports): passaram sobre o build refinado, antes dos dois
+  últimos ajustes, que só tocam em `claridade/claridade.css`, um ficheiro que o R1 e o V2 não carregam.
+
+Evidência local:
+
+- `website/qa/claridade-c1/`, incluindo `before-after-hero-1440x900.png` e
+  `before-after-hero-390x844.png`;
+- o estado anterior, preservado em `website/qa/claridade-c1-before-refinement/`.
+
+**Riscos que ficam:**
+
+- «Título + objeto» continua a ser uma convenção, atenuada pela grelha partilhada e pela linha de marca
+  pousada.
+- O JS está no limite do orçamento.
+- A stack line abaixo da linha pode ler-se como nota de rodapé.
+- A composição a 1024–1100 px é mais densa.
+- Não houve teste com pessoas, Safari, Firefox ou dispositivos físicos.
+
+**READY FOR FINAL HUMAN VISUAL REVIEW — C1.**
+
+### C1 — VISUALLY APPROVED / FROZEN — 24/09/2026
+
+**Decisão humana:** o utilizador (decisor humano) decidiu nesta sessão, a 24/09/2026:
+«C1 · Claridade — «O caso por dentro» VISUALLY APPROVED / FROZEN.»
+
+- **O que fica decidido:**
+  - o C1 atual está visualmente aprovado;
+  - passa a ser o checkpoint e a base visual da próxima fase da homepage;
+  - não há mais refinamento do C1 neste momento.
+- **O que não fica decidido:** isto **não** é ainda uma decisão formal de substituição da D3 como direção
+  definitiva de toda a Website V3. Essa decisão global continua separada
+  ([PRODUCT-VISION-WEBSITE.md](../product/PRODUCT-VISION-WEBSITE.md) §P, P1).
+- Não há aprovação para produção.
+
 ## R1 — Sistema + Hero, reframe «Produto a trabalhar» — 23/09/2026
 
 **Proveniência:** o utilizador (decisor humano) pediu nesta sessão de 23/09/2026: «IMPLEMENTAR o

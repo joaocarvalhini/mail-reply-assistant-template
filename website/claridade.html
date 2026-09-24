@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+  // C1 «Claridade». Decide before the first paint whether the case plays its finite entry.
+  // Without motion preference, JavaScript or a working module, the complete case stays visible.
+  window.mraClaridadeBoot = (() => {
+    const root = document.documentElement, query = new URLSearchParams(location.search);
+    // Review-only switches: ?voz=mona (system voice control) and ?titulo=d2 (R1 headline control).
+    if (query.get('voz')) root.dataset.voz = query.get('voz');
+    if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return null;
+    root.dataset.cMotion = 'pending';
+    return { timer: setTimeout(() => { if (root.dataset.cMotion === 'pending') root.dataset.cMotion = 'final'; }, 3000) };
+  })();
+  </script>
+  <meta name="theme-color" content="#f3f3ee">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Atendimento por email para lojas online. Cada email preparado com a encomenda verificada e as regras que a sua loja confirmou, até à decisão da sua equipa.">
+  <title>Mail Reply Assistant — Atendimento por email para lojas online</title>
+  <link rel="icon" href="data:,">
+  <link rel="preload" href="assets/fonts/atkinson-hyperlegible-next-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/newsreader-variable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="claridade/claridade.css">
+</head>
+<body>
+  <a class="skip-link" href="#principal">Saltar para o conteúdo</a>
+  <div id="claridade-app"></div>
+  <noscript><p class="no-script">A demonstração mantém-se legível. Ative o JavaScript para explorar a origem de cada frase e pedir uma avaliação.</p></noscript>
+  <script type="module" src="claridade/main.js"></script>
+</body>
+</html>

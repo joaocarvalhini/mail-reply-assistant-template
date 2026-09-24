@@ -28,6 +28,16 @@ pasta de evidência. Por defeito usa `/dist/v3.html` e `qa/v3-direction/`.
 Âmbito, opções experimentais, validação e limites:
 [DIRECTION-PROTOTYPE.md](../docs/website-v3/DIRECTION-PROTOTYPE.md).
 
+## Protótipo C1 — Claridade
+
+Entrada experimental separada: **`claridade.html`** (`/dist/claridade.html` no build). Código em
+`claridade/`. Aprovada para protótipo (P1 em `docs/product/PRODUCT-VISION-WEBSITE.md`), não como
+identidade final. O R1 (`v3.html`, `direction/`) mantém-se intacto.
+
+QA: `node tests/claridade-browser.cjs` (variáveis `MRA_PLAYWRIGHT_PATH`, `MRA_BROWSER_PATH`,
+`MRA_CLARIDADE_URL`, `MRA_QA_OUTPUT`; evidência por defeito em `qa/claridade-c1/`). Registo em
+[DIRECTION-PROTOTYPE.md](../docs/website-v3/DIRECTION-PROTOTYPE.md).
+
 ## Website atual (V2)
 
 Website independente em HTML, CSS e módulos JavaScript. O redesenho mantém a stack existente e acrescenta uma cena Three.js. A automação Python, as bases de dados e o deploy do produto não são utilizados pelo website.

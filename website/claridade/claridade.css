@@ -1,0 +1,839 @@
+/* C1 — Claridade, «O caso por dentro» (24/09/2026).
+   Aprovada para protótipo (P1), não como identidade final. Paleta, tipografia e materiais
+   são execução experimental para revisão humana.
+
+   Gramática: o papel é a palavra humana; a lente é o dado que o sistema verificou; o cristal
+   é o conhecimento que uma pessoa confirmou; a névoa existe mas não pode ser usada; o sólido
+   é a decisão humana. Só o sólido tem cor. A luz tem causa e depois cala-se. */
+
+/* Fonts (OFL-1.1, licenças em assets/fonts).
+   Atkinson Hyperlegible Next: subset latino servido pelo Google Fonts, sem RFN.
+   Newsreader 1.003: subset latino, sem RFN. Mona Sans só como controlo (?voz=mona). */
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  src: url('../assets/fonts/atkinson-hyperlegible-next-latin.woff2') format('woff2');
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Newsreader';
+  src: url('../assets/fonts/newsreader-variable-latin.woff2') format('woff2');
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Mona Sans';
+  src: url('../assets/fonts/mona-sans-variable.woff2') format('woff2');
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Tokens */
+:root {
+  /* Mineral luminoso, com a luz da manhã a entrar de cima à esquerda. */
+  --bg: #e5e9e5;
+  --bg-top: #f2f1ea;
+  --pearl: #fafaf6;
+  --paper: #fffdf8;
+  --ink: #121714;
+  --graphite: #48504c;
+  --muted: #4d5651;
+  --line: #cdd4cf;
+  --hair: rgba(22, 36, 30, .12);
+  /* Janela: a caixa de luz, apagada e acesa, num bezel mineral. */
+  --box-off: #c9d1cc;
+  --bezel-a: #e6ebe6;
+  --bezel-b: #cbd3cd;
+  /* Lente e cristal. */
+  --lens-edge: rgba(24, 56, 44, .26);
+  --crystal-a: #edf4f6;
+  --crystal-b: #d6e6eb;
+  --crystal-edge: rgba(30, 70, 84, .28);
+  /* Névoa: existe, ainda não pode ser usada. */
+  --fog: #e3e6e3;
+  /* Luz: só a atenção do sistema a passar. Nunca texto nem botão. */
+  --light: #ffe9c4;
+  --light-edge: #ffd89b;
+  /* Decisão humana: a única cor sólida. */
+  --decision: #d61f69;
+  --decision-deep: #b3175a;
+  --decision-text: #a8154f;
+  --decision-light: #ec4d8d;
+  --sans: 'Atkinson Hyperlegible Next', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --serif: 'Newsreader', 'Iowan Old Style', Georgia, serif;
+  --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Consolas, monospace;
+  --gutter: clamp(16px, 4vw, 64px);
+  --max: 1320px;
+  --header-height: 68px;
+  /* One grid for the hero copy, the object and the floor: input · system · decision. */
+  --col-a: .9fr;
+  --col-b: 1.5fr;
+  --col-c: 1.04fr;
+  --overlap: 30px;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --paper-shadow: 0 0 0 1px rgba(70, 58, 30, .07), 0 1px 2px rgba(70, 58, 30, .08), 0 24px 44px -26px rgba(52, 46, 28, .42);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .2 0 0 0 0 .24 0 0 0 0 .22 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.34'/%3E%3C/svg%3E");
+  color-scheme: light;
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--header-height) + 16px);
+}
+
+:root[data-voz="mona"] { --sans: 'Mona Sans', 'Segoe UI', system-ui, sans-serif; }
+:root[data-voz="source"] { --sans: 'Source Sans 3', 'Segoe UI', system-ui, sans-serif; }
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.5;
+  background: linear-gradient(178deg, var(--bg-top) 0, #ebeee9 480px, var(--bg) 900px, #e3e8e4 100%);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: clip;
+}
+
+h1, h2, p, ol { margin: 0; padding: 0; }
+button, input, textarea, select { font: inherit; color: inherit; }
+b, strong { font-weight: 700; }
+mark { background: none; color: inherit; }
+
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 3px; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+.skip-link {
+  position: absolute; left: 16px; top: -60px; z-index: 30;
+  padding: 10px 14px; background: var(--ink); color: #fff; border-radius: 6px; text-decoration: none;
+}
+.skip-link:focus { top: 12px; }
+
+.no-script {
+  max-width: var(--max); margin: 0 auto; padding: 24px var(--gutter) 48px;
+  color: var(--graphite); font-size: 14px;
+}
+
+/* Header */
+.c-header {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-height: var(--header-height);
+  padding: 10px max(var(--gutter), calc((100% - var(--max)) / 2));
+  background: var(--bg-top);
+  transition: box-shadow 200ms var(--ease);
+}
+.c-header.is-scrolled { box-shadow: 0 1px 0 var(--hair), 0 10px 24px -20px rgba(20, 30, 25, .5); }
+
+.c-wordmark {
+  display: inline-flex; align-items: center; min-height: 44px;
+  color: var(--ink); text-decoration: none;
+  font-size: 17px; font-weight: 700; letter-spacing: -.01em;
+}
+
+.c-textlink {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+  color: var(--ink); text-decoration: none; font-size: 15px; font-weight: 600; white-space: nowrap;
+  background: linear-gradient(currentColor, currentColor) 0 calc(100% - 10px) / 100% 1px no-repeat;
+}
+.c-textlink:hover { background-size: 100% 2px; }
+
+/* Solid: the call to action is a human decision. */
+.c-cta {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 50px; padding: 0 24px;
+  border: 0; border-radius: 8px;
+  color: #fff; font-size: 16px; font-weight: 700; letter-spacing: .005em;
+  background: linear-gradient(180deg, var(--decision) 0, var(--decision) 55%, var(--decision-deep) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .26), inset 0 -2px 0 rgba(80, 0, 30, .18), 0 1px 2px rgba(120, 10, 50, .28), 0 12px 24px -14px rgba(170, 20, 85, .7);
+  cursor: pointer;
+  transition: transform 140ms var(--ease), box-shadow 140ms var(--ease), background-color 140ms;
+}
+.c-cta:hover { background: linear-gradient(180deg, #cb1b62 0, #c11a5d 60%, #a81552 100%); }
+.c-cta:active { transform: translateY(1px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), inset 0 -1px 0 rgba(80, 0, 30, .18), 0 1px 1px rgba(120, 10, 50, .3); }
+
+/* The header CTA is contextual: quiet (a mini decision line and ink) while the
+   hero's own CTA is on screen, solid once it has scrolled away. */
+.c-cta-header {
+  gap: 9px; min-height: 44px; padding: 0 16px;
+  font-size: 15px; color: var(--ink);
+  background: rgba(255, 255, 255, .5);
+  box-shadow: inset 0 0 0 1px rgba(22, 36, 30, .17), 0 1px 0 rgba(255, 255, 255, .8);
+  transition: color 200ms var(--ease), background-color 200ms var(--ease), box-shadow 200ms var(--ease);
+}
+.c-cta-header::before { content: ''; flex: none; width: 12px; height: 3px; border-radius: 1px; background: var(--decision); transition: background-color 200ms var(--ease); }
+.c-cta-header:hover { background: rgba(255, 255, 255, .92); }
+.c-header.is-cta-away .c-cta-header {
+  color: #fff; background: var(--decision);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .26), inset 0 -2px 0 rgba(80, 0, 30, .2), 0 1px 2px rgba(120, 10, 50, .28), 0 10px 20px -12px rgba(170, 20, 85, .65);
+}
+.c-header.is-cta-away .c-cta-header::before { background: rgba(255, 255, 255, .8); }
+.c-header.is-cta-away .c-cta-header:hover { background: #c11a5d; }
+
+/* Hero */
+.c-hero {
+  position: relative;
+  padding-top: clamp(26px, 4.6vh, 52px);
+  /* The single light source: morning light from the upper left. */
+  background: radial-gradient(70% 70% at 12% 0, rgba(255, 241, 214, .75), rgba(255, 241, 214, 0) 70%);
+}
+
+.c-intro {
+  max-width: calc(var(--max) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.c-category {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-size: 15px; font-weight: 600; color: var(--graphite);
+}
+.c-category::before {
+  content: ''; width: 18px; height: 3px; border-radius: 2px;
+  background: var(--graphite); opacity: .55;
+}
+
+.c-intro h1 {
+  font-size: clamp(36px, 4.5vw, 66px);
+  line-height: 1.03;
+  letter-spacing: -.034em;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+.c-lede { font-size: clamp(16px, 1.2vw, 18px); line-height: 1.5; color: #2b332f; max-width: 60ch; text-wrap: pretty; }
+.c-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 20px; }
+
+/* The copy shares the object's grid: the lede above the input and the system,
+   the call to action above the decision column, where the reply lands. */
+@media (min-width: 980px) {
+  .c-intro-side {
+    display: grid;
+    grid-template-columns: minmax(0, var(--col-a)) minmax(0, var(--col-b)) minmax(0, var(--col-c));
+    align-items: start;
+    margin-top: 4px;
+  }
+  .c-lede { grid-column: 1 / 3; padding-right: 48px; }
+  .c-actions { grid-column: 3; margin: 0 0 0 calc(-1 * var(--overlap)); }
+}
+
+/* ---------------------------------------------------------------
+   «O caso por dentro» — one object in space.
+   --------------------------------------------------------------- */
+.caso { margin: 0; position: relative; }
+.caso-stop { --col-a: .92fr; --col-b: 1.34fr; --col-c: 1.08fr; }
+.c-stage { padding: clamp(20px, 3vh, 36px) var(--gutter) 0; }
+.caso-stop .c-stage { padding-top: 0; }
+
+.c-obj {
+  position: relative;
+  max-width: var(--max);
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, var(--col-a)) minmax(0, var(--col-b)) minmax(0, var(--col-c));
+  align-items: end;
+}
+
+/* Paper: human words. Opaque, warm, a real sheet with contact shadow. */
+.c-paper {
+  position: relative; z-index: 2;
+  background: var(--paper);
+  border-radius: 4px;
+  padding: 18px 22px 20px;
+  box-shadow: var(--paper-shadow);
+}
+.c-paper::before {
+  /* the lit top edge of a sheet facing the light */
+  content: ''; position: absolute; inset: 0 0 auto; height: 1px; border-radius: 4px 4px 0 0;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 1), rgba(255, 255, 255, .4));
+}
+
+.c-email { align-self: start; margin-top: 14px; margin-right: calc(-1 * var(--overlap)); }
+.c-reply { margin-left: calc(-1 * var(--overlap)); margin-bottom: 0; }
+
+.c-meta {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+  font-size: 13px; color: var(--graphite); line-height: 1.35;
+}
+.c-from b { display: block; color: var(--ink); font-size: 14px; }
+.c-address { display: block; margin-top: 1px; }
+.c-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.c-subject { margin-top: 12px; font-size: 14px; font-weight: 700; }
+
+.c-body {
+  margin-top: 6px;
+  font-family: var(--serif);
+  font-size: 19.5px; line-height: 1.46; letter-spacing: -.004em;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+.c-sign { margin-top: 10px; font-family: var(--serif); font-size: 17px; color: var(--graphite); }
+.c-prefix {
+  margin-top: 12px; padding: 5px 0;
+  font-family: var(--mono); font-size: 12px; color: var(--graphite);
+  border-block: 1px dashed var(--line);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* The papers catch the window's light on the edge that faces it, once it is on. */
+.c-email::after, .c-reply::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 90px; pointer-events: none; border-radius: inherit;
+}
+.c-email::after { right: 0; background: linear-gradient(270deg, rgba(255, 222, 168, .34), rgba(255, 222, 168, 0)); }
+.c-reply::after { left: 0; background: linear-gradient(90deg, rgba(255, 222, 168, .3), rgba(255, 222, 168, 0)); }
+:root[data-c-motion="pending"] #caso .c-paper::after { opacity: 0; }
+
+/* What the system read in the customer's words. */
+.c-tail { white-space: nowrap; }
+.c-read { text-decoration: underline dotted rgba(18, 23, 20, .5); text-decoration-thickness: 1.5px; text-underline-offset: 4px; background-repeat: no-repeat; }
+.c-read[data-kind="data"] { text-decoration-style: solid; text-decoration-color: rgba(18, 23, 20, .38); }
+
+/* Provenance glyphs */
+.g {
+  display: inline-block; flex: none;
+  margin-left: .22em;
+  font-family: var(--sans); font-style: normal; font-weight: 700;
+  font-size: .7em; line-height: 1; color: var(--graphite);
+  vertical-align: .12em;
+  text-align: center;
+}
+.g-read, .g-data { width: .78em; height: .78em; border-radius: 50%; border: .12em solid currentColor; }
+.g-data { border-width: .39em; }
+.g-decision { width: .55em; height: 1.05em; border-inline: .16em solid var(--decision); vertical-align: -.08em; }
+.g-unknown { color: var(--graphite); }
+
+/* The instrument: a mineral bezel with an engraved label, around a recessed
+   lightbox. Dim until the system looks; lit once it has verified. */
+.c-window {
+  position: relative; z-index: 1;
+  align-self: stretch;
+  display: flex;
+  padding: 30px 11px 0;
+  border-radius: 22px 22px 0 0;
+  background: linear-gradient(180deg, var(--bezel-a), var(--bezel-b));
+  box-shadow:
+    0 0 0 1px rgba(20, 34, 28, .11),
+    inset 0 1px 0 #fff,
+    inset 1px 0 0 rgba(255, 255, 255, .7),
+    0 40px 70px -40px rgba(24, 44, 34, .5);
+}
+.c-bezel {
+  position: absolute; inset: 0 0 auto; height: 30px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 0 calc(var(--overlap) + 16px);
+  font-size: 12.5px; line-height: 1.2; color: var(--muted);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .85);
+}
+.c-window-title { font-weight: 700; color: #353d39; letter-spacing: .005em; }
+.c-window-note { white-space: nowrap; }
+.c-panel {
+  position: relative; flex: 1;
+  display: flex; flex-direction: column;
+  padding: 14px 34px 16px;
+  border-radius: 13px 13px 0 0;
+  background: var(--box-off);
+  box-shadow: inset 0 0 0 1px rgba(20, 34, 28, .16), inset 0 4px 10px rgba(20, 34, 28, .16);
+  isolation: isolate;
+}
+.c-light {
+  position: absolute; inset: 0; z-index: -1; border-radius: inherit;
+  background:
+    radial-gradient(62% 58% at 30% 16%, #fffaee 0, #fff0d2 30%, rgba(255, 240, 210, 0) 64%),
+    radial-gradient(90% 80% at 76% 96%, #dfe8e3 0, rgba(223, 232, 227, 0) 72%),
+    linear-gradient(180deg, #f8efdb, #eeeee3 55%, #e1e8e3);
+  box-shadow:
+    inset 0 0 0 1px rgba(150, 110, 40, .16),
+    inset 0 0 0 2px rgba(255, 236, 200, .9),
+    inset 0 0 14px 2px rgba(255, 226, 170, .45),
+    inset 0 2px 0 rgba(255, 255, 255, .9),
+    inset 0 -24px 36px -30px rgba(40, 60, 50, .3),
+    0 0 0 1px rgba(255, 226, 170, .5),
+    0 0 26px 2px rgba(255, 218, 156, .55),
+    0 -10px 80px -20px rgba(255, 214, 150, .7);
+}
+.c-scan { position: absolute; inset: 0; z-index: -1; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.c-scan::before {
+  content: ''; position: absolute; top: -40%; bottom: -40%; left: 0; width: 38%;
+  background: linear-gradient(100deg, rgba(255, 233, 196, 0), rgba(255, 226, 176, .85) 45%, rgba(255, 240, 210, .95) 52%, rgba(255, 233, 196, 0));
+  transform: translateX(-120%) rotate(8deg);
+  opacity: 0;
+}
+
+.c-layers { list-style: none; display: grid; gap: 8px; }
+.c-layer { position: relative; -webkit-tap-highlight-color: transparent; transition: box-shadow 160ms var(--ease), background-color 160ms var(--ease); }
+.c-edge {
+  position: absolute; left: 12px; right: 12px; top: -.5px; height: 1.5px; border-radius: 2px;
+  background: linear-gradient(90deg, rgba(255, 216, 155, 0), var(--light-edge) 18%, #fff4df 50%, var(--light-edge) 82%, rgba(255, 216, 155, 0));
+  transform-origin: left center;
+  pointer-events: none;
+}
+.c-key { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--graphite); }
+.c-key > .g { margin: 0; font-size: 14px; color: var(--ink); }
+.c-key > .g-read, .c-key > .g-data { width: 10px; height: 10px; border-width: 1.6px; }
+.c-key > .g-data { border-width: 5px; }
+.c-v { font-weight: 600; font-variant-numeric: tabular-nums; }
+.c-note { font-size: 13px; line-height: 1.35; color: var(--graphite); text-wrap: balance; }
+.c-src { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+
+/* ○ The reading: a note on the light, not a plate — the system has only read. */
+.c-reading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 0 4px 2px; }
+.c-reading > .g-read { width: 10px; height: 10px; margin: 0 2px 0 0; border-width: 1.6px; color: var(--ink); align-self: center; }
+.c-reading .c-key { font-size: 13px; }
+.c-reading .c-v { font-size: 15.5px; }
+.c-reading .c-src { margin-left: auto; }
+
+/* ● The lens: clear glass over the light; the edge carries the form, the centre
+   is brighter, and what it holds is magnified. */
+.c-plate {
+  padding: 25px 18px 16px;
+  border-radius: 14px;
+  background: radial-gradient(120% 95% at 46% 28%, rgba(255, 255, 255, .58), rgba(255, 255, 255, .16) 60%, rgba(206, 226, 218, .26) 100%);
+  box-shadow:
+    inset 0 0 0 1px var(--lens-edge),
+    inset 0 1.5px 0 rgba(255, 255, 255, .95),
+    inset 0 0 0 4px rgba(255, 255, 255, .16),
+    inset 0 -4px 8px -3px rgba(24, 66, 50, .12),
+    0 1px 0 rgba(255, 255, 255, .7),
+    0 16px 26px -18px rgba(24, 40, 32, .5);
+}
+.c-legend {
+  position: absolute; top: 7px; right: 16px;
+  font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .005em;
+}
+.c-data { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 22px; }
+.c-datum { position: relative; padding: 4px 8px 6px; margin: -4px -8px -6px; border-radius: 9px; transition: background-color 160ms var(--ease), box-shadow 160ms var(--ease); }
+.c-datum .c-v { margin-top: 2px; font-size: 24px; line-height: 1.12; font-weight: 700; letter-spacing: -.012em; }
+.c-datum .c-note { margin-top: 3px; }
+
+/* § The crystal: a thicker slab laid over the verified data, bevelled, signed. */
+.c-crystal {
+  z-index: 2;
+  margin: -20px -8px 0 22px;
+  padding: 12px 18px 11px;
+  border-radius: 11px;
+  background:
+    linear-gradient(118deg, rgba(255, 255, 255, .9) 0, rgba(255, 255, 255, .15) 26%, rgba(255, 255, 255, 0) 44%, rgba(255, 255, 255, .35) 64%, rgba(255, 255, 255, 0) 66%),
+    linear-gradient(165deg, rgba(237, 245, 247, .94), rgba(210, 228, 235, .88) 72%, rgba(200, 222, 230, .94));
+  box-shadow:
+    inset 0 0 0 1px var(--crystal-edge),
+    inset 0 0 0 2.5px rgba(255, 255, 255, .85),
+    inset 0 0 0 3.5px rgba(30, 70, 84, .13),
+    inset 0 -4px 6px -3px rgba(30, 70, 84, .18),
+    0 3px 0 -.5px rgba(150, 184, 196, .75),
+    0 4px 0 -.5px rgba(30, 70, 84, .22),
+    -6px -4px 18px -10px rgba(24, 60, 74, .35),
+    0 18px 28px -18px rgba(24, 60, 74, .6);
+}
+.c-crystal .c-v { margin-top: 4px; font-size: 17px; line-height: 1.3; font-weight: 700; }
+.c-seal {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px;
+  margin-top: 6px;
+  font-size: 12.5px; line-height: 1.4;
+}
+.c-seal-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--decision-text); font-weight: 600; }
+.c-seal-mark::before { content: ''; width: 12px; height: 3px; border-radius: 1px; background: var(--decision); }
+.c-seal-origin { color: var(--graphite); }
+
+/* = The readout: where the light converges. Its tokens keep the material of
+   the layer each value came from: the delivery date (lens), the days (crystal). */
+.c-calc {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 18px; align-items: center;
+  padding: 10px 18px 11px;
+  border-radius: 12px;
+  background:
+    radial-gradient(52% 130% at 86% 50%, rgba(255, 236, 198, .95), rgba(255, 236, 198, 0) 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, .36), rgba(255, 255, 255, .08));
+  box-shadow: inset 0 0 0 1px rgba(150, 110, 40, .24), inset 0 1.5px 0 rgba(255, 255, 255, .9), 0 10px 20px -16px rgba(120, 80, 20, .45);
+}
+.c-calc .c-key { grid-column: 1; }
+.c-calc .c-key .c-note { margin-left: 4px; font-weight: 400; }
+.c-formula { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.c-op { color: var(--graphite); font-weight: 600; }
+.c-token { display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px; border-radius: 6px; }
+.c-token[data-kind="data"] { background: rgba(255, 255, 255, .55); box-shadow: inset 0 0 0 1px var(--lens-edge), inset 0 1px 0 #fff; }
+.c-token[data-kind="rule"] { background: linear-gradient(165deg, var(--crystal-a), var(--crystal-b)); box-shadow: inset 0 0 0 1px var(--crystal-edge), inset 0 1px 0 #fff; }
+.c-result { grid-column: 2; grid-row: 1 / span 2; font-size: 26px; line-height: 1.1; font-weight: 700; letter-spacing: -.015em; white-space: nowrap; }
+
+/* ? Fog: it exists, but it cannot be used. The container is uncertain; the text never is. */
+.c-plate[data-material="fog"] {
+  background: var(--grain), linear-gradient(180deg, rgba(236, 239, 236, .96), rgba(222, 226, 223, .96));
+  box-shadow:
+    inset 0 0 18px 4px rgba(255, 255, 255, .55),
+    0 0 0 5px rgba(228, 231, 228, .75),
+    0 0 26px 10px rgba(228, 231, 228, .95);
+  outline: 1.5px dashed rgba(72, 80, 76, .5);
+  outline-offset: -1.5px;
+}
+.c-plate[data-material="fog"] .c-edge { display: none; }
+.c-plate[data-material="fog"] .c-legend { color: #333b37; font-weight: 700; }
+.c-plate[data-material="fog"] .c-v { font-size: 20px; }
+.c-plate[data-material="fog"] .c-note { color: #333b37; font-weight: 600; }
+
+/* Provenance in the reply. The mark's form follows its source's material. */
+.c-prov {
+  border-radius: 2px;
+  text-decoration: underline solid rgba(18, 23, 20, .42);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  transition: background-color 140ms var(--ease), box-shadow 140ms var(--ease);
+  outline-offset: 2px;
+}
+.c-prov[data-kind="rule"] { text-decoration: none; background: rgba(214, 230, 236, .95); box-shadow: 0 0 0 2px rgba(214, 230, 236, .95), inset 0 -1px 0 var(--crystal-edge); }
+.c-prov[data-kind="unknown"] { text-decoration-style: dashed; }
+.c-prov[data-kind="decision"] { text-decoration-color: var(--decision); text-decoration-thickness: 2px; }
+.c-prov[role="button"] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+
+/* «Porque diz isto?»: the lit pair. Others lower the container's contrast, never the text. */
+.caso[data-focus] .c-plate:not(:has(.is-lit)), .caso[data-focus] .c-calc:not(.is-lit) { background: rgba(255, 255, 255, .2); box-shadow: inset 0 0 0 1px rgba(24, 48, 40, .12); }
+.caso[data-focus] .c-crystal:not(.is-lit) { background: linear-gradient(160deg, #eef3f4, #e2eaec); }
+.caso[data-focus] .c-plate[data-material="fog"]:not(:has(.is-lit)) { background: var(--grain), var(--fog); }
+.c-datum.is-lit, .c-reading.is-lit, .c-calc.is-lit {
+  background: linear-gradient(180deg, #fff8ea, #ffefd2);
+  box-shadow: inset 0 0 0 1px rgba(170, 120, 40, .45), inset 0 1px 0 #fff, 0 0 0 3px rgba(255, 222, 170, .6), 0 12px 22px -16px rgba(150, 100, 30, .55);
+}
+.c-crystal.is-lit { background: linear-gradient(135deg, #fffaf0, #ffecc8 40%, #f3e6cf); }
+.c-prov.is-lit { background: var(--light); box-shadow: 0 0 0 3px var(--light); text-decoration-color: rgba(120, 80, 20, .7); }
+.c-decision.is-lit { background: var(--light); box-shadow: 0 0 0 6px var(--light); border-radius: 3px; }
+
+.c-links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 3; }
+.c-links path { fill: none; stroke: #c98a2c; stroke-width: 1.5; stroke-linecap: round; stroke-dasharray: 2 4; opacity: 0; transition: opacity 140ms; }
+.c-links.is-on path { opacity: .9; }
+
+.c-hint {
+  display: flex; flex-wrap: wrap; gap: 2px 6px;
+  margin-top: 14px; padding-top: 11px;
+  border-top: 1px solid var(--hair);
+  font-size: 13px; color: var(--graphite);
+}
+.c-hint-q { color: var(--ink); font-weight: 700; }
+
+/* ---------------------------------------------------------------
+   The line: where the case stops. Solid, pigmented, heavy — the team's
+   decision. The page continues on the same ground below it: no band.
+   --------------------------------------------------------------- */
+.c-rail { position: relative; z-index: 2; }
+.c-bar {
+  position: relative; display: block; height: 6px; overflow: hidden;
+  background: linear-gradient(180deg, var(--decision-light) 0, var(--decision) 38%, var(--decision-deep) 100%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .6), 0 6px 16px -8px rgba(214, 31, 105, .4);
+}
+/* The window's light falls on the line where the window stands on it. */
+.c-glint {
+  position: absolute; inset: 0 auto 0 34%; width: 30%;
+  background: radial-gradient(50% 160% at 50% 0, rgba(255, 232, 214, .78), rgba(255, 232, 214, 0) 70%);
+}
+.c-pulse {
+  position: absolute; inset: 0 auto 0 0; width: 26%;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 236, 244, .95), rgba(255, 255, 255, 0));
+  transform: translateX(-110%);
+}
+
+/* «Tudo até à decisão.» rests on the line under the customer's email, like the
+   case itself; its last word is the decision, in the line's pigment. */
+.c-line {
+  position: absolute; bottom: calc(100% + 11px); left: max(var(--gutter), calc((100% - var(--max)) / 2));
+  max-width: 26%;
+  font-size: clamp(21px, 2vw, 29px); line-height: 1.08; font-weight: 700; letter-spacing: -.024em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.c-line-word { color: var(--decision); }
+
+.c-rail-row {
+  max-width: calc(var(--max) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: 14px var(--gutter) 0;
+  display: grid;
+  grid-template-columns: minmax(0, var(--col-a)) minmax(0, var(--col-b)) minmax(0, var(--col-c));
+  align-items: start;
+}
+.c-stack { grid-column: 1 / 3; padding-right: 32px; padding-top: 2px; font-size: 13px; color: var(--muted); }
+.c-cause { grid-column: 1 / 3; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; max-width: 64ch; padding-right: 32px; font-size: 15.5px; color: var(--ink); }
+.c-decide { grid-column: 3; margin-left: calc(-1 * var(--overlap)); }
+.c-decision { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 16px; color: var(--decision-text); }
+.c-decision > .g-decision { margin: 0 2px 0 0; font-size: 18px; }
+.c-decision strong { font-weight: 700; }
+.c-state { color: var(--ink); font-weight: 600; }
+.c-sep { color: var(--muted); }
+.c-state-pending { display: none; }
+.c-inbox { margin-top: 4px; font-size: 13px; color: var(--muted); }
+
+/* ---------------------------------------------------------------
+   «Quando pára» — the same object when the system cannot go on.
+   --------------------------------------------------------------- */
+.c-stops { padding: clamp(104px, 15vh, 160px) 0 clamp(80px, 12vh, 120px); }
+.c-stops-head {
+  max-width: calc(var(--max) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter) 30px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px;
+}
+.c-stops-head h2 { font-size: clamp(30px, 3.2vw, 44px); line-height: 1.05; letter-spacing: -.03em; }
+.c-stops-head > p { max-width: 54ch; font-size: 17px; color: #2d3531; }
+@media (min-width: 1100px) {
+  .c-stops-head { grid-template-columns: minmax(0, 5fr) minmax(0, 5fr) auto; column-gap: 48px; align-items: end; }
+}
+
+.c-tabs {
+  display: inline-flex; gap: 4px; padding: 4px; justify-self: start;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .45);
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.c-stops:not([data-stops="ready"]) .c-tabs { display: none; }
+.c-tab {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 0 16px;
+  border: 0; border-radius: 9px; background: transparent;
+  font-size: 15px; font-weight: 600; color: var(--graphite);
+  cursor: pointer; white-space: nowrap;
+}
+.c-tab > .g { margin: 0; font-size: 14px; }
+.c-tab > .g-decision { font-size: 15px; }
+.c-tab[aria-selected="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px rgba(70, 58, 30, .08), 0 6px 14px -8px rgba(50, 40, 20, .45); }
+.c-tab:hover:not([aria-selected="true"]) { color: var(--ink); background: rgba(255, 255, 255, .5); }
+
+.c-stop + .c-stop { margin-top: 56px; }
+.c-stops[data-stops="ready"] .c-stop + .c-stop { margin-top: 0; }
+.c-stop-name {
+  max-width: calc(var(--max) + 2 * var(--gutter)); margin: 0 auto 14px; padding: 0 var(--gutter);
+  font-size: 15px; font-weight: 700;
+}
+
+.caso-stop .c-body { font-size: 18px; }
+.c-label {
+  display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px;
+  border-radius: 5px; background: #2a312d; color: #fff;
+  font-size: 13px; font-weight: 700; letter-spacing: .01em;
+}
+
+/* ---------------------------------------------------------------
+   Motion. The prerendered state is final; these rules only hold the
+   first frame until case.js plays, and never apply without JS.
+   --------------------------------------------------------------- */
+:root[data-c-motion="pending"] #caso .c-light,
+:root[data-c-motion="pending"] #caso .c-hint { opacity: 0; }
+:root[data-c-motion="pending"] #caso .c-layer { opacity: .2; }
+:root[data-c-motion="pending"] #caso .c-datum + .c-datum { opacity: .35; }
+:root[data-c-motion="pending"] #caso .c-edge { transform: scaleX(0); }
+:root[data-c-motion="pending"] #caso .c-email .g { opacity: .2; }
+:root[data-c-motion="pending"] #caso .c-seal { clip-path: inset(0 100% 0 0); }
+:root[data-c-motion="pending"] #caso .c-result { opacity: 0; }
+:root[data-c-motion="pending"] #caso .c-reply .c-prefix,
+:root[data-c-motion="pending"] #caso .c-reply .c-body,
+:root[data-c-motion="pending"] #caso .c-reply .c-sign { clip-path: inset(0 0 100% 0); }
+:root[data-c-motion="pending"] #caso .c-state-pending,
+.caso:not([data-case-state="ready"]) .c-state-pending { display: inline; }
+:root[data-c-motion="pending"] #caso .c-state-ready,
+.caso:not([data-case-state="ready"]) .c-state-ready { display: none; }
+
+.c-ghost {
+  position: absolute; left: 0; top: 0; z-index: 4; pointer-events: none;
+  padding: 1px 6px; border-radius: 4px;
+  font-size: 14px; font-weight: 700; white-space: nowrap; color: var(--ink);
+  background: #fff4dc;
+  box-shadow: 0 0 0 1px rgba(170, 120, 40, .35), 0 8px 18px -8px rgba(150, 100, 30, .6);
+}
+
+/* Medium desktop: the window takes a larger share of the same grid. */
+@media (min-width: 980px) and (max-width: 1279px) {
+  :root { --col-a: .82fr; --col-b: 1.46fr; --col-c: .96fr; }
+  .caso-stop { --col-a: .84fr; --col-b: 1.36fr; --col-c: 1fr; }
+  .c-body { font-size: 17.5px; }
+  .caso-stop .c-body { font-size: 17px; }
+  .c-panel { padding-inline: 32px; }
+  .c-data { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px 18px; }
+  .c-datum .c-v { font-size: 22px; }
+  .c-calc .c-key { grid-column: 1 / -1; }
+  .c-formula { grid-row: 2; }
+  .c-result { grid-row: 2; font-size: 23px; }
+  /* The copy row: the lede, then the action at the end of the line. */
+  .c-intro-side { grid-template-columns: minmax(0, 1fr) auto; column-gap: 40px; }
+  .c-lede { grid-column: 1; padding-right: 0; }
+  .c-actions { grid-column: 2; margin: 0; flex-wrap: nowrap; }
+  .c-decision { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 1px; align-items: baseline; }
+  .c-decision > .g-decision { grid-row: 1 / span 2; align-self: center; }
+  .c-decision .c-sep { display: none; }
+}
+
+/* ---------------------------------------------------------------
+   Compact: the same object as a vertical cross-section — the email
+   enters the window from above, the reply leaves it below, and the
+   case stands on the line.
+   --------------------------------------------------------------- */
+@media (max-width: 979px) {
+  .c-obj { display: block; }
+  .c-email { margin: 0 12px -18px; }
+  .c-reply { margin: -18px 12px 0; }
+  .c-window { padding: 50px 8px 0; border-radius: 18px 18px 0 0; }
+  .c-bezel { inset: 18px 0 auto; height: 32px; padding: 0 20px; }
+  .c-panel { padding: 16px 12px 34px; border-radius: 12px 12px 0 0; }
+  .c-crystal { margin: -16px -4px 0 14px; }
+  .c-line {
+    position: static; max-width: none;
+    padding: 18px var(--gutter) 0;
+    font-size: clamp(26px, 7vw, 32px);
+  }
+  .c-rail-row { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
+  /* Hero: the team's decision, then the stack metadata. Stops keep their order: the cause, then who decides. */
+  .c-decide { margin-left: 0; }
+  .c-rail-row .c-stack { order: 1; }
+  /* The decision reads as two lines on the team's side: the state, then who sends. */
+  .c-decision { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 1px; align-items: baseline; }
+  .c-decision > .g-decision { grid-row: 1 / span 2; align-self: center; }
+  .c-decision .c-sep { display: none; }
+  .c-stack { padding-right: 0; }
+  .c-stops { padding-top: clamp(72px, 11vh, 104px); }
+  /* The readout: its name above, the calculation and its result on one line. */
+  .c-calc .c-key { grid-column: 1 / -1; }
+  .c-formula { grid-row: 2; }
+  .c-result { grid-row: 2; align-self: center; }
+  .c-cause { padding-right: 0; }
+  .c-glint { inset: 0 auto 0 20%; width: 60%; }
+}
+
+@media (max-width: 560px) {
+  .c-header { --header-height: 60px; }
+  .c-wordmark { font-size: 16px; }
+  .c-cta-header { padding: 0 13px; gap: 8px; font-size: 14.5px; }
+  .c-hero { padding-top: 22px; }
+  .c-intro { gap: 12px; }
+  .c-category { font-size: 14px; gap: 8px; }
+  .c-intro h1 { font-size: clamp(31px, 9.23vw, 38px); line-height: 1.04; letter-spacing: -.034em; }
+  .c-lede { font-size: 16px; line-height: 1.48; }
+  .c-actions { flex-wrap: nowrap; gap: 10px 20px; margin-top: 16px; }
+  .c-actions .c-cta { min-height: 48px; padding: 0 20px; }
+  .c-stage { padding-top: 26px; }
+  .c-paper { padding: 16px 16px 18px; }
+  .c-body { font-size: 18px; }
+  .caso-stop .c-body { font-size: 17px; }
+  .c-email { margin-inline: 8px; }
+  .c-reply { margin-inline: 8px; }
+  .c-window { padding-inline: 6px; }
+  .c-bezel { padding: 0 16px; font-size: 12px; }
+  .c-long { display: none; }
+  .c-panel { padding-inline: 10px; }
+  .c-plate { padding: 28px 14px 18px; }
+  .c-legend { right: 12px; }
+  .c-data { gap: 10px 14px; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+  .c-datum .c-v { font-size: 22px; }
+  .c-crystal { padding: 12px 14px 11px; }
+  .c-calc { padding: 11px 14px 12px; column-gap: 12px; }
+  .c-result { font-size: 22px; }
+  .c-src { font-size: 12px; }
+  .c-tabs { display: flex; width: 100%; }
+  .c-tab { flex: 1; justify-content: center; padding: 0 8px; font-size: 14px; white-space: normal; text-align: center; line-height: 1.2; }
+  .c-stops[data-stops="ready"] .c-tabs { display: flex; }
+}
+
+@media (max-width: 379px) {
+  .c-cta-header { padding: 0 12px; font-size: 14px; }
+  .c-cta-header .c-cta-long { display: none; }
+  .c-wordmark { font-size: 15px; }
+  .c-meta { flex-wrap: wrap; }
+  .c-actions { gap: 10px 14px; }
+  .c-actions .c-cta { padding: 0 16px; font-size: 15px; }
+  .c-result { font-size: 20px; }
+}
+
+/* ---------------------------------------------------------------
+   Degradation: without transparency or colours, meaning survives in
+   fill, edge, bevel, dash and glyph.
+   --------------------------------------------------------------- */
+/* Reduced transparency: every translucent fill becomes the opaque colour it
+   composites to, so the materials keep their look and their meaning. */
+@media (prefers-reduced-transparency: reduce) {
+  .c-plate { background: radial-gradient(120% 95% at 46% 28%, #fffcf3, #f6f1e4 60%, #e9ece6 100%); }
+  .c-crystal { background: linear-gradient(118deg, #f7fbfc 0, #e4eef1 30%, #d6e6eb 100%); }
+  .c-calc { background: radial-gradient(52% 130% at 86% 50%, #ffecc6, #f7f0e0 72%); }
+  .c-token[data-kind="data"] { background: #fffcf4; }
+  .c-plate[data-material="fog"] { background: var(--grain), linear-gradient(180deg, #eceeeb, #e0e4e1); box-shadow: 0 0 0 5px #e6e9e6; }
+  .c-cta-header { background: #fbfbf8; }
+  .c-datum.is-lit, .c-reading.is-lit, .c-calc.is-lit { background: linear-gradient(180deg, #fff8ea, #ffefd2); }
+  .caso[data-focus] .c-plate:not(:has(.is-lit)), .caso[data-focus] .c-calc:not(.is-lit) { background: #f3f1ea; }
+}
+
+@media (forced-colors: active) {
+  .c-paper, .c-plate, .c-crystal, .c-calc, .c-window { border: 1px solid CanvasText; }
+  .c-crystal { border-width: 3px; border-style: double; }
+  .c-token { border: 1px solid CanvasText; }
+  .c-token[data-kind="rule"] { border-style: double; border-width: 3px; }
+  .c-plate[data-material="fog"] { outline: 2px dashed CanvasText; }
+  .c-bar { background: CanvasText; height: 6px; forced-color-adjust: none; }
+  .g-decision { border-color: CanvasText; }
+  .c-seal-mark::before, .c-cta-header::before { background: CanvasText; forced-color-adjust: none; }
+  .c-cta { border: 2px solid ButtonText; }
+  .c-label { border: 1px solid CanvasText; }
+  .c-prov.is-lit, .c-datum.is-lit, .c-reading.is-lit, .c-calc.is-lit, .c-crystal.is-lit { outline: 3px solid Highlight; }
+  .c-light, .c-scan, .c-edge, .c-pulse, .c-glint { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { scroll-behavior: auto; }
+  .c-header, .c-cta, .c-cta-header, .c-cta-header::before, .c-layer, .c-datum, .c-prov, .c-links path { transition: none; }
+}
+
+/* ---------------------------------------------------------------
+   Existing evaluation dialog (renderLeadDialog / mountLeadForm), re-tokenised.
+   --------------------------------------------------------------- */
+dialog {
+  width: min(560px, calc(100% - 32px)); max-height: calc(100svh - 32px); overflow: auto;
+  padding: 28px 30px;
+  border: 0; border-radius: 12px;
+  background: var(--paper); color: var(--ink);
+  box-shadow: 0 0 0 1px rgba(70, 58, 30, .08), 0 30px 80px -20px rgba(20, 30, 25, .45);
+}
+dialog::backdrop { background: rgba(26, 34, 30, .42); }
+.dialog-top { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 12px; }
+.dialog-top .eyebrow { font-size: 12px; font-weight: 700; color: var(--graphite); letter-spacing: .02em; }
+.icon-button { display: inline-grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
+.icon-button:hover { background: rgba(18, 23, 20, .06); }
+.icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+dialog h2 { font-size: 28px; line-height: 1.1; letter-spacing: -.03em; }
+dialog > p { margin-top: 12px; font-size: 14px; color: var(--graphite); }
+dialog label { display: flex; flex-direction: column; gap: 6px; margin-top: 15px; font-size: 13px; font-weight: 600; }
+dialog input:not([type="radio"]):not([type="checkbox"]), dialog textarea, dialog select {
+  width: 100%; min-width: 0; min-height: 46px; padding: 11px;
+  border: 1px solid #b9c2bd; border-radius: 8px; background: #fff; color: var(--ink);
+  font-size: 16px; font-weight: 400;
+}
+dialog textarea { resize: vertical; }
+.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
+dialog form > .button, dialog .button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 50px; padding: 0 22px; border: 0; border-radius: 8px;
+  background: linear-gradient(180deg, var(--decision), var(--decision) 55%, var(--decision-deep));
+  color: #fff; font-size: 16px; font-weight: 700; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .26), 0 10px 22px -14px rgba(170, 20, 85, .7);
+}
+dialog form > .button { width: 100%; margin-top: 22px; }
+dialog .button:disabled { opacity: .6; cursor: default; }
+.dialog-note, .field-hint, .step-note { margin-top: 10px; font-size: 13px; line-height: 1.6; color: var(--graphite); }
+.field-hint { margin-top: 0; }
+.step-title { margin-top: 22px; font-size: 19px; line-height: 1.3; }
+.field { display: flex; flex-direction: column; gap: 7px; margin-top: 18px; }
+.field-label { font-size: 13px; font-weight: 700; }
+.field-choices { display: flex; flex-direction: column; gap: 2px; }
+dialog .choice { display: flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; margin-top: 0; font-size: 14px; font-weight: 400; }
+dialog .choice input { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--decision); }
+.lead-nav { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 24px; }
+.quiet-button { min-height: 44px; padding: 10px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; font-size: 14px; cursor: pointer; }
+.step-progress { font-size: 13px; color: var(--graphite); }
+@media (max-width: 520px) { .form-pair { grid-template-columns: 1fr; } dialog { padding: 22px 20px; } }
