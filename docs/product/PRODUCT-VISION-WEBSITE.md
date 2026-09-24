@@ -694,7 +694,8 @@ linha onde o sistema pára. Não há texto à esquerda com objeto à direita.
 - **CTA:** hoje «Avaliar a minha loja» (reutiliza `renderLeadDialog()`/`mountLeadForm()`). No alvo, é o CTA
   de entrada self-service (P3), só quando os gates estiverem cumpridos. Link secundário: «Ver um caso por
   dentro ↓».
-- Linha de stack: «Hoje: Microsoft 365 / Outlook e Shopify, só em leitura. Português de Portugal.»
+- Linha de stack: «Hoje: Microsoft 365 / Outlook na caixa de apoio; Shopify só em leitura. Português de
+  Portugal.» (correção factual de 24/09/2026: só o Shopify é usado em leitura; ver N19)
 - Fixture (dados fictícios e coerentes; reutiliza a do R1):
   - Marta S. pergunta: «Posso devolver este casaco?»;
   - camadas: ○ pedido · ● encomenda #1042, correspondência exata com quem escreve (só então os dados
@@ -822,7 +823,7 @@ secundárias quando existirem.
 | 16 | «Configure a sua loja sozinho, com ajuda humana quando precisar.» | T-beta (produto-alvo, P3) | NÃO | M9 a funcionar sem operador e app Shopify pública aprovada (E2). Até lá: beta por convite e «Avaliar a minha loja» |
 | 17 | «Começa em modo de ensaio: vê o que faria antes de fazer seja o que for.» | A | SIM | — |
 | 18 | «Não tem permissão para enviar email. Não altera encomendas.» | A | SIM | Como implementação atual; não é uma promessa eterna (Brief §4) |
-| 19 | «Só lê a caixa de apoio.» | A (configuração atual) | SIM hoje | No alvo, pela regra de honestidade (BETA §3.18): «só lê a caixa X; a autorização que deu alcança as caixas a que esta conta tem acesso» |
+| 19 | «Acesso limitado à caixa de apoio.» | A (configuração atual) | SIM hoje | O acesso é restrito à caixa de apoio por política (`New-ApplicationAccessPolicy`); dentro dela lê, cria rascunhos e aplica etiquetas; não tem permissão de envio. Não dizer «só lê» (correção de 24/09/2026, decisão do utilizador). No alvo, pela regra de honestidade (BETA §3.18): «trabalha na caixa X; a autorização que deu alcança as caixas a que esta conta tem acesso» |
 | 20 | «Configuração, estado e acessos isolados por loja.» | A | SIM | — |
 | 21 | «Veja quanto está a usar.» | T-beta | NÃO | M7; nunca com preços (Brief §8) |
 | 22 | «Filtra newsletters e automáticos sem custo de IA.» | A | SIM | — |

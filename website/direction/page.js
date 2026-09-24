@@ -83,7 +83,7 @@ export function renderDirection() {
         <h1 id="hero-title">Respostas por email, preparadas com os <span class="legend legend-data">dados</span> e as <span class="legend legend-rule">regras</span> da sua loja.</h1>
         <p class="hero-description">O Mail Reply Assistant lê os pedidos da caixa de apoio, procura a encomenda e aplica as políticas da sua loja. Deixa cada resposta em rascunho — a sua equipa revê, decide e envia.</p>
         <div class="hero-actions">${cta()}<a class="text-link" href="#operacoes">Ver a diferença entre lojas <span aria-hidden="true">↓</span></a></div>
-        <p class="hero-stack">Funciona hoje com <b>Microsoft 365 / Outlook</b> e <b>Shopify</b>, só em leitura.</p>
+        <p class="hero-stack">Funciona hoje com <b>Microsoft 365 / Outlook</b> na caixa de apoio e <b>Shopify</b> só em leitura.</p>
       </div>
       ${renderCase()}
     </section>

@@ -1,0 +1,324 @@
+/* Claridade homepage chapters. Loaded after the frozen C1 stylesheet (ef13b6e),
+   whose tokens and materials it reuses; it never restyles the hero or «Quando pára».
+   Each chapter has its own composition: the explosion, the flow, the switch, the
+   pause, the track, the ending on the line. */
+
+/* Shared chapter frame */
+.h-chapter {
+  max-width: calc(var(--max) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: clamp(104px, 15vh, 168px) var(--gutter) 0;
+}
+.h-head { max-width: 1000px; }
+.h-head .h-lede { max-width: 60ch; }
+.h-eyebrow { display: inline-flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: var(--graphite); }
+.h-eyebrow > .g { margin: 0; font-size: 15px; color: var(--ink); }
+.h-eyebrow > .g-data { width: 11px; height: 11px; border-width: 5.5px; }
+.h-eyebrow > .g-decision { font-size: 16px; }
+.h-head h2 span { display: block; }
+.h-head h2 { margin-top: 12px; font-size: clamp(30px, 3.4vw, 48px); line-height: 1.06; letter-spacing: -.03em; text-wrap: balance; }
+.h-lede { margin-top: 16px; font-size: 17.5px; line-height: 1.52; color: #2b332f; text-wrap: pretty; }
+.h-note { margin-top: 22px; font-size: 13px; color: var(--muted); }
+.h-doc-meta { font-size: 12.5px; font-weight: 600; color: var(--graphite); }
+
+/* ---------------------------------------------------------------
+   1 · Antes da resposta — the draft is the top sheet; the work fans out
+   beneath it, each sheet tucked under the one above, narrower with depth.
+   --------------------------------------------------------------- */
+.h-antes-body { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); column-gap: clamp(40px, 6vw, 96px); align-items: start; margin-top: 40px; }
+.h-antes-side { padding-top: 6px; }
+.h-antes-side .h-lede { margin-top: 0; }
+.h-stack { position: relative; isolation: isolate; }
+.h-top { position: relative; z-index: 20; padding: 18px 22px 20px; }
+.h-top-label { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.h-top-label span { font-weight: 600; color: var(--graphite); }
+.h-top-body { margin-top: 6px; font-family: var(--serif); font-size: 19px; line-height: 1.45; }
+.h-sheets { list-style: none; }
+.h-sheet {
+  --tuck: 14px;
+  position: relative; z-index: calc(20 - var(--d));
+  display: grid; grid-template-columns: 126px minmax(0, 1fr) auto; column-gap: 14px; align-items: baseline;
+  margin: calc(-1 * var(--tuck)) calc(var(--d) * 9px) 0;
+  padding: calc(var(--tuck) + 10px) 16px 11px;
+  border-radius: 0 0 10px 10px;
+}
+.h-key { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--graphite); }
+.h-key > .g { margin: 0; color: var(--ink); }
+.h-key > .g-read, .h-key > .g-data { width: 10px; height: 10px; border-width: 1.6px; }
+.h-key > .g-data { border-width: 5px; }
+.h-val { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; font-size: 15px; line-height: 1.35; }
+.h-val strong { font-size: 16.5px; font-variant-numeric: tabular-nums; }
+.h-note-inline { font-size: 13.5px; color: var(--graphite); }
+.h-src { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+/* Materials: paper for the customer's words, lens for what was verified, the readout for the calculation. */
+.h-sheet[data-material="paper"] { background: #fbf9f3; box-shadow: inset 0 0 0 1px rgba(70, 58, 30, .08), 0 8px 14px -12px rgba(52, 46, 28, .5); }
+.h-sheet[data-material="lens"] {
+  background: linear-gradient(180deg, rgba(248, 252, 250, .92), rgba(236, 244, 240, .86));
+  box-shadow: inset 0 0 0 1px var(--lens-edge), inset 0 -1.5px 0 rgba(255, 255, 255, .9), 0 8px 14px -12px rgba(24, 40, 32, .55);
+}
+.h-sheet[data-material="calc"] {
+  background: radial-gradient(60% 160% at 92% 60%, #ffedc9, rgba(255, 237, 201, 0) 70%), #fbf6ea;
+  box-shadow: inset 0 0 0 1px rgba(150, 110, 40, .26), 0 8px 14px -12px rgba(120, 80, 20, .5);
+}
+.h-sheet[data-material="calc"] .h-val strong { font-size: 18px; }
+/* Identity: four rungs, only the first two reveal data. */
+.h-ladder { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.h-rung { padding: 1px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; color: var(--graphite); }
+.h-rung[data-reveals="1"] { box-shadow: inset 0 0 0 1px var(--lens-edge); background: rgba(255, 255, 255, .7); }
+.h-rung[data-reveals="0"] { outline: 1px dashed rgba(72, 80, 76, .5); outline-offset: -1px; background: var(--grain), var(--fog); }
+.h-rung.is-on { color: var(--ink); background: #fff4dc; box-shadow: inset 0 0 0 1px rgba(170, 120, 40, .45); }
+
+/* ---------------------------------------------------------------
+   2 · As regras da sua loja — one rule's life in three materials:
+   the source (paper), the confirmed rule (crystal), the case that used it.
+   --------------------------------------------------------------- */
+.h-flow {
+  --flow-gap: clamp(28px, 4vw, 64px);
+  list-style: none; position: relative;
+  display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, .92fr); column-gap: var(--flow-gap);
+  margin-top: 56px; padding-top: 34px;
+}
+.h-station { position: relative; }
+.h-confirmada { margin-top: 40px; }
+.h-usada { margin-top: 84px; }
+/* The thread the rule travels along: it starts after each label and runs into the next station. */
+.h-step { position: absolute; top: -34px; left: 0; right: calc(-1 * var(--flow-gap)); display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 700; }
+.h-step::after { content: ''; flex: 1; height: 1px; margin: 0 10px 0 4px; background: rgba(22, 36, 30, .3); }
+.h-usada .h-step { right: 0; }
+.h-usada .h-step::after { background: linear-gradient(90deg, rgba(22, 36, 30, .3), rgba(22, 36, 30, 0)); }
+.h-step span { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: var(--bg-top); box-shadow: inset 0 0 0 1.5px var(--ink); font-size: 12px; }
+.h-confirmada .h-step { top: -74px; }
+.h-usada .h-step { top: -118px; }
+.h-doc { position: relative; z-index: 1; padding: 16px 20px 18px; }
+.h-doc-body { margin-top: 8px; font-family: var(--serif); font-size: 18.5px; line-height: 1.5; }
+.h-fonte { isolation: isolate; }
+.h-doc-behind { position: absolute; z-index: -1; top: 10px; left: 12px; right: -12px; height: 96px; padding: 0; transform: rotate(1.4deg); }
+.h-doc-more { margin-top: 16px; font-size: 14px; color: var(--graphite); }
+.h-doc-more::before { content: '+ '; font-weight: 700; }
+/* The sentence that becomes the rule: crystal-tinted, not the system's light. */
+.h-cite { background: linear-gradient(transparent 60%, rgba(196, 220, 228, .9) 60%); }
+.h-slab {
+  padding: 15px 20px 14px; border-radius: 12px;
+  background:
+    linear-gradient(118deg, rgba(255, 255, 255, .9) 0, rgba(255, 255, 255, .15) 26%, rgba(255, 255, 255, 0) 44%, rgba(255, 255, 255, .35) 64%, rgba(255, 255, 255, 0) 66%),
+    linear-gradient(165deg, rgba(237, 245, 247, .96), rgba(210, 228, 235, .92) 72%, rgba(200, 222, 230, .96));
+  box-shadow:
+    inset 0 0 0 1px var(--crystal-edge), inset 0 0 0 2.5px rgba(255, 255, 255, .85), inset 0 0 0 3.5px rgba(30, 70, 84, .13),
+    inset 0 -4px 6px -3px rgba(30, 70, 84, .18), 0 3px 0 -.5px rgba(150, 184, 196, .75), 0 4px 0 -.5px rgba(30, 70, 84, .22),
+    0 20px 30px -18px rgba(24, 60, 74, .55);
+}
+.h-slab .c-key { font-size: 13px; }
+.h-slab-v { margin-top: 5px; font-size: 18px; line-height: 1.3; font-weight: 700; }
+.h-use { padding: 16px 20px 18px; }
+.h-used { background: rgba(214, 230, 236, .95); box-shadow: 0 0 0 2px rgba(214, 230, 236, .95), inset 0 -1px 0 var(--crystal-edge); border-radius: 2px; }
+/* The example contradiction: fog until a person decides. */
+.h-example {
+  max-width: 640px; margin: 64px 0 0 auto; padding: 18px 22px;
+  border-radius: 12px; background: var(--grain), linear-gradient(180deg, #eceeeb, #e1e5e2);
+  outline: 1.5px dashed rgba(72, 80, 76, .5); outline-offset: -1.5px;
+}
+.h-example-tag { font-size: 12.5px; font-weight: 700; color: #333b37; }
+.h-example-q { margin-top: 6px; font-family: var(--serif); font-size: 18px; line-height: 1.45; }
+.h-example-a { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 15px; }
+.h-example-a .c-seal-mark { font-size: 13px; }
+
+/* ---------------------------------------------------------------
+   3 · A mesma pergunta, três lojas — the constant on the left, the
+   variable (the store's rule and what follows from it) on the right.
+   --------------------------------------------------------------- */
+.h-lojas:not([data-stops="ready"]) .c-tabs { display: none; }
+.h-lojas-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.3fr); column-gap: clamp(32px, 5vw, 80px); align-items: start; margin-top: 28px; }
+.h-constant { position: relative; padding-right: 28px; }
+.h-constant::after { content: ''; position: absolute; top: 18px; bottom: 18px; right: 0; width: 1px; background: rgba(22, 36, 30, .18); }
+.h-ask { padding: 16px 20px 18px; }
+.h-ask .c-body { font-size: 21px; }
+.h-fact { display: flex; align-items: center; gap: 9px; margin-top: 14px; padding: 10px 14px; border-radius: 10px; font-size: 15px; font-weight: 600; background: rgba(255, 255, 255, .5); box-shadow: inset 0 0 0 1px var(--lens-edge), inset 0 1.5px 0 #fff; }
+.h-fact .g { margin: 0; color: var(--ink); }
+.h-column-note { display: flex; align-items: center; min-height: 52px; margin-bottom: 14px; font-size: 14px; font-weight: 600; color: var(--graphite); }
+.h-variable .c-tabs { margin: 0 0 14px; }
+.h-lojas[data-stops="ready"] .c-stop + .c-stop { margin-top: 0; }
+.h-loja .c-stop-name { max-width: none; margin: 0 0 10px; padding: 0; }
+.h-loja .h-slab { position: relative; z-index: 1; margin-right: 18%; }
+.h-loja-reply { margin: -10px 0 0 10%; padding: 24px 22px 18px; }
+.h-loja-reply .c-body { margin-top: 6px; font-size: 19px; }
+.h-loja-reply::after { display: none; }
+.h-loja-ready { display: flex; align-items: center; gap: 9px; margin-top: 16px; font-size: 15px; font-weight: 600; }
+.h-loja-ready .g { margin: 0; color: var(--ink); }
+.h-loja-line { margin-top: 18px; }
+.h-loja-line .c-decision { margin-top: 12px; }
+.h-loja-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-top: 8px; font-size: 15px; }
+
+/* ---------------------------------------------------------------
+   Respiro — silence. One statement and the labels the team sees.
+   --------------------------------------------------------------- */
+.h-respiro { max-width: calc(var(--max) + 2 * var(--gutter)); margin: 0 auto; padding: clamp(128px, 20vh, 220px) var(--gutter) 0; }
+.h-breath { max-width: 24ch; font-size: clamp(28px, 3.6vw, 50px); line-height: 1.12; letter-spacing: -.028em; font-weight: 700; color: var(--graphite); text-wrap: balance; }
+.h-breath span { color: var(--ink); }
+.h-labels-caption { margin-top: 30px; font-size: 14px; color: var(--graphite); }
+.h-labels { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.h-labels span { padding: 4px 11px; border-radius: 6px; font-size: 13px; font-weight: 700; color: #2a312d; box-shadow: inset 0 0 0 1px rgba(22, 36, 30, .22); }
+
+/* After «Quando pára»: the quiet invitation. */
+.h-interlude {
+  max-width: calc(var(--max) + 2 * var(--gutter)); margin: -40px auto 0; padding: 0 var(--gutter);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 16px; color: var(--graphite);
+}
+.h-quiet-cta {
+  display: inline-flex; align-items: center; gap: 9px; min-height: 44px; padding: 0 16px;
+  border: 0; border-radius: 8px; background: rgba(255, 255, 255, .55); color: var(--ink);
+  font-size: 15px; font-weight: 700; cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(22, 36, 30, .17);
+}
+.h-quiet-cta::before { content: ''; width: 12px; height: 3px; border-radius: 1px; background: var(--decision); }
+.h-quiet-cta:hover { background: #fff; }
+
+/* ---------------------------------------------------------------
+   5 · Começa em ensaio — the line is dashed until the team decides;
+   after the gate it is solid. Nothing here is a control.
+   --------------------------------------------------------------- */
+.h-track {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 40px; align-items: end;
+  margin-top: 64px; padding-bottom: 34px;
+}
+.h-phase-name { font-size: 14px; font-weight: 700; color: var(--graphite); }
+.h-phase-text { margin-top: 6px; max-width: 34ch; font-size: 18px; line-height: 1.42; }
+.h-gate { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-bottom: 6px; text-align: center; font-size: 15px; color: var(--decision-text); }
+.h-gate .g-decision { margin: 0; font-size: 26px; }
+.h-rail-trial, .h-rail-live { position: absolute; bottom: 0; height: 6px; }
+.h-rail-trial { left: 0; right: 50%; background: repeating-linear-gradient(90deg, rgba(72, 80, 76, .55) 0 12px, transparent 12px 20px); height: 3px; bottom: 1.5px; }
+.h-rail-live { left: 50%; right: 0; background: linear-gradient(180deg, var(--decision-light), var(--decision) 38%, var(--decision-deep)); transform-origin: left center; box-shadow: 0 6px 16px -8px rgba(214, 31, 105, .4); }
+/* The limits hold on both sides of the gate, so they are engraved along the whole
+   axis: graduations hanging from the rail, each with its inscription. Each takes the
+   width of its words — a scale, not a table. */
+.h-limits { list-style: none; display: flex; column-gap: clamp(28px, 3.6vw, 60px); margin: 0; padding: 0; }
+.h-limits li {
+  position: relative; flex: 0 1 auto; min-width: 0; padding-top: 24px;
+  font-size: 15px; font-weight: 700; line-height: 1.35; color: #2f3733;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .8);
+}
+/* The graduation: a groove cut from the rail, dark with a lit edge. */
+.h-limits li::before {
+  content: ''; position: absolute; left: 0; top: -2px; height: 17px;
+  border-left: 1px solid rgba(22, 36, 30, .45); box-shadow: 1px 0 0 rgba(255, 255, 255, .75);
+}
+
+/* ---------------------------------------------------------------
+   6 · Começar — the path ends on the line, where the decision is yours.
+   --------------------------------------------------------------- */
+.h-comecar { padding: clamp(104px, 15vh, 168px) 0 96px; }
+.h-comecar > .h-inner { max-width: calc(var(--max) + 2 * var(--gutter)); margin-inline: auto; padding-inline: var(--gutter); }
+/* One continuous path; its last stop is the team's decision. */
+.h-steps { list-style: none; position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; margin-top: 52px; padding-top: 26px; }
+.h-steps::before { content: ''; position: absolute; top: 5px; left: 5px; right: 0; height: 1px; background: rgba(22, 36, 30, .32); }
+.h-steps li { position: relative; font-size: 16px; font-weight: 600; }
+.h-steps li:last-child { color: var(--decision-text); }
+.h-n { position: absolute; top: -26px; left: 0; width: 11px; height: 11px; border-radius: 50%; background: var(--bg); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.h-steps li:last-child .h-n { width: 12px; height: 4px; top: -23px; border-radius: 1px; background: var(--decision); box-shadow: none; }
+.h-final { margin-top: 64px; }
+.h-final-row {
+  max-width: calc(var(--max) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter);
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 18px 32px;
+}
+.h-final-line { font-size: clamp(26px, 2.6vw, 38px); line-height: 1.08; font-weight: 700; letter-spacing: -.026em; }
+.h-final-cta { min-height: 56px; padding: 0 30px; font-size: 17px; border-radius: 8px 8px 0 0; }
+.h-final-line { padding-bottom: 14px; }
+.h-final .c-bar { height: 8px; }
+.h-faq { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 40px; margin: 40px auto 0; }
+.h-faq dt { font-size: 14px; font-weight: 700; }
+.h-faq dd { margin: 4px 0 0; font-size: 14.5px; color: var(--graphite); }
+
+/* ---------------------------------------------------------------
+   Finite entries: one per chapter, when it is reached. Only with JS and
+   motion; without them (or if the module fails) the final state shows.
+   --------------------------------------------------------------- */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-h-motion] [data-chapter]:not([data-seen]) .h-sheet { transform: translateY(calc(var(--d) * -46px)); }
+  :root[data-h-motion] [data-chapter]:not([data-seen]) .h-slab { transform: translateY(-12px); opacity: .3; }
+  :root[data-h-motion] [data-chapter]:not([data-seen]) .h-slab .c-seal { clip-path: inset(0 100% 0 0); }
+  :root[data-h-motion] [data-chapter]:not([data-seen]) .h-usada { opacity: .3; }
+  :root[data-h-motion] [data-chapter]:not([data-seen]) .h-rail-live { transform: scaleX(0); }
+  :root[data-h-motion] [data-chapter]:not([data-seen]) .h-live { opacity: .4; }
+  .h-sheet { transition: transform 560ms cubic-bezier(.2, .8, .25, 1) calc(var(--d) * 28ms); }
+  .h-regras .h-slab { transition: transform 360ms cubic-bezier(.3, 1.3, .5, 1) 120ms, opacity 300ms var(--ease) 120ms; }
+  .h-regras .h-slab .c-seal { transition: clip-path 260ms var(--ease) 380ms; }
+  .h-usada { transition: opacity 280ms var(--ease) 520ms; }
+  .h-rail-live { transition: transform 620ms var(--ease) 120ms; }
+  .h-live { transition: opacity 300ms var(--ease) 440ms; }
+}
+
+/* ---------------------------------------------------------------
+   Compact
+   --------------------------------------------------------------- */
+@media (max-width: 1100px) {
+  .h-antes-body { grid-template-columns: minmax(0, 1fr); row-gap: 28px; }
+  .h-faq { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+@media (max-width: 979px) {
+  .h-chapter, .h-comecar { padding-top: clamp(80px, 12vh, 112px); }
+  /* The rule's life as a vertical timeline on one thread. */
+  .h-flow { grid-template-columns: minmax(0, 1fr); row-gap: 44px; margin-top: 36px; padding: 0 0 0 34px; }
+  .h-flow::before { content: ''; position: absolute; left: 10px; top: 6px; bottom: 30px; width: 1px; background: rgba(22, 36, 30, .3); }
+  .h-confirmada, .h-usada { margin-top: 0; }
+  .h-step, .h-confirmada .h-step, .h-usada .h-step { position: static; margin: 0 0 10px -34px; }
+  .h-step::after { display: none; }
+  .h-doc-behind { display: none; }
+  .h-example { margin-top: 44px; }
+  .h-lojas-grid { grid-template-columns: minmax(0, 1fr); row-gap: 22px; }
+  .h-constant { padding: 0 0 22px; }
+  .h-constant::after { top: auto; bottom: 0; left: 0; right: 0; width: auto; height: 1px; }
+  .h-loja .h-slab { margin-right: 8%; }
+  .h-loja-reply { margin-left: 6%; }
+  /* The track turns vertical: the dashed line down to the gate, then the solid one. */
+  .h-track { grid-template-columns: minmax(0, 1fr); row-gap: 26px; padding: 0 0 0 30px; }
+  .h-gate { flex-direction: row; align-items: center; text-align: left; margin-left: -30px; padding: 0; }
+  .h-gate .g-decision { width: 17px; font-size: 22px; }
+  .h-rail-trial, .h-rail-live { left: 7px; right: auto; width: 3px; height: auto; }
+  .h-rail-trial { top: 0; bottom: 56%; background: repeating-linear-gradient(180deg, rgba(72, 80, 76, .55) 0 10px, transparent 10px 17px); }
+  .h-rail-live { top: 50%; bottom: 0; width: 6px; left: 5.5px; transform-origin: center top; }
+  @media (prefers-reduced-motion: no-preference) {
+    :root[data-h-motion] [data-chapter]:not([data-seen]) .h-rail-live { transform: scaleY(0); }
+  }
+  /* The axis continues past the solid line as a fine engraved scale. */
+  .h-limits { position: relative; flex-direction: column; row-gap: 14px; padding: 28px 0 2px 30px; }
+  .h-limits::before { content: ''; position: absolute; left: 8px; top: 0; bottom: 8px; border-left: 1px solid rgba(22, 36, 30, .4); box-shadow: 1px 0 0 rgba(255, 255, 255, .75); }
+  .h-limits li { padding-top: 0; }
+  .h-limits li::before { left: -21px; top: .68em; width: 13px; height: 0; border-left: 0; border-top: 1px solid rgba(22, 36, 30, .45); box-shadow: 0 1px 0 rgba(255, 255, 255, .75); }
+  .h-steps { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 32px; padding: 0 0 0 28px; }
+  .h-steps::before { top: 6px; bottom: 20px; left: 5px; right: auto; width: 1px; height: auto; }
+  .h-steps li { padding: 12px 0; }
+  .h-n { top: 17px; left: -28px; }
+  .h-steps li:last-child .h-n { top: 20px; left: -28px; }
+  .h-final-row { flex-direction: column; align-items: stretch; }
+  .h-final-cta { width: 100%; }
+  .h-faq { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .h-interlude { margin-top: -24px; }
+}
+
+@media (max-width: 560px) {
+  .h-lede { font-size: 16.5px; }
+  .h-sheet { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; margin-inline: calc(var(--d) * 5px); padding-inline: 12px; }
+  .h-key { grid-column: 1; }
+  .h-src { grid-column: 2; grid-row: 1; }
+  .h-val { grid-column: 1 / -1; }
+  .h-top { padding: 16px 16px 18px; }
+  .h-top-body { font-size: 18px; }
+  .h-doc-body, .h-ask .c-body { font-size: 18px; }
+  .h-loja .h-slab, .h-loja-reply { margin-left: 0; margin-right: 0; }
+  .h-respiro { padding-top: 104px; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .h-sheet[data-material="lens"] { background: linear-gradient(180deg, #f8fcfa, #ecf3ef); }
+  .h-fact, .h-rung[data-reveals="1"] { background: #fffcf4; }
+  .h-slab { background: linear-gradient(118deg, #f7fbfc 0, #e4eef1 30%, #d6e6eb 100%); }
+  .h-quiet-cta { background: #fbfbf8; }
+}
+
+@media (forced-colors: active) {
+  .h-sheet, .h-slab, .h-fact, .h-example, .h-labels span { border: 1px solid CanvasText; }
+  .h-rail-trial { background: none; border-top: 3px dashed CanvasText; }
+  .h-steps li:last-child .h-n { background: CanvasText; forced-color-adjust: none; }
+  .h-slab { border-width: 3px; border-style: double; }
+  .h-rail-live, .h-quiet-cta::before { background: CanvasText; forced-color-adjust: none; }
+}

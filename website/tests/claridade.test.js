@@ -56,7 +56,7 @@ test('one call to action per place; the stack line travels with the object', () 
   assert.equal((header.match(/data-lead-open/g) || []).length, 1);
   assert.doesNotMatch(header, /href="#quando-para"/, 'no second route to the same place in the header');
   assert.match(html, /class="c-cta c-cta-hero"/);
-  assert.match(renderCase(), /Hoje: Microsoft 365 \/ Outlook e Shopify, só em leitura\. Português de Portugal\./);
+  assert.match(renderCase(), /Hoje: Microsoft 365 \/ Outlook na caixa de apoio; Shopify só\sem\sleitura\. Português de Portugal\./);
   assert.match(text, /Quem envia é a sua equipa\./);
 });
 

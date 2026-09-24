@@ -38,6 +38,13 @@ QA: `node tests/claridade-browser.cjs` (variáveis `MRA_PLAYWRIGHT_PATH`, `MRA_B
 `MRA_CLARIDADE_URL`, `MRA_QA_OUTPUT`; evidência por defeito em `qa/claridade-c1/`). Registo em
 [DIRECTION-PROTOTYPE.md](../docs/website-v3/DIRECTION-PROTOTYPE.md).
 
+## Homepage Claridade
+
+Primeira homepage completa na linguagem Claridade: **`claridade-home.html`** (`/dist/claridade-home.html`).
+Código novo só em `claridade/home/`; reutiliza o C1 congelado (`ef13b6e`) sem o alterar.
+QA: `node tests/claridade-home-browser.cjs` (`MRA_CLARIDADE_HOME_URL`, `MRA_QA_OUTPUT`; evidência por
+defeito em `qa/claridade-home/`).
+
 ## Website atual (V2)
 
 Website independente em HTML, CSS e módulos JavaScript. O redesenho mantém a stack existente e acrescenta uma cena Three.js. A automação Python, as bases de dados e o deploy do produto não são utilizados pelo website.

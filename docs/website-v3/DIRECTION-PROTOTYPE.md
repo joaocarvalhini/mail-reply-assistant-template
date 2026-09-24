@@ -234,6 +234,119 @@ Evidência local:
   ([PRODUCT-VISION-WEBSITE.md](../product/PRODUCT-VISION-WEBSITE.md) §P, P1).
 - Não há aprovação para produção.
 
+## Claridade — Homepage, primeira implementação — 24/09/2026
+
+**Proveniência:** o utilizador (decisor humano) aprovou nesta sessão, a 24/09/2026, o plano «Claridade
+Homepage Expansion»: arquitetura «Da certeza à decisão» e decisões O1–O7. Excerto: «O plano Claridade
+Homepage Expansion está APROVADO para implementação.»
+
+- Base: C1 congelado em `ef13b6e`.
+- Não formaliza a D3.
+- Não é aprovação para produção.
+
+**Ficheiros:**
+
+- Entrada nova: `website/claridade-home.html` (`/dist/claridade-home.html`).
+- Código novo: só `website/claridade/home/` (`page.js`, `main.js`, `home.css`).
+- `claridade.html` e `website/claridade/*` do C1 ficam idênticos byte a byte a `ef13b6e`, verificado por
+  hash de blob.
+- A homepage compõe o markup do C1 sem o alterar: o hero e «Quando pára» saem de `renderClaridade()`, e os
+  capítulos entram à volta deles.
+- Os módulos do C1 correm tal como estão.
+
+**Sequência:**
+
+1. Hero C1.
+2. Antes da resposta: a resposta é a folha de cima, com o trabalho que está por baixo.
+3. As regras da sua loja: Fonte → Confirmada → Usada, feito durante a implementação acompanhada.
+4. A mesma pergunta, três lojas: muda só o cristal, e a linha aparece na Loja C.
+5. Respiro.
+6. Quando pára C1, seguido de um convite discreto para a avaliação.
+7. Começa em ensaio: a linha tracejada até à decisão da equipa, depois sólida.
+8. Começar e CTA final, pousado na linha.
+
+**Claims:**
+
+- Sem 94 %, «9 em 10», descoberta automática, replay, self-service, «beta», versões, autonomia nem
+  «contexto reunido».
+- A contradição aparece só como «Exemplo · conversa de implementação».
+- Verificados em `main` a 24/09/2026:
+  - as etiquetas (`nucleo/taxonomia.py`);
+  - a guarda da primeira ativação (`DRY_RUN=true` + `REGIME=ensaio`, `deploy/instalar-loja.sh`);
+  - em dry-run não se cria rascunho nem etiqueta na caixa (`passagem.py`).
+
+**QA executado:**
+
+- `npm.cmd test`: 171/171 (+6 em `tests/claridade-home.test.js`).
+- `tests/claridade-home-browser.cjs`: passou nos 20 viewports.
+  - JavaScript próprio: 41 602 bytes, igual no carregamento inicial e no total (alvo ≤ 42 kB e ≤ 55 kB).
+  - AA: 0 falhas.
+  - Magenta, anti-cards e altura ≤ 1,6 viewports a 390×844, só nos capítulos novos.
+  - Troca de loja sem salto de layout.
+  - Reduced-motion, reduced-transparency e forced-colors.
+  - Sem JS, com o módulo falhado, toque, teclado e diálogo com mock 202.
+  - Zero erros e zero pedidos externos.
+- Regressões C1 (20 viewports), R1 (20) e V2 (9): passaram.
+- Evidência local: `website/qa/claridade-home/`, com `scroll/` para a revisão de scroll completo.
+
+**READY FOR CLARIDADE HOMEPAGE HUMAN VISUAL REVIEW.**
+
+**Micro-pass (pedido do utilizador, 24/09/2026: «UM ÚLTIMO MICRO-PASS com 3 correções concretas»):**
+
+1. **Respiro sem «Falta regra».** A etiqueta existe no produto (`nucleo/taxonomia.py`), mas logo antes de
+   «Quando pára» lia-se como um terceiro estado. O teste de claims passa a bloqueá-la na homepage.
+2. **«Só lê a caixa de apoio» → «Acesso limitado à caixa de apoio».** Verificado em `main`:
+   - a aplicação usa `Mail.ReadWrite` de aplicação, restringida à caixa de apoio pela
+     `New-ApplicationAccessPolicy` obrigatória (README);
+   - o `verificar.py` reprova se conseguir ler outra caixa, e `verificar_restricao_diaria()` repete a
+     verificação;
+   - na caixa de apoio lê, cria rascunhos (`createReply`) e põe categorias;
+   - não tem `Mail.Send` nem método de envio (`correio/outlook.py`).
+
+   **Divergência registada, não resolvida:** a publication matrix
+   ([PRODUCT-VISION-WEBSITE.md](../product/PRODUCT-VISION-WEBSITE.md) §N, N19) mantém a formulação «Só lê a
+   caixa de apoio».
+3. **Limites do ensaio:** em vez de quatro células num painel de bezel, são graduações gravadas ao longo do
+   eixo do instrumento.
+   - Desktop: penduradas do trilho, a toda a largura, cada uma com a largura das suas palavras.
+   - Mobile: o eixo continua abaixo da linha sólida como uma escala gravada fina.
+   - O conteúdo é o mesmo, sem painel nem ícones.
+
+**QA do micro-pass:**
+
+- `npm.cmd test`: 171/171.
+- `tests/claridade-home-browser.cjs`: passou nos 20 viewports; JS próprio 41 602 bytes; 0 falhas AA.
+- Regressões C1, R1 e V2: passaram.
+- C1 e R1: idênticos byte a byte a `ef13b6e`.
+- Capturas anteriores em `website/qa/claridade-home-before-micro/`.
+
+**READY FOR CLARIDADE HOMEPAGE FINAL FREEZE REVIEW.**
+
+### Post-freeze factual correction — 24/09/2026
+
+**Decisão humana:** nesta sessão, a 24/09/2026, o utilizador disse: «A homepage está VISUALMENTE APROVADA»
+e pediu «UMA correção factual/canónica». A frase «Microsoft 365 / Outlook e Shopify, só em leitura» é
+ambígua. Só o Shopify é usado em leitura. Na caixa de apoio, o Outlook lê, cria rascunhos e aplica
+etiquetas, e não tem permissão de envio.
+
+É uma exceção deliberada ao C1 frozen: muda só a copy, sem mexer em composição, CSS, motion nem layout.
+
+- **C1** (`website/claridade/content.js`, linha de stack): «Hoje: Microsoft 365 / Outlook na caixa de
+  apoio; Shopify só em leitura. Português de Portugal.»
+- **FAQ da homepage:** «Microsoft 365 / Outlook na caixa de apoio e Shopify só em leitura. Português de
+  Portugal.»
+- **R1** (`website/direction/page.js`): tinha a mesma claim e recebeu a mesma correção: «Funciona hoje com
+  Microsoft 365 / Outlook na caixa de apoio e Shopify só em leitura.»
+- Espaços não separáveis em «só em leitura» evitam quebras estranhas; não houve mudança de altura nem
+  overflow.
+- **Product Vision:** N19 passa a «Acesso limitado à caixa de apoio» e a linha de stack em K foi
+  corrigida. A divergência registada no micro-pass fica resolvida.
+
+**Baseline:** `ef13b6e` deixa de ser a baseline byte a byte do C1 e do R1 apenas para estas duas linhas de
+copy. O teste `tests/claridade-home.test.js` só admite essa diferença no C1.
+
+**CLARIDADE HOMEPAGE FROZEN.**
+
 ## R1 — Sistema + Hero, reframe «Produto a trabalhar» — 23/09/2026
 
 **Proveniência:** o utilizador (decisor humano) pediu nesta sessão de 23/09/2026: «IMPLEMENTAR o

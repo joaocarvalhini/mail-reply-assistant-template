@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { renderPage } from '../components/page.js';
 import { renderDirection } from '../direction/page.js';
 import { renderClaridade } from '../claridade/page.js';
+import { renderHome } from '../claridade/home/page.js';
 import { validatePricing, pricing } from '../content/pricing.js';
 
 const root=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
@@ -25,5 +26,7 @@ const directionShell=await readFile(path.join(root,'v3.html'),'utf8');
 await writeFile(path.join(output,'v3.html'),directionShell.replace('<div id="direction-app"></div>',`<div id="direction-app">${renderDirection()}</div>`));
 const claridadeShell=await readFile(path.join(root,'claridade.html'),'utf8');
 await writeFile(path.join(output,'claridade.html'),claridadeShell.replace('<div id="claridade-app"></div>',`<div id="claridade-app">${renderClaridade()}</div>`));
+const homeShell=await readFile(path.join(root,'claridade-home.html'),'utf8');
+await writeFile(path.join(output,'claridade-home.html'),homeShell.replace('<div id="claridade-app"></div>',`<div id="claridade-app">${renderHome()}</div>`));
 async function total(dir){let bytes=0,files=0;for(const file of await readdir(dir,{withFileTypes:true})){const p=path.join(dir,file.name);if(file.isDirectory()){const t=await total(p);bytes+=t.bytes;files+=t.files}else{bytes+=(await lstat(p)).size;files++}}return {bytes,files}}
 console.log(JSON.stringify({output,...await total(output),prerendered:true}));

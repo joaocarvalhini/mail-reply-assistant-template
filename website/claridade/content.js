@@ -13,7 +13,7 @@ export const hero = {
   cta: 'Avaliar a minha loja',
   secondary: 'Quando pára',
   // Factual stack line; it now lives with the object, as its supporting metadata.
-  stack: 'Hoje: Microsoft 365 / Outlook e Shopify, só em leitura. Português de Portugal.',
+  stack: 'Hoje: Microsoft 365 / Outlook na caixa de apoio; Shopify só em leitura. Português de Portugal.',
 };
 
 // Layer kinds map to the provenance marks: read ○ · data ● · rule § · calc = · decision ‖ · unknown ?
