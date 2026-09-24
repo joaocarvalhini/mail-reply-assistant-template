@@ -257,5 +257,174 @@ class Livro(unittest.TestCase):
         self.assertEqual(gravada.ultimo_erro, "erro 2")  # type: ignore[union-attr]
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# J.2 — validação e redação
+# ─────────────────────────────────────────────────────────────────────────────
+
+import provisionador  # noqa: E402
+
+TOKEN_FALSO = "a" * 43  # forma válida; valor inventado
+HOST_TOKEN_FALSO = "h" * 43
+
+
+def claim_valido(**over: object) -> dict:
+    job: dict = {
+        "id": JOB,
+        "tipo": "provisionar",
+        "lease_expira_em": "2026-09-20T10:30:00.000Z",
+        "claim_nonce": NONCE_1,
+        "payload": {
+            "versao": "provisionar/3",
+            "slug": "loja-x",
+            "nome": "Loja X",
+            "desired_revision": 0,
+            "agent_token": TOKEN_FALSO,
+        },
+    }
+    # Os overrides de topo entram no job; os de payload aninham com "__".
+    for chave, valor in over.items():
+        if chave.startswith("payload__"):
+            job["payload"][chave[9:]] = valor
+        else:
+            job[chave] = valor
+    return {"job": job}
+
+
+class Validacao(unittest.TestCase):
+    """J.2 — identidade (classe A), payload (classe B), redação, config."""
+
+    def test_claim_valido_passa(self) -> None:
+        job_id, nonce, lease, payload = provisionador.validar_identidade(
+            claim_valido())
+        self.assertEqual((job_id, nonce), (JOB, NONCE_1))
+        self.assertTrue(lease)
+        self.assertIsNone(provisionador.validar_payload(payload))
+
+    def test_classe_a_estrutura(self) -> None:
+        for mau in (
+            None, "x", [], {}, {"job": None}, {"job": "x"},
+            claim_valido(id=None), claim_valido(id="nao-e-uuid"),
+            claim_valido(tipo="desprovisionar"),
+            claim_valido(claim_nonce=None), claim_valido(claim_nonce="x"),
+            claim_valido(lease_expira_em=None),
+            claim_valido(lease_expira_em="ontem"),
+            claim_valido(payload=None),
+            claim_valido(payload__versao="provisionar/2"),
+            claim_valido(payload__slug=""), claim_valido(payload__slug=".."),
+            claim_valido(payload__slug="Loja X"),
+            claim_valido(payload__slug="x" * 33),
+        ):
+            with self.subTest(mau=mau):
+                with self.assertRaises(provisionador.ClaimInvalido):
+                    provisionador.validar_identidade(mau)
+
+    def test_classe_a_nunca_revela_valores(self) -> None:
+        try:
+            provisionador.validar_identidade(
+                claim_valido(payload__slug="segredo-" + TOKEN_FALSO))
+        except provisionador.ClaimInvalido as erro:
+            self.assertNotIn(TOKEN_FALSO, str(erro))
+            self.assertIn("slug", str(erro))
+
+    def test_classe_b_payload(self) -> None:
+        payload = claim_valido()["job"]["payload"]
+        for campo, mau in (
+            ("nome", ""), ("nome", "  "), ("nome", None), ("nome", 7),
+            ("desired_revision", -1), ("desired_revision", True),
+            ("desired_revision", "0"), ("desired_revision", None),
+            ("agent_token", "curto"), ("agent_token", "a" * 44),
+            ("agent_token", "a" * 42 + "!"), ("agent_token", None),
+        ):
+            with self.subTest(campo=campo, mau=mau):
+                alterado = {**payload, campo: mau}
+                causa = provisionador.validar_payload(alterado)
+                self.assertIsNotNone(causa)
+                assert causa is not None
+                self.assertIn(campo, causa)
+                # A causa nomeia o campo, nunca o valor.
+                if isinstance(mau, str) and len(mau) >= 8:
+                    self.assertNotIn(mau, causa)
+
+    def test_redigir_apanha_formas_de_token(self) -> None:
+        self.assertEqual(
+            provisionador.redigir(f"o token {TOKEN_FALSO} veio no claim"),
+            "o token [redigido] veio no claim")
+        self.assertEqual(
+            provisionador.redigir(f"{HOST_TOKEN_FALSO}"), "[redigido]")
+        # 44+ também é segredo; 42 e UUIDs (36) não são apanhados.
+        self.assertEqual(provisionador.redigir("x" * 44), "[redigido]")
+        self.assertEqual(provisionador.redigir("curto-42"), "curto-42")
+        self.assertEqual(provisionador.redigir(JOB), JOB)
+
+    def test_agente_url_fail_closed(self) -> None:
+        for mau in (
+            "", "agente.exemplo.com", "http://agente.exemplo.com",
+            "https://", "https://user:pass@agente.exemplo.com",
+            "https://agente.exemplo.com?x=1",
+            "https://agente.exemplo.com#f",
+            "https://agente.exemplo.com/v1",
+            "https://agente.exemplo.com:abc",
+            "https://agente.exemplo.com:99999",
+        ):
+            with self.subTest(mau=mau):
+                self.assertIsNone(provisionador._url_utilizavel(mau))
+
+    def test_agente_url_valida(self) -> None:
+        self.assertEqual(provisionador._url_utilizavel(
+            "https://agente.exemplo.com"), "https://agente.exemplo.com")
+        self.assertEqual(provisionador._url_utilizavel(
+            "https://agente.exemplo.com/"), "https://agente.exemplo.com")
+        self.assertEqual(provisionador._url_utilizavel(
+            "https://agente.exemplo.com:8443"),
+            "https://agente.exemplo.com:8443")
+
+    def test_config_host(self) -> None:
+        with TemporaryDirectory() as d:
+            caminho = Path(d) / ".host.env"
+            cfg, causa = provisionador.carregar_config_host(caminho)
+            self.assertIsNone(cfg)
+            self.assertIn("falta", causa)
+
+            caminho.write_text("AGENTE_URL=https://agente.exemplo.com\n",
+                               encoding="utf-8")
+            cfg, causa = provisionador.carregar_config_host(caminho)
+            self.assertIsNone(cfg)
+            self.assertIn("HOST_TOKEN", causa)
+
+            caminho.write_text(
+                f"HOST_TOKEN={HOST_TOKEN_FALSO}\nAGENTE_URL=\n",
+                encoding="utf-8")
+            cfg, causa = provisionador.carregar_config_host(caminho)
+            self.assertIsNone(cfg)
+            self.assertIn("AGENTE_URL", causa)
+
+            caminho.write_text(
+                f"HOST_TOKEN={HOST_TOKEN_FALSO}\n"
+                "AGENTE_URL=http://agente.exemplo.com\n", encoding="utf-8")
+            cfg, causa = provisionador.carregar_config_host(caminho)
+            self.assertIsNone(cfg)
+            self.assertIn("AGENTE_URL", causa)
+            # A causa nunca traz valores.
+            self.assertNotIn(HOST_TOKEN_FALSO, causa)
+
+            caminho.write_text(
+                f"HOST_TOKEN={HOST_TOKEN_FALSO}\n"
+                "AGENTE_URL=https://agente.exemplo.com\n", encoding="utf-8")
+            cfg, causa = provisionador.carregar_config_host(caminho)
+            self.assertEqual(causa, "")
+            self.assertIsNotNone(cfg)
+            assert cfg is not None
+            self.assertEqual(cfg.base_url, "https://agente.exemplo.com")
+            self.assertEqual(cfg.host_token, HOST_TOKEN_FALSO)
+
+    def test_tls_nunca_desligado(self) -> None:
+        """Asserção estática: nenhum caminho do provisionador desativa a
+        verificação TLS — os testes usam transporte falso, não verify=False."""
+        fonte = (Path(__file__).parent / "provisionador.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("verify=False", fonte)
+        self.assertNotIn("verify = False", fonte)
+
+
 if __name__ == "__main__":
     unittest.main()
