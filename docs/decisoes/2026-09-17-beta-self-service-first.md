@@ -32,6 +32,11 @@ aqui continua em vigor tal como foi aprovado.
 > idempotente; (3) E1 deixa de bloquear M9 e E2 passa a principal dependência
 > externa do track S. Tudo o resto desta decisão fica como foi aprovado.
 
+> **Parcialmente superseded em 2026-09-24** por
+> [`2026-09-24-launch-feature-set-v1.md`](2026-09-24-launch-feature-set-v1.md): o
+> Setup Copilot V1 deixa de ser superfície de antes da beta e passa a POST-LAUNCH; o
+> desenho aprovado mantém-se. O resto desta decisão continua em vigor.
+
 ## Contexto
 
 A arquitetura da beta foi aprovada em 2026-09-16 como **beta assistida**: a

@@ -1,16 +1,19 @@
 # Visão de produto para o website — Mail Reply Assistant
 
-> **Estado: DRAFT · HUMAN DECISIONS RECORDED — P1–P5**
+> **Estado: DRAFT · HUMAN DECISIONS RECORDED — P1–P6**
 >
 > Documento estratégico de trabalho, criado a pedido do utilizador na sessão de 23/09/2026. As decisões
-> humanas P1–P5 foram registadas a 24/09/2026 (secção P). Distinguem-se dois níveis:
+> humanas P1–P5 foram registadas a 24/09/2026 (secção P), e a P6 (Launch Feature Set V1) na mesma data.
+> Distinguem-se dois níveis:
 >
 > - **APROVADO PARA PROTÓTIPO:** pode ser explorado no protótipo experimental C1. Não é identidade final.
-> - **APROVADO PARA PRODUÇÃO:** pode ir para o site público. **Nada neste documento tem hoje este nível**,
->   exceto os claims marcados SIM na Publication Matrix (secção N), que já eram publicáveis.
+> - **APROVADO PARA PRODUÇÃO:** pode ir para o site público. Desde a P6, é o estado **PUBLICATION READY**
+>   da Publication Matrix (secção N). **Nada neste documento tem hoje este nível**, exceto os claims
+>   marcados SIM, que já eram publicáveis.
 >
 > **Claridade está aprovada para protótipo, não como identidade final.** O documento não altera o Master
-> Brief, a Creative Direction, a arquitetura da beta nem o roadmap.
+> Brief, a Creative Direction, a arquitetura da beta nem o roadmap. A P6 tem registo de decisão próprio,
+> que os emenda no seu âmbito.
 
 | | |
 |---|---|
@@ -52,12 +55,14 @@ Master Brief §6.2, sem data e explicitamente fora da beta.
    O hero usa só papel, lente, cristal e sólido; a névoa aparece no estado «Quando pára».
 10. **A matar no R1:** o split hero, o motor como caixa preta, a lima, os autocolantes rodados, «Enviar» com
     aspeto de botão e o uppercase técnico.
-11. **Decisões humanas P1–P5 registadas a 24/09/2026** (secção P):
+11. **Decisões humanas P1–P6 registadas a 24/09/2026** (secção P):
     - P1: Claridade aprovada para o protótipo C1;
     - P2: direção verbal aprovada para teste;
     - P3: produto-alvo self-service;
     - P4: ciclo de melhoria na narrativa-alvo;
-    - P5: manter o nome.
+    - P5: manter o nome;
+    - P6: Launch Feature Set V1 — o website representa o produto no estado de Launch, e cada claim só vai
+      para o site público quando o gate da capacidade fecha (secção N).
 
 ---
 
@@ -66,13 +71,13 @@ Master Brief §6.2, sem data e explicitamente fora da beta.
 | # | Divergência | Evidência | Consequência para o website |
 |---|---|---|---|
 | 1 | Este branch está 34 commits atrás de `main`. A arquitetura da beta, as decisões de 16–19/09 e a KD-4 só existem em `main`. | merge-base `cd2955f` | A verdade do produto lê-se em `main`. Os docs do website (14–15/09) não incorporam a decisão self-service-first. |
-| 2 | O Master Brief (14/09) fixa «CTA = avaliação», «não vende self-service», «não usar beta». A decisão de 17/09 torna a beta **self-service-first, por convite**: setup gratuito, custo = utilização de IA, crédito comprado via Shopify Billing. | Brief §8, §9, §20C; `docs/decisoes/2026-09-17-beta-self-service-first.md` | Hoje não há contradição, porque a beta é por convite. O que o site-alvo vende ficou decidido em **P3** (self-service); a divergência entre documentos continua por resolver no Master Brief. |
+| 2 | O Master Brief (14/09) fixa «CTA = avaliação», «não vende self-service», «não usar beta». A decisão de 17/09 torna a beta **self-service-first, por convite**: setup gratuito, custo = utilização de IA, crédito comprado via Shopify Billing. | Brief §8, §9, §20C; `docs/decisoes/2026-09-17-beta-self-service-first.md` | Hoje não há contradição, porque a beta é por convite. O que o site-alvo vende ficou decidido em **P3** (self-service); a divergência entre documentos continua por resolver no Master Brief. **24/09/2026 (P6):** o Master Brief passa a apontar para a decisão Launch Feature Set V1. |
 | 3 | `ROADMAP.md` §4.5 diz que a KD-4 está «pendente de integração em `main`», mas `main` = `feat/knowledge-discovery-v1` = `bb8faf7`. O §4.2 diz que o Protótipo de Direção «ainda não foi iniciado»; o R1 existe, não integrado. | `git log` | O roadmap está desatualizado. Não é corrigido aqui. |
 | 4 | A descoberta a partir do website (KD-4) está construída e testada em `main`, mas **não corre com um modelo real** até haver enforcement de crédito. | Decisão KD-4, addendum de 22/09, ponto 5 | Construído ≠ disponível. Não é publicável. |
 | 5 | Runtime Context Optimization: o candidato do inbox diz que não entra no roadmap; o `ROADMAP.md` (Fase 8) e o Brief §6.2 listam-no como visão. | inbox; `ROADMAP.md` | Tratado como **N**. Sem papel no site. |
 | 6 | D4 pendente: no código, «enviado sem alterações» significa semelhança ≥ 90 %; o V2 diz «sem qualquer alteração». | Creative Direction §0; `medir_deriva.py` | O 137/182 fica fora de claims novos até D4. |
 | 7 | D5 pendente: desde 01/09 não chega resumo de contexto à pessoa na escalação. O «você/tu» é fixo no prompt. | Creative Direction §0 | Nas escalações, não dizer «contexto reunido». Dizer «etiquetas + resposta para o cliente não ficar à espera». |
-| 8 | Isolamento da caixa: hoje, permissões de aplicação + política no tenant; no alvo, OAuth delegado, cujo alcance pode exceder a caixa endereçada. | BETA §3.18, «regra de honestidade» | A formulação pública muda no estado-alvo (ver N19). |
+| 8 | Isolamento da caixa: hoje, permissões de aplicação + política no tenant; no alvo, OAuth delegado, cujo alcance pode exceder a caixa endereçada. | BETA §3.18, «regra de honestidade» | A formulação pública muda no estado-alvo (ver N19). Direção decidida a 24/09/2026 (P6, G): N38. |
 | 9 | «Knowledge Copilot» não tem definição em `main`: só aparece de passagem numa emenda não integrada. «CustomerContext» não existe no repositório. | `git grep` em todos os refs | Classificados como **I**. |
 | 10 | O control plane (M0–M2) existe só em branches não integrados, com um smoke de produção do M1 registado a 21/09. | `git log main..feat/self-service-foundation` | Self-service é T-beta em execução, não A. |
 
@@ -105,6 +110,8 @@ confirmado e testado, e o usa para preparar cada email até ao ponto em que só 
   apoio até ao ponto em que só falta a decisão da sua equipa.»
 - **Site, publicável hoje:** «O Mail Reply Assistant aplica as regras que a sua loja confirmou e prepara
   cada email de apoio até ao ponto em que só falta a decisão da sua equipa.»
+- **Site de Launch (P6):** «aprende» não é claim de Launch aprovada (N2). A linguagem de Launch descreve o
+  mecanismo — propõe, a loja confirma, passa a usar — e nunca diz «aprende sozinho».
 - **Roadmap:** «Sistema de conhecimento operacional para o atendimento por email de lojas online: descobre,
   confirma e testa as regras reais da loja; aplica-as a cada caso com o contexto do cliente e da encomenda;
   prepara o trabalho até à decisão humana; e só muda por alterações que a loja aprova e que foram provadas
@@ -173,6 +180,11 @@ etiquetados. É a âncora emocional da direção recomendada.
 
 ## C. Mapa AVAILABLE / TARGET / IDEA / INTERNAL
 
+> **Launch (P6).** A classificação LAUNCH / POST-LAUNCH / INTERNAL, com as capacidades L01–L21 e os seus
+> gates, é a da decisão [Launch Feature Set V1](../decisoes/2026-09-24-launch-feature-set-v1.md). Os
+> estados abaixo continuam a dizer onde cada capacidade está hoje e em que plano está; onde a decisão mudou
+> o alvo, a linha diz-o.
+
 ### C.1 Conhecer a loja
 
 | Capacidade | Estado | Evidência |
@@ -183,7 +195,7 @@ etiquetados. É a âncora emocional da direção recomendada.
 | Contradições na ficha (`--validar`) e na base (`verificar_kb.py`) | A-op | `criar_loja.py`, `verificar_kb.py` |
 | Base de conhecimento com proveniência e data em cada regra, incluindo correções explícitas | A | case study, `knowledge-base.md` |
 | Descoberta a partir do website: seleção de páginas, extração com evidência (URL, sha256, excerto), agregação, conflitos determinísticos, perguntas geradas pelo catálogo | T-beta: construída em `main`, inativa com modelo real até M3; revisão pelo lojista em M4 | `descoberta/`; decisão KD-4 |
-| Descoberta a partir de emails históricos, opt-in, sempre como candidatos | T-beta (aprovada, por construir) | decisão KD V1; `ROADMAP.md` §4.5 |
+| Descoberta a partir de emails históricos, opt-in, sempre como candidatos | POST-LAUNCH (P6, I); aprovada, por construir | decisão KD V1; `ROADMAP.md` §4.5 |
 | Revisão de candidatos: aprovar · editar · rejeitar · perguntar | A-op (CLI) / T-beta (dashboard) | `descoberta/candidatos.py` |
 | Readiness por categoria | T-beta (por fazer) | `ROADMAP.md` §4.5 |
 | Prontidão da loja, derivada e nunca gravada | A-op / T-beta (gates do wizard) | `--prontidao`; BETA §10.3 |
@@ -221,7 +233,7 @@ etiquetados. É a âncora emocional da direção recomendada.
 |---|---|
 | Configuração por loja: prazos, portes por motivo, exceções, temas que vão sempre a uma pessoa, proibições, voz | A (via implementação) |
 | A mesma pergunta produz uma preparação diferente em lojas diferentes | A (consequência); a demonstração A/B/C é ilustrativa |
-| Autonomia diferente por loja | Só a escada de regimes (A-op/T-beta); autonomia por categoria é T-road |
+| Autonomia diferente por loja | Escada de regimes (A-op/T-beta). Comportamento por categoria configurado pelo lojista (uma categoria vai sempre para uma pessoa) é LAUNCH (P6, B1, L16); envio sem revisão é POST-LAUNCH (B2) |
 
 ### C.5 Replay, simulação e rollout seguro
 
@@ -231,15 +243,15 @@ etiquetados. É a âncora emocional da direção recomendada.
 | Banco de ensaio assimétrico: basta um «cliente perdido» para reprovar; mede recall e precisão | A-op | `eval.py` |
 | Modo de ensaio obrigatório na primeira ativação | A (guarda mecânica) | `deploy/instalar-loja.sh` |
 | Escada ensaio seco → ensaio com rascunhos → produção, com gates derivados | A-op / T-beta (M7) | BETA §10 |
-| Replay como gate: «X de Y casos passariam a ser tratados corretamente» | T-beta (M5) | BETA §9 |
-| Replay com UI analítica | T-road | Fase 7 |
+| Replay como gate: «X de Y casos passariam a ser tratados corretamente» | T-beta (M5); LAUNCH como gate limitado no passo «Testar» (P6, A, L10) | BETA §9 |
+| Replay com UI analítica; backfill ou exploração livre de todo o histórico | T-road; POST-LAUNCH (P6, A) | Fase 7 |
 
 ### C.6 Autonomia progressiva
 
 | Capacidade | Estado |
 |---|---|
 | Escada de regimes | A-op / T-beta |
-| Envio sem revisão em categorias aprovadas | T-road. «A arquitetura deixa espaço», mas não está autorizada na beta (BETA §10.1) |
+| Envio sem revisão em categorias aprovadas | POST-LAUNCH (P6, B2). Exigiria `Mail.Send`, cuja ausência se mantém: só com decisão nova (BETA §10.1, §16) |
 | Confidence calibrada | T-road, com aviso explícito contra o «número decorativo» |
 | «Full autopilot» | Não existe como direção |
 
@@ -273,9 +285,10 @@ etiquetados. É a âncora emocional da direção recomendada.
 | Convite → claim → wizard de seis passos (Loja, Email, Shopify, Conhecimento, Testar, Ativar) | T-beta (M1 em branch não integrado) |
 | Integrações ligadas pelo próprio lojista | T-beta (M3; depende da aprovação da Shopify, E2) |
 | «Pendente → Aplicada»: o dashboard mostra a intenção e só o runtime confirma a realidade | T-beta |
-| Ajuda contextual versionada; Setup Copilot («Botões executam. O Copilot explica.»); Support Bundle | T-beta |
+| Ajuda contextual versionada; Support Bundle | T-beta |
+| Setup Copilot («Botões executam. O Copilot explica.») | POST-LAUNCH (P6, H) |
 | Utilização de IA e crédito (Utilizado · Restante) | T-beta |
-| Equipa, notificações, registo aberto | T-road |
+| Equipa, notificações, registo aberto | T-road; POST-LAUNCH (P6). O Launch é por convite ou lista de espera (E) |
 
 ### C.10 Integrações
 
@@ -284,7 +297,7 @@ etiquetados. É a âncora emocional da direção recomendada.
 | Microsoft 365 / Outlook | A (montado pelo operador) | T-beta, OAuth delegado pelo lojista |
 | Shopify | A (leitura, REST) | T-beta (app pública, GraphQL; E2 externa) |
 | Formulários do site | A | — |
-| Gmail / Workspace | ❌ | T-road (Fase 6; non-goal antes da beta) |
+| Gmail / Workspace | ❌ | POST-LAUNCH (P6, C; Fase 6). O Provider Readiness pode arrancar em paralelo, sem bloquear o Launch |
 | WooCommerce, PrestaShop, Magento | ❌ | T-road («avaliado caso a caso») |
 | Outros idiomas | ❌ (só PT-PT) | T-road |
 | Helpdesks sobre a caixa | ❌ (o rascunho aparece onde ninguém olha) | não planeado |
@@ -796,6 +809,13 @@ conversão. O mesmo objeto atravessa a página toda.
 | VI | **Melhora com prova** (P4: faz parte da narrativa do produto final) | Que as correções viram regras, testadas antes de entrar | Correção → porquê → candidato → conflito/verificação → replay («X de Y casos», ilustrativo) → confirmação/publicação → versão nova (e voltar atrás) | T-beta | Só o processo acompanhado que existe (N13): as correções da equipa geram perguntas e o que a loja confirmar entra nas regras. Nunca «aprende automaticamente» nem «autoaperfeiçoa-se». 137/182 só depois de D4 |
 | VII | **Começar** (P3: o alvo é self-service) | Que pode começar sozinho, com segurança, e pedir ajuda quando precisar | Seis passos: criar e configurar a loja → ligar integrações → confirmar conhecimento → testar → ativar → acompanhar e melhorar; apoio humano quando algo falha. CTA; FAQ; limites | T-beta | Beta por convite, com mais proximidade da equipa; implementação acompanhada; CTA «Avaliar a minha loja» até os gates self-service estarem cumpridos |
 
+> **Launch (P6).** A adaptação desta narrativa segue a
+> [decisão Launch Feature Set V1](../decisoes/2026-09-24-launch-feature-set-v1.md) («Direção para a adaptação
+> da homepage»). Em IV, o exemplo de contradição passa a página vs página (I); em VI, o ciclo é a versão
+> mínima assistida (D, L17), e o teste antes de ativar não promete análise do histórico (A); em VII, o CTA
+> mantém-se «Avaliar a minha loja» e a entrada é por convite ou lista de espera (E). A coluna «Hoje
+> (publicável)» descreve a homepage de `f373a05`.
+
 A homepage não precisa de mais secções. Integrações, segurança detalhada e preços vão para páginas
 secundárias quando existirem.
 
@@ -803,10 +823,22 @@ secundárias quando existirem.
 
 ## N. Publication matrix
 
-| # | Texto-alvo | Estado | Publicar já? | Condição de ativação / formulação de hoje |
+**Regra (P6, [Launch Feature Set V1](../decisoes/2026-09-24-launch-feature-set-v1.md)).** O website
+representa o produto no estado de Launch. Uma claim pode existir no source e em previews antes de a
+capacidade estar pronta; o site público só a contém quando estiver **PUBLICATION READY**, isto é, quando o
+gate da capacidade (L01–L21 na decisão) fechou com evidência registada. O texto final aprovado de uma claim
+é **LAUNCH COPY READY**. As linhas NUNCA não entram em estado nenhum.
+
+Na coluna «Publicação»: **SIM** = PUBLICATION READY (herdado: já era publicável antes da P6) ·
+**LAUNCH · Lxx** = claim de Launch, bloqueada até ao gate da capacidade Lxx; até ter copy aprovada, o
+texto-alvo é direção · **LAUNCH · INTERNAL** = consequência de infraestrutura, com o gate da tabela INTERNAL
+da decisão · **POST-LAUNCH** = só como limite («hoje não», «avaliado caso a caso»), nunca como capacidade ·
+**NUNCA**.
+
+| # | Texto-alvo | Estado | Publicação | Condição de ativação / formulação de hoje |
 |---|---|---|---|---|
 | 1 | «Cada email de cliente, preparado como a sua loja o trataria.» | A (factualmente) | NÃO por agora: aprovado **para teste** no C1 (P2) | Produção depende da revisão humana do C1 (comparação com D2) |
-| 2 | «Aprende como a sua loja trabalha.» | T-beta | NÃO | Descoberta ativa com modelo real (M3+M4) e ciclo M6 disponíveis ao lojista. Hoje: «aplica as regras que a sua loja confirmou» |
+| 2 | «Aprende como a sua loja trabalha.» | T-beta | NÃO sem decisão | Não é claim de Launch aprovada: lê-se como aprendizagem automática. Só com aprovação humana explícita da copy, e nunca «aprende sozinho» (P6, D). A linguagem de Launch descreve o mecanismo (N11, N13). Hoje: «aplica as regras que a sua loja confirmou» |
 | 3 | «Só usa os dados de uma encomenda depois de confirmar que é de quem escreve.» | A | SIM | — |
 | 4 | «Não se esquece do que a loja já prometeu nesta conversa.» | A | SIM | Formular como «regista os compromissos da conversa» |
 | 5 | «Calcula prazos a partir da data real de entrega.» | A | SIM, com ressalva | Só quando a transportadora reporta a entrega à Shopify (guião de onboarding §1) |
@@ -814,29 +846,41 @@ secundárias quando existirem.
 | 7 | «94 % das escalações analisadas chegaram com a resposta ao cliente já escrita.» | A | SIM, com contexto | Uma loja, 216 escalações, 01/09/2026, sem garantia |
 | 8 | «137 de 182 rascunhos enviados sem alterações.» | A (métrica) | NÃO | Formulação de D4 |
 | 9 | «Cada regra tem origem, responsável e data.» | A (implementação) | SIM | Como trabalho de implementação; no alvo, o responsável é o lojista |
-| 10 | «Lemos os emails que a sua equipa já resolveu antes de lhe fazer perguntas.» | A-op | SIM (como serviço) | No alvo: descoberta histórica opt-in |
-| 11 | «Encontra as políticas no seu site e propõe-lhas, com a página de onde vieram.» | T-beta | NÃO | M3 + M4, e precisão e esforço de revisão medidos em lojas reais (decisão KD V1, «revisitar quando») |
-| 12 | «Encontra contradições entre o que o site diz e o que a equipa faz, e pergunta-lhe qual vale.» | T-beta (composto) | NÃO | Descoberta histórica construída e verificada. Hoje: «durante a implementação, confirmamos consigo as contradições que encontrarmos» |
-| 13 | «As correções da sua equipa viram perguntas; o que confirmar passa a regra.» | A-op / T-beta | SIM, só como processo acompanhado (P4). Nunca «aprende automaticamente» nem «autoaperfeiçoa-se» | Ciclo completo no produto (correção → porquê → candidato → conflito/verificação → replay → confirmação/publicação → versão nova): M6, T-beta |
-| 14 | «Antes de publicar uma regra, veja quantos casos passados mudariam.» | T-beta | NÃO | M5 em produção numa loja real |
-| 15 | «O conhecimento tem versões: sabe o que está ativo, quem aprovou, e pode voltar atrás.» | T-beta | NÃO | M5 |
-| 16 | «Configure a sua loja sozinho, com ajuda humana quando precisar.» | T-beta (produto-alvo, P3) | NÃO | M9 a funcionar sem operador e app Shopify pública aprovada (E2). Até lá: beta por convite e «Avaliar a minha loja» |
+| 10 | «Lemos os emails que a sua equipa já resolveu antes de lhe fazer perguntas.» | A-op | SIM hoje (como serviço) · fora do Launch | Descreve implementação acompanhada, que o Launch não vende (E). A versão produto, descoberta a partir de emails históricos, é POST-LAUNCH (I) |
+| 11 | «Lê as páginas da sua loja e propõe regras, cada uma com a página de onde veio.» | T-beta | LAUNCH · L06 | Linguagem das quatro etapas (decisão, «Regras de linguagem de Launch»). Nunca «encontra sozinho», «aprende» nem «percebe a sua loja» |
+| 12 | «Quando duas páginas se contradizem, pergunta-lhe qual vale.» | T-beta | LAUNCH · L06 | Conflito determinístico da KD-4. A versão «o site diz uma coisa, as respostas da equipa outra» depende da descoberta a partir de emails históricos: POST-LAUNCH (I). Hoje: «durante a implementação, confirmamos consigo as contradições que encontrarmos» |
+| 13 | «As correções da sua equipa viram perguntas; o que confirmar passa a regra.» | A-op / T-beta | SIM hoje, só como processo acompanhado (P4) · LAUNCH · L17 | No Launch, o ciclo mínimo no produto (D): correção → pergunta → candidato tipado → confirmação do lojista → publicação pelo pipeline normal. Nunca «aprende sozinho», «aprende automaticamente» nem «autoaperfeiçoa-se» |
+| 14 | «Antes de ativar, teste como trataria casos da sua loja.» | T-beta | LAUNCH · L10 | Replay como gate limitado no passo «Testar» (A). Claim simples, sem prometer análise ilimitada do histórico |
+| 15 | «O conhecimento tem versões: sabe o que está ativo, quem aprovou, e pode voltar atrás.» | T-beta | LAUNCH · L05 | — |
+| 16 | «Configure a sua loja sozinho, com ajuda humana quando precisar.» | T-beta (produto-alvo, P3) | LAUNCH · L08 | E também L15 (E2). A entrada é por convite ou lista de espera, e o CTA mantém-se «Avaliar a minha loja» (E); o apoio humano é fallback, nunca proposta de valor. Hoje: «Por convite. Implementação acompanhada.» |
 | 17 | «Começa em modo de ensaio: vê o que faria antes de fazer seja o que for.» | A | SIM | — |
 | 18 | «Não tem permissão para enviar email. Não altera encomendas.» | A | SIM | Como implementação atual; não é uma promessa eterna (Brief §4) |
-| 19 | «Acesso limitado à caixa de apoio.» | A (configuração atual) | SIM hoje | O acesso é restrito à caixa de apoio por política (`New-ApplicationAccessPolicy`); dentro dela lê, cria rascunhos e aplica etiquetas; não tem permissão de envio. Não dizer «só lê» (correção de 24/09/2026, decisão do utilizador). No alvo, pela regra de honestidade (BETA §3.18): «trabalha na caixa X; a autorização que deu alcança as caixas a que esta conta tem acesso» |
+| 19 | «Acesso limitado à caixa de apoio.» | A (configuração atual) | SIM hoje · não canónica para o Launch (G) | O acesso é restrito à caixa de apoio por política (`New-ApplicationAccessPolicy`); dentro dela lê, cria rascunhos e aplica etiquetas; não tem permissão de envio. Não dizer «só lê» (correção de 24/09/2026, decisão do utilizador). No Launch, o OAuth delegado pode ter outra superfície de autorização conforme o tenant: ver N38 (G) |
 | 20 | «Configuração, estado e acessos isolados por loja.» | A | SIM | — |
-| 21 | «Veja quanto está a usar.» | T-beta | NÃO | M7; nunca com preços (Brief §8) |
+| 21 | «Veja quanto está a usar.» | T-beta | LAUNCH · L18 | Nunca com preços: as claims de preço ficam bloqueadas até decisão (F; Brief §8) |
 | 22 | «Filtra newsletters e automáticos sem custo de IA.» | A | SIM | — |
-| 23 | «Envio automático em categorias aprovadas.» | T-road | NÃO | Exige decisão nova; não desenhar a home à volta disto |
-| 24 | «Gmail / outras plataformas / outros idiomas.» | T-road | NÃO | Só «avaliado caso a caso» |
+| 23 | «Envio automático em categorias aprovadas.» | T-road | POST-LAUNCH (B2) | Exigiria `Mail.Send`: só com decisão nova. Não desenhar a home à volta disto. O comportamento por categoria de Launch é a N32 |
+| 24 | «Gmail / outras plataformas / outros idiomas.» | T-road | POST-LAUNCH (C) | Gmail não aparece como suportado no Launch. Só «avaliado caso a caso» |
 | 25 | «Aprende sozinho» · «não inventa» · «nunca falha» · «resolve X % sozinho» | — | **NUNCA** | Contrários ao desenho e ao Brief §5 e §20C |
 | 26 | «Na primeira loja, a base passou de 61 para 1229 linhas no primeiro mês.» | FACTO interno | NÃO (P4: fora da comunicação pública) | Pode ler-se como esforço pedido ao lojista |
 | 27 | «Cerca de nove em cada dez perguntas da configuração são sobre como a loja trabalha, não sobre como escreve.» | FACTO (contagem) | SIM, depois de confirmar | `criar_loja.py --contagem` |
 | 28 | «Encontra a encomenda e confirma que é de quem escreve; só então usa os dados.» | A | SIM (formulação do subtítulo do C1) | Não dizer «confirma a encomenda», que sugere uma ação operacional |
 | 29 | «Tudo até à decisão.» | Linha de marca | Teste no C1 (P2) | Produção depende da revisão do C1 |
 | 30 | «Atendimento preparado» | Conceito de marca | Não como categoria principal (P2) | Categoria explícita: «Atendimento por email para lojas online» |
+| 31 | «Nenhuma regra é usada sem a sua confirmação.» | A-op / T-beta | LAUNCH · L07 | — |
+| 32 | «Decida que tipos de pedido vão sempre para uma pessoa.» | A (via implementação) | LAUNCH · L16 | Comportamento, nunca envio (B1) |
+| 33 | «Ligue a caixa de apoio com a sua conta Microsoft.» | T-beta | LAUNCH · L14 | — |
+| 34 | «Instala-se a partir da Shopify, em leitura.» | T-beta (E2 externa) | LAUNCH · L15 | — |
+| 35 | «Veja o que está ativo, o que está pendente e o que mudou.» | T-beta | LAUNCH · L13 | — |
+| 36 | «A loja fica preparada depois da configuração.» | N (consequência do provisionamento) | LAUNCH · INTERNAL | M2 ponta a ponta + E4 fechado. Nunca nomear o mecanismo |
+| 37 | «Se algo falhar, ajudamos, já com o diagnóstico feito.» | T-beta | LAUNCH · L19 | Apoio como fallback, nunca como proposta de valor |
+| 38 | «Trabalha apenas na caixa de apoio configurada.», ou formulação equivalente tecnicamente exata | T-beta | LAUNCH · L14 | Direção aprovada (G). Copy final no gate de M3, depois de verificados os cenários Microsoft reais; o FAQ pode explicar o alcance da autorização (BETA §3.18) |
 
-O protótipo pode mostrar o estado-alvo, identificado como tal. A produção só publica as linhas marcadas SIM.
+Source e previews podem conter as linhas LAUNCH. O site público só contém linhas PUBLICATION READY: hoje,
+as SIM (P6).
+
+**Registo de passagens de estado** (data · linha · novo estado · quem aprovou · evidência). Sem entradas a
+2026-09-24: nenhuma claim de Launch tem ainda copy final aprovada nem gate fechado.
 
 ---
 
@@ -877,11 +921,12 @@ O protótipo pode mostrar o estado-alvo, identificado como tal. A produção só
 
 ---
 
-## P. Decisões humanas — HUMAN DECISIONS RECORDED (P1–P5)
+## P. Decisões humanas — HUMAN DECISIONS RECORDED (P1–P6)
 
 **Proveniência:** decisões do utilizador (decisor humano) nesta sessão, registadas a 24/09/2026, depois da
-revisão humana deste documento. Âmbito: direção do website e do protótipo C1. Não alteram o Master Brief, a
-Creative Direction, o roadmap nem a arquitetura.
+revisão humana deste documento. Âmbito: direção do website e do protótipo C1. As P1–P5 não alteram o Master
+Brief, a Creative Direction, o roadmap nem a arquitetura. A P6 tem registo próprio em `docs/decisoes/`, que
+os emenda no seu âmbito.
 
 | # | Decisão registada | Nível |
 |---|---|---|
@@ -890,8 +935,10 @@ Creative Direction, o roadmap nem a arquitetura.
 | **P3 · Produto final** | O produto-alvo é **self-service**, com onboarding guiado e apoio humano quando necessário: o lojista cria e configura a loja, liga as integrações, confirma o conhecimento, testa, ativa, acompanha, melhora a operação e pede ajuda quando precisa. A implementação acompanhada atual é uma fase de transição da beta, não a identidade final. Beta e produção atual: por convite, com mais proximidade da equipa; o CTA público pode continuar «Avaliar a minha loja» até os gates self-service estarem concluídos. O alvo **não** é claim publicável hoje (N16). | DIREÇÃO DE PRODUTO (alvo); não publicável |
 | **P4 · Melhoria** | O ciclo de melhoria faz parte da narrativa do produto final e é representado na homepage-alvo: correção → porquê → candidato → conflito/verificação → replay → confirmação/publicação → versão nova. No site público de hoje só se comunica o processo acompanhado que existe; nunca que cada correção aprende automaticamente, nem que o produto se autoaperfeiçoa. O facto interno 61 → 1229 linhas fica fora da comunicação pública (N13, N26). | NARRATIVA-ALVO; publicação limitada ao processo acompanhado |
 | **P5 · Nome** | Manter «Mail Reply Assistant» pelo menos até depois da beta. Não se abre agora um projeto de naming. Não se misturam na mesma fase novo produto, nova homepage, nova identidade visual e novo nome. | DECIDIDO |
+| **P6 · Launch Feature Set V1** | O website representa o produto no estado de Launch, e não um snapshot do código de hoje; não é licença para inventar funcionalidades. Launch = beta pública limitada, por convite ou lista de espera; self-service depois de entrar; CTA «Avaliar a minha loja». SOURCE/PREVIEW ≠ PUBLICATION: cada claim passa por LAUNCH COPY READY → PUBLICATION READY (secção N). A classificação LAUNCH / POST-LAUNCH / INTERNAL, os gates e as decisões A–J estão em [`docs/decisoes/2026-09-24-launch-feature-set-v1.md`](../decisoes/2026-09-24-launch-feature-set-v1.md), a fonte canónica. Precisa a P3 (o CTA mantém-se no Launch) e a P4 (no Launch, o ciclo mínimo assistido existe no produto, L17). Substitui a regra «a produção só publica as linhas marcadas SIM». | DECIDIDO |
 
-**Nada acima está APROVADO PARA PRODUÇÃO** além do que já era publicável (linhas SIM da secção N).
+**Nada acima está APROVADO PARA PRODUÇÃO** (PUBLICATION READY) além do que já era publicável (linhas SIM
+da secção N).
 
 **Mantém-se aprovado em conceito** (para o protótipo):
 
@@ -909,7 +956,7 @@ Creative Direction, o roadmap nem a arquitetura.
 **Continuam pendentes e fora desta passagem:**
 
 - D4 (formulação do 137/182) e D5 (contexto na escalação; você/tu);
-- as 10 divergências da secção 1: nenhuma foi corrigida aqui.
+- as 10 divergências da secção 1: nenhuma foi corrigida aqui. A P6 dá direção às divergências 2 e 8.
 
 ---
 

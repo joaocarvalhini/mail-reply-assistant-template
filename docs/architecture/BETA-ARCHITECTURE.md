@@ -4,7 +4,9 @@ type: architecture
 status: approved
 approved_by: responsável do projeto
 approved_on: 2026-09-16
-amended_on: 2026-09-17
+amended_on:
+  - 2026-09-17
+  - 2026-09-24
 baseline: main @ 403c496
 tags:
   - architecture
@@ -31,7 +33,8 @@ nesse caso a contradição é reportada, não resolvida em silêncio.
 Registos de decisão:
 
 - [`docs/decisoes/2026-09-16-arquitetura-da-beta.md`](../decisoes/2026-09-16-arquitetura-da-beta.md) — a arquitetura base;
-- [`docs/decisoes/2026-09-17-beta-self-service-first.md`](../decisoes/2026-09-17-beta-self-service-first.md) — a emenda self-service-first, que a supersede em parte.
+- [`docs/decisoes/2026-09-17-beta-self-service-first.md`](../decisoes/2026-09-17-beta-self-service-first.md) — a emenda self-service-first, que a supersede em parte;
+- [`docs/decisoes/2026-09-24-launch-feature-set-v1.md`](../decisoes/2026-09-24-launch-feature-set-v1.md) — o âmbito do primeiro lançamento público (Launch Feature Set V1). Não reabre a arquitetura: o Setup Copilot V1 e a descoberta a partir de emails históricos passam a POST-LAUNCH, e o comportamento por categoria configurado pelo lojista (B1) entra no Launch. Notas em 3.18, 3.19, 9, 10.1, 11, 11.3 e 12.
 
 ---
 
@@ -803,6 +806,11 @@ Determinado por nós, e testável:
 O ecrã de consentimento e o dashboard dizem as duas coisas: *o assistente só lê a
 caixa X*, e *a autorização que deste alcança as caixas a que esta conta tem acesso*.
 
+No website de Launch, a claim de caixa descreve o comportamento — «Trabalha apenas
+na caixa de apoio configurada», ou formulação equivalente tecnicamente exata —, nunca
+uma fronteira de permissão que não seja universal. A copy final fecha no gate de M3
+(Launch Feature Set V1, G).
+
 #### A escolha de scope é a alavanca de isolamento
 
 | Preferência | Configuração | Efeito |
@@ -876,6 +884,11 @@ mensalidade com alguma utilização incluída + utilização extra acima do incl
 **O billing pós-beta não se congela.** Fica registada apenas como direção
 possível: subscrição para o plano mensal e one-time purchase para top-ups
 adicionais. Não se implementa nem se desenha agora.
+
+**Launch (Launch Feature Set V1, F).** O pricing do Launch não está decidido. Este
+modelo é o da beta privada: não se estende ao Launch nem se torna promessa pública
+sem decisão humana posterior, e as claims de preço ficam bloqueadas pelo publication
+gate.
 
 #### Sources of truth da utilização
 
@@ -1611,6 +1624,11 @@ O replay corre sempre sobre a **materialização proposta** (3.12) — working c
 nunca ativa. Não altera a versão publicada, não afeta drafts reais e não requer
 publicação prévia. Gate verde autoriza a publicação; não a executa.
 
+**Launch (Launch Feature Set V1, A).** O replay de Launch é este gate, integrado no
+passo «Testar» (11.1), antes de ativar e antes de publicar. Uma experiência avançada
+de backfill ou de exploração livre de todo o histórico não é requisito de Launch, e a
+comunicação pública não promete análise ilimitada do histórico.
+
 ---
 
 ## 10. Regimes, autonomia e ativação self-service
@@ -1638,6 +1656,13 @@ regime nenhum.
 
 A arquitetura deixa espaço explícito para **autonomia por categoria** mais tarde,
 mas a beta implementa apenas a escada acima.
+
+**Launch (Launch Feature Set V1, B).** O comportamento por categoria configurado pelo
+lojista — uma categoria vai sempre para uma pessoa, outra segue o fluxo normal de
+preparação — entra no Launch (B1). É configuração do que o assistente faz (3.17, C),
+não um regime: a escada acima não muda e nenhuma categoria ganha envio. O envio
+autónomo por categoria (B2) é POST-LAUNCH e exigiria `Mail.Send`, cuja ausência se
+mantém (16).
 
 ### 10.2 Ativação pedida e executada sem operador
 
@@ -1702,7 +1727,7 @@ Superfícies, não páginas. O agrupamento proposto é o da coluna «Ecrã».
 | 13 | Estatísticas mínimas | Loja · Visão geral | Antes da beta |
 | 14 | **Utilização de IA e crédito** | Loja · Visão geral | Antes da beta |
 | 15 | **Ajuda contextual versionada** | transversal ao wizard | Antes da beta |
-| 16 | **Setup Copilot V1** | transversal ao wizard | Antes da beta |
+| 16 | **Setup Copilot V1** | transversal ao wizard | POST-LAUNCH (Launch Feature Set V1, H) |
 | 17 | **Support Bundle** | Loja · Ajuda | Antes da beta |
 
 ### 11.1 Wizard — seis passos, nenhum estado gravado como flag
@@ -1745,6 +1770,10 @@ app/content/setup/<provider>/<step>.json
   explica) nunca se misturam: nenhuma decisão do produto lê este conteúdo.
 
 ### 11.3 Setup Copilot V1 — camada de explicação, nunca autoridade operacional
+
+> **POST-LAUNCH** (Launch Feature Set V1, H): não entra no caminho crítico do Launch.
+> O desenho abaixo mantém-se para quando for construído; a ajuda contextual (11.2) e
+> o Support Bundle (11.4) continuam no Launch.
 
 **Recebe** (lista fechada, construída campo a campo): passo atual do wizard,
 provider, estado das integrações, código de erro sanitizado, readiness derivada,
@@ -1825,6 +1854,11 @@ utilização e crédito · ajuda contextual · Support Bundle · auditoria a gra
 BYOK · UI de diffs · autonomia por categoria configurável · billing integrado ·
 admin multi-cliente · notificações · gestão de equipa · registo aberto.
 
+Com o Launch Feature Set V1, o comportamento por categoria configurado pelo lojista
+(B1) entra no Launch; o envio autónomo por categoria (B2), o BYOK, a gestão de equipa
+e o registo aberto são POST-LAUNCH. Os restantes continuam fora do Launch, salvo
+decisão posterior.
+
 ---
 
 ## 12. Macros de execução
@@ -1862,6 +1896,9 @@ M0 ─┬─ M1 ── M2 ─┬─ M3 ─┬─ M7 ─┐
 - **M7 arranca com M3** — os gates de ativação precisam de integrações válidas,
   não de replay;
 - **M5 e M6 continuam must-have de M9**;
+- o Setup Copilot V1 é POST-LAUNCH (Launch Feature Set V1, H): o conteúdo de ajuda
+  continua em paralelo desde M0, mas o Copilot e os guardrails dele (M8) saem do
+  caminho do Launch;
 - Website V3 continua independente e não bloqueia nada.
 
 ### Caminho crítico

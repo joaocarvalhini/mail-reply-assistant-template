@@ -4,6 +4,15 @@
 **Estado:** fonte de verdade partilhada para todas as fases do Website V3
 **Âmbito:** estratégia, narrativa, marca e limites de comunicação. Não define design, layout, tipografia nem arquitetura final de páginas.
 
+> **Emenda de 2026-09-24 — [Launch Feature Set V1](../decisoes/2026-09-24-launch-feature-set-v1.md)**, aprovada pelo responsável do projeto na mesma data. O website de lançamento representa o produto no estado de Launch, e cada claim só é publicada quando o gate técnico da capacidade fecha, com evidência (LAUNCH COPY READY → PUBLICATION READY). Para esse site, a matriz de claims canónica é a do [Product Vision §N](../product/PRODUCT-VISION-WEBSITE.md). Muda, neste brief:
+>
+> - **§6.2 e §20C:** onboarding self-service, gestão da loja e do conhecimento pelo lojista (estado, pendentes, utilização), o ciclo que propõe alterações para aprovação (versão mínima) e o teste antes de ativar deixam de ser «nunca vender»: passam a claims de Launch, sujeitas a gate. Continuam fora: Gmail e outros fornecedores de email, outras plataformas, multi-idioma, envio autónomo e editor livre da KB;
+> - **§8 e §9:** a entrada é por convite ou lista de espera, e o CTA mantém-se «Avaliar a minha loja». Depois de entrar, a experiência é tão self-service quanto o produto permitir, e o site de Launch não descreve a fase inicial como implementações acompanhadas. Preços continuam proibidos; o pricing está por decidir;
+> - **§6.1 e §20A:** «acesso restrito à caixa de apoio» não é canónico para o Launch. A claim descreve o comportamento («Trabalha apenas na caixa de apoio configurada»), com copy final no gate de M3;
+> - **§21, pontos 6, 7 e 9:** a separação entre presente e roadmap passa a fazer-se pelo publication gate; a matriz do Launch é a do Product Vision §N; o CTA de avaliação mantém-se.
+>
+> Tudo o resto deste brief continua em vigor.
+
 ## 0. Como usar este documento
 
 Este brief existe para que agentes independentes (Codex, Kimi, Claude, Framer ou outros) criem propostas diferentes **sem interpretarem de forma diferente** o produto, o problema, a audiência, os limites de comunicação e a personalidade da marca.
@@ -121,6 +130,8 @@ Formulações proibidas: "elimina erros", "garante respostas corretas", "nunca f
 ---
 
 ## 6. Presente vs. visão — não misturar
+
+> Para o site de Launch: ver a emenda de 2026-09-24 no topo deste documento.
 
 **DECISÃO.** Toda a comunicação distingue o que está comprovado hoje do que é visão. A compatibilidade atual **não** define o limite conceptual do produto: não somos "uma ferramenta para Outlook" nem "uma app Shopify" — são as integrações comprovadas de hoje, dentro de uma visão provider-agnostic.
 
@@ -338,6 +349,8 @@ Escala 1–5 por critério. **1 = fraco/incompatível** (falha o critério ou co
 ---
 
 ## 20. Claims matrix
+
+> Para o site de Launch, a matriz canónica é a do [Product Vision §N](../product/PRODUCT-VISION-WEBSITE.md) (emenda de 2026-09-24 no topo deste documento).
 
 ### A. Podemos dizer agora
 

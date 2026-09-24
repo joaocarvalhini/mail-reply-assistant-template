@@ -2,7 +2,7 @@
 type: roadmap
 project: Mail Reply Assistant
 status: active
-updated: 2026-09-17
+updated: 2026-09-24
 current_stage: "Beta Self-Service-First — arquitetura confirmada, execução a começar"
 tags:
   - mail-reply-assistant
@@ -37,6 +37,8 @@ tags:
 > A **arquitetura da beta** está congelada desde 2026-09-16 e foi **emendada para self-service-first em 2026-09-17**. A fonte de verdade é [`docs/architecture/BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md), com registo em [`docs/decisoes/2026-09-16-arquitetura-da-beta.md`](docs/decisoes/2026-09-16-arquitetura-da-beta.md) e em [`docs/decisoes/2026-09-17-beta-self-service-first.md`](docs/decisoes/2026-09-17-beta-self-service-first.md), que a supersede em parte. É esse documento que manda em qualquer tarefa de dashboard, control plane, provisionamento, integrações, credenciais, knowledge, replay, learning loop ou utilização de IA.
 >
 > **A beta deixou de ser assistida.** O lojista percorre o caminho do convite até modo funcional sem que o operador toque em código, servidor, `.env`, base de dados, PowerShell ou commits por loja. O suporte humano existe para erro e exceção, nunca como passo do caminho normal.
+>
+> O **âmbito do primeiro lançamento público** foi decidido a 2026-09-24 no [Launch Feature Set V1](docs/decisoes/2026-09-24-launch-feature-set-v1.md): beta pública limitada, com entrada por convite ou lista de espera (não é registo aberto); self-service depois de entrar; Microsoft 365 / Outlook + Shopify. O website representa o produto nesse estado, e cada claim só vai para o site público quando o gate técnico da capacidade fechar com evidência.
 >
 > A **Knowledge Discovery M1** está concluída **e integrada em `main`** (`403c496`). O blocker administrativo que a macro de Discovery tinha deixou de existir.
 >
@@ -249,7 +251,7 @@ Scope previsto (protótipo limitado para validação visual da direção):
 - [ ] Commercial + Security + CTA.
 - [ ] AI-Slop Audit.
 - [ ] Browser / responsive QA.
-- [ ] Deploy Website V3.
+- [ ] Deploy Website V3 — só com claims PUBLICATION READY (publication gate do [Launch Feature Set V1](docs/decisoes/2026-09-24-launch-feature-set-v1.md)).
 
 ---
 
@@ -309,6 +311,13 @@ alertas» e o «como explicar consumo». **Nenhum preço concreto foi congelado.
 >
 > **Pós-beta não se congela.** Apenas como direção possível: subscrição para o
 > plano mensal e one-time purchase para top-ups adicionais.
+
+### Launch
+
+O pricing do Launch **não está decidido** ([Launch Feature Set V1](docs/decisoes/2026-09-24-launch-feature-set-v1.md), F).
+Não há tabela de preços, e o modelo da beta privada não se estende ao Launch nem se
+torna promessa pública sem decisão humana posterior. As claims de preço ficam
+bloqueadas pelo publication gate.
 
 ---
 
@@ -376,6 +385,8 @@ OpenAI ou outro fornecedor específico.
       --descobrir`), pendente de integração em `main`. Decisão:
       [`docs/decisoes/2026-09-19-knowledge-discovery-kd4.md`](docs/decisoes/2026-09-19-knowledge-discovery-kd4.md).**
 - [ ] Descoberta a partir de emails históricos — apenas **opt-in** por loja.
+      **POST-LAUNCH** ([Launch Feature Set V1](docs/decisoes/2026-09-24-launch-feature-set-v1.md), I):
+      a descoberta de Launch usa o website e as páginas de políticas da loja.
 - [ ] Revisão humana de candidatos antes de qualquer materialização
       (human-in-the-loop obrigatório).
 - [ ] Readiness por categoria: candidatos alimentam a leitura de prontidão,
@@ -451,6 +462,8 @@ seis métodos não mudam, e a leitura-apenas mantém-se. É o requisito **R1**.
 
 **Gmail não está implementado.** O primeiro passo futuro é o Provider Readiness Assessment.
 
+**POST-LAUNCH** ([Launch Feature Set V1](docs/decisoes/2026-09-24-launch-feature-set-v1.md), C): o primeiro Launch suporta Microsoft 365 / Outlook + Shopify. O Provider Readiness Assessment e a verificação da Google podem arrancar em paralelo, sem bloquear o Launch.
+
 - [ ] Provider Readiness Assessment.
 
 Avaliar:
@@ -492,6 +505,12 @@ Objetivo: aumentar qualidade e autonomia de forma controlada.
 > madura de cada um — UI analítica, autonomia por categoria configurável,
 > calibração de confidence e histórico de diffs. Ver
 > [`BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md) §8, §9 e §12.
+>
+> Com o [Launch Feature Set V1](docs/decisoes/2026-09-24-launch-feature-set-v1.md),
+> entram no Launch o comportamento por categoria configurado pelo lojista (B1), o
+> replay como gate limitado no passo «Testar» (A) e o ciclo mínimo de correções (D).
+> Ficam aqui o envio autónomo por categoria (B2), que exigiria `Mail.Send` e decisão
+> nova, e o backfill ou exploração livre do histórico.
 
 ## Replay / Simulation
 
@@ -503,7 +522,7 @@ Objetivo: aumentar qualidade e autonomia de forma controlada.
 ## Autonomia por categoria
 
 - [ ] Permitir níveis de autonomia diferentes por tipo de pedido.
-- [ ] Algumas categorias podem continuar sempre humanas.
+- [ ] Algumas categorias podem continuar sempre humanas — **entra no Launch** (B1).
 - [ ] Outras poderão evoluir para maior autonomia quando existirem dados suficientes.
 
 ## Confidence + Escalation
@@ -683,7 +702,7 @@ Não carregar todos os Work Logs por defeito.
 > Validar visualmente a direção com um protótipo limitado (Header, Hero, primeira transição, início da Signature Experience).
 >
 > **3. Fecho do Website V3**
-> Só depois dessa validação.
+> Só depois dessa validação. A publicação segue o publication gate do [Launch Feature Set V1](docs/decisoes/2026-09-24-launch-feature-set-v1.md): cada claim só vai para o site público com o gate da capacidade fechado.
 >
 > **4. Segundo cliente real**
 > Testar reutilização do produto e esforço de onboarding/manutenção. Com self-service, a medida passa a ser quanto do percurso o lojista faz sozinho.
