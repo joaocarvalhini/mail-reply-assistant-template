@@ -13,7 +13,8 @@
 // válidas de routes são analisadas — inline tables, [[routes]] e strings — e
 // qualquer forma que o analisador não entenda FALHA o teste. Nunca uma
 // análise vazia a deixar passar. A chave `route` SINGULAR (forma que o
-// wrangler aceita mas o guard não suporta) falha em qualquer secção, e o
+// wrangler aceita mas o guard não suporta) falha em qualquer secção e em
+// qualquer grafia TOML (deteção estrutural por segmentos de chave), e o
 // path só é seguro na forma canónica exata `/v1/*` — casing exato, sem
 // segmentos ambíguos nem percent-encoding.
 
@@ -240,6 +241,109 @@ test('M1: uma chave estrangeira que contém route não é route singular', () =>
 my_route = "não é a chave route do wrangler"
 `;
   assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), []);
+});
+
+// ── M1-bis — a deteção é pela ESTRUTURA da chave, não pela grafia ───────────
+//
+// O TOML aceita a mesma chave em grafias diferentes: cabeçalho de sub-tabela
+// (`[env.prod.route]`), whitespace dentro dos colchetes, segmentos entre
+// aspas ou literais, chaves pontuadas, inline tables aninhadas. Todas são
+// `route`/`routes` reais para o wrangler — e todas têm de falhar fechado
+// quando não são uma das duas formas canónicas (`routes = [...]` e o
+// cabeçalho exato `[[routes]]`).
+
+// A rota de app canónica ao lado: prova que o `routes` válido não esconde a
+// forma proibida que vem a seguir.
+const CANONICA = 'routes = [{ pattern = "app.mailreplyassistant.com", custom_domain = true }]\n';
+
+test('M1-bis: as 9 formas do review — route/routes em grafia TOML alternativa — FALHAM FECHADO', () => {
+  const formas = [
+    [`[env.prod.route]\npattern = "${HOSTNAME_AGENTE}"\ncustom_domain = true\n`, /route singular não suportada/],
+    [`[ route ]\npattern = "${HOSTNAME_AGENTE}"\ncustom_domain = true\n`, /route singular não suportada/],
+    [`"route" = "${HOSTNAME_AGENTE}/*"\n`, /route singular não suportada/],
+    [`'route' = "${HOSTNAME_AGENTE}/*"\n`, /route singular não suportada/],
+    [`[env.prod]\n"route" = { pattern = "${HOSTNAME_AGENTE}/*", custom_domain = true }\n`, /route singular não suportada/],
+    [`env.prod."route" = "${HOSTNAME_AGENTE}/*"\n`, /route singular não suportada/],
+    [`[[env.prod.routes]]\npattern = "${HOSTNAME_AGENTE}/*"\ncustom_domain = true\n`, /forma de routes não suportada/],
+    [`[[ routes ]]\npattern = "${HOSTNAME_AGENTE}"\ncustom_domain = true\n`, /forma de routes não suportada/],
+    [`"routes" = [{ pattern = "${HOSTNAME_AGENTE}", custom_domain = true }]\n`, /forma de routes não suportada/],
+  ];
+  for (const [forma, erro] of formas) {
+    // Sozinha e ao lado da forma canónica — nas duas, falha.
+    assert.throws(() => analisarRotas(forma), erro, forma);
+    assert.throws(() => analisarRotas(CANONICA + forma), erro, forma);
+  }
+});
+
+test('M1-bis: outras grafias estruturalmente equivalentes também FALHAM FECHADO', () => {
+  const formas = [
+    // Segmentos entre aspas ou com whitespace/tabs dentro do cabeçalho.
+    `[env."prod".route]\npattern = "${HOSTNAME_AGENTE}"\n`,
+    `[ env . prod . "route" ]\npattern = "${HOSTNAME_AGENTE}"\n`,
+    `[\troute\t]\npattern = "${HOSTNAME_AGENTE}"\n`,
+    `[[ env.prod.routes ]]\npattern = "${HOSTNAME_AGENTE}"\n`,
+    `['routes']\npattern = "${HOSTNAME_AGENTE}"\n`,
+    // Inline tables aninhadas — a chave não está no início da linha.
+    `env = { prod = { route = "${HOSTNAME_AGENTE}/*" } }\n`,
+    `env = { prod = { "routes" = ["${HOSTNAME_AGENTE}/*"] } }\n`,
+    `[env]\nprod = { route = "${HOSTNAME_AGENTE}/*" }\n`,
+    // Inline table multilinha (TOML 1.1) — a chave numa linha de continuação.
+    `env = { prod = {\n  route = "${HOSTNAME_AGENTE}/*"\n} }\n`,
+    // Chaves pontuadas com routes como prefixo.
+    `routes.pattern = "${HOSTNAME_AGENTE}"\n`,
+    'env.prod.routes = ["x"]\n',
+    // CRLF não muda a estrutura.
+    `[ route ]\r\npattern = "${HOSTNAME_AGENTE}"\r\n`,
+  ];
+  for (const forma of formas) {
+    assert.throws(() => analisarRotas(CANONICA + forma), /route singular não suportada|forma de routes não suportada/, forma);
+  }
+});
+
+test('M1-bis: o que o guard não sabe ler estruturalmente FALHA FECHADO', () => {
+  // Chave com escape unicode («rou» + barra + «u0074e», em que u0074 é `t`):
+  // para o TOML é `route`, mas o guard não descodifica escapes — não se
+  // adivinha, falha fechado.
+  const barra = String.fromCharCode(92);
+  assert.throws(
+    () => analisarRotas(`${CANONICA}"rou${barra}u0074e" = "x/*"\n`),
+    /chave com escapes não suportada/,
+  );
+  // String multilinha: o conteúdo podia parecer chaves — fora do que se lê.
+  assert.throws(() => analisarRotas(`${CANONICA}x = """\nroute = 1\n"""\n`), /string multilinha/);
+  // Linha de topo que não é cabeçalho nem chave = valor.
+  assert.throws(() => analisarRotas(`${CANONICA}lixo sem igual\n`), /linha não compreendida/);
+  // Cabeçalho mal formado.
+  assert.throws(() => analisarRotas(`${CANONICA}[env.prod\n`), /cabeçalho de tabela não compreendido/);
+});
+
+test('M1-bis: sem falsos positivos — chaves vizinhas, valores e comentários com route', () => {
+  const seguros = [
+    // Chaves que CONTÊM route/routes mas não são essas chaves.
+    `${CANONICA}my_route = "x"\nroutes_backup = "y"\nxroute = "z"\n`,
+    `${CANONICA}[routes_backup]\nx = "y"\n[[my_route]]\nx = "y"\n`,
+    // Valores com as palavras — dentro de string não há chave.
+    `${CANONICA}[vars]\nDESC = "route = a, routes = [b]"\nX = 'route'\nY = ["route", "routes"]\n`,
+    // Comentários.
+    `# route = "${HOSTNAME_AGENTE}/*"\n# [[env.prod.routes]]\n${CANONICA}# "routes" = []\n`,
+  ];
+  for (const toml of seguros) {
+    assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(toml)), [], toml);
+  }
+});
+
+test('M1-bis: as formas canónicas continuam lidas e VALIDADAS, também em [env.X]', () => {
+  // `routes = [...]` com a chave nua, em qualquer secção, é canónica: é lida
+  // e cada pattern passa pela validação — segura passa, insegura é violação.
+  const seguro = `${CANONICA}[env.prod]\nroutes = ["${HOSTNAME_AGENTE}/v1/*"]\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(seguro)), []);
+  const inseguro = `${CANONICA}[env.prod]\nroutes = [{ pattern = "${HOSTNAME_AGENTE}", custom_domain = true }]\n`;
+  assert.equal(violacoesDoPlanoAgente(analisarRotas(inseguro)).length, 1);
+  // [[routes]] exato, multilinha e com whitespace à volta do `=`.
+  const tabela = `[[routes]]\npattern = "${HOSTNAME_AGENTE}/v1/*"\n[vars]\nX = "y"\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(tabela)), []);
+  const multilinha = `routes  =  [\n  { pattern = "app.mailreplyassistant.com", custom_domain = true },\n  "${HOSTNAME_AGENTE}/v1/*",\n]\n`;
+  assert.deepEqual(violacoesDoPlanoAgente(analisarRotas(multilinha)), []);
 });
 
 // ── L1 — o path só é seguro na forma canónica exata `/v1/*` ─────────────────

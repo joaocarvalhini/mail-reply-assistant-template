@@ -19,6 +19,17 @@
 // (`routes`) que este guard compreende integralmente, e o que não se consegue
 // provar canónico e seguro é violação. Qualquer `route` singular falha a
 // análise, em qualquer secção — nunca é ignorado em silêncio.
+//
+// A deteção é ESTRUTURAL, não por regex sobre o texto (M1-bis): cada
+// cabeçalho `[...]`/`[[...]]` e cada chave de atribuição — no início da linha
+// ou dentro de uma inline table — é lido como caminho de chave TOML
+// (whitespace sintático, segmentos "entre aspas" ou 'literais', chaves
+// pontuadas) e são os SEGMENTOS que se comparam. `[env.prod.route]`,
+// `[ route ]`, `"route" =`, `env.prod."route" =` e `[[env.prod.routes]]` são
+// todos o mesmo caminho para o TOML e para este guard. Um segmento `route`
+// falha sempre; um segmento `routes` só é aceite nas duas formas canónicas
+// que a análise abaixo lê e valida — `routes = [...]` com a chave nua no
+// início da linha, e o cabeçalho exato `[[routes]]`.
 
 export const HOSTNAME_AGENTE = 'agente.mailreplyassistant.com';
 
@@ -135,9 +146,145 @@ function analisarArray(bruto) {
   return rotas;
 }
 
+// ── Estrutura das chaves: route/routes em QUALQUER grafia TOML (M1-bis) ─────
+
+const CARACTER_DE_CHAVE_NUA = /[A-Za-z0-9_-]/;
+
+// Índice das aspas que fecham a string básica aberta em `i` (respeita `\"`).
+function fimDeStringBasica(linha, i) {
+  for (let j = i + 1; j < linha.length; j++) {
+    if (linha[j] === '\\') j++;
+    else if (linha[j] === '"') return j;
+  }
+  return -1;
+}
+
+function fimDeString(linha, i) {
+  return linha[i] === '"' ? fimDeStringBasica(linha, i) : linha.indexOf("'", i + 1);
+}
+
+// Lê um caminho de chave TOML a partir de `i`: segmentos nus, "básicos" ou
+// 'literais', separados por pontos com whitespace opcional à volta. Devolve
+// { segmentos, fim, escapado } — `fim` já depois do whitespace final — ou
+// null se não houver aqui um caminho de chave.
+function lerCaminhoDeChave(linha, i) {
+  const segmentos = [];
+  let escapado = false;
+  for (;;) {
+    while (linha[i] === ' ' || linha[i] === '\t') i++;
+    if (linha[i] === '"' || linha[i] === "'") {
+      const fecho = fimDeString(linha, i);
+      if (fecho === -1) return null;
+      const conteudo = linha.slice(i + 1, fecho);
+      if (linha[i] === '"' && conteudo.includes('\\')) escapado = true;
+      segmentos.push(conteudo);
+      i = fecho + 1;
+    } else {
+      const inicio = i;
+      while (i < linha.length && CARACTER_DE_CHAVE_NUA.test(linha[i])) i++;
+      if (i === inicio) return null;
+      segmentos.push(linha.slice(inicio, i));
+    }
+    while (linha[i] === ' ' || linha[i] === '\t') i++;
+    if (linha[i] !== '.') return { segmentos, fim: i, escapado };
+    i++;
+  }
+}
+
+// Uma linha lida fora de strings: o código sem comentário, a variação de
+// profundidade de [] / {}, e as posições onde pode começar uma chave de
+// inline table (a seguir a `{` ou a `,`). Strings multilinha ficam fora do
+// que este guard sabe ler — falham fechado.
+function examinarLinha(linha) {
+  const posicoes = [];
+  let delta = 0;
+  for (let i = 0; i < linha.length; i++) {
+    const c = linha[i];
+    if (c === '"' || c === "'") {
+      if (linha.startsWith(c.repeat(3), i)) {
+        throw new Error(`string multilinha não suportada pelo analisador: ${linha.trim()}`);
+      }
+      const fecho = fimDeString(linha, i);
+      if (fecho === -1) throw new Error(`string por fechar — análise fail-closed: ${linha.trim()}`);
+      i = fecho;
+    } else if (c === '#') {
+      return { codigo: linha.slice(0, i), posicoes, delta };
+    } else if (c === '[' || c === '{') {
+      delta++;
+      if (c === '{') posicoes.push(i + 1);
+    } else if (c === ']' || c === '}') {
+      delta--;
+    } else if (c === ',') {
+      posicoes.push(i + 1);
+    }
+  }
+  return { codigo: linha, posicoes, delta };
+}
+
+// Os segmentos de um caminho contra a regra: `route` nunca; `routes` só
+// quando `canonico` (a forma exata que analisarRotas lê e valida). Uma chave
+// com escapes (`"route"`) não se consegue comparar sem descodificar —
+// falha fechado em vez de adivinhar.
+function verificarSegmentos({ segmentos, escapado }, linha, canonico) {
+  if (escapado) {
+    throw new Error(`chave com escapes não suportada pelo analisador: ${linha}`);
+  }
+  if (segmentos.includes('route')) {
+    throw new Error(`chave route singular não suportada pelo analisador — usar a forma canónica routes: ${linha}`);
+  }
+  if (segmentos.includes('routes') && !canonico) {
+    throw new Error(`forma de routes não suportada pelo analisador: ${linha}`);
+  }
+}
+
+function verificarCabecalho(conteudo) {
+  const tabelaDeArray = conteudo.startsWith('[[');
+  const caminho = lerCaminhoDeChave(conteudo, tabelaDeArray ? 2 : 1);
+  if (!caminho || conteudo.slice(caminho.fim).trimEnd() !== (tabelaDeArray ? ']]' : ']')) {
+    throw new Error(`cabeçalho de tabela não compreendido — análise fail-closed: ${conteudo}`);
+  }
+  verificarSegmentos(caminho, conteudo, conteudo === '[[routes]]');
+}
+
+// Percorre TODAS as chaves estruturais do ficheiro — cabeçalhos, chaves no
+// início da linha e chaves dentro de inline tables (também nas linhas de
+// continuação de um array) — e lança à primeira forma de route/routes que
+// não seja canónica. Uma linha de topo que não seja nem cabeçalho nem
+// `chave = valor` também lança: o que não se lê, não se prova seguro.
+function verificarChavesDeRota(toml) {
+  let profundidade = 0;
+  for (const bruta of toml.split('\n')) {
+    const { codigo, posicoes, delta } = examinarLinha(bruta.replace(/\r$/, ''));
+    const conteudo = codigo.trim();
+    if (profundidade === 0 && conteudo) {
+      if (conteudo.startsWith('[')) {
+        verificarCabecalho(conteudo);
+      } else {
+        const caminho = lerCaminhoDeChave(codigo, 0);
+        if (!caminho || codigo[caminho.fim] !== '=') {
+          throw new Error(`linha não compreendida pelo analisador — fail-closed: ${conteudo}`);
+        }
+        verificarSegmentos(caminho, conteudo, /^routes\s*=/.test(conteudo));
+      }
+    } else if (profundidade > 0) {
+      // Continuação de um array ou de uma inline table multilinha: uma chave
+      // no início da linha também conta.
+      posicoes.unshift(0);
+    }
+    for (const posicao of posicoes) {
+      const caminho = lerCaminhoDeChave(codigo, posicao);
+      if (caminho && codigo[caminho.fim] === '=') verificarSegmentos(caminho, conteudo, false);
+    }
+    profundidade += delta;
+    if (profundidade < 0) throw new Error(`fecho sem abertura — análise fail-closed: ${conteudo}`);
+  }
+  if (profundidade !== 0) throw new Error('estrutura [...] / {...} sem fecho — análise fail-closed');
+}
+
 // Devolve [{ pattern, customDomain }]. LANÇA em qualquer forma não suportada:
 // nunca devolve uma lista vazia por não ter conseguido analisar.
 export function analisarRotas(toml) {
+  verificarChavesDeRota(toml);
   const rotas = [];
   let encontrou = false;
   const linhas = toml.split('\n');
@@ -175,21 +322,8 @@ export function analisarRotas(toml) {
       ));
       continue;
     }
-
-    // Qualquer outra menção a uma chave `routes` (tabela simples [routes],
-    // chave composta, etc.) é uma forma que não sabemos analisar: falha.
-    if (/(^|[^\w"'-])routes\s*=/.test(linha) || /^\[\[?routes/.test(linha)) {
-      throw new Error(`forma de routes não suportada pelo analisador: ${linha}`);
-    }
-
-    // A chave `route` SINGULAR (string ou inline table, no topo ou dentro de
-    // [env.X]) é uma forma que o wrangler aceita mas este guard NÃO suporta:
-    // fail-closed, nunca ignorada em silêncio — uma configuração assim falha
-    // em teste, não passa com as rotas por analisar. O mesmo para tabelas
-    // [route] / [[route]].
-    if (/(^|[^\w"'-])route\s*=/.test(linha) || /^\[\[?route(\.|\])/.test(linha)) {
-      throw new Error(`chave route singular não suportada pelo analisador — usar a forma canónica routes: ${linha}`);
-    }
+    // Qualquer outra forma de route/routes já foi recusada, antes deste
+    // ciclo, pela verificação estrutural (verificarChavesDeRota).
   }
   if (!encontrou) throw new Error('wrangler.toml sem secção routes');
   return rotas;
