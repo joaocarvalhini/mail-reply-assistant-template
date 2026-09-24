@@ -45,6 +45,12 @@ Código novo só em `claridade/home/`; reutiliza o C1 congelado (`ef13b6e`) sem 
 QA: `node tests/claridade-home-browser.cjs` (`MRA_CLARIDADE_HOME_URL`, `MRA_QA_OUTPUT`; evidência por
 defeito em `qa/claridade-home/`).
 
+Representa o produto no estado de Launch
+([decisão](../docs/decisoes/2026-09-24-launch-feature-set-v1.md)). As claims de Launch existem em source e
+em preview, mas não vão para o site público antes de estarem PUBLICATION READY
+([Product Vision §N](../docs/product/PRODUCT-VISION-WEBSITE.md)). O `dist/` inclui esta página: não se
+publica antes disso.
+
 ## Website atual (V2)
 
 Website independente em HTML, CSS e módulos JavaScript. O redesenho mantém a stack existente e acrescenta uma cena Three.js. A automação Python, as bases de dados e o deploy do produto não são utilizados pelo website.

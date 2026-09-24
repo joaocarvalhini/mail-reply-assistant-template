@@ -373,7 +373,7 @@ Escala 1–5 por critério. **1 = fraco/incompatível** (falha o critério ou co
 - "Seguro" / "controlado" — explicar com controlos concretos (rascunhos, ensaio, escalação, permissões), não como adjectivo vazio.
 - "A equipa mantém o controlo" — verdadeiro hoje; formular como princípio de produto, não como garantia arquitetural eterna.
 - "As regras não mudam sem aprovação humana" — princípio duradouro; não o estender a "não aprende".
-- "Outras plataformas/fornecedores" — apenas "avaliado caso a caso", nunca como compatibilidade existente.
+- "Outras plataformas/fornecedores" — apenas como limite factual ("Ainda não. Nesta versão, Microsoft 365 / Outlook e Shopify."), nunca como compatibilidade existente nem como "avaliado caso a caso", que sugere implementação artesanal (emenda de 2026-09-24).
 - 91% recall/precision e "0 clientes perdidos" — apenas em documentação técnica, identificados como métricas de banco de ensaio.
 
 ### C. Não podemos dizer ainda

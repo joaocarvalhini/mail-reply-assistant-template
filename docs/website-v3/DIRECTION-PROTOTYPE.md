@@ -347,6 +347,90 @@ copy. O teste `tests/claridade-home.test.js` só admite essa diferença no C1.
 
 **CLARIDADE HOMEPAGE FROZEN.**
 
+## Claridade — Homepage adaptada ao Launch Feature Set V1 — 24/09/2026
+
+**Proveniência:** pedido do utilizador nesta sessão, a 24/09/2026, depois do registo da decisão
+[Launch Feature Set V1](../decisoes/2026-09-24-launch-feature-set-v1.md). Excerto: «Adaptar a Claridade
+Homepage para que um lojista perceba, de forma simples, que o Mail Reply Assistant não é apenas um gerador
+de rascunhos.» Modo: implementação criativa controlada, sem commit, push, merge nem deploy.
+
+**Regra que muda:** a homepage passa a representar o produto no estado de Launch. As claims novas estão em
+source e em preview, e **nenhuma está PUBLICATION READY**. O registo delas é o
+[Product Vision §N](../product/PRODUCT-VISION-WEBSITE.md). O Launch Feature Set não se repete aqui: a
+decisão é a fonte.
+
+Este registo substitui, para a homepage, a secção «Claims» da primeira implementação e o ponto 2 do
+micro-pass («Acesso limitado à caixa de apoio»).
+
+**O que mudou, por capítulo:**
+
+1. **Antes da resposta.**
+   - A limitação de stock e de 60 dias saiu da secção e passou para o FAQ.
+   - O parágrafo diz agora o trabalho que vem antes: a conversa e o que já foi prometido, de quem é a
+     encomenda, só o que o caso precisa da Shopify, e as contas.
+2. **As regras da sua loja**, em dois movimentos.
+   - **Primeiro movimento.** Mantém-se Fonte → Confirmada → Usada, e a descoberta fica dentro dessa
+     gramática:
+     - a página da loja;
+     - a regra que ela propõe, em névoa, com a frase de onde veio;
+     - o cristal confirmado;
+     - o caso;
+     - «Versão 4, ativa».
+   - O conflito passa a ser página contra página.
+   - Ao lado do conflito entra o comportamento por categoria (B1): «Também decide o que fica sempre com uma
+     pessoa».
+   - **Segundo movimento:** correção → «Porque alterou?» → regra proposta → «Confirma, edita ou rejeita».
+   - O título passa a uma linha.
+3. **A mesma pergunta, três lojas, Respiro e Quando pára:** sem mudança. Os dois primeiros são capítulos
+   próprios da homepage; «Quando pára» é o do C1.
+4. **Começa em ensaio.**
+   - Título: «Veja primeiro o que faria.»
+   - No lado tracejado entram duas fases, Testar e Ensaio, e a porta passa a 57 % da largura.
+   - O limite da caixa passa a «Trabalha apenas na caixa de apoio configurada» (G; a copy final depende do
+     gate de M3).
+5. **Começar.**
+   - Título: «Configure a loja no próprio produto.»
+   - Seis passos (Loja, Email, Shopify, Conhecimento, Testar, Ativar), cada nó com o material do que o passo
+     produz.
+   - A consequência técnica aparece como uma frase: «A loja fica preparada depois da configuração.»
+   - O apoio humano aparece como fallback: «Se precisar, há apoio.»
+   - «Entrada por convite ou lista de espera.» fica sob o CTA.
+   - O FAQ passa a ter cinco perguntas, sem preços.
+6. **Escala:** os títulos dos capítulos da homepage passam à escala de «Quando pára» (até 44 px). O H1 do C1
+   fica sozinho no topo.
+
+**O que ficou igual, de propósito:**
+
+- o H1, o CTA e a linha de stack do C1: a linha já descreve o comportamento («na caixa de apoio»), e não uma
+  fronteira de permissão;
+- o motion, que continua finito e causal;
+- o magenta, que continua reservado à decisão humana;
+- o orçamento de JS: nada do que é novo é JavaScript.
+
+**QA executado:**
+
+- `npm.cmd test`: 175/175, com os testes de claims reescritos para o Launch.
+- `tests/claridade-home-browser.cjs`: passou nos 20 viewports.
+  - JS próprio: 41 469 bytes.
+  - AA: 0 falhas.
+  - Zero erros e zero pedidos externos.
+  - A altura ≤ 1,6 viewports a 390×844 passa a medir-se **por movimento** nos capítulos que os têm: «As
+    regras» e «Começar», onde o FAQ conta como movimento próprio.
+- Regressões:
+  - R1 e V2 passaram.
+  - C1 passou nos 20 viewports em duas execuções seguidas; uma primeira execução terminou com um timeout
+    transitório.
+- Alturas (antes → depois): desktop 5632 → 6177 px; mobile 8457 → 10088 px.
+- **Micro-pass de copy** (pedido do utilizador depois da revisão visual aprovada): mudaram o ensaio, a
+  abertura de «As regras», o sujeito explícito na correção, a linha de categoria sem «chargebacks» e o FAQ
+  de plataformas sem «caso a caso». No mobile, o espaço entre o conflito e a linha de categoria passa de
+  40 para 20 px, por decisão do utilizador, para o primeiro movimento de «As regras» caber no gate (1342 px).
+- Evidência local:
+  - `website/qa/claridade-launch/`, com as folhas de scroll;
+  - baseline em `website/qa/claridade-launch-before/`.
+
+**READY FOR LAUNCH HOMEPAGE VISUAL REVIEW.**
+
 ## R1 — Sistema + Hero, reframe «Produto a trabalhar» — 23/09/2026
 
 **Proveniência:** o utilizador (decisor humano) pediu nesta sessão de 23/09/2026: «IMPLEMENTAR o

@@ -12,7 +12,9 @@ const viewports = [[1920,1080],[1600,900],[1440,900],[1280,900],[1100,900],[1024
   [1920,720],[1440,650],[1024,720],[900,720],
   [899,900],[800,900],[768,1024],[620,900],[390,844],[375,812],[360,800],[320,780],[390,650]];
 const MAGENTA = ['rgb(214, 31, 105)', 'rgb(168, 21, 79)', 'rgb(179, 23, 90)', 'rgb(236, 77, 141)'];
-const NEW = ['#antes', '#regras', '#lojas', '.h-respiro', '#ensaio', '#comecar'];
+const NEW = ['#antes', '#regras', '#regras-correcao', '#lojas', '.h-respiro', '#ensaio', '#comecar', '.h-faq'];
+// Evidence names for the review (the correction is the second movement of «As regras»).
+const NAME = { '#regras-correcao': 'regras-feedback', '.h-respiro': 'respiro', '.h-faq': 'faq' };
 async function transparency(page, value) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value }] });
@@ -162,10 +164,14 @@ function magentaAudit(colors) {
         await visit(selector); await overflow(); await legibility(selector);
         assert.ok(await cardRows(selector) <= 3, 'Anti-cards: ' + selector + ' ' + key);
         if (width === 390 && height === 844) {
-          const h = await page.locator(selector).evaluate(el => el.getBoundingClientRect().height);
-          assert.ok(h <= 844 * 1.6, `New chapter height <= 1.6 viewports: ${selector} ${Math.round(h)}`);
+          // A chapter in movements is judged movement by movement: each is one composition.
+          const heights = await page.locator(selector).evaluate(el => {
+            const parts = el.querySelectorAll(':scope > [data-movement]');
+            return (parts.length ? [...parts] : [el]).map(part => Math.round(part.getBoundingClientRect().height));
+          });
+          for (const h of heights) assert.ok(h <= 844 * 1.6, `New chapter height <= 1.6 viewports: ${selector} ${h}`);
         }
-        if (key === '1440x900' || key === '390x844') await shot(`${selector.replace(/[#.]/g, '')}-${key}`);
+        if (key === '1440x900' || key === '390x844') await shot(`${NAME[selector] || selector.replace(/[#.]/g, '')}-${key}`);
       }
       await visit('#quando-para'); await overflow();
       if (key === '1440x900' || key === '390x844') await shot('quando-para-' + key);
@@ -186,7 +192,7 @@ function magentaAudit(colors) {
       report.viewports.push({ width, height, passed: true });
       console.log('Claridade home viewport passed: ' + key);
     }
-    report.checks.push('20 viewports: overflow, hero CTA above the fold, new chapters legible/unobscured/>=12px, anti-cards, new chapter height <=1.6 vp at 390x844, nothing running at rest, header CTA quiet at the final CTA');
+    report.checks.push('20 viewports: overflow, hero CTA above the fold, new chapters legible/unobscured/>=12px, anti-cards, new chapter (or movement) height <=1.6 vp at 390x844, nothing running at rest, header CTA quiet at the final CTA');
     report.checks.push('Budgets: initial own JS <=42 kB, total <=55 kB; home/page.js never requested when prerendered; AA and magenta audits at 1440x900 and 390x844');
 
     // Stores: tabs by click and keyboard; the line only for the store that needs a person.
@@ -241,7 +247,7 @@ function magentaAudit(colors) {
       const rt = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' }); contexts.push(rt);
       const rtPage = await rt.newPage(); watch(rtPage);
       await transparency(rtPage, 'reduce'); await rtPage.goto(base); await rtPage.waitForTimeout(200);
-      const fills = await rtPage.evaluate(() => [...document.querySelectorAll('.h-slab, .h-stratum[data-material="lens"] .h-plate, .h-fact')].map(el => {
+      const fills = await rtPage.evaluate(() => [...document.querySelectorAll('.h-slab, .h-stratum[data-material="lens"] .h-plate, .h-fact, .h-proposal')].map(el => {
         const s = getComputedStyle(el);
         return s.backgroundImage.replace(/url\((?:[^()]|\([^()]*\))*\)/g, '') + ' ' + (s.backgroundImage === 'none' ? s.backgroundColor : '');
       }));
@@ -257,7 +263,7 @@ function magentaAudit(colors) {
     const nojs = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } }); contexts.push(nojs);
     const nojsPage = await nojs.newPage(); watch(nojsPage); await nojsPage.goto(base);
     const all = await nojsPage.locator('main').innerText();
-    for (const expected of [/Antes de responder, reúne e verifica/, /Fonte/, /Confirmada/, /Usada/, /Loja A/, /Loja B/, /Loja C/, /Quando pára/, /trabalha em ensaio/, /Por convite\. Implementação acompanhada\./]) assert.match(all, expected);
+    for (const expected of [/Antes de responder, reúne e verifica/, /Fonte/, /Regra proposta/, /Confirmada/, /Usada/, /Porque alterou\?/, /Loja A/, /Loja B/, /Loja C/, /Quando pára/, /Veja primeiro o que faria/, /Configure a loja no próprio produto/, /Entrada por convite ou lista de espera/]) assert.match(all, expected);
     assert.ok(!(await nojsPage.locator('#lojas .c-tabs').isVisible()), 'No dead tabs without JS');
     await nojsPage.screenshot({ path: path.join(output, 'no-javascript.png'), fullPage: true });
     const failed = await browser.newContext({ viewport: { width: 1440, height: 900 } }); contexts.push(failed);

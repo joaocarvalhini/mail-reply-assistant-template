@@ -832,7 +832,7 @@ gate da capacidade (L01–L21 na decisão) fechou com evidência registada. O te
 Na coluna «Publicação»: **SIM** = PUBLICATION READY (herdado: já era publicável antes da P6) ·
 **LAUNCH · Lxx** = claim de Launch, bloqueada até ao gate da capacidade Lxx; até ter copy aprovada, o
 texto-alvo é direção · **LAUNCH · INTERNAL** = consequência de infraestrutura, com o gate da tabela INTERNAL
-da decisão · **POST-LAUNCH** = só como limite («hoje não», «avaliado caso a caso»), nunca como capacidade ·
+da decisão · **POST-LAUNCH** = só como limite («hoje não», «ainda não»), nunca como capacidade ·
 **NUNCA**.
 
 | # | Texto-alvo | Estado | Publicação | Condição de ativação / formulação de hoje |
@@ -847,7 +847,7 @@ da decisão · **POST-LAUNCH** = só como limite («hoje não», «avaliado caso
 | 8 | «137 de 182 rascunhos enviados sem alterações.» | A (métrica) | NÃO | Formulação de D4 |
 | 9 | «Cada regra tem origem, responsável e data.» | A (implementação) | SIM | Como trabalho de implementação; no alvo, o responsável é o lojista |
 | 10 | «Lemos os emails que a sua equipa já resolveu antes de lhe fazer perguntas.» | A-op | SIM hoje (como serviço) · fora do Launch | Descreve implementação acompanhada, que o Launch não vende (E). A versão produto, descoberta a partir de emails históricos, é POST-LAUNCH (I) |
-| 11 | «Lê as páginas da sua loja e propõe regras, cada uma com a página de onde veio.» | T-beta | LAUNCH · L06 | Linguagem das quatro etapas (decisão, «Regras de linguagem de Launch»). Nunca «encontra sozinho», «aprende» nem «percebe a sua loja» |
+| 11 | «Encontra informação nas páginas relevantes da sua loja e propõe regras, cada uma com a página de onde veio.» | T-beta | LAUNCH · L06 | Linguagem das quatro etapas (decisão, «Regras de linguagem de Launch»). Nunca «encontra sozinho», «aprende» nem «percebe a sua loja» |
 | 12 | «Quando duas páginas se contradizem, pergunta-lhe qual vale.» | T-beta | LAUNCH · L06 | Conflito determinístico da KD-4. A versão «o site diz uma coisa, as respostas da equipa outra» depende da descoberta a partir de emails históricos: POST-LAUNCH (I). Hoje: «durante a implementação, confirmamos consigo as contradições que encontrarmos» |
 | 13 | «As correções da sua equipa viram perguntas; o que confirmar passa a regra.» | A-op / T-beta | SIM hoje, só como processo acompanhado (P4) · LAUNCH · L17 | No Launch, o ciclo mínimo no produto (D): correção → pergunta → candidato tipado → confirmação do lojista → publicação pelo pipeline normal. Nunca «aprende sozinho», «aprende automaticamente» nem «autoaperfeiçoa-se» |
 | 14 | «Antes de ativar, teste como trataria casos da sua loja.» | T-beta | LAUNCH · L10 | Replay como gate limitado no passo «Testar» (A). Claim simples, sem prometer análise ilimitada do histórico |
@@ -860,7 +860,7 @@ da decisão · **POST-LAUNCH** = só como limite («hoje não», «avaliado caso
 | 21 | «Veja quanto está a usar.» | T-beta | LAUNCH · L18 | Nunca com preços: as claims de preço ficam bloqueadas até decisão (F; Brief §8) |
 | 22 | «Filtra newsletters e automáticos sem custo de IA.» | A | SIM | — |
 | 23 | «Envio automático em categorias aprovadas.» | T-road | POST-LAUNCH (B2) | Exigiria `Mail.Send`: só com decisão nova. Não desenhar a home à volta disto. O comportamento por categoria de Launch é a N32 |
-| 24 | «Gmail / outras plataformas / outros idiomas.» | T-road | POST-LAUNCH (C) | Gmail não aparece como suportado no Launch. Só «avaliado caso a caso» |
+| 24 | «Gmail / outras plataformas / outros idiomas.» | T-road | POST-LAUNCH (C) | Gmail não aparece como suportado no Launch. Formulação factual, sem datas nem integrações futuras: «Ainda não. Nesta versão, Microsoft 365 / Outlook e Shopify.» Nunca «avaliado caso a caso», que sugere implementação artesanal |
 | 25 | «Aprende sozinho» · «não inventa» · «nunca falha» · «resolve X % sozinho» | — | **NUNCA** | Contrários ao desenho e ao Brief §5 e §20C |
 | 26 | «Na primeira loja, a base passou de 61 para 1229 linhas no primeiro mês.» | FACTO interno | NÃO (P4: fora da comunicação pública) | Pode ler-se como esforço pedido ao lojista |
 | 27 | «Cerca de nove em cada dez perguntas da configuração são sobre como a loja trabalha, não sobre como escreve.» | FACTO (contagem) | SIM, depois de confirmar | `criar_loja.py --contagem` |

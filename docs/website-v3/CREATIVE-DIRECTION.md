@@ -136,6 +136,19 @@ Respeitar a comunicação aprovada no Master Brief: hoje o sistema prepara rascu
 
 ## 7. Implementação: compreender e codificar a loja
 
+> **Site de Launch — 24/09/2026.** Para a homepage de Launch, a
+> [decisão Launch Feature Set V1](../decisoes/2026-09-24-launch-feature-set-v1.md) substitui esta secção em
+> três pontos:
+>
+> - o percurso é do lojista, no próprio produto (Loja, Email, Shopify, Conhecimento, Testar, Ativar), e a
+>   implementação acompanhada deixa de ser a experiência apresentada;
+> - o conhecimento vem das páginas da loja, proposto e depois confirmado. Ler emails já resolvidos é serviço
+>   de hoje, e a descoberta a partir de emails históricos é POST-LAUNCH;
+> - o teste antes de ativar e as versões do conhecimento passam a claims de Launch, sujeitas a gate.
+>
+> Mantém-se: uma regra indicada não parece confirmada, a confirmação tem responsável e data, e nada de
+> arquivo burocrático nem de dashboard fictício.
+
 Preservar o contributo de A Ficha para tornar visível o trabalho real de configuração. Uma **Ficha da Loja / Operação** pode funcionar como artefacto editorial/conceptual, com políticas, voz, exceções, integrações, limites, regras, proveniência, confirmação humana, ensaio e estado.
 
 A narrativa segue o processo descrito no Master Brief: compreender emails reais já resolvidos, identificar regras e respetivas fontes, confirmar com uma pessoa, configurar, integrar, ensaiar e decidir a entrada em produção. Uma regra indicada não deve parecer confirmada; a confirmação tem responsável e data.

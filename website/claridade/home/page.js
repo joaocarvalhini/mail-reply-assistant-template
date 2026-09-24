@@ -1,8 +1,9 @@
 // Claridade homepage: the frozen C1 (ef13b6e) plus the chapters around it.
 // The C1 markup is used exactly as renderClaridade() produces it; the chapters
 // are inserted around its hero and «Quando pára». Nothing in ../ is modified.
-// Conceptual fixtures, never customer data. Only claims publishable today
-// (docs/product/PRODUCT-VISION-WEBSITE.md §N; plan O1–O7).
+// Conceptual fixtures, never customer data. The page shows the product at Launch
+// (docs/decisoes/2026-09-24-launch-feature-set-v1.md): its claims may live in source
+// and previews, and reach the public site only when PUBLICATION READY (Product Vision §N).
 import { renderClaridade, glyph } from '../page.js';
 import { escapeHTML as e } from '../../components/shared.js';
 
@@ -16,7 +17,8 @@ const head = (id, mark, eyebrow, title, lede) => `<header class="h-head">
 
 // 1 · Antes da resposta: the draft is only the top sheet. Under it, in the order
 // the work goes back to its origin: the deadline, the verified data, then the
-// customer's own words. Nothing about stock or orders older than 60 days.
+// customer's own words. The current limits (stock, orders older than 60 days) are
+// in the FAQ, at the end: here the chapter shows the depth of the preparation.
 const sheets = [
   { key: 'Prazo', value: 'até 12 out.', note: '12 set. + 30 dias · calculado em código', material: 'calc', mark: 'calc' },
   { key: 'Entrega', value: '12 set.', note: 'data real de entrega', src: 'Shopify · só leitura', material: 'lens', mark: 'data' },
@@ -35,8 +37,8 @@ function renderAntes() {
     ${head('antes', 'data', 'Antes da resposta', 'Antes de responder, reúne e verifica|o contexto que o caso exige.')}
     <div class="h-antes-body">
       <div class="h-antes-side">
-        <p class="h-lede">O rascunho é só a folha de cima. Por baixo dele está o trabalho que a sua equipa faria à mão: ler a conversa, provar de quem é a encomenda, ir buscar a entrega e fazer as contas.</p>
-        <p class="h-note">Hoje não inclui stock nem encomendas com mais de 60 dias. Exemplo ilustrativo · dados fictícios.</p>
+        <p class="h-lede">O rascunho é só a folha de cima. Por baixo está o trabalho que a sua equipa faria à mão: ler a conversa e o que já foi prometido, provar de quem é a encomenda, ir buscar à Shopify só o que o caso precisa e fazer as contas.</p>
+        <p class="h-note">Exemplo ilustrativo · dados fictícios.</p>
       </div>
       <div class="h-stack">
         <div class="h-top c-paper">
@@ -53,20 +55,33 @@ function renderAntes() {
   </section>`;
 }
 
-// 2 · As regras da sua loja: Fonte → Confirmada → Usada. Today this happens
-// during the accompanied implementation, never as automatic discovery.
+// 2 · As regras da sua loja, in two movements (LFS V1: L05–L07, L16, L17).
+// First, a rule's life, Fonte → Confirmada → Usada, with the discovery inside it: the
+// store's page, the rule it proposes (fog: it exists, it is not usable yet), the
+// person's confirmation (crystal), the case that used it and the active version. Two
+// pages that disagree become a question for the merchant (the KD-4 conflict; never
+// «site vs the team's replies»: discovery from past emails is POST-LAUNCH).
+// Beside the conflict, the other rule the merchant decides: what always stays with a
+// person (B1). Second, a correction becomes a proposed rule — never an active one —
+// and goes through the same confirmation.
 function renderRegras() {
   return `<section class="h-chapter h-regras" id="regras" data-chapter aria-labelledby="regras-title">
-    ${head('regras', 'rule', 'As regras da sua loja', 'Não é o tom.|É a operação.', 'Cada regra tem origem, responsável e data. Durante a implementação, reunimos as regras da loja e respostas anteriores. Confirmamos consigo o que vale antes de essa regra entrar num caso.')}
+    <div class="h-movement" data-movement>
+    ${head('regras', 'rule', 'As regras da sua loja', 'Não é o tom. É a operação.', 'Encontra informação nas páginas relevantes da sua loja e propõe regras, cada uma com a página de onde veio. Nenhuma regra é usada sem a sua confirmação.')}
     <ol class="h-flow" aria-label="De onde vem uma regra">
       <li class="h-station h-fonte">
         <p class="h-step"><span>1</span> Fonte</p>
         <div class="c-paper h-doc">
-          <p class="h-doc-meta">Página da loja · «Trocas e devoluções»</p>
+          <p class="h-doc-meta">Página da loja · <span class="h-path">/trocas-e-devolucoes</span></p>
           <p class="h-doc-body">Pode devolver qualquer artigo <mark class="h-cite">até 30 dias após a entrega. Os portes de devolução são por nossa conta.</mark></p>
         </div>
         <span class="c-paper h-doc-behind" aria-hidden="true"></span>
-        <p class="h-doc-more">e as respostas que a equipa já deu</p>
+        <div class="h-proposal">
+          <p class="h-proposal-key">${glyph('unknown')}Regra proposta</p>
+          <p class="h-proposal-v">Devoluções: 30 dias · portes pela loja</p>
+          <p class="h-proposal-src">origem: a frase sublinhada</p>
+        </div>
+        <p class="h-doc-more">outras páginas: envios, pagamentos, perguntas frequentes</p>
       </li>
       <li class="h-station h-confirmada">
         <p class="h-step"><span>2</span> Confirmada</p>
@@ -82,13 +97,47 @@ function renderRegras() {
           <p class="h-doc-meta">Caso · Marta S. · #1042</p>
           <p class="h-doc-body">…e <span class="h-used">os portes de devolução ficam por nossa conta${glyph('rule')}</span>.</p>
         </div>
+        <p class="h-version">Versão 4, ativa. As anteriores ficam registadas.</p>
       </li>
     </ol>
-    <aside class="h-example" aria-label="Exemplo de uma conversa de implementação">
-      <p class="h-example-tag">Exemplo · conversa de implementação</p>
-      <p class="h-example-q">«A página diz 14 dias. Três respostas da equipa dizem 30. Qual vale?»</p>
-      <p class="h-example-a"><span class="c-seal-mark" data-decisao><strong>Decidido</strong> · Ana R.</span> 30 dias — a página vai ser corrigida.</p>
-    </aside>
+    <div class="h-regras-foot">
+      <aside class="h-example" aria-label="Quando duas páginas se contradizem">
+        <p class="h-example-tag">${glyph('unknown')}Duas páginas, dois prazos</p>
+        <p class="h-example-q">«“Trocas e devoluções” diz 30 dias. “Perguntas frequentes” diz 14. Qual vale?»</p>
+        <p class="h-example-a"><span class="c-seal-mark" data-decisao><strong>Decidido</strong> · Ana R.</span> 30 dias — e a página de perguntas frequentes vai ser corrigida.</p>
+      </aside>
+      <p class="h-b1">${glyph('decision')}<span><strong>Também decide o que fica sempre com uma pessoa</strong> — contestações de pagamento, ameaças legais ou outros temas que queira deixar sempre com a equipa.</span></p>
+    </div>
+    </div>
+    <div class="h-movement h-correcao" id="regras-correcao" data-movement data-chapter aria-labelledby="correcao-title">
+      <div class="h-sub">
+        <h3 id="correcao-title">Uma correção pode <span class="h-nowrap">tornar-se</span> numa nova regra.</h3>
+        <p class="h-lede">Quando a equipa corrige uma resposta, o sistema pergunta o motivo e propõe uma regra. Só passa a valer depois de a confirmar.</p>
+      </div>
+      <ol class="h-loop" aria-label="De uma correção a uma regra">
+        <li class="h-loop-edit">
+          <div class="c-paper h-edit">
+            <p class="h-doc-meta">Resposta preparada · corrigida por Inês P.</p>
+            <p class="h-doc-body">Pode devolver as sapatilhas até 3 de novembro <del><span class="sr-only">(retirado: </span>e pedir o reembolso<span class="sr-only">)</span></del> <ins><span class="sr-only">(acrescentado: </span>para troca: em saldo, não há reembolso<span class="sr-only">)</span></ins>.</p>
+          </div>
+        </li>
+        <li class="h-loop-ask">
+          <p class="h-ask-q">${glyph('unknown')}Porque alterou?</p>
+          <p class="h-ask-a">«Nos saldos, só fazemos trocas.»<span>Inês P.</span></p>
+        </li>
+        <li class="h-loop-prop">
+          <div class="h-proposal">
+            <p class="h-proposal-key">${glyph('unknown')}Regra proposta</p>
+            <p class="h-proposal-v">Artigos em saldo: troca, sem reembolso</p>
+            <p class="h-proposal-src">origem: correção de Inês P.</p>
+          </div>
+        </li>
+        <li class="h-loop-end" data-decisao>
+          <p class="c-decision">${glyph('decision')}<strong>Confirma, edita ou rejeita</strong></p>
+          <p class="h-loop-note">Se confirmar, entra na versão seguinte.</p>
+        </li>
+      </ol>
+    </div>
   </section>`;
 }
 
@@ -146,18 +195,26 @@ const renderRespiro = () => `<section class="h-respiro" aria-label="Na caixa de 
 // After «Quando pára»: a quiet, textual invitation (not a second solid CTA).
 const renderInterlude = () => `<p class="h-interlude"><span>Quer ver onde o sistema pararia na sua loja?</span> <button type="button" class="h-quiet-cta" data-lead-open data-decisao>Avaliar a minha loja <span aria-hidden="true">→</span></button></p>`;
 
-// 5 · Começa em ensaio: the line is dashed until the team decides. The limits are
-// engraved along the instrument's axis. «Acesso limitado à caixa de apoio», not «só lê»:
-// Mail.ReadWrite is restricted to the support mailbox by the mandatory
-// New-ApplicationAccessPolicy (README, verificar.py); there it reads, drafts and labels,
-// and it has no send permission (no Mail.Send).
+// 5 · Começa em ensaio: the line is dashed until the team decides. Before it, the
+// Launch path: the test on the store's cases (the replay gate of step «Testar», limited:
+// never a free exploration of all past email) and the dry run. The limits are engraved
+// along the instrument's axis. The mailbox limit speaks of what the product does — it
+// works only in the configured support mailbox (application pinning, BETA §3.18) — not
+// of a permission boundary that depends on the tenant (LFS V1, G: final copy at the M3
+// gate). No send permission: Mail.Send is never requested.
 function renderEnsaio() {
   return `<section class="h-chapter h-ensaio" id="ensaio" data-chapter aria-labelledby="ensaio-title">
-    ${head('ensaio', 'decision', 'Começa em ensaio', 'Antes de trabalhar na sua caixa, trabalha em ensaio.', 'Na primeira ativação, mostra-lhe o que faria, caso a caso, antes de fazer seja o que for. Passar a trabalhar na caixa é uma decisão da sua equipa.')}
+    ${head('ensaio', 'decision', 'Começa em ensaio', 'Veja primeiro o que faria.', 'Antes de depender dele, e sem escrever nada na sua caixa.')}
     <div class="h-track">
-      <div class="h-phase h-trial">
-        <p class="h-phase-name">Ensaio</p>
-        <p class="h-phase-text">Prepara cada caso e mostra-lhe o que faria. Nada chega à caixa.</p>
+      <div class="h-before">
+        <div class="h-phase h-test">
+          <p class="h-phase-name">Testar</p>
+          <p class="h-phase-text">Antes de ativar, mostra-lhe como trataria casos da sua loja.</p>
+        </div>
+        <div class="h-phase h-trial">
+          <p class="h-phase-name">Ensaio</p>
+          <p class="h-phase-text">Depois, analisa cada email novo. Ainda não cria rascunhos.</p>
+        </div>
       </div>
       <div class="h-gate" data-decisao><span class="g g-decision" aria-hidden="true"></span><p><strong>A sua equipa decide avançar</strong></p></div>
       <div class="h-phase h-live">
@@ -169,19 +226,43 @@ function renderEnsaio() {
     <ul class="h-limits" aria-label="Limites do sistema">
       <li>Não tem permissão para enviar email</li>
       <li>Não altera encomendas</li>
-      <li>Acesso limitado à caixa de apoio</li>
+      <li>Trabalha apenas na caixa de apoio configurada</li>
       <li>Configuração, estado e acessos isolados por loja</li>
     </ul>
   </section>`;
 }
 
-// 6 · Começar: the page ends on the visitor's decision.
+// 6 · Começar: the six steps of the product itself (the wizard: BETA §11.1), each
+// marked with the material of what it produces — the store's words (paper), connected
+// data (lens), confirmed rules (crystal), the test (dashed), the decision (solid). The
+// technical side is a consequence, never named. Entry is by invitation or waiting list;
+// once in, the store is configured in the product, and human help is the fallback.
+// The page ends on the visitor's decision; the FAQ holds today's limits (no pricing:
+// it is not decided — LFS V1, F).
+const steps = [
+  { name: 'Loja', text: 'Diga como a loja trabalha: prazos, portes, exceções.', mat: 'paper' },
+  { name: 'Email', text: 'Ligue a caixa de apoio com a sua conta Microsoft.', mat: 'lens' },
+  { name: 'Shopify', text: 'Instale a partir da Shopify, só em leitura.', mat: 'lens' },
+  { name: 'Conhecimento', text: 'Confirme as regras propostas.', mat: 'crystal' },
+  { name: 'Testar', text: 'Veja como trataria casos da sua loja.', mat: 'trial' },
+  { name: 'Ativar', text: 'Começa em ensaio. Avançar é consigo.', mat: 'decision' },
+];
+const faq = [
+  ['Com que ferramentas funciona hoje?', 'Microsoft 365 / Outlook na caixa de apoio e Shopify só em leitura. Português de Portugal.'],
+  ['Gmail, WooCommerce ou outras plataformas?', 'Ainda não. Nesta versão, Microsoft 365 / Outlook e Shopify.'],
+  ['O que não consulta na Shopify?', 'Stock, e encomendas com mais de 60 dias. Quando o caso depende disso, chega etiquetado para uma pessoa.'],
+  ['Envia emails ou altera encomendas?', 'Não. Não tem permissão para enviar email nem para alterar encomendas: prepara, e a sua equipa revê e envia.'],
+  // LFS V1, G: final copy at the M3 gate, once the real Microsoft scenarios are verified.
+  ['Em que caixa trabalha?', 'Só na caixa de apoio que configurar. Recomendamos ligar uma conta com acesso apenas a essa caixa.'],
+];
+
 function renderComecar() {
-  const steps = ['Avaliamos a sua operação', 'Confirmamos consigo as regras', 'Começa em ensaio', 'A sua equipa decide avançar'];
   return `<section class="h-comecar" id="comecar" data-chapter aria-labelledby="comecar-title">
+    <div data-movement>
     <div class="h-inner">
-    ${head('comecar', 'decision', 'Começar', 'Comece pela sua caixa de apoio.', 'Por convite. Implementação acompanhada.')}
-    <ol class="h-steps">${steps.map((step, index) => `<li${index === steps.length - 1 ? ' data-decisao' : ''}><span class="h-n" aria-hidden="true"></span>${e(step)}</li>`).join('')}</ol>
+    ${head('comecar', 'decision', 'Começar', 'Configure a loja no próprio produto.', 'Seis passos. A loja fica preparada depois da configuração.')}
+    <ol class="h-steps">${steps.map(step => `<li${step.mat === 'decision' ? ' data-decisao' : ''}><span class="h-n" data-mat="${step.mat}" aria-hidden="true"></span>${e(step.name)}<span class="h-step-text">${e(step.text)}</span></li>`).join('')}</ol>
+    <p class="h-after">O estado, as regras e as versões ficam no mesmo espaço. Se precisar, há apoio.</p>
     </div>
     <div class="h-final" data-decisao>
       <div class="h-final-row">
@@ -190,10 +271,10 @@ function renderComecar() {
       </div>
       <span class="c-bar" aria-hidden="true"></span>
     </div>
-    <dl class="h-faq h-inner">
-      <div><dt>Com que ferramentas funciona hoje?</dt><dd>Microsoft 365 / Outlook na caixa de apoio e Shopify só em leitura. Português de Portugal.</dd></div>
-      <div><dt>Gmail, WooCommerce ou outras plataformas?</dt><dd>Hoje não. Avaliamos caso a caso.</dd></div>
-      <div><dt>Envia respostas sozinho?</dt><dd>Não. Não tem permissão para enviar email: a sua equipa revê e envia.</dd></div>
+    <p class="h-entry h-inner">Entrada por convite ou lista de espera.</p>
+    </div>
+    <dl class="h-faq h-inner" data-movement>${faq.map(([question, answer]) => `
+      <div><dt>${e(question)}</dt><dd>${e(answer)}</dd></div>`).join('')}
     </dl>
   </section>`;
 }
