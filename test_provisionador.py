@@ -484,6 +484,47 @@ class Validacao(unittest.TestCase):
         self.assertNotIn("verify=False", fonte)
         self.assertNotIn("verify = False", fonte)
 
+    def test_env_do_host_ilegivel_ou_nao_utf8_e_config_invalida(self) -> None:
+        """MEDIUM 5 — bytes inválidos ou erro de leitura no .host.env são
+        configuração inválida (causa sanitizada, sem conteúdo), não um
+        traceback: quem chama devolve exit 2 com zero requests."""
+        with TemporaryDirectory() as d:
+            caminho = Path(d) / ".host.env"
+            caminho.write_bytes(b"HOST_TOKEN=\xff\xfe nao e utf-8\n")
+            cfg, causa = provisionador.carregar_config_host(caminho)
+            self.assertIsNone(cfg)
+            self.assertIn("ilegível", causa)
+            self.assertNotIn("HOST_TOKEN=\\xff", causa)
+            # Erro de leitura (permissões, disco): a mesma política.
+            with mock.patch.object(provisionador, "ler_ambiente",
+                                   side_effect=OSError("io simulado")):
+                cfg, causa = provisionador.carregar_config_host(caminho)
+            self.assertIsNone(cfg)
+            self.assertIn("ilegível", causa)
+            self.assertNotIn("io simulado", causa)  # o TIPO, nunca o detalhe
+
+    def test_claim_200_com_bytes_invalidos_e_malformado(self) -> None:
+        """LOW 6 — um 200 cujo corpo falha a descodificação (UnicodeDecode-
+        Error, não só JSONDecodeError) é um claim estruturalmente inválido:
+        (200, None), e o chamador aplica a classe A — zero token, zero
+        ledger, zero side effects, zero POST de resultado."""
+        cfg = provisionador.ConfigHost(
+            base_url="https://agente.exemplo.com", host_token=HOST_TOKEN_FALSO)
+        cliente = provisionador.ClienteAgente(cfg)
+        try:
+            resposta = mock.Mock()
+            resposta.status_code = 200
+            resposta.json.side_effect = UnicodeDecodeError(
+                "utf-8", b"\xff", 0, 1, "byte invalido")
+            with mock.patch.object(cliente, "_post", return_value=resposta):
+                self.assertEqual(cliente.claim(), (200, None))
+            # E o caso já coberto continua: JSON malformado.
+            resposta.json.side_effect = json.JSONDecodeError("x", "doc", 0)
+            with mock.patch.object(cliente, "_post", return_value=resposta):
+                self.assertEqual(cliente.claim(), (200, None))
+        finally:
+            cliente.fechar()
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # J.3 — captura atómica, passos locais e o runner de duas fases
@@ -1220,6 +1261,16 @@ class Main(BaseHost):
         fabrica.assert_not_called()
         self.assertIn("provisionador.config_invalida", self.eventos())
         self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+
+    def test_host_env_com_bytes_invalidos_exit_2_e_zero_requests(self) -> None:
+        """MEDIUM 5 — .host.env não-UTF-8: a mesma política de configuração
+        inválida — log sanitizado, exit 2, zero HTTP, zero ledger."""
+        Path("env").mkdir(exist_ok=True)
+        Path("env/.host.env").write_bytes(b"HOST_TOKEN=\xff\xfe\n")
+        fabrica = self.preparar_cliente()
+        self.assertEqual(self.main(), 2)
+        fabrica.assert_not_called()
+        self.assertIn("provisionador.config_invalida", self.eventos())
 
     def test_flock_ocupado_sai_limpo_sem_pedidos(self) -> None:
         self.escrever_host_env()

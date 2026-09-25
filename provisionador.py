@@ -29,7 +29,6 @@ apenas o necessário para a loja passar a existir no host.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import shutil
@@ -116,7 +115,13 @@ def carregar_config_host(caminho: Path = ENV_HOST) -> tuple[ConfigHost | None, s
     """
     if not caminho.is_file():
         return None, f"{caminho} em falta"
-    valores = ler_ambiente(caminho)
+    try:
+        valores = ler_ambiente(caminho)
+    except (OSError, UnicodeError) as e:
+        # Um ficheiro ilegível ou não-UTF-8 é configuração inválida como
+        # qualquer outra: causa sanitizada (o TIPO do erro, nunca o conteúdo
+        # — que pode ter segredos), exit 2, zero requests.
+        return None, f"{caminho} ilegível ({type(e).__name__})"
     token = (valores.get("HOST_TOKEN") or "").strip()
     if not token:
         return None, "HOST_TOKEN em falta"
@@ -751,7 +756,10 @@ class ClienteAgente:
             return r.status_code, None
         try:
             return 200, r.json()
-        except json.JSONDecodeError:
+        except ValueError:
+            # JSONDecodeError E UnicodeDecodeError (bytes inválidos num 200):
+            # ambas são subclasses de ValueError e ambas significam «corpo
+            # não interpretável com segurança» → claim malformado.
             return 200, None
 
     def passo(self, job_id: str, nome: str, nonce: str) -> httpx.Response:
