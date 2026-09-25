@@ -1,6 +1,6 @@
 // Claridade homepage. The frozen C1 modules run unchanged (../main.js mounts the
 // hero, provenance, «Quando pára», the lead dialog and the header); this file
-// only adds the chapters: one shared observer, one finite entry each.
+// only adds the chapters: one shared observer, one finite entry per composition.
 const root = document.documentElement;
 const app = document.querySelector('#claridade-app');
 
@@ -30,7 +30,7 @@ async function start() {
     el.dataset.seen = '';
     seen.unobserve(el);
   }), { rootMargin: '0px 0px -15% 0px' });
-  document.querySelectorAll('[data-chapter]').forEach(chapter => seen.observe(chapter));
+  document.querySelectorAll('[data-stage]').forEach(stage => seen.observe(stage));
   if (heroCta) seen.observe(heroCta);
   if (finalCta) seen.observe(finalCta);
   root.dataset.hMotion = 'ready';

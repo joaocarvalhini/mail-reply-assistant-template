@@ -1,0 +1,474 @@
+/* Claridade simplificada — estrutura partilhada e variante A (25/09/2026).
+   Exploração para revisão humana. Carregada depois do C1 congelado (claridade.css), que fica
+   intacto. A variante A mantém a linguagem da homepage atual: o mesmo mineral quente, os mesmos
+   materiais (papel, lente, cristal, névoa, sólido), o magenta só na decisão humana. A variante B
+   junta vidro.css por cima desta folha: a estrutura é a mesma, muda o material.
+
+   Simplificação: cinco momentos em vez de nove capítulos. Cada composição tem um objeto e um
+   título; o pormenor fica dentro do objeto (etiquetas, selos, origem) ou nas perguntas. */
+
+:root {
+  --bg: #ece8e0;
+  --bg-top: #f7f3eb;
+  --pearl: #fcf9f2;
+  --paper: #fffcf5;
+  --graphite: #4a4843;
+  --muted: #514f49;
+  --line: #d8d2c7;
+  --hair: rgba(60, 46, 26, .13);
+  --box-off: #d4cec3;
+  --bezel-a: #efebe3;
+  --bezel-b: #d5cfc4;
+  --fog: #e6e4df;
+  --paper-shadow: 0 0 0 1px rgba(84, 62, 30, .08), 0 1px 2px rgba(84, 62, 30, .09), 0 26px 46px -26px rgba(74, 52, 22, .44);
+  /* Elevation of the objects that float above the page. */
+  --s-lift: 0 0 0 1px rgba(84, 62, 30, .07), 0 3px 6px rgba(84, 62, 30, .08), 0 34px 56px -28px rgba(66, 44, 16, .46);
+  --s-ink-soft: #2f2c27;
+  --s-ground: linear-gradient(178deg, var(--bg-top) 0, #f2ede4 520px, var(--bg) 960px, #e9e4db 100%);
+  --s-header: rgba(247, 243, 235, .96);
+  --s-edge: max(var(--gutter), (100vw - var(--max)) / 2);
+  --s-settle: cubic-bezier(.16, .84, .24, 1);
+  --s-spring: cubic-bezier(.3, 1.45, .5, 1);
+  /* The machined track of the setup rail and the engraved operators. */
+  --s-track: linear-gradient(180deg, rgba(255, 255, 255, .9), rgba(255, 255, 255, 0) 3px), linear-gradient(180deg, #f4efe6, #ddd5c7 38%, #cfc6b6 62%, #bdb3a2);
+  --s-track-shadow: inset 0 -1px 0 rgba(64, 50, 32, .34), 0 1px 0 rgba(255, 255, 255, .7), 0 18px 26px -18px rgba(66, 44, 16, .5);
+  --s-op-fill: radial-gradient(circle at 36% 30%, #fffdf8, #efe9de 72%);
+  --s-op-edge: inset 0 0 0 1px rgba(64, 50, 32, .22), inset 0 -3px 6px -2px rgba(64, 50, 32, .16), 0 1px 0 #fff, 0 12px 20px -12px rgba(66, 44, 16, .6);
+  --s-op-mark: #33302a;
+  --s-badge: var(--bg-top);
+}
+body { background: var(--s-ground); }
+#principal { position: relative; overflow-x: clip; }
+
+/* The header becomes a pane of glass once the page moves under it (as on the homepage). */
+.c-header { background: var(--s-header); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.c-header.is-scrolled { box-shadow: 0 1px 0 var(--hair), 0 14px 30px -24px rgba(66, 44, 16, .6); }
+
+/* ---------------------------------------------------------------
+   Frame: one label, one statement, one object.
+   --------------------------------------------------------------- */
+.s-sec {
+  position: relative;
+  max-width: calc(var(--max) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: clamp(104px, 14vh, 150px) var(--gutter) 0;
+}
+.s-head { position: relative; z-index: 2; max-width: 920px; }
+.s-eyebrow { display: inline-flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: var(--graphite); }
+.s-eyebrow::before { content: ''; width: 18px; height: 3px; border-radius: 2px; background: var(--graphite); opacity: .55; }
+.s-head h2 { margin-top: 14px; font-size: clamp(31px, 3.5vw, 50px); line-height: 1.04; letter-spacing: -.032em; font-weight: 700; text-wrap: balance; }
+.s-sub { margin-top: 16px; max-width: 54ch; font-size: clamp(17px, 1.3vw, 19px); line-height: 1.5; color: var(--s-ink-soft); text-wrap: pretty; }
+.s-note { margin-top: 30px; font-size: 13px; color: var(--muted); }
+.s-meta { font-size: 12.5px; font-weight: 600; line-height: 1.35; color: var(--graphite); }
+.s-meta b { color: var(--ink); }
+
+/* ---------------------------------------------------------------
+   1 · Como funciona — the equation. The case (what it read and verified)
+   + the rule the store confirmed = the prepared reply. The three moments
+   are the columns' headings; choosing a store changes only the rule.
+   --------------------------------------------------------------- */
+.s-how {
+  --op: 84px;
+  position: relative;
+  display: grid;
+  grid-template-columns: [c1] minmax(0, 3.7fr) [o1] var(--op) [c2] minmax(0, 3.6fr) [o2] var(--op) [c3] minmax(0, 4.3fr) [end];
+  grid-template-rows: [head] auto [tabs] auto [obj] auto [foot] auto [close];
+  margin-top: 60px;
+}
+.s-m { position: relative; z-index: 2; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; align-content: start; padding-bottom: 20px; }
+.s-n {
+  grid-row: 1 / span 2; display: grid; place-items: center; width: 32px; height: 32px; margin-top: -3px; border-radius: 50%;
+  font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; background: var(--s-badge); box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+.s-m h3 { margin: 0; padding-top: 2px; font-size: clamp(20px, 1.75vw, 25px); line-height: 1.12; letter-spacing: -.02em; }
+.s-say { margin-top: 8px; max-width: 32ch; font-size: 16px; line-height: 1.45; color: var(--s-ink-soft); text-wrap: pretty; }
+.s-m1 { grid-area: head / c1; }
+.s-m2 { grid-area: head / c2; }
+.s-m3 { grid-area: head / c3; }
+
+/* The case: the customer's words on paper, and under them the lens with what was verified. */
+.s-case { grid-area: obj / c1 / close / o1; position: relative; align-self: start; }
+.s-ask { padding: 16px 22px 20px; }
+.s-ask .c-body { margin-top: 6px; font-size: 23px; line-height: 1.3; }
+.s-lens {
+  position: relative; z-index: 1; margin: -14px -6px 0 26px; padding: 22px 20px 14px;
+  border-radius: 14px;
+  background: radial-gradient(120% 95% at 46% 28%, rgba(255, 255, 255, .74), rgba(255, 255, 255, .34) 60%, rgba(214, 226, 219, .4) 100%);
+  box-shadow:
+    inset 0 0 0 1px var(--lens-edge), inset 0 1.5px 0 rgba(255, 255, 255, .95), inset 0 0 0 4px rgba(255, 255, 255, .16),
+    inset 0 -4px 8px -3px rgba(24, 66, 50, .12), 0 1px 0 rgba(255, 255, 255, .7), 0 22px 34px -22px rgba(24, 40, 32, .5);
+}
+.s-lens-src { margin-bottom: 6px; text-align: right; font-size: 12px; font-weight: 600; color: var(--muted); }
+.s-data { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; }
+.s-datum .c-key { font-size: 12.5px; }
+.s-v { display: block; margin-top: 2px; font-size: 24px; line-height: 1.1; font-weight: 700; letter-spacing: -.012em; font-variant-numeric: tabular-nums; }
+.s-id { display: flex; align-items: baseline; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--hair); font-size: 13px; line-height: 1.4; color: var(--graphite); }
+.s-id strong { color: var(--ink); }
+.s-id > .g { margin: 0; color: var(--ink); align-self: center; }
+.s-lens .g-data, .s-id > .g-data { width: 10px; height: 10px; border-width: 5px; }
+.c-key > .g-data { width: 10px; height: 10px; border-width: 5px; }
+
+/* The operators: engraved tokens, the calculation's own marks. */
+.s-op {
+  position: relative; z-index: 3; display: block; justify-self: center; align-self: start;
+  width: 54px; height: 54px; margin-top: 44px; border-radius: 50%;
+  background: var(--s-op-fill); box-shadow: var(--s-op-edge);
+}
+.s-op::before, .s-op::after { content: ''; position: absolute; left: 50%; top: 50%; width: 20px; height: 3px; margin: -1.5px 0 0 -10px; border-radius: 2px; background: var(--s-op-mark); }
+.s-op-plus::after { rotate: 90deg; }
+.s-op-eq::before { translate: 0 -4.5px; }
+.s-op-eq::after { translate: 0 4.5px; }
+.s-op-plus { grid-area: obj / o1; }
+
+/* The store switcher sits on the rule's column; without JavaScript the three stores follow each other. */
+.s-how .c-tabs { grid-area: tabs / c2; justify-self: start; margin-bottom: 14px; }
+.s-how:not([data-stops="ready"]) .c-tabs { visibility: hidden; }
+:root:not([data-s-js]) .s-how .c-tabs { display: none; }
+.s-how .c-stop + .c-stop { margin-top: 0; }
+.s-loja { grid-area: obj / c2 / close / end; position: relative; display: grid; grid-template-columns: subgrid; grid-template-rows: subgrid; }
+.s-loja[hidden], :root[data-s-js]:not([data-s-js="ready"]) .s-loja[data-inactive] { display: none; }
+.s-loja .c-stop-name { grid-area: 1 / 1 / 2 / -1; margin: 0; padding: 0; max-width: none; }
+.s-loja .s-slab { grid-area: 1 / 1; }
+.s-loja .s-op-eq { grid-area: 1 / 2; }
+.s-loja .s-reply { grid-area: 1 / 3; }
+.s-loja .s-state { grid-area: 2 / 3; }
+/* Without JavaScript: the three stores one under the other, each with its name. */
+:root:not([data-s-js]) .s-loja { grid-template-rows: auto auto auto; margin-bottom: 40px; }
+:root:not([data-s-js]) #stop-loja-a { grid-row: obj; }
+:root:not([data-s-js]) #stop-loja-b { grid-row: foot; }
+:root:not([data-s-js]) #stop-loja-c { grid-row: close; }
+:root:not([data-s-js]) .s-loja .c-stop-name { grid-area: 1 / 1 / 2 / -1; margin-bottom: 12px; font-size: 15px; font-weight: 700; }
+:root:not([data-s-js]) .s-loja .s-slab { grid-area: 2 / 1; }
+:root:not([data-s-js]) .s-loja .s-op-eq { grid-area: 2 / 2; }
+:root:not([data-s-js]) .s-loja .s-reply { grid-area: 2 / 3; }
+:root:not([data-s-js]) .s-loja .s-state { grid-area: 3 / 3; }
+/* § The confirmed rule: a crystal slab, signed, with the page it came from. */
+.s-slab {
+  position: relative; align-self: start;
+  padding: 16px 20px 15px; border-radius: 13px;
+  background:
+    linear-gradient(118deg, rgba(255, 255, 255, .9) 0, rgba(255, 255, 255, .15) 26%, rgba(255, 255, 255, 0) 44%, rgba(255, 255, 255, .35) 64%, rgba(255, 255, 255, 0) 66%),
+    linear-gradient(165deg, rgba(237, 245, 247, .96), rgba(210, 228, 235, .92) 72%, rgba(200, 222, 230, .96));
+  box-shadow:
+    inset 0 0 0 1px var(--crystal-edge), inset 0 0 0 2.5px rgba(255, 255, 255, .85), inset 0 0 0 3.5px rgba(30, 70, 84, .13),
+    inset 0 -4px 6px -3px rgba(30, 70, 84, .18), 0 3px 0 -.5px rgba(150, 184, 196, .75), 0 4px 0 -.5px rgba(30, 70, 84, .22),
+    0 24px 34px -20px rgba(24, 60, 74, .55);
+}
+.s-slab .c-key { font-size: 13px; }
+.s-slab-v { margin-top: 6px; font-size: 20px; line-height: 1.28; font-weight: 700; letter-spacing: -.008em; text-wrap: balance; }
+.s-slab .c-seal { margin-top: 10px; }
+/* The prepared reply, on paper; the team's decision under it. */
+.s-reply { align-self: start; padding: 18px 24px 22px; box-shadow: var(--s-lift); }
+.s-reply .c-body { margin-top: 6px; font-size: 20px; line-height: 1.42; }
+.s-state { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 16px; font-size: 15px; color: var(--decision-text); }
+.s-state .c-sep { color: var(--muted); }
+.s-state > .g { margin: 0 2px 0 0; font-size: 16px; }
+.s-state-ready { color: var(--ink); font-weight: 600; }
+/* Store C: the reply stops at the line. */
+.s-state-line { display: block; margin-top: 18px; }
+.s-state-line .c-bar { height: 6px; border-radius: 1px; }
+.s-state-line .c-decision { margin-top: 10px; font-size: 15.5px; }
+
+/* ---------------------------------------------------------------
+   2 · Quando pára — the threshold. Three cases come to the line and
+   stop there; the label the team sees is on each; the cause is on the
+   team's side, under the line.
+   --------------------------------------------------------------- */
+.s-quando .s-head { max-width: 760px; }
+.s-threshold {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: [paper] auto [line] auto [cause] auto [foot] auto;
+  column-gap: clamp(24px, 3.2vw, 52px);
+  margin-top: 60px;
+}
+/* On wide screens the wrapper dissolves: the three cases and the line share the threshold's grid. */
+.s-stops { display: contents; }
+.s-stop { grid-row: paper / foot; display: grid; grid-template-rows: subgrid; }
+.s-stop:nth-child(1) { grid-column: 1; }
+.s-stop:nth-child(2) { grid-column: 2; }
+.s-stop:nth-child(3) { grid-column: 3; }
+.s-stop-paper { grid-row: 1; align-self: end; display: flex; flex-direction: column; gap: 8px; padding: 16px 20px 18px; border-radius: 4px 4px 0 0; box-shadow: var(--s-lift); }
+.s-quote { font-family: var(--serif); font-size: 20px; line-height: 1.38; letter-spacing: -.004em; text-wrap: pretty; }
+/* ? Fog: the order exists, but nothing about it is used. The container is uncertain; the text never is. */
+.s-fog {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px;
+  border-radius: 8px; font-size: 13px; font-weight: 600; color: #37342e;
+  background: var(--grain), linear-gradient(180deg, rgba(238, 236, 232, .97), rgba(225, 223, 218, .97));
+  outline: 1.5px dashed rgba(92, 82, 66, .5); outline-offset: -1.5px;
+  box-shadow: inset 0 0 10px 2px rgba(255, 255, 255, .5), 0 0 0 3px rgba(232, 229, 223, .7), 0 0 14px 5px rgba(232, 229, 223, .9);
+}
+.s-fog > .g { margin: 0; font-size: 13px; color: #37342e; }
+/* The label, as the team sees it in the mailbox: C1's tag, never a button. The mark beside it
+   says why the case stopped (? not proven · ‖ a person decides). */
+.s-label { align-self: flex-start; display: inline-flex; align-items: center; gap: 9px; margin: 4px 0 0; font-size: 13px; line-height: 1; }
+.s-label > .g { margin: 0; font-size: 15px; color: var(--graphite); }
+.s-label > .g-decision { font-size: 16px; }
+.s-threshold-line { grid-row: line; grid-column: 1 / -1; position: relative; z-index: 2; margin: 0 calc(-1 * var(--s-edge)); }
+.s-threshold-line .c-bar { height: 6px; }
+.s-cause { grid-row: 3; max-width: 34ch; padding-top: 16px; font-size: 15.5px; line-height: 1.45; color: var(--ink); text-wrap: pretty; }
+.s-threshold-foot { grid-row: foot; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 22px; margin-top: 30px; padding-top: 18px; border-top: 1px solid var(--hair); }
+.s-threshold-foot .c-decision { font-size: 17px; }
+.s-threshold-foot .c-decision > .g-decision { font-size: 18px; }
+.s-foot-note { font-size: 15.5px; color: var(--graphite); }
+/* The team's side: a little quieter light under the line, fading well inside the composition. */
+.s-threshold::after {
+  content: ''; position: absolute; z-index: -1; pointer-events: none; left: calc(50% - 50vw); right: calc(50% - 50vw);
+  top: 0; bottom: 0; background: radial-gradient(46% 38% at 50% 64%, rgba(255, 250, 240, .6), rgba(255, 250, 240, 0) 72%);
+}
+
+/* ---------------------------------------------------------------
+   3 · Como começa — the setup rail. Six steps in the product itself,
+   each socket in the material of what it produces; the test is dashed,
+   activating starts the dry run, and the rail turns solid: moving on is
+   the team's decision. The limits are engraved under it.
+   --------------------------------------------------------------- */
+.s-rail { --track: 14px; list-style: none; position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); column-gap: 22px; margin: 64px 0 0; padding: 0; }
+.s-rail::before {
+  content: ''; position: absolute; z-index: 0; left: calc(-1 * var(--s-edge)); right: calc(-1 * var(--s-edge)); top: 9px; height: var(--track);
+  background: var(--s-track); box-shadow: var(--s-track-shadow); border-radius: 0;
+}
+.s-rail li { position: relative; display: grid; grid-template-rows: 32px auto auto; align-content: start; }
+/* From «Testar» the groove is dashed: the system runs, and nothing is written in the mailbox yet. */
+.s-rail li:nth-child(5)::before {
+  content: ''; position: absolute; z-index: 1; left: 0; right: -22px; top: 14px; height: 4px; border-radius: 2px;
+  background: repeating-linear-gradient(90deg, rgba(64, 50, 32, .62) 0 10px, transparent 10px 17px);
+}
+/* At «Ativar» the groove turns solid, to the edge of the page: the team's decision. */
+.s-rail li:last-child::before {
+  content: ''; position: absolute; z-index: 1; left: 8px; right: calc(-1 * var(--s-edge)); top: 12px; height: 8px; border-radius: 4px 0 0 4px;
+  background: linear-gradient(180deg, var(--decision-light), var(--decision) 40%, var(--decision-deep));
+  box-shadow: 0 6px 14px -8px rgba(214, 31, 105, .5);
+}
+.s-socket { position: relative; z-index: 2; grid-row: 1; align-self: center; width: 18px; height: 18px; border-radius: 50%; background: var(--bg); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.s-socket[data-mat="paper"] { border-radius: 2px; background: var(--paper); box-shadow: 0 0 0 1px rgba(70, 58, 30, .22), 0 2px 4px -1px rgba(52, 46, 28, .45); }
+.s-socket[data-mat="lens"] { background: #fbfcfb; box-shadow: inset 0 0 0 1.5px rgba(24, 56, 44, .55), 0 1px 0 #fff, 0 3px 6px -2px rgba(24, 40, 32, .4); }
+.s-socket[data-mat="crystal"] { border-radius: 4px; rotate: 45deg; width: 16px; height: 16px; margin-left: 1px; background: linear-gradient(165deg, var(--crystal-a), #c3dbe3); box-shadow: inset 0 0 0 1px rgba(30, 70, 84, .45), inset 0 0 0 2.5px rgba(255, 255, 255, .8), 0 3px 6px -2px rgba(24, 60, 74, .45); }
+.s-socket[data-mat="trial"] { background: var(--bg-top); box-shadow: none; outline: 1.5px dashed rgba(92, 82, 66, .85); outline-offset: -1.5px; }
+.s-socket[data-mat="decision"] { width: 8px; height: 26px; border-radius: 1px; margin-left: 5px; background: linear-gradient(90deg, var(--decision-deep), var(--decision)); box-shadow: 0 4px 10px -4px rgba(214, 31, 105, .6); }
+.s-step-name { grid-row: 2; margin-top: 14px; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+.s-rail li:last-child .s-step-name { color: var(--decision-text); }
+.s-step-text { grid-row: 3; margin-top: 5px; max-width: 24ch; font-size: 14.5px; line-height: 1.42; color: var(--graphite); text-wrap: pretty; }
+/* The limits hold on both sides of the gate: engraved, in one line. */
+.s-limits { list-style: none; display: flex; flex-wrap: wrap; gap: 10px 34px; margin: 52px 0 0; padding: 18px 0 0; border-top: 1px solid var(--hair); }
+.s-limits li { display: inline-flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 700; color: #33302a; }
+.s-limits li::before { content: ''; flex: none; width: 1px; height: 16px; background: rgba(64, 50, 32, .45); box-shadow: 1px 0 0 rgba(255, 255, 255, .75); }
+
+/* The page ends on the visitor's decision, resting on the line. */
+.s-final { margin-top: clamp(80px, 11vh, 120px); }
+.s-final-row {
+  max-width: calc(var(--max) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter);
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 18px 32px;
+}
+.s-final-line { padding-bottom: 14px; font-size: clamp(27px, 2.7vw, 40px); line-height: 1.06; font-weight: 700; letter-spacing: -.028em; }
+.s-final-cta { min-height: 58px; padding: 0 32px; font-size: 17px; border-radius: 8px 8px 0 0; }
+.s-final .c-bar { height: 8px; }
+.s-entry { max-width: calc(var(--max) + 2 * var(--gutter)); margin: 12px auto 0; padding: 0 var(--gutter); text-align: right; font-size: 14px; color: var(--graphite); }
+
+/* ---------------------------------------------------------------
+   4 · Perguntas — short and factual.
+   --------------------------------------------------------------- */
+.s-faq { padding-top: clamp(80px, 10vh, 112px); padding-bottom: clamp(88px, 12vh, 128px); }
+.s-faq h2 { font-size: 24px; line-height: 1.2; letter-spacing: -.015em; }
+.s-faq dl > div { min-width: 0; }
+.s-faq dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px 44px; margin: 26px 0 0; }
+.s-faq dt { font-size: 15.5px; font-weight: 700; line-height: 1.35; }
+.s-faq dd { margin: 6px 0 0; max-width: 40ch; font-size: 15px; line-height: 1.5; color: var(--graphite); }
+
+/* ---------------------------------------------------------------
+   Medium desktop
+   --------------------------------------------------------------- */
+@media (min-width: 980px) and (max-width: 1179px) {
+  .s-how { --op: 60px; grid-template-columns: [c1] minmax(0, 3.5fr) [o1] var(--op) [c2] minmax(0, 3.5fr) [o2] var(--op) [c3] minmax(0, 4.2fr) [end]; }
+  .s-op { width: 44px; height: 44px; }
+  .s-op::before, .s-op::after { width: 16px; margin-left: -8px; }
+  .s-ask .c-body { font-size: 20px; }
+  .s-lens { margin-left: 14px; padding-inline: 16px; }
+  .s-v { font-size: 21px; }
+  .s-slab-v { font-size: 18px; }
+  .s-reply .c-body { font-size: 18px; }
+  .s-rail { column-gap: 16px; }
+  .s-faq dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .s-state { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; row-gap: 1px; align-items: baseline; }
+  .s-state > .g-decision { grid-row: 1 / span 2; align-self: center; }
+  .s-state .c-sep { display: none; }
+}
+@media (max-width: 379px) {
+  .s-state { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; row-gap: 1px; align-items: baseline; }
+  .s-state > .g-decision { grid-row: 1 / span 2; align-self: center; }
+  .s-state .c-sep { display: none; }
+}
+
+/* ---------------------------------------------------------------
+   Compact: every composition becomes a vertical cross-section, in the
+   order it is read.
+   --------------------------------------------------------------- */
+@media (max-width: 979px) {
+  .s-sec { padding-top: clamp(80px, 11vh, 108px); }
+  .s-how {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: [h1] auto [o1] auto [plus] auto [h2] auto [tabs] auto [cr] auto [eq] auto [h3] auto [rep] auto [st] auto [close];
+    margin-top: 32px;
+  }
+  .s-m { padding-bottom: 14px; }
+  .s-m1 { grid-area: h1 / 1; }
+  .s-case { grid-area: o1 / 1; }
+  .s-op-plus { grid-area: plus / 1; }
+  .s-m2 { grid-area: h2 / 1; }
+  .s-how .c-tabs { grid-area: tabs / 1; margin-bottom: 12px; }
+  .s-m3 { grid-area: h3 / 1; z-index: 3; padding-top: 4px; }
+  .s-op { width: 44px; height: 44px; margin: 12px 0; }
+  .s-op::before, .s-op::after { width: 18px; margin-left: -9px; }
+  .s-loja { grid-area: cr / 1 / close / 2; grid-template-columns: minmax(0, 1fr); }
+  .s-loja .s-slab { grid-area: 1 / 1; }
+  .s-loja .s-op-eq { grid-area: 2 / 1; }
+  .s-loja .s-reply { grid-area: 4 / 1; }
+  .s-loja .s-state { grid-area: 5 / 1; }
+  :root:not([data-s-js]) .s-loja { display: flex; flex-direction: column; margin: 0 0 36px; }
+  :root:not([data-s-js]) #stop-loja-a { grid-row: rep; }
+  :root:not([data-s-js]) #stop-loja-b { grid-row: st; }
+  :root:not([data-s-js]) #stop-loja-c { grid-row: close; }
+  .s-lens { margin: -12px -4px 0 18px; }
+  .s-say { max-width: 44ch; }
+
+  .s-threshold { display: block; margin-top: 40px; }
+  .s-stops { display: block; position: relative; padding-left: 26px; }
+  .s-stop { display: block; }
+  .s-stop + .s-stop { margin-top: 26px; }
+  .s-stop-paper { border-radius: 4px 0 0 4px; }
+  .s-cause { padding-top: 10px; }
+  /* The threshold stands on the left: every case stops at the same line. */
+  .s-threshold-line { position: absolute; left: 0; top: 0; bottom: 0; margin: 0; }
+  .s-threshold-line .c-bar { width: 6px; height: 100%; background: linear-gradient(90deg, var(--decision-light), var(--decision) 45%, var(--decision-deep)); }
+  .s-threshold-foot { margin: 30px 0 0; }
+  .s-threshold::after { background: radial-gradient(70% 34% at 30% 60%, rgba(255, 250, 240, .5), rgba(255, 250, 240, 0) 72%); }
+
+  .s-rail { grid-template-columns: minmax(0, 1fr); row-gap: 0; margin-top: 40px; padding-left: 44px; }
+  .s-rail::before { left: 2px; right: auto; top: 0; bottom: 0; width: var(--track); height: auto; background: linear-gradient(90deg, #f8f4ec, #e2dbcf 48%, #d2cabb); box-shadow: inset 1px 0 0 #fff, inset -1px 0 0 rgba(64, 50, 32, .28), 12px 0 20px -14px rgba(66, 44, 16, .45); }
+  .s-rail li { grid-template-rows: auto auto; padding: 12px 0 16px; }
+  .s-socket { position: absolute; left: -44px; top: 14px; }
+  .s-socket[data-mat="crystal"] { left: -43px; }
+  .s-socket[data-mat="decision"] { left: -39px; top: 10px; }
+  .s-step-name { grid-row: 1; margin: 0; }
+  .s-step-text { grid-row: 2; max-width: 40ch; margin-top: 3px; }
+  .s-rail li:nth-child(5)::before { left: -37px; right: auto; top: 20px; bottom: -20px; width: 4px; height: auto; background: repeating-linear-gradient(180deg, rgba(64, 50, 32, .62) 0 9px, transparent 9px 15px); }
+  .s-rail li:last-child::before { left: -39px; right: auto; top: 30px; bottom: 0; width: 8px; height: auto; border-radius: 0; background: linear-gradient(90deg, var(--decision-light), var(--decision) 40%, var(--decision-deep)); }
+  .s-limits { flex-direction: column; gap: 10px; margin-top: 30px; }
+  .s-final { margin-top: 64px; }
+  .s-final-row { flex-direction: column; align-items: stretch; }
+  .s-final-cta { width: 100%; }
+  .s-entry { text-align: left; }
+  .s-faq dl { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+}
+@media (max-width: 560px) {
+  .s-head h2 { font-size: clamp(29px, 8vw, 34px); }
+  .s-sub { font-size: 16.5px; }
+  .s-m h3 { font-size: 21px; }
+  .s-say { font-size: 15.5px; }
+  .s-ask { padding: 14px 16px 16px; }
+  .s-ask .c-body { font-size: 20px; }
+  .s-lens { padding: 28px 14px 12px; }
+  .s-v { font-size: 21px; }
+  .s-slab { padding: 14px 16px 13px; }
+  .s-slab-v { font-size: 18px; }
+  .s-reply { padding: 16px 16px 18px; }
+  .s-reply .c-body { font-size: 18px; }
+  .s-stop-paper { padding: 14px 16px 16px; }
+  .s-quote { font-size: 18px; }
+  .s-final-line { font-size: 27px; }
+}
+
+/* ---------------------------------------------------------------
+   Motion — one entry per composition, a cause and its consequence,
+   played once when it is reached; then silence. Without JavaScript,
+   with reduced motion or if the module fails, the final state shows
+   at once.
+   --------------------------------------------------------------- */
+@keyframes s-drop {
+  0% { translate: 0 -64px; opacity: 0; filter: blur(4px); }
+  60% { translate: 0 6px; opacity: 1; filter: blur(0); }
+  82% { translate: 0 -2px; }
+  100% { translate: 0 0; opacity: 1; filter: none; }
+}
+@keyframes s-turn { 0% { rotate: -180deg; scale: .6; } 70% { rotate: 10deg; scale: 1.1; } 100% { rotate: 0deg; scale: 1; } }
+@keyframes s-rebuild { 0% { clip-path: inset(0 0 100% 0); translate: 0 12px; } 100% { clip-path: inset(0 0 0 0); translate: 0 0; } }
+@keyframes s-rise { 0% { opacity: 0; translate: 0 10px; } 100% { opacity: 1; translate: 0 0; } }
+@keyframes s-draw-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes s-draw-y { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes s-pulse { from { transform: translateX(-110%); } to { transform: translateX(420%); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Como funciona: the case is laid down, the store's rule drops into place, the reply is rebuilt
+     from it — on arrival, and again each time another store is chosen. */
+  :root[data-s-motion] .s-how:not([data-seen]) .s-case { opacity: 0; translate: -48px 0; }
+  :root[data-s-motion] .s-how:not([data-seen]) .s-op-plus { opacity: 0; scale: .5; }
+  :root[data-s-motion] .s-how:not([data-seen]) .s-loja :is(.s-slab, .s-op-eq, .s-reply, .s-state) { opacity: 0; }
+  .s-case { transition: translate 900ms var(--s-settle), opacity 500ms var(--ease); }
+  .s-op-plus { transition: opacity 300ms var(--ease) 380ms, scale 520ms var(--s-spring) 380ms; }
+  .s-how[data-seen] .s-loja:not([hidden]) .s-slab { animation: s-drop 760ms var(--s-settle) 560ms both; }
+  .s-how[data-seen] .s-loja:not([hidden]) .s-op-eq { animation: s-turn 600ms var(--s-settle) 960ms both; }
+  .s-how[data-seen] .s-loja:not([hidden]) .s-reply { animation: s-rebuild 620ms var(--s-settle) 1100ms both; }
+  .s-how[data-seen] .s-loja:not([hidden]) .s-state { animation: s-rise 360ms var(--ease) 1560ms both; }
+  .s-how[data-seen] .s-loja:not([hidden]) .s-state-line .c-bar { transform-origin: left center; animation: s-draw-x 520ms var(--s-settle) 1560ms both; }
+  /* A store chosen after the entry: the same consequence, without waiting. */
+  .s-how[data-switched] .s-loja:not([hidden]) .s-slab { animation-delay: 0ms; }
+  .s-how[data-switched] .s-loja:not([hidden]) .s-op-eq { animation-delay: 300ms; }
+  .s-how[data-switched] .s-loja:not([hidden]) .s-reply { animation-delay: 420ms; }
+  .s-how[data-switched] .s-loja:not([hidden]) :is(.s-state, .s-state-line .c-bar) { animation-delay: 820ms; }
+
+  /* Quando pára: each case comes down to the line and stops; the line lights once; the causes
+     and the team's side appear. */
+  :root[data-s-motion] .s-threshold:not([data-seen]) .s-stop-paper { opacity: 0; translate: 0 -34px; }
+  :root[data-s-motion] .s-threshold:not([data-seen]) .s-cause, :root[data-s-motion] .s-threshold:not([data-seen]) .s-threshold-foot { opacity: 0; }
+  .s-stop-paper { transition: translate 760ms var(--s-settle) calc(var(--i, 0) * 150ms), opacity 360ms var(--ease) calc(var(--i, 0) * 150ms); }
+  .s-cause { transition: opacity 420ms var(--ease) calc(900ms + var(--i, 0) * 120ms); }
+  .s-threshold-foot { transition: opacity 420ms var(--ease) 1300ms; }
+  .s-threshold[data-seen] .s-threshold-line .c-pulse { animation: s-pulse 360ms var(--ease) 820ms both; }
+
+  /* Como começa: the rail is laid from the left, each step docks, the test is dashed, and the
+     groove turns solid at «Ativar». */
+  :root[data-s-motion] .s-rail:not([data-seen])::before { transform: scaleX(0); }
+  :root[data-s-motion] .s-rail:not([data-seen]) .s-socket { opacity: .2; scale: .4; }
+  :root[data-s-motion] .s-rail:not([data-seen]) li:nth-child(5)::before { clip-path: inset(0 100% 0 0); }
+  :root[data-s-motion] .s-rail:not([data-seen]) li:last-child::before { transform: scaleX(0); }
+  .s-rail::before { transform-origin: left center; transition: transform 900ms var(--s-settle); }
+  .s-socket { transition: scale 380ms var(--s-spring) calc(320ms + var(--i, 0) * 160ms), opacity 240ms var(--ease) calc(320ms + var(--i, 0) * 160ms); }
+  .s-rail li:nth-child(5)::before { clip-path: inset(0 0 0 0); transition: clip-path 520ms var(--ease) 1100ms; }
+  .s-rail li:last-child::before { transform-origin: left center; transition: transform 520ms var(--s-settle) 1420ms; }
+}
+@media (max-width: 979px) and (prefers-reduced-motion: no-preference) {
+  :root[data-s-motion] .s-rail:not([data-seen])::before { transform: scaleY(0); }
+  :root[data-s-motion] .s-rail:not([data-seen]) li:nth-child(5)::before { clip-path: inset(0 0 100% 0); }
+  :root[data-s-motion] .s-rail:not([data-seen]) li:last-child::before { transform: scaleY(0); }
+  .s-rail::before, .s-rail li:last-child::before { transform-origin: center top; }
+  :root[data-s-motion] .s-threshold:not([data-seen]) .s-stop-paper { translate: -26px 0; }
+}
+
+/* ---------------------------------------------------------------
+   Degradation. Without transparency, every translucent fill becomes the
+   opaque colour it composites to; in forced colours, meaning survives in
+   edge, dash and glyph.
+   --------------------------------------------------------------- */
+@media (prefers-reduced-transparency: reduce) {
+  .c-header, .c-header.is-scrolled { background: var(--bg-top); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .s-lens { background: radial-gradient(120% 95% at 46% 28%, #fffcf5, #f6f2e9 60%, #e9ece6 100%); }
+  .s-slab { background: linear-gradient(118deg, #f7fbfc 0, #e4eef1 30%, #d6e6eb 100%); }
+  .s-fog { background: var(--grain), linear-gradient(180deg, #eeece8, #e1dfda); box-shadow: 0 0 0 3px #e8e5df; }
+  .s-how .c-tabs { background: #f5f2eb; }
+}
+@media (forced-colors: active) {
+  .s-lens, .s-slab, .s-op, .s-reply, .s-stop-paper, .s-ask { border: 1px solid CanvasText; }
+  .s-slab { border-width: 3px; border-style: double; }
+  .s-fog, .s-socket[data-mat="trial"] { outline: 2px dashed CanvasText; }
+  .s-socket { border: 1.5px solid CanvasText; }
+  .s-op::before, .s-op::after, .s-socket[data-mat="decision"], .s-rail li:last-child::before, .s-limits li::before { background: CanvasText; forced-color-adjust: none; }
+  .s-rail::before { border: 1px solid CanvasText; background: Canvas; }
+  .s-rail li:nth-child(5)::before { background: none; border-top: 3px dashed CanvasText; }
+  .s-threshold::after { display: none; }
+  /* The chosen store stays visible without its fill. */
+  .s-how .c-tab[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+@media (forced-colors: active) and (max-width: 979px) {
+  .s-rail li:nth-child(5)::before { border-top: 0; border-left: 3px dashed CanvasText; }
+}

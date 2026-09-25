@@ -431,6 +431,112 @@ micro-pass («Acesso limitado à caixa de apoio»).
 
 **READY FOR LAUNCH HOMEPAGE VISUAL REVIEW.**
 
+## Claridade — Direção simplificada, variantes A e B — 25/09/2026
+
+**Proveniência:** pedido do utilizador (decisor humano) nesta sessão, a 25/09/2026. Excertos: «Quero uma nova
+ronda de direção para a homepage Claridade com dois objetivos ao mesmo tempo: 1. simplificar o conteúdo e a
+leitura da homepage; 2. experimentar uma direção visual mais leve, mais clara e mais memorável.» e «Quero que
+explores DUAS DIREÇÕES, sem refazer o site inteiro do zero». Modo: exploração em source e preview, sem commit,
+push, merge nem deploy. **Não aprova nenhuma variante nem substitui a homepage.**
+
+**Base:** `15fa8f0`, com alterações por registar em `website/claridade/home/` (uma ronda de art direction da
+homepage, de 25/09). Esta ronda não toca `claridade/home/` nem o C1: essas alterações ficam como estavam.
+
+**Ficheiros:**
+
+- Entradas novas, pré-renderizadas: `website/claridade-simples-a.html` e `website/claridade-simples-b.html`.
+- Código novo em `website/claridade/simples/`: `page.js` (a página, igual nas duas), `main.js`, `simples.css`
+  (estrutura e variante A) e `vidro.css` (só a B, por cima da A).
+- `scripts/build.mjs`: as duas entradas.
+- Testes: `tests/claridade-simples.test.js` (10 testes) e `tests/claridade-simples-browser.cjs` (harness de
+  20 viewports; `MRA_SIMPLES_URL` escolhe a variante). Folhas de comparação: `tests/claridade-simples-sheets.cjs`.
+
+**A mesma página nas duas variantes, em cinco momentos (antes: nove capítulos):**
+
+1. **Hero do C1**, com o caso por dentro igual byte a byte. Só o subtítulo encurta (33 → 22 palavras), a
+   partir da variante curta do Product Vision §K: «Encontra a encomenda, confirma que é de quem escreve e aplica
+   as regras que a sua loja confirmou. Quem envia é a sua equipa.»
+2. **Como funciona** — «Antes de responder, há uma operação inteira.» Três momentos (Lê o caso · Aplica as
+   regras da sua loja · Prepara para revisão) sobre uma equação: o caso + a regra que a loja confirmou = a
+   resposta. As tabs Loja A/B/C mudam só a regra e a resposta refaz-se; a Loja C pára na linha. É a «mesma
+   pergunta, três operações» (Creative Direction §4), agora dentro deste momento.
+3. **Quando pára** — «Quando não deve responder, pára — e diz porquê.» Três emails pousados na linha, cada um
+   com a etiqueta que a equipa vê (Identidade · Ação na encomenda · Decisão, `nucleo/taxonomia.py`); a causa
+   fica do lado da equipa. A névoa só aparece aqui.
+4. **Como começa** — «Configure a loja no próprio produto.» Os seis passos num carril, com o teste tracejado e
+   a linha sólida em «Ativar»; os quatro limites numa linha; a decisão final e a entrada por convite.
+5. **Perguntas frequentes**: seis, curtas.
+
+**Fundido:** «Antes da resposta» → momento 1; «As regras da sua loja» e «A mesma pergunta, três lojas» →
+momento 2; «Começa em ensaio» e «Começar» → «Como começa»; o comportamento por categoria (B1) → terceira
+paragem de «Quando pára».
+
+**Passou às perguntas:** o conflito entre duas páginas (KD-4) e a correção que se torna regra proposta (L17).
+
+**Cortado:** o Respiro (newsletters sem custo de IA, N22), o convite a meio da página, a versão ativa (L05),
+«A loja fica preparada depois da configuração» (N36), «O estado, as regras e as versões ficam no mesmo espaço»
+(L13) e a pergunta «Envia emails ou altera encomendas?», que já está nos limites. Nenhuma claim nova: o texto
+restante vem da homepage de Launch e do Product Vision §N, sem PUBLICATION READY.
+
+**Variantes:**
+
+- **A** mantém a linguagem atual: o mesmo mineral quente, os mesmos materiais e o magenta só na decisão.
+- **B «Ar»:**
+  - chão azul-acinzentado claro, pouco saturado (`#eef3f8` → `#dae3eb`), mais claro onde a luz entra;
+  - vidro só onde já tinha significado: a janela do caso, a lente dos dados, a névoa (vidro fosco), os
+    marcadores da equação e o cabeçalho;
+  - um reflexo por peça, na aresta voltada para a luz;
+  - a luz que atravessa a janela pousa no chão, do lado da equipa;
+  - uma escala gravada sob o carril;
+  - o papel continua quente e o magenta igual;
+  - com reduced-transparency, tudo passa a opaco, sem blur.
+
+**Divergências registadas, não resolvidas (decisão humana):**
+
+1. A [decisão Launch Feature Set V1](../decisoes/2026-09-24-launch-feature-set-v1.md) («Direção para a
+   adaptação da homepage») preserva o Hero e «Quando pára» do C1 congelados. As duas variantes encurtam o
+   subtítulo do hero e trocam «Quando pára» por uma composição compacta. Adotar uma delas exige decisão
+   registada sobre esses dois pontos.
+2. A B usa um chão azul e vidro. O Product Vision (J.3, G.6) afasta as cores dos hosts como cor de marca, e a
+   Creative Direction §9 exclui «vidro»; a P1 reabriu paleta e materialidade só no protótipo. Aqui o azul é
+   chão, não marca, e o vidro é semântico. A paleta final continua por aprovar.
+
+**QA executado (25/09/2026, sobre o build final):**
+
+- `npm.cmd test`: 185/185 (175 existentes + 10 novos).
+- `npm.cmd run build`: 6 entradas pré-renderizadas.
+- `tests/claridade-simples-browser.cjs`, variantes A e B: passou nos 20 viewports.
+  - Layout: sem overflow; CTA do hero acima da dobra; texto das composições novas inteiro, desobstruído e
+    ≥ 12 px; anti-cards; cada composição ≤ 1,6 ecrãs a 390×844 (a maior: «Como funciona», 1335 px).
+  - Em repouso nada se mexe; o CTA do cabeçalho fica discreto enquanto o final está no ecrã.
+  - AA medido no DOM a 1440×900 e 390×844, também com reduced-transparency: 0 falhas. O mínimo é «decisão.»
+    do C1, texto grande: 3,89:1 na A e 3,24:1 na B (limite 3:1; medida pela paragem mais escura).
+  - Magenta só em decisões; JavaScript próprio 41 745 bytes (≤ 42 kB); `page.js` nunca pedido; zero erros e zero
+    pedidos externos.
+  - Lojas por clique, teclado e toque, sem salto de layout; link do hero para «Quando pára»; diálogo com mock
+    202.
+  - Reduced-motion: estado final logo. Reduced-transparency: preenchimentos opacos, sem blur. Forced-colors
+    guardado para revisão.
+  - Sem JavaScript, com as três lojas visíveis; módulo falhado com a página final.
+- Regressões sobre o mesmo build: homepage atual (`claridade-home-browser.cjs`, 20 viewports), C1 (20), R1
+  (20) e V2 (9): passaram.
+- Medidas (atual → A e B):
+  - altura em desktop: 7240 → 3473 e 3477 px (8 → 3,9 ecrãs a 900 px);
+  - altura em mobile: 10 760 → 5935 px (12,7 → 7 ecrãs);
+  - palavras visíveis: 1341 → 757;
+  - parágrafos de 12 palavras ou mais: 38 → 20.
+- Evidência local, ignorada pelo Git:
+  - `website/qa/claridade-simples/a/` e `b/` (harness);
+  - `screens/` e `compare/`, com as folhas A | B e atual | A | B;
+  - `website/qa/claridade-simples-regression-{home,c1,r1,v2}/`.
+
+**Nota de ambiente:** nesta máquina o Chrome reporta `prefers-reduced-transparency: reduce`, e a B aparece por
+defeito no fallback opaco (aresta e reflexo mantêm-se). As capturas de revisão emulam `no-preference`.
+
+**Não houve:** teste de cinco segundos com pessoas, Safari, Firefox ou dispositivos físicos.
+
+**READY FOR SIMPLIFIED CLARIDADE DIRECTION REVIEW.**
+
 ## R1 — Sistema + Hero, reframe «Produto a trabalhar» — 23/09/2026
 
 **Proveniência:** o utilizador (decisor humano) pediu nesta sessão de 23/09/2026: «IMPLEMENTAR o

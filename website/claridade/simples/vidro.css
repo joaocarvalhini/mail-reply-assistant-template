@@ -1,0 +1,205 @@
+/* Claridade simplificada — variante B, «Ar» (25/09/2026). Exploração para revisão humana, por cima
+   de simples.css: a mesma página e a mesma estrutura, outro material.
+
+   O chão passa a um azul-acinzentado claro, pouco saturado: ar e calma, nunca o azul de um host.
+   O vidro só aparece onde já significava alguma coisa — a janela por onde se vê o caso, a lente do
+   que o sistema verificou, a névoa (vidro fosco: existe, não se vê através dele), os marcadores da
+   equação e o cabeçalho que a página atravessa. O papel continua quente: palavras humanas. O
+   magenta continua a ser só a decisão. Um reflexo por peça de vidro, na aresta voltada para a luz;
+   a luz que atravessa a janela pousa no chão, do lado da equipa. Nada mais brilha. */
+
+:root {
+  --bg: #dfe7ee;
+  --bg-top: #eef3f8;
+  --pearl: #f6f9fb;
+  --paper: #fffdf9;
+  --ink: #0e1721;
+  --graphite: #414d59;
+  --muted: #45525e;
+  --line: #cbd6e1;
+  --hair: rgba(22, 44, 70, .13);
+  --box-off: #d0dae4;
+  --lens-edge: rgba(28, 58, 92, .28);
+  --crystal-a: #f1f8fb;
+  --crystal-b: #d2e6ef;
+  --crystal-edge: rgba(22, 78, 100, .34);
+  --fog: #dfe6ec;
+  --paper-shadow: 0 0 0 1px rgba(24, 44, 70, .07), 0 1px 2px rgba(24, 44, 70, .08), 0 28px 50px -26px rgba(22, 42, 72, .5);
+  --s-lift: 0 0 0 1px rgba(24, 44, 70, .06), 0 3px 6px rgba(24, 44, 70, .07), 0 40px 64px -30px rgba(20, 40, 70, .52), 0 90px 110px -70px rgba(20, 40, 70, .3);
+  --s-ink-soft: #24303b;
+  /* Air: brighter near the top, where the light comes from, and deeper as the page goes down. */
+  --s-ground:
+    radial-gradient(70% 520px at 14% 0, rgba(255, 255, 255, .8), rgba(255, 255, 255, 0) 100%),
+    linear-gradient(180deg, #eef3f8 0, #e6edf3 640px, #e0e8ef 1400px, #dae3eb 100%);
+  --s-header: rgba(238, 243, 248, .74);
+  /* Glass: a clear pane lit from the upper left. Its rim is the only bright line. */
+  --s-glass: linear-gradient(162deg, rgba(255, 255, 255, .74) 0, rgba(246, 250, 253, .44) 42%, rgba(224, 234, 243, .52) 100%);
+  --s-glass-edge:
+    inset 0 1.5px 0 #fff, inset 1.5px 0 0 rgba(255, 255, 255, .85), inset -1px 0 0 rgba(150, 176, 204, .35), inset 0 -1px 0 rgba(150, 176, 204, .4),
+    inset 0 0 0 1px rgba(255, 255, 255, .3), 0 0 0 1px rgba(36, 66, 100, .2);
+  --s-track: linear-gradient(180deg, #fff 0, rgba(255, 255, 255, .78) 26%, rgba(214, 226, 238, .92) 62%, rgba(186, 203, 220, .96) 100%);
+  --s-track-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5), 0 0 0 1px rgba(36, 66, 100, .16), 0 1px 0 rgba(255, 255, 255, .8), 0 16px 24px -14px rgba(20, 40, 70, .45);
+  --s-op-fill: radial-gradient(circle at 34% 26%, #fff 0, rgba(255, 255, 255, .9) 18%, rgba(232, 240, 247, .66) 72%);
+  --s-op-edge: inset 0 1.5px 0 #fff, inset 0 0 0 1px rgba(255, 255, 255, .6), inset 0 -3px 6px -2px rgba(36, 66, 100, .16), 0 0 0 1px rgba(36, 66, 100, .2), 0 14px 24px -12px rgba(20, 40, 70, .5);
+  --s-op-mark: #1b2631;
+  --s-badge: rgba(255, 255, 255, .72);
+}
+
+.c-header { -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .75); }
+.c-header.is-scrolled { background: rgba(240, 245, 249, .78); box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .75), 0 1px 0 rgba(36, 66, 100, .12), 0 16px 32px -26px rgba(20, 40, 70, .55); }
+.c-cta-header { background: rgba(255, 255, 255, .6); box-shadow: inset 0 0 0 1px rgba(36, 66, 100, .18), inset 0 1px 0 #fff; }
+
+/* ---------------------------------------------------------------
+   Hero: daylight from the upper left. The window is a pane of glass
+   standing on the line, with depth behind it; the light that passes
+   through it falls on the floor under the line, on the team's side.
+   --------------------------------------------------------------- */
+.c-hero {
+  background:
+    radial-gradient(58% 64% at 8% 0, rgba(255, 255, 255, .85), rgba(255, 255, 255, 0) 70%),
+    radial-gradient(34% 38% at 57% 58%, rgba(170, 196, 222, .5), rgba(170, 196, 222, 0) 72%);
+}
+/* A pane with thickness: its bright rim, then the bevel just inside it. */
+.c-window {
+  background: var(--s-glass);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow:
+    var(--s-glass-edge), inset 0 0 0 4px rgba(255, 255, 255, .22), inset 0 0 0 5px rgba(120, 150, 184, .16),
+    0 2px 5px rgba(20, 40, 70, .06), 0 54px 96px -48px rgba(20, 40, 70, .62), 0 22px 40px -28px rgba(20, 40, 70, .36);
+}
+@media (min-width: 980px) {
+  .c-window { padding: 34px 14px 0; }
+  .c-bezel { height: 34px; }
+}
+/* The one reflection: a diagonal across the pane, from the corner that faces the light. */
+.c-window::before {
+  content: ''; position: absolute; z-index: -1; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(116deg, rgba(255, 255, 255, .88) 0, rgba(255, 255, 255, .3) 11%, rgba(255, 255, 255, 0) 24%, rgba(255, 255, 255, 0) 70%, rgba(255, 255, 255, .22) 86%, rgba(255, 255, 255, 0) 100%);
+}
+.c-bezel { color: #37434f; text-shadow: 0 1px 0 rgba(255, 255, 255, .9); }
+.c-window-title { color: #1f2a35; }
+.c-panel { background: #cfd9e3; box-shadow: inset 0 0 0 1px rgba(22, 44, 70, .16), inset 0 4px 10px rgba(22, 44, 70, .16); }
+.c-light {
+  background:
+    radial-gradient(62% 58% at 30% 16%, #fffdf8 0, #fff4e0 30%, rgba(255, 244, 224, 0) 64%),
+    radial-gradient(90% 80% at 76% 96%, #d8e4ee 0, rgba(216, 228, 238, 0) 72%),
+    linear-gradient(180deg, #fcf8f0, #f2f5f7 55%, #e1eaf2);
+  box-shadow:
+    inset 0 0 0 1px rgba(110, 134, 160, .22),
+    inset 0 0 0 2px rgba(255, 255, 255, .92),
+    inset 0 2px 0 #fff,
+    inset 0 -24px 36px -30px rgba(22, 44, 70, .32),
+    0 0 0 1px rgba(255, 255, 255, .6),
+    0 0 34px 4px rgba(255, 246, 226, .55),
+    0 -14px 80px -24px rgba(255, 244, 222, .7);
+}
+.c-plate {
+  background: radial-gradient(120% 95% at 46% 28%, rgba(255, 255, 255, .72), rgba(255, 255, 255, .26) 60%, rgba(208, 224, 238, .36) 100%);
+  box-shadow:
+    inset 0 0 0 1px var(--lens-edge), inset 0 1.5px 0 #fff, inset 0 0 0 4px rgba(255, 255, 255, .22),
+    inset 0 -4px 8px -3px rgba(22, 50, 80, .14), 0 1px 0 rgba(255, 255, 255, .8), 0 18px 28px -18px rgba(20, 40, 70, .52);
+}
+.c-email::after { background: linear-gradient(270deg, rgba(255, 244, 222, .4), rgba(255, 244, 222, 0)); }
+.c-reply::after { background: linear-gradient(90deg, rgba(255, 244, 222, .34), rgba(255, 244, 222, 0)); }
+/* The light through the window, on the floor. */
+.caso#caso .c-rail::before {
+  content: ''; position: absolute; z-index: -1; pointer-events: none; left: 27%; width: 46%; top: 6px; height: 150px;
+  background: radial-gradient(50% 56% at 50% 0, rgba(255, 249, 236, .95), rgba(255, 249, 236, .4) 46%, rgba(255, 249, 236, 0) 74%);
+}
+.c-glint { background: radial-gradient(50% 160% at 50% 0, rgba(255, 236, 244, .9), rgba(255, 236, 244, 0) 70%); }
+
+/* ---------------------------------------------------------------
+   Como funciona: the lens of the verified data is glass; the rule stays
+   crystal, brighter, cut; the operators are glass beads. The equation
+   stands in its own pool of light.
+   --------------------------------------------------------------- */
+.s-how::before {
+  content: ''; position: absolute; z-index: -1; pointer-events: none; left: -8%; right: -8%; top: 30%; bottom: -16%;
+  background: radial-gradient(50% 56% at 50% 52%, rgba(255, 255, 255, .7), rgba(255, 255, 255, 0) 72%);
+}
+.s-n { background: var(--s-badge); box-shadow: inset 0 0 0 1.5px var(--ink), inset 0 2px 0 #fff, 0 6px 12px -8px rgba(20, 40, 70, .55); }
+.s-lens {
+  background: var(--s-glass);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: var(--s-glass-edge), 0 30px 46px -26px rgba(20, 40, 70, .55);
+}
+.s-lens::before {
+  content: ''; position: absolute; z-index: -1; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(116deg, rgba(255, 255, 255, .85) 0, rgba(255, 255, 255, .2) 16%, rgba(255, 255, 255, 0) 30%);
+}
+.s-op { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.s-how .c-tabs {
+  background: rgba(255, 255, 255, .5);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4); backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow: inset 0 1px 0 #fff, inset 0 0 0 1px rgba(255, 255, 255, .55), 0 0 0 1px rgba(36, 66, 100, .14), 0 12px 22px -16px rgba(20, 40, 70, .5);
+}
+.c-tab[aria-selected="true"] { box-shadow: 0 0 0 1px rgba(24, 44, 70, .08), 0 6px 14px -8px rgba(20, 40, 70, .5); }
+.s-slab {
+  background:
+    linear-gradient(118deg, rgba(255, 255, 255, .95) 0, rgba(255, 255, 255, .2) 24%, rgba(255, 255, 255, 0) 42%, rgba(255, 255, 255, .45) 62%, rgba(255, 255, 255, 0) 64%),
+    linear-gradient(165deg, rgba(241, 248, 251, .97), rgba(209, 230, 239, .93) 70%, rgba(192, 220, 232, .97));
+  box-shadow:
+    inset 0 0 0 1px var(--crystal-edge), inset 0 0 0 2.5px rgba(255, 255, 255, .9), inset 0 0 0 3.5px rgba(22, 78, 100, .14),
+    inset 0 -4px 6px -3px rgba(22, 78, 100, .2), 0 3px 0 -.5px rgba(160, 196, 210, .85), 0 4px 0 -.5px rgba(22, 78, 100, .24),
+    0 30px 44px -22px rgba(18, 54, 80, .58);
+}
+
+/* ---------------------------------------------------------------
+   Quando pára: the fog is frosted glass — it exists, nothing is seen
+   through it. The floor under the line stays clear and bright.
+   --------------------------------------------------------------- */
+.s-fog {
+  background: var(--grain), linear-gradient(180deg, rgba(234, 240, 245, .84), rgba(219, 227, 235, .84));
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  outline-color: rgba(56, 72, 90, .5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), inset 0 0 10px 2px rgba(255, 255, 255, .45), 0 0 0 3px rgba(224, 231, 238, .7), 0 0 14px 5px rgba(224, 231, 238, .85);
+  color: #2b3641;
+}
+.s-fog > .g { color: #2b3641; }
+.s-label .c-label { background: #1f2a35; }
+.s-threshold::after { background: radial-gradient(48% 38% at 50% 64%, rgba(255, 255, 255, .72), rgba(255, 255, 255, 0) 72%); }
+.s-limits li { color: #24303b; }
+.s-limits li::before { background: rgba(36, 66, 100, .42); box-shadow: 1px 0 0 rgba(255, 255, 255, .8); }
+/* The setup rail: a glass rod, its top edge lit, over a fine engraved scale — an instrument. */
+.s-rail { --track: 12px; }
+.s-rail::before { top: 10px; border-radius: 6px; }
+.s-rail::after {
+  content: ''; position: absolute; z-index: 0; pointer-events: none; left: calc(-1 * var(--s-edge)); right: calc(-1 * var(--s-edge)); top: 27px; height: 7px;
+  background: repeating-linear-gradient(90deg, rgba(36, 66, 100, .42) 0 1px, transparent 1px 96px) 0 0 / 100% 7px no-repeat, repeating-linear-gradient(90deg, rgba(36, 66, 100, .24) 0 1px, transparent 1px 12px) 0 3px / 100% 4px no-repeat;
+  -webkit-mask: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); mask: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+}
+.s-rail li:nth-child(5)::before { background: repeating-linear-gradient(90deg, rgba(36, 56, 80, .62) 0 10px, transparent 10px 17px); }
+.s-socket[data-mat="trial"] { outline-color: rgba(36, 56, 80, .85); }
+.s-socket[data-mat="lens"] { background: rgba(255, 255, 255, .9); box-shadow: inset 0 0 0 1.5px rgba(28, 58, 92, .6), inset 0 2px 0 #fff, 0 3px 7px -2px rgba(20, 40, 70, .45); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-s-motion] .s-rail:not([data-seen])::after { opacity: 0; }
+  .s-rail::after { transition: opacity 600ms var(--ease) 700ms; }
+}
+@media (max-width: 979px) {
+  .s-rail::after { display: none; }
+  .c-hero { background: radial-gradient(90% 50% at 10% 0, rgba(255, 255, 255, .88), rgba(255, 255, 255, 0) 70%), radial-gradient(80% 40% at 50% 64%, rgba(176, 200, 224, .45), rgba(176, 200, 224, 0) 72%); }
+  .caso#caso .c-rail::before { left: 8%; width: 84%; }
+  .s-rail::before { border-radius: 6px; background: linear-gradient(90deg, #fff 0, rgba(255, 255, 255, .8) 30%, rgba(214, 226, 238, .92) 65%, rgba(186, 203, 220, .96)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5), 0 0 0 1px rgba(36, 66, 100, .16), 12px 0 20px -14px rgba(20, 40, 70, .4); }
+  .s-rail li:nth-child(5)::before { background: repeating-linear-gradient(180deg, rgba(36, 56, 80, .62) 0 9px, transparent 9px 15px); }
+  .s-threshold::after { background: radial-gradient(70% 34% at 30% 60%, rgba(255, 255, 255, .6), rgba(255, 255, 255, 0) 72%); }
+}
+
+/* Reduced transparency: every pane becomes the opaque colour it composites to; the rims and the
+   one reflection stay, so glass still reads as glass. */
+@media (prefers-reduced-transparency: reduce) {
+  .c-header, .c-header.is-scrolled { background: var(--bg-top); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .c-cta-header { background: #fbfcfd; }
+  .c-window { background: linear-gradient(162deg, #fbfcfe, #eef3f7 42%, #e6edf3); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .c-plate { background: radial-gradient(120% 95% at 46% 28%, #fefefd, #f4f6f7 60%, #e7eef4 100%); }
+  .s-lens { background: linear-gradient(162deg, #fcfdfe, #f0f4f8 42%, #e8eef4); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .s-op { background: radial-gradient(circle at 34% 26%, #ffffff, #fdfeff 18%, #edf2f7 72%); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .s-how .c-tabs { background: #f1f5f9; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .s-n { background: #f7f9fb; }
+  .s-slab { background: linear-gradient(118deg, #f9fcfd 0, #e5f0f5 30%, #d3e7ef 100%); }
+  .s-fog { background: var(--grain), linear-gradient(180deg, #ebf0f4, #dde4ea); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 0 0 3px #e2e8ee; }
+  .s-rail::before { background: linear-gradient(180deg, #ffffff 0, #f7f9fb 26%, #dbe4ee 62%, #bfd0e0 100%); }
+}
+@media (forced-colors: active) {
+  .c-window::before, .s-lens::before, .caso#caso .c-rail::before, .s-how::before, .s-rail::after { display: none; }
+}

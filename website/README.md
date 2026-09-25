@@ -51,6 +51,19 @@ em preview, mas não vão para o site público antes de estarem PUBLICATION READ
 ([Product Vision §N](../docs/product/PRODUCT-VISION-WEBSITE.md)). O `dist/` inclui esta página: não se
 publica antes disso.
 
+### Direção simplificada — variantes A e B
+
+Exploração de 25/09/2026, para revisão humana: a mesma homepage em cinco momentos (hero, como funciona,
+quando pára, como começa, perguntas), em duas variantes comparáveis. **`claridade-simples-a.html`** mantém a
+linguagem atual; **`claridade-simples-b.html`** junta o material «Ar» (azul-acinzentado, vidro, lente). Código
+só em `claridade/simples/` (`page.js` é o mesmo nas duas; `vidro.css` só na B). Não altera `claridade/home/`
+nem o C1. As claims são as da homepage de Launch, sem nenhuma PUBLICATION READY.
+
+QA: `node tests/claridade-simples-browser.cjs` (`MRA_SIMPLES_URL` escolhe a variante, A por defeito;
+evidência em `qa/claridade-simples/a|b/`). Capturas e folhas de comparação A | B e atual | A | B:
+`node tests/claridade-simples-sheets.cjs` (em `qa/claridade-simples/screens/` e `compare/`). Registo em
+[DIRECTION-PROTOTYPE.md](../docs/website-v3/DIRECTION-PROTOTYPE.md).
+
 ## Website atual (V2)
 
 Website independente em HTML, CSS e módulos JavaScript. O redesenho mantém a stack existente e acrescenta uma cena Three.js. A automação Python, as bases de dados e o deploy do produto não são utilizados pelo website.

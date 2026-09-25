@@ -5,6 +5,7 @@ import { renderPage } from '../components/page.js';
 import { renderDirection } from '../direction/page.js';
 import { renderClaridade } from '../claridade/page.js';
 import { renderHome } from '../claridade/home/page.js';
+import { renderSimples } from '../claridade/simples/page.js';
 import { validatePricing, pricing } from '../content/pricing.js';
 
 const root=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
@@ -28,5 +29,10 @@ const claridadeShell=await readFile(path.join(root,'claridade.html'),'utf8');
 await writeFile(path.join(output,'claridade.html'),claridadeShell.replace('<div id="claridade-app"></div>',`<div id="claridade-app">${renderClaridade()}</div>`));
 const homeShell=await readFile(path.join(root,'claridade-home.html'),'utf8');
 await writeFile(path.join(output,'claridade-home.html'),homeShell.replace('<div id="claridade-app"></div>',`<div id="claridade-app">${renderHome()}</div>`));
+// Simplified direction, two comparable variants: the same page, A and B differ only in material.
+for(const variant of ['a','b']){
+ const simplesShell=await readFile(path.join(root,`claridade-simples-${variant}.html`),'utf8');
+ await writeFile(path.join(output,`claridade-simples-${variant}.html`),simplesShell.replace('<div id="claridade-app"></div>',`<div id="claridade-app">${renderSimples()}</div>`));
+}
 async function total(dir){let bytes=0,files=0;for(const file of await readdir(dir,{withFileTypes:true})){const p=path.join(dir,file.name);if(file.isDirectory()){const t=await total(p);bytes+=t.bytes;files+=t.files}else{bytes+=(await lstat(p)).size;files++}}return {bytes,files}}
 console.log(JSON.stringify({output,...await total(output),prerendered:true}));
