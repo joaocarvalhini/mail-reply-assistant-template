@@ -22,6 +22,29 @@ NONCE_1 = "22222222-2222-4222-8222-222222222222"
 NONCE_2 = "33333333-3333-4333-8333-333333333333"
 
 
+def _bootstrap_que_falha(limite: int):
+    """Um `sqlite3.connect` cuja ligação levanta OperationalError no
+    `limite`-ésimo statement — um crash a meio do bootstrap inicial do
+    ledger. O `connect` verdadeiro é capturado ANTES do patch para a fábrica
+    não recursar. (`mock` é importado mais abaixo no ficheiro; na execução
+    dos testes já existe.)"""
+    real = sqlite3.connect
+
+    class Falhante(sqlite3.Connection):
+        def __init__(self, *a: object, **k: object) -> None:
+            super().__init__(*a, **k)
+            self._feitos = 0
+
+        def execute(self, sql: str, *a: object, **k: object):  # noqa: ANN202
+            self._feitos += 1
+            if self._feitos == limite:
+                raise sqlite3.OperationalError("crash simulado no bootstrap")
+            return super().execute(sql, *a, **k)
+
+    return mock.patch.object(
+        sqlite3, "connect", lambda c, **k: real(c, factory=Falhante, **k))
+
+
 class Livro(unittest.TestCase):
     """J.1 — o ledger: criação, chave, estados, duas fases, orçamento."""
 
@@ -91,6 +114,42 @@ class Livro(unittest.TestCase):
         with self.assertRaises(livro.ErroLivro):
             livro.abrir(self.caminho)
         self.assertEqual(self.caminho.read_bytes(), b"isto nao e sqlite")
+
+    def test_bootstrap_inicial_e_tudo_ou_nada(self) -> None:
+        """HIGH 2 — um crash depois de qualquer statement do bootstrap não
+        publica schema parcial: ou a base nasce completa (tabelas + versão),
+        ou não nasce nada, e a abertura seguinte inicializa de raiz SEM
+        reparação manual. Statements: 1 PRAGMA, 2 BEGIN, 3–5 CREATEs, 6
+        INSERT da versão."""
+        self.con.close()
+        self.caminho.unlink()
+        for limite in (1, 2, 3, 4, 5, 6):
+            with self.subTest(limite=limite):
+                with _bootstrap_que_falha(limite):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        livro.abrir(self.caminho)
+                if self.caminho.is_file():
+                    ro = sqlite3.connect(
+                        f"file:{self.caminho.as_posix()}?mode=ro", uri=True)
+                    try:
+                        parciais = ro.execute(
+                            "SELECT name FROM sqlite_master "
+                            "WHERE type='table'").fetchall()
+                    finally:
+                        ro.close()
+                    self.assertEqual(parciais, [])
+                con = livro.abrir(self.caminho)
+                try:
+                    self.assertEqual(
+                        con.execute("SELECT valor FROM meta "
+                                    "WHERE chave='esquema'").fetchone(),
+                        ("1",))
+                    tabelas = {l[0] for l in con.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'")}
+                    self.assertEqual(tabelas, {"meta", "tentativas", "passos"})
+                finally:
+                    con.close()
+                self.caminho.unlink()
 
     def test_sem_coluna_para_segredos(self) -> None:
         for tabela in ("tentativas", "passos"):
@@ -432,9 +491,12 @@ class Validacao(unittest.TestCase):
 
 from unittest import mock  # noqa: E402
 
+import json  # noqa: E402
+import shutil  # noqa: E402
 import stat  # noqa: E402
 
-from admissao import gerar  # noqa: E402
+from admissao import ficha as ficha_admissao  # noqa: E402
+from admissao import gerar, moldes  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
 LEASE = "2026-09-20T10:30:00.000Z"
@@ -596,6 +658,30 @@ class Captura(BaseHost):
         self.assertIn(f"AGENT_TOKEN={TOKEN_FALSO}",
                       Path("env/loja-x.env").read_text(encoding="utf-8"))
 
+    def test_fsync_do_diretorio_falhado_aborta_a_captura(self) -> None:
+        """HIGH 4 — em POSIX uma falha real do fsync do diretório (a garantia
+        de durabilidade do rename) NÃO é engolida: a captura propaga, não
+        nasce tentativa no ledger, nenhum passo corre, e o token não aparece
+        na exceção nem nos logs. No Windows o os.open do diretório já levanta
+        OSError — o mesmo caminho de falha."""
+        real_fsync = os.fsync
+        chamadas = {"n": 0}
+
+        def fsync_falso(fd: int) -> None:
+            chamadas["n"] += 1
+            if chamadas["n"] == 1:
+                return real_fsync(fd)  # o fsync do FICHEIRO passa
+            raise OSError("fsync do diretorio falhou (simulado)")
+
+        with mock.patch("nucleo.ficheiros._fsync_diretorio_suportado",
+                        return_value=True), \
+                mock.patch.object(os, "fsync", fsync_falso):
+            with self.assertRaises(OSError) as ctx:
+                self.adotar()
+        self.assertIsNone(livro.obter(self.con, JOB, NONCE_1))
+        self.assertNotIn(TOKEN_FALSO, str(ctx.exception))
+        self.assertNotIn(TOKEN_FALSO, self.texto_de_logs())
+
     def test_merge_impoe_as_quatro_chaves_e_preserva_o_resto(self) -> None:
         Path("env").mkdir()
         Path("env/loja-x.env").write_text(
@@ -710,6 +796,106 @@ class PassosLocais(BaseHost):
                   for p in sorted(Path("lojas").rglob("*")) if p.is_file()}
         self.assertEqual(antes, depois)
 
+    def _replace_que_falha_no(self, nome: str):
+        """Um os.replace que levanta OSError quando o alvo é `nome` — um
+        crash exatamente na publicação daquele ficheiro."""
+        real = os.replace
+
+        def falso(src: object, dst: object) -> None:
+            if Path(str(dst)).name == nome:
+                raise OSError(f"crash simulado na publicacao de {nome}")
+            real(src, dst)
+
+        return mock.patch.object(os, "replace", falso)
+
+    def test_crash_no_politicas_nao_publica_parcial_e_o_rerun_converge(self) -> None:
+        """HIGH 1A — um crash a meio do passo nunca deixa um politicas.md
+        truncado que o rerun reteria como «edição humana» (sha desconhecido):
+        ou o ficheiro não existe, ou está íntegro. O temp órfão é varrido à
+        entrada e o rerun converge para os bytes canónicos."""
+        with self._replace_que_falha_no("politicas.md"):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_lojas_dir("loja-x")
+        alvo = Path("lojas/loja-x/knowledge/politicas.md")
+        self.assertFalse(alvo.exists())
+        # Um temp órfão de um crash real (sem cleanup da exceção) também é
+        # varrido à entrada do passo seguinte.
+        Path("lojas/loja-x/knowledge").mkdir(parents=True, exist_ok=True)
+        orfao = Path("lojas/loja-x/knowledge/.politicas.md.tmp-99999")
+        orfao.write_bytes(b"metade de um ficheiro de um crash antigo")
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertFalse(orfao.exists())
+        esperado = moldes.base_de_conhecimento(
+            ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
+        self.assertEqual(alvo.read_bytes(), esperado)
+        # E o rerun seguinte é um no-op byte a byte — convergido.
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(alvo.read_bytes(), esperado)
+
+    def test_crash_na_ficha_nao_publica_json_parcial(self) -> None:
+        """HIGH 1B — crash exatamente na publicação da ficha.json: nunca fica
+        um JSON parcial no disco; o rerun converge para a ficha íntegra."""
+        with self._replace_que_falha_no("ficha.json"):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_lojas_dir("loja-x")
+        alvo = Path("estado/loja-x/ficha.json")
+        if alvo.exists():
+            json.loads(alvo.read_text(encoding="utf-8"))  # nunca parcial
+        provisionador._passo_lojas_dir("loja-x")
+        dados = json.loads(alvo.read_text(encoding="utf-8"))
+        self.assertEqual(dados["loja"], "loja-x")
+        self.assertIn("gerados", dados)
+
+    def test_ficha_corrompida_por_fora_e_falha_deterministica(self) -> None:
+        """HIGH 1B — o simétrico: um ficheiro parcial que NÃO foi o
+        provisionador a escrever (edição/corrupção externa) não é
+        sobrescrito nem confirmado: falha determinística, sem ACK."""
+        Path("estado/loja-x").mkdir(parents=True)
+        Path("estado/loja-x/ficha.json").write_bytes(b"{isto nao e json")
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(Path("estado/loja-x/ficha.json").read_bytes(),
+                         b"{isto nao e json")
+
+    def test_edicao_humana_real_continua_protegida(self) -> None:
+        """HIGH 1C — uma edição humana genuína (ficheiro completo, sha
+        desconhecido) NUNCA é sobrescrita pelo rerun."""
+        provisionador._passo_lojas_dir("loja-x")
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        edicao = politicas.read_bytes() + b"\nNota humana: prazo alargado.\n"
+        politicas.write_bytes(edicao)
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(politicas.read_bytes(), edicao)
+
+    def test_crash_nas_fixtures_nao_publica_pasta_parcial(self) -> None:
+        """HIGH 1A — a cópia das fixtures também é tudo-ou-nada: um crash a
+        meio não publica uma pasta truncada que o rerun tomaria por completa
+        («já existe»). O temp é removido e o rerun copia tudo."""
+        molde = REPO / "lojas" / "exemplo" / "fixtures"
+        if not molde.is_dir():
+            self.skipTest("o molde deste checkout nao tem fixtures")
+
+        def copytree_falso(src: object, dst: object, *a: object, **k: object) -> None:
+            alvo_tmp = Path(str(dst))
+            alvo_tmp.mkdir(parents=True)
+            (alvo_tmp / "parcial.bin").write_bytes(b"metade")
+            raise OSError("crash simulado a meio da copia")
+
+        with mock.patch.object(shutil, "copytree", copytree_falso):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_lojas_dir("loja-x")
+        self.assertFalse(Path("lojas/loja-x/fixtures").exists())
+        self.assertEqual(list(Path("lojas/loja-x").glob(".fixtures.tmp-*")), [])
+        provisionador._passo_lojas_dir("loja-x")
+        destino = Path("lojas/loja-x/fixtures")
+        for f in molde.rglob("*"):
+            if f.is_file():
+                self.assertEqual(
+                    (destino / f.relative_to(molde)).read_bytes(),
+                    f.read_bytes())
+        self.assertEqual(
+            list(Path("lojas/loja-x").rglob("*.tmp-*")), [])
+
     def test_lojas_dir_recusa_o_proprio_molde(self) -> None:
         """A guarda `confirmar_fora_do_exemplo` protege `lojas/exemplo` mesmo
         quando o payload traz o slug "exemplo" (válido para o slug_valido)."""
@@ -761,6 +947,30 @@ class Runner(BaseHost):
         self.assertTrue(Path("estado/loja-x/assistente.db").is_file())
         self.assertTrue(Path("estado/loja-x/descoberta.db").is_file())
         self.assertNotIn(TOKEN_FALSO, self.texto_de_logs())
+
+    def test_crash_no_side_effect_nao_confirma_o_passo_e_o_rerun_converge(self) -> None:
+        """HIGH 1 — side effect → feito_em: um crash DENTRO do side effect não
+        marca nada no ledger (sem feito_em, sem ACK), e a invocação seguinte
+        reexecuta o passo convergindo para os bytes canónicos."""
+        t = self.adotar()
+        real = os.replace
+
+        def replace_falso(src: object, dst: object) -> None:
+            if Path(str(dst)).name == "politicas.md":
+                raise OSError("crash simulado dentro do passo")
+            real(src, dst)
+
+        with mock.patch.object(os, "replace", replace_falso):
+            self.assertEqual(self.correr(t), "falha_local")
+        self.assertIsNone(livro.passo(self.con, t, "lojas_dir"))
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "running")  # a tentativa continua viva
+        self.assertEqual(self.correr(final), "concluida")
+        esperado = moldes.base_de_conhecimento(
+            ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
+        self.assertEqual(
+            Path("lojas/loja-x/knowledge/politicas.md").read_bytes(), esperado)
 
     def _contadores(self) -> dict[str, mock.Mock]:
         """Os side effects reais, embrulhados em mocks que contam."""

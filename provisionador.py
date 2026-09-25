@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -48,6 +49,7 @@ from descoberta.candidatos import ErroCandidato
 from nucleo import livro
 from nucleo import registo as nucleo_registo
 from nucleo.config import ESTADO, LOJAS, ler_ambiente, pasta_de_estado, slug_valido
+from nucleo.ficheiros import escrever_atomico
 from nucleo.http import _com_retentativa
 from nucleo.texto import definir_loja, log, saida_utf8
 
@@ -308,36 +310,11 @@ def _merge_env(slug: str, token: str, existente: str) -> str:
 
 
 def _escrever_atomico(alvo: Path, conteudo: bytes) -> None:
-    """temp no MESMO diretório → write+flush+fsync → chmod 600 → os.replace →
-    fsync do diretório (best-effort). Um crash nunca expõe ficheiro parcial:
-    ou o ficheiro antigo íntegro, ou o novo íntegro. Em qualquer falha o temp
-    é removido antes de propagar."""
-    tmp = alvo.parent / f".{alvo.name}.tmp-{os.getpid()}"
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(conteudo)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass  # Windows: a proteção real é a ACL da conta
-        os.replace(tmp, alvo)
-        try:
-            dfd = os.open(alvo.parent, os.O_RDONLY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
-        except OSError:
-            pass  # não há fsync de diretório no Windows
-    except BaseException:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    """A captura do AGENT_TOKEN: a primitiva partilhada com o modo 600
+    obrigatório — o ficheiro tem um segredo desde o primeiro byte. Um crash
+    nunca expõe ficheiro parcial: ou o antigo íntegro, ou o novo íntegro.
+    Mantida com nome próprio porque os testes patcheiam ESTA função."""
+    escrever_atomico(alvo, conteudo, modo=0o600)
 
 
 def capturar_token(slug: str, token: str) -> None:
@@ -416,13 +393,36 @@ def _passo_estado_dir(slug: str) -> None:
         raise FalhaTransitoria(redigir(e)) from e
 
 
+def _limpar_temps(pasta: Path) -> None:
+    """Apaga temps órfãos do nosso padrão `.*.tmp-*` (crash entre o temp e o
+    rename). Só debaixo da pasta dada, só o nosso padrão; uma falha a remover
+    um órfão não pode impedir o passo — o próximo arranque tenta outra vez."""
+    if not pasta.is_dir():
+        return
+    for orfao in pasta.rglob(".??*.tmp-*"):
+        try:
+            if orfao.is_dir() and not orfao.is_symlink():
+                shutil.rmtree(orfao, ignore_errors=True)
+            else:
+                orfao.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _passo_lojas_dir(slug: str) -> None:
     """E.4 — o esqueleto de `lojas/<slug>/` renderizado do molde, com a ficha
     gravada e os sha registados. Com a ficha vazia da Fase 1, `loja.toml`
     fica `retido` (não há BLOQUEANTES): a loja existe mas não fica operável —
     exatamente o «instalar apenas o necessário». Idempotente por comparação
-    de bytes; edições humanas ficam retidas pela proteção de posse do gerar."""
+    de bytes; edições humanas ficam retidas pela proteção de posse do gerar.
+
+    As escritas do gerar/ficha são atómicas (nucleo/ficheiros.py): um crash
+    nunca deixa um ficheiro parcial que no retry seria retido como «editado
+    à mão» — o temp órfão é varrido à entrada e o ficheiro converge para os
+    bytes canónicos."""
     destino = LOJAS / slug
+    _limpar_temps(destino)
+    _limpar_temps(ESTADO / slug)
     try:
         f = ficha.carregar(slug)
         ficheiros = gerar.plano(f, destino, producao=True)

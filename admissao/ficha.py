@@ -48,6 +48,7 @@ import unicodedata
 
 from admissao.campos import ESTADOS, ESTADOS_UTILIZAVEIS, POR_CHAVE, SIM_NAO
 from nucleo.config import pasta_de_estado
+from nucleo.ficheiros import escrever_atomico
 
 FICHA_VERSAO = 1
 
@@ -279,12 +280,15 @@ def gravar(ficha: Ficha, origem: str = "admissao") -> Path:
         copias = pasta(ficha.loja) / "backups"
         copias.mkdir(parents=True, exist_ok=True)
         marca = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M")
-        (copias / f"ficha-{marca}.json").write_bytes(alvo.read_bytes())
+        escrever_atomico(copias / f"ficha-{marca}.json", alvo.read_bytes())
         antigas = sorted(copias.glob("ficha-*.json"))
         for velha in antigas[:-COPIAS]:
             velha.unlink()
 
-    alvo.write_bytes(ficha.para_json().encode("utf-8"))
+    # Atómica (temp + fsync + rename): um crash nunca publica uma ficha a
+    # meio, que no arranque seguinte falharia o parse como se o ficheiro
+    # estivesse corrompido por fora.
+    escrever_atomico(alvo, ficha.para_json().encode("utf-8"))
 
     linhas = _diferencas(antes, ficha.campos)
     if linhas:

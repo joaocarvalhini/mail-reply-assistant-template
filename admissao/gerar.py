@@ -30,6 +30,7 @@ haver gerador nenhum.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,7 @@ from pathlib import Path
 from admissao import guardas, moldes
 from admissao.campos import BLOQUEANTES
 from admissao.ficha import Ficha
+from nucleo.ficheiros import escrever_atomico
 
 MOLDE = Path("lojas/exemplo")
 
@@ -188,9 +190,13 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
     ficheiro nenhum, e portanto não reescreve o prefixo em cache -- que custa
     cerca de vinte cêntimos de cada vez, sem nada o reportar.
 
-    `write_bytes` e nunca `write_text`: no Windows o `write_text` traduz o \\n
-    para \\r\\n, e um ficheiro cujos bytes dependem do sistema operativo deixa
-    de poder ser comparado com o que se acabou de renderizar.
+    As escritas são atómicas (nucleo/ficheiros.py: temp pontilhado no mesmo
+    diretório → fsync → rename): um crash nunca publica um ficheiro a meio,
+    que no rerun seguinte seria retido como «editado à mão» por ter um sha
+    desconhecido. `bytes` de ponta a ponta, nunca `write_text`: no Windows o
+    `write_text` traduz o \\n para \\r\\n, e um ficheiro cujos bytes dependem
+    do sistema operativo deixa de poder ser comparado com o que se acabou de
+    renderizar.
     """
     tocados: list[str] = []
     for ficheiro in ficheiros:
@@ -208,14 +214,24 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
             continue
         alvo = destino / ficheiro.relativo
         alvo.parent.mkdir(parents=True, exist_ok=True)
-        alvo.write_bytes(ficheiro.conteudo.encode("utf-8"))
+        escrever_atomico(alvo, ficheiro.conteudo.encode("utf-8"))
         tocados.append(ficheiro.relativo)
         if ficheiro.relativo not in A_COPIAR:
             ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
 
     fixtures = MOLDE / "fixtures"
-    if fixtures.is_dir() and not (destino / "fixtures").is_dir():
-        shutil.copytree(fixtures, destino / "fixtures")
+    alvo_fixtures = destino / "fixtures"
+    if fixtures.is_dir() and not alvo_fixtures.is_dir():
+        # temp pontilhado + rename: um crash a meio da cópia não publica uma
+        # pasta de fixtures truncada, que o rerun seguinte trataria como
+        # completa («já existe»). O órfão é varrido à entrada do passo.
+        tmp = destino / f".fixtures.tmp-{os.getpid()}"
+        try:
+            shutil.copytree(fixtures, tmp)
+            os.replace(tmp, alvo_fixtures)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
         tocados.append("fixtures/")
     return tocados
 

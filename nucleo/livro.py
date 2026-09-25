@@ -58,8 +58,15 @@ PASSO_PAYLOAD_VALIDADO = "payload_validado"
 # inteira à versão alvo, ou o rollback a deixa byte a byte como estava.
 _MIGRACOES: dict[int, Callable[[sqlite3.Connection], None]] = {}
 
-_CRIACAO = """
-CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+# Um statement por elemento: o bootstrap inicial corre dentro de um BEGIN
+# explícito (ver abrir()) — o executescript faz commit implícito entre
+# statements, e um crash a meio deixava um schema parcial que o pré-exame
+# seguinte recusava como «estrutura desconhecida», exigindo reparação manual.
+_CRIACAO = (
+    """
+CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT NOT NULL)
+""",
+    """
 CREATE TABLE IF NOT EXISTS tentativas (
     job_id          TEXT NOT NULL,
     claim_nonce     TEXT NOT NULL,
@@ -75,7 +82,9 @@ CREATE TABLE IF NOT EXISTS tentativas (
     terminado_em    TEXT,
     ack_em          TEXT,
     PRIMARY KEY (job_id, claim_nonce)
-);
+)
+""",
+    """
 CREATE TABLE IF NOT EXISTS passos (
     job_id      TEXT NOT NULL,
     claim_nonce TEXT NOT NULL,
@@ -85,8 +94,9 @@ CREATE TABLE IF NOT EXISTS passos (
     PRIMARY KEY (job_id, claim_nonce, passo),
     FOREIGN KEY (job_id, claim_nonce)
         REFERENCES tentativas (job_id, claim_nonce)
-);
-"""
+)
+""",
+)
 
 _TABELAS = {"meta", "tentativas", "passos"}
 
@@ -231,11 +241,12 @@ def abrir(caminho: Path) -> sqlite3.Connection:
             "Nada foi escrito."
         )
     con = sqlite3.connect(caminho)
-    # Sem isto o SQLite aceita passos de tentativas que não existem — a FK do
-    # schema passa a valer de facto.
-    con.execute("PRAGMA foreign_keys = ON")
-    if versao and versao < SCHEMA_VERSAO:
-        try:
+    try:
+        # Antes de qualquer BEGIN: o PRAGMA foreign_keys é no-op dentro de
+        # uma transação. Sem isto o SQLite aceita passos de tentativas que
+        # não existem — a FK do schema passa a valer de facto.
+        con.execute("PRAGMA foreign_keys = ON")
+        if versao and versao < SCHEMA_VERSAO:
             con.execute("BEGIN")
             for alvo in range(versao + 1, SCHEMA_VERSAO + 1):
                 _MIGRACOES[alvo](con)  # presença garantida acima
@@ -244,19 +255,24 @@ def abrir(caminho: Path) -> sqlite3.Connection:
                 "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
                 (str(SCHEMA_VERSAO),),
             )
-            con.commit()
-        except BaseException:
-            con.rollback()
-            con.close()
-            raise
-    else:
-        con.executescript(_CRIACAO)
-        con.execute(
-            "INSERT INTO meta (chave, valor) VALUES ('esquema', ?) "
-            "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
-            (str(SCHEMA_VERSAO),),
-        )
+        else:
+            # Bootstrap inicial: schema completo + versão, tudo-ou-nada na
+            # MESMA transação. Um crash a meio não deixa nada publicado: o
+            # rollback desfaz os CREATEs e a abertura seguinte reinicializa
+            # de raiz, sem reparação manual.
+            con.execute("BEGIN")
+            for ddl in _CRIACAO:
+                con.execute(ddl)
+            con.execute(
+                "INSERT INTO meta (chave, valor) VALUES ('esquema', ?) "
+                "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+                (str(SCHEMA_VERSAO),),
+            )
         con.commit()
+    except BaseException:
+        con.rollback()
+        con.close()
+        raise
     _chmod(caminho, 0o600)
     return con
 
