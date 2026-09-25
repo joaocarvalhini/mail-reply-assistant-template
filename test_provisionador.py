@@ -432,11 +432,26 @@ class Validacao(unittest.TestCase):
 
 from unittest import mock  # noqa: E402
 
+import stat  # noqa: E402
+
 from admissao import gerar  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
 LEASE = "2026-09-20T10:30:00.000Z"
 TOKEN_NOVO = "b" * 43
+
+
+def _stat_falso(modo: int, uid: int = 0) -> os.stat_result:
+    return os.stat_result((modo, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+
+
+def _lstat_integro(caminho: object) -> os.stat_result:
+    """A cadeia perfeita do helper: ficheiro regular root 0755, pais
+    diretórios root 0755. O helper não existe no Windows de dev, por isso o
+    harness corre o pre-check real contra estes metadados."""
+    if Path(str(caminho)).name == "ativar-sincronizar":
+        return _stat_falso(stat.S_IFREG | 0o755)
+    return _stat_falso(stat.S_IFDIR | 0o755)
 
 
 class _Resp:
@@ -508,6 +523,11 @@ class BaseHost(unittest.TestCase):
         molde.start()
         self.logs = mock.patch.object(
             provisionador, "log", autospec=True).start()
+        # O helper privilegiado não existe no Windows de dev: o pre-check
+        # real corre contra metadados íntegros falsos, e o sudo é um Mock —
+        # nenhum teste toca em systemd ou sudo reais.
+        mock.patch.object(provisionador, "_lstat", _lstat_integro).start()
+        self.sudo = mock.patch.object(provisionador, "_sudo_ativar").start()
         self.addCleanup(mock.patch.stopall)
         self.con = livro.abrir(livro.caminho_padrao())
         self.addCleanup(self.con.close)
@@ -1212,6 +1232,116 @@ class Main(BaseHost):
         assert morta is not None
         self.assertEqual(morta.estado, "stale")
         self.assertIsNone(livro.tentativa_pendente(self.con))
+
+
+class HelperPrivilegiado(BaseHost):
+    """J.5.11–15 — o pre-check lstat + cadeia antes de qualquer sudo; e
+    J.5.19 — o conteúdo das units novas."""
+
+    def _mapa_integro(self) -> dict[str, object]:
+        mapa: dict[str, object] = {}
+        for i, comp in enumerate(provisionador._cadeia_helper()):
+            modo = (stat.S_IFREG if i == 0 else stat.S_IFDIR) | 0o755
+            mapa[str(comp)] = _stat_falso(modo)
+        return mapa
+
+    def _correr_com(self, mapa: dict[str, object]) -> None:
+        def lstat_falso(caminho: object) -> os.stat_result:
+            entrada = mapa[str(caminho)]
+            if isinstance(entrada, BaseException):
+                raise entrada
+            assert isinstance(entrada, os.stat_result)
+            return entrada
+        mock.patch.object(provisionador, "_lstat", lstat_falso).start()
+        provisionador._passo_sincronizar_timer("loja-x")
+
+    def test_helper_integro_invoca_sudo_apenas_com_o_slug(self) -> None:
+        """J.5.12 — cadeia íntegra: o passo corre e o sudo recebe apenas o
+        slug, nunca paths nem segredos (argv é visível em `ps`)."""
+        self._correr_com(self._mapa_integro())
+        self.sudo.assert_called_once_with("loja-x")
+
+    def test_helper_symlink_e_recusado_sem_sudo(self) -> None:
+        """J.5.11 — um symlink no lugar do helper: FalhaDeterministica e o
+        sudo NUNCA é invocado."""
+        mapa = self._mapa_integro()
+        helper = str(provisionador.HELPER_SINCRONIZAR)
+        mapa[helper] = _stat_falso(stat.S_IFLNK | 0o777)
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            self._correr_com(mapa)
+        self.sudo.assert_not_called()
+
+    def test_cadeia_escrita_por_group_e_recusada_sem_sudo(self) -> None:
+        """J.5.13 — um elemento da cadeia writable por group/other."""
+        mapa = self._mapa_integro()
+        pai = str(provisionador.HELPER_SINCRONIZAR.parent)
+        mapa[pai] = _stat_falso(stat.S_IFDIR | 0o775)
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            self._correr_com(mapa)
+        self.sudo.assert_not_called()
+
+    def test_helper_sem_dono_root_e_recusado_sem_sudo(self) -> None:
+        """J.5.14 — st_uid != 0."""
+        mapa = self._mapa_integro()
+        helper = str(provisionador.HELPER_SINCRONIZAR)
+        mapa[helper] = _stat_falso(stat.S_IFREG | 0o755, uid=1000)
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            self._correr_com(mapa)
+        self.sudo.assert_not_called()
+
+    def test_helper_escrito_por_outros_e_recusado_sem_sudo(self) -> None:
+        """J.5.15 — o próprio helper writable por group/other."""
+        mapa = self._mapa_integro()
+        helper = str(provisionador.HELPER_SINCRONIZAR)
+        mapa[helper] = _stat_falso(stat.S_IFREG | 0o766)
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            self._correr_com(mapa)
+        self.sudo.assert_not_called()
+
+    def test_helper_ausente_e_transitorio_sem_sudo(self) -> None:
+        """O bootstrap pode ainda não ter instalado o helper: transitório e
+        bounded, não uma condenação da tentativa."""
+        mapa = self._mapa_integro()
+        mapa[str(provisionador.HELPER_SINCRONIZAR)] = FileNotFoundError()
+        with self.assertRaises(provisionador.FalhaTransitoria):
+            self._correr_com(mapa)
+        self.sudo.assert_not_called()
+
+    def test_sudo_que_falha_e_transitorio(self) -> None:
+        """sudoers por configurar ou systemctl a falhar: transitório."""
+        self.sudo.side_effect = provisionador.subprocess.CalledProcessError(
+            1, "sudo")
+        with self.assertRaises(provisionador.FalhaTransitoria):
+            self._correr_com(self._mapa_integro())
+        self.sudo.assert_called_once_with("loja-x")
+
+    def test_units_novas_tem_o_conteudo_criticado(self) -> None:
+        """J.5.19 — asserções de conteúdo sobre as units e o helper."""
+        servico = (REPO / "deploy" / "sincronizar@.service").read_text(
+            encoding="utf-8")
+        self.assertIn("ConditionPathExists=/opt/assistente/sincronizar.py",
+                      servico)
+        self.assertNotIn("[Install]", servico.splitlines())
+        timer = (REPO / "deploy" / "sincronizar@.timer").read_text(
+            encoding="utf-8")
+        self.assertIn("Unit=sincronizar@%i.service", timer)
+        prov = (REPO / "deploy" / "provisionador.service").read_text(
+            encoding="utf-8")
+        # A exceção deliberada: o sudo do passo precisa de setuid. As
+        # diretivas (não os comentários que a documentam) é que mandam.
+        diretivas = [l for l in prov.splitlines() if not l.startswith("#")]
+        self.assertNotIn("NoNewPrivileges=true", diretivas)
+        self.assertNotIn("RestrictSUIDSGID=true", diretivas)
+        self.assertIn("Type=oneshot", diretivas)
+        helper = (REPO / "deploy" / "ativar-sincronizar.sh").read_text(
+            encoding="utf-8")
+        self.assertIn("set -eu", helper)
+        self.assertIn('systemctl enable --now "sincronizar@${1}.timer"',
+                      helper)
+        # O helper só executa uma coisa — nenhum outro comando externo.
+        comandos = [l for l in helper.splitlines()
+                    if l.strip() and not l.startswith("#")]
+        self.assertEqual(sum(l.count("systemctl") for l in comandos), 1)
 
 
 if __name__ == "__main__":

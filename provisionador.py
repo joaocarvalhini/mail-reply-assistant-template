@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -460,15 +461,92 @@ def _passo_bases(slug: str) -> None:
             con.close()
 
 
+# E.6 — o ato privilegiado é UMA operação (`systemctl enable --now`) através
+# de um helper instalado pelo bootstrap humano, root-owned e fora da árvore
+# mutável. Nenhum processo a correr como `assistente` copia units nem escreve
+# em /usr/local.
+HELPER_SINCRONIZAR = Path(
+    "/usr/local/libexec/mail-reply-assistant/ativar-sincronizar")
+
+# Indireção para os testes: o pre-check nunca segue symlinks (lstat, não
+# stat) e o sudo nunca recebe mais do que o slug validado.
+_lstat = os.lstat
+
+
+def _cadeia_helper(helper: Path = HELPER_SINCRONIZAR) -> list[Path]:
+    """O helper e os pais até `/usr` (inclusive). A raiz não se exige."""
+    cadeia = [helper]
+    for pai in helper.parents:
+        if pai.parent == pai:
+            break
+        cadeia.append(pai)
+        if pai == Path("/usr"):
+            break
+    return cadeia
+
+
+def _verificar_helper() -> None:
+    """O pre-check endurecido (Finding 3 da Rev3), ANTES de qualquer sudo:
+    lstat do helper e de cada elemento da cadeia — rejeita symlink, exige
+    regular file (helper) ou diretório (pais), dono root, sem escrita por
+    group/other. Divergência → FalhaDeterministica e ZERO sudo. Ausência →
+    FalhaTransitoria (o bootstrap pode ainda não ter acontecido)."""
+    import stat
+    cadeia = _cadeia_helper()
+    for i, componente in enumerate(cadeia):
+        try:
+            st = _lstat(componente)
+        except OSError as e:
+            raise FalhaTransitoria(
+                f"helper por instalar ou ilegível ({componente.name})") from e
+        modo = st.st_mode
+        if stat.S_ISLNK(modo):
+            raise FalhaDeterministica(f"helper: {componente} é um symlink")
+        if i == 0 and not stat.S_ISREG(modo):
+            raise FalhaDeterministica(
+                f"helper: {componente} não é um ficheiro regular")
+        if i > 0 and not stat.S_ISDIR(modo):
+            raise FalhaDeterministica(
+                f"helper: {componente} não é um diretório")
+        if st.st_uid != 0:
+            raise FalhaDeterministica(
+                f"helper: {componente} não pertence a root")
+        if modo & 0o022:
+            raise FalhaDeterministica(
+                f"helper: {componente} é escrito por group/other")
+
+
+def _sudo_ativar(slug: str) -> None:
+    """A única chamada privilegiada de todo o M2-C: o helper recebe apenas o
+    slug (nunca paths, nunca segredos — argv é visível em `ps`)."""
+    subprocess.run(
+        ["sudo", "-n", str(HELPER_SINCRONIZAR), slug],
+        check=True, capture_output=True, timeout=60)
+
+
+def _passo_sincronizar_timer(slug: str) -> None:
+    """E.6 — ativa `sincronizar@<slug>.timer`. O pre-check lstat da cadeia
+    corre como `assistente` antes do sudo; o helper (root-owned) valida o
+    slug outra vez e executa apenas o enable --now. Enquanto sincronizar.py
+    não existir, o ConditionPathExists da unit faz cada disparo ser um skip
+    limpo. Falha (helper ausente, sudoers por configurar, systemctl falha) →
+    transitória e bounded; helper adulterado → determinística, zero sudo."""
+    _verificar_helper()
+    try:
+        _sudo_ativar(slug)
+    except (subprocess.SubprocessError, OSError) as e:
+        raise FalhaTransitoria(redigir(e)) from e
+
+
 # A ordem fixa dos passos (E). `payload_validado` não tem side effect
-# reexecutável: a sua linha nasce com a tentativa (D.5.2). `sincronizar_timer`
-# junta-se no commit das units (E.6).
+# reexecutável: a sua linha nasce com a tentativa (D.5.2).
 PASSOS = (
     livro.PASSO_PAYLOAD_VALIDADO,
     "token_env",
     "estado_dir",
     "lojas_dir",
     "bases",
+    "sincronizar_timer",
 )
 
 _SIDE_EFFECTS = {
@@ -476,6 +554,7 @@ _SIDE_EFFECTS = {
     "estado_dir": _passo_estado_dir,
     "lojas_dir": _passo_lojas_dir,
     "bases": _passo_bases,
+    "sincronizar_timer": _passo_sincronizar_timer,
 }
 
 

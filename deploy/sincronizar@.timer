@@ -1,0 +1,15 @@
+[Unit]
+Description=Sincroniza a loja %i com o control plane de 2 em 2 minutos (M2-E)
+Requires=sincronizar@%i.service
+
+[Timer]
+# O mesmo ritmo das outras unidades da loja. Enquanto sincronizar.py não
+# existir, cada disparo é um skip limpo (ver ConditionPathExists no serviço).
+OnBootSec=2min
+OnUnitActiveSec=2min
+RandomizedDelaySec=30s
+
+Unit=sincronizar@%i.service
+
+[Install]
+WantedBy=timers.target

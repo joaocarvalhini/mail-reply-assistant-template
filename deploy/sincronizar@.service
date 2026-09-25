@@ -1,0 +1,42 @@
+[Unit]
+# A sincronização desired/effective de uma loja com o control plane (M2-E).
+# Instalada UMA VEZ por host, no bootstrap humano, a partir de deploy/ —
+# nenhum processo a correr como `assistente` copia units.
+#
+# M2-C entrega e ativa o timer; o script que este serviço corre chega com
+# M2-E. Enquanto /opt/assistente/sincronizar.py não existir, o systemd SALTA
+# este serviço em cada disparo do timer: uma linha informativa no journal,
+# sem estado de falha, sem OnFailure, sem loop de erro.
+Description=Sincronização da loja %i com o control plane (M2-E)
+ConditionPathExists=/opt/assistente/sincronizar.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+
+Environment=LOJA_DIR=lojas/%i
+Environment=ENV_FILE=/opt/assistente/env/%i.env
+
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/sincronizar.py
+
+TimeoutStartSec=600
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/assistente
+
+StandardOutput=journal
+StandardError=journal
+
+# Sem [Install], de propósito: este serviço nunca é ativado diretamente —
+# quem o dispara é o sincronizar@%i.timer.
