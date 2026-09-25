@@ -341,7 +341,7 @@ def _escrever_atomico(alvo: Path, conteudo: bytes) -> None:
 
 
 def capturar_token(slug: str, token: str) -> None:
-    """E.2a — a captura durável do segredo do claim, ANTES do INSERT no ledger
+    """E.2a — a captura durável do segredo do claim, ANTES do registo da tentativa no ledger
     (a exceção única e deliberada à ordem «ledger primeiro», D.5.1).
 
     Não é progresso e não vai ao ledger: é o que torna a tentativa retomável.
@@ -563,9 +563,9 @@ def _adotar_claim(
 ) -> livro.Tentativa:
     """O nascimento local de uma tentativa: captura do token ANTES do INSERT
     (D.5.1). Se a captura falhar não há linha nenhuma e o token morre com o
-    processo; se o INSERT falhar, o env fica com o token e o claim seguinte
+    processo; se o registo falhar, o env fica com o token e o claim seguinte
     converge por merge (W2). A stale defensiva das `running` anteriores do
-    MESMO job acontece na mesma transação do INSERT (clarificação 1)."""
+    MESMO job acontece na mesma transação dessa escrita (clarificação 1)."""
     capturar_token(str(payload["slug"]), str(payload["agent_token"]))
     return _escrita_livro(
         livro.registar_tentativa, con, job_id, nonce, str(payload["slug"]),
@@ -659,7 +659,7 @@ def executar_ou_retomar(con: sqlite3.Connection, t: livro.Tentativa, cliente) ->
             continue
         if row is None:
             if nome == livro.PASSO_PAYLOAD_VALIDADO:
-                # Inalcançável sem corrupção externa: o INSERT da tentativa
+                # Inalcançável sem corrupção externa: a escrita da tentativa
                 # grava esta linha na mesma transação (D.5.2).
                 raise LedgerIndisponivel(
                     "tentativa running sem a linha payload_validado")
