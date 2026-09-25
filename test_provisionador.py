@@ -426,5 +426,523 @@ class Validacao(unittest.TestCase):
         self.assertNotIn("verify = False", fonte)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# J.3 — captura atómica, passos locais e o runner de duas fases
+# ─────────────────────────────────────────────────────────────────────────────
+
+from unittest import mock  # noqa: E402
+
+from admissao import gerar  # noqa: E402
+
+REPO = Path(__file__).resolve().parent
+LEASE = "2026-09-20T10:30:00.000Z"
+TOKEN_NOVO = "b" * 43
+
+
+class _Resp:
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+
+
+class ClienteFalso:
+    """O dublê do cliente HTTP: regista chamadas, devolve o que estiver
+    programado para aquela chave (default 200), levanta exceções programadas.
+    As chaves são ("passo", nome) e ("resultado", estado)."""
+
+    def __init__(self) -> None:
+        self.chamadas: list[tuple] = []
+        self._filas: dict[tuple, list] = {}
+
+    def programar(self, metodo: str, chave: str, *respostas: object) -> None:
+        self._filas[(metodo, chave)] = list(respostas)
+
+    def _pedir(self, metodo: str, chave: str, args: tuple) -> _Resp:
+        self.chamadas.append((metodo, chave, args))
+        fila = self._filas.get((metodo, chave))
+        if fila:
+            item = fila.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            assert isinstance(item, _Resp)
+            return item
+        return _Resp(200)
+
+    def passo(self, job_id: str, nome: str, nonce: str) -> _Resp:
+        return self._pedir("passo", nome, (job_id, nome, nonce))
+
+    def resultado(self, job_id: str, estado: str, erro: object,
+                  nonce: str) -> _Resp:
+        return self._pedir("resultado", estado, (job_id, estado, erro, nonce))
+
+
+class BaseHost(unittest.TestCase):
+    """O harness: cwd numa TemporaryDirectory (o provisionador usa paths
+    relativos), o molde apontado ao `lojas/exemplo` real do repo, o ledger em
+    `estado/.host/` do cwd, e o log substituído por um Mock que regista."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        anterior = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, anterior)
+        molde = mock.patch.object(gerar, "MOLDE", REPO / "lojas" / "exemplo")
+        self.addCleanup(molde.stop)
+        molde.start()
+        self.logs = mock.patch.object(
+            provisionador, "log", autospec=True).start()
+        self.addCleanup(mock.patch.stopall)
+        self.con = livro.abrir(livro.caminho_padrao())
+        self.addCleanup(self.con.close)
+        self.cliente = ClienteFalso()
+
+    def adotar(self, nonce: str = NONCE_1, slug: str = "loja-x",
+               token: str = TOKEN_FALSO) -> livro.Tentativa:
+        claim = claim_valido(claim_nonce=nonce, payload__slug=slug,
+                             payload__agent_token=token)
+        payload = claim["job"]["payload"]
+        return provisionador._adotar_claim(
+            self.con, JOB, nonce, LEASE, payload)
+
+    def correr(self, t: livro.Tentativa) -> str:
+        return provisionador.executar_ou_retomar(self.con, t, self.cliente)
+
+    def posts_de_passo(self) -> list[str]:
+        return [c[1] for c in self.cliente.chamadas if c[0] == "passo"]
+
+    def texto_de_logs(self) -> str:
+        return " ".join(str(c) for c in self.logs.call_args_list)
+
+
+class Captura(BaseHost):
+    """J.3 — a captura do AGENT_TOKEN e as suas janelas de crash (W0–W6)."""
+
+    def test_captura_acontece_antes_do_insert(self) -> None:
+        ordem: list[str] = []
+        captura_real = provisionador.capturar_token
+        insert_real = livro.registar_tentativa
+
+        def captura(*a: object) -> None:
+            ordem.append("captura")
+            captura_real(*a)
+
+        def insert(*a: object) -> livro.Tentativa:
+            ordem.append("insert")
+            return insert_real(*a)
+
+        with mock.patch.object(provisionador, "capturar_token", captura), \
+                mock.patch.object(provisionador.livro, "registar_tentativa",
+                                  insert):
+            self.adotar()
+        self.assertEqual(ordem, ["captura", "insert"])
+
+    def test_falha_na_escrita_deixa_env_anterior_intacto(self) -> None:
+        """W1 — crash a meio da captura: o ficheiro anterior fica byte a byte
+        igual, o temp é removido, e o ledger fica vazio."""
+        Path("env").mkdir()
+        alvo = Path("env/loja-x.env")
+        alvo.write_bytes(b"ANTERIOR=1\n")
+        with mock.patch.object(provisionador.os, "replace",
+                               side_effect=OSError("disco cheio simulado")):
+            with self.assertRaises(OSError):
+                self.adotar()
+        self.assertEqual(alvo.read_bytes(), b"ANTERIOR=1\n")
+        self.assertEqual(list(Path("env").glob("*.tmp-*")), [])
+        self.assertIsNone(livro.obter(self.con, JOB, NONCE_1))
+
+    def test_temp_orfao_e_limpo_na_captura_seguinte(self) -> None:
+        Path("env").mkdir()
+        orfao = Path("env/.loja-x.env.tmp-99999")
+        orfao.write_bytes(b"lixo de um crash antigo")
+        self.adotar()
+        self.assertFalse(orfao.exists())
+        self.assertIn(f"AGENT_TOKEN={TOKEN_FALSO}",
+                      Path("env/loja-x.env").read_text(encoding="utf-8"))
+
+    def test_merge_impoe_as_quatro_chaves_e_preserva_o_resto(self) -> None:
+        Path("env").mkdir()
+        Path("env/loja-x.env").write_text(
+            "# nota do operador\nAGENT_TOKEN=velho\nexport DRY_RUN=false\n"
+            "OUTRA_CHAVE=fica\nREGIME=producao\n", encoding="utf-8")
+        self.adotar()
+        linhas = Path("env/loja-x.env").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(linhas[:4], [
+            "LOJA_DIR=lojas/loja-x",
+            "REGIME=ensaio",
+            "DRY_RUN=true",
+            f"AGENT_TOKEN={TOKEN_FALSO}",
+        ])
+        self.assertIn("# nota do operador", linhas)
+        self.assertIn("OUTRA_CHAVE=fica", linhas)
+        # Nenhuma chave nossa fica duplicada — nem a variante `export`.
+        for chave in provisionador.CHAVES_ENV:
+            self.assertEqual(
+                sum(1 for l in linhas if l.split("=", 1)[0] == chave), 1)
+        self.assertNotIn("export DRY_RUN=false", linhas)
+
+    def test_captura_repetida_e_noop(self) -> None:
+        self.adotar()
+        with mock.patch.object(provisionador, "_escrever_atomico") as escrita:
+            provisionador.capturar_token("loja-x", TOKEN_FALSO)
+        escrita.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "chmod POSIX não se aplica no Windows")
+    def test_env_final_fica_600(self) -> None:
+        self.adotar()
+        self.assertEqual(
+            Path("env/loja-x.env").stat().st_mode & 0o777, 0o600)
+
+    def test_crash_entre_captura_e_insert_converge_no_claim_seguinte(self) -> None:
+        """W2/W5 — a captura aconteceu mas o INSERT não: o ledger fica vazio,
+        o env fica com T1; o claim seguinte (N2, token novo) sobrescreve por
+        merge e nasce normalmente."""
+        with mock.patch.object(provisionador.livro, "registar_tentativa",
+                               side_effect=sqlite3.OperationalError("io")):
+            with self.assertRaises(provisionador.LedgerIndisponivel):
+                self.adotar()
+        self.assertIsNone(livro.obter(self.con, JOB, NONCE_1))
+        self.assertIn(f"AGENT_TOKEN={TOKEN_FALSO}",
+                      Path("env/loja-x.env").read_text(encoding="utf-8"))
+        t2 = self.adotar(NONCE_2, token=TOKEN_NOVO)
+        self.assertEqual(t2.claim_nonce, NONCE_2)
+        texto = Path("env/loja-x.env").read_text(encoding="utf-8")
+        self.assertIn(f"AGENT_TOKEN={TOKEN_NOVO}", texto)
+        self.assertNotIn(f"AGENT_TOKEN={TOKEN_FALSO}", texto)
+
+
+class PassosLocais(BaseHost):
+    """J.3 — cada side effect: idempotência e classificação das falhas."""
+
+    def test_token_env_e_noop_depois_da_captura(self) -> None:
+        self.adotar()
+        antes = Path("env/loja-x.env").read_bytes()
+        provisionador._passo_token_env("loja-x")
+        self.assertEqual(Path("env/loja-x.env").read_bytes(), antes)
+
+    def test_token_env_reconcilia_um_env_incompleto(self) -> None:
+        self.adotar()
+        Path("env/loja-x.env").write_text(
+            f"AGENT_TOKEN={TOKEN_FALSO}\nEXTRA=sim\n", encoding="utf-8")
+        provisionador._passo_token_env("loja-x")
+        texto = Path("env/loja-x.env").read_text(encoding="utf-8")
+        self.assertIn("LOJA_DIR=lojas/loja-x", texto)
+        self.assertIn("REGIME=ensaio", texto)
+        self.assertIn("EXTRA=sim", texto)
+
+    def test_token_env_sem_ficheiro_e_deterministico(self) -> None:
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_token_env("loja-x")
+
+    def test_token_env_sem_token_valido_e_deterministico_e_mudo(self) -> None:
+        Path("env").mkdir()
+        Path("env/loja-x.env").write_text("AGENT_TOKEN=curto\n",
+                                          encoding="utf-8")
+        with self.assertRaises(provisionador.FalhaDeterministica) as ctx:
+            provisionador._passo_token_env("loja-x")
+        self.assertNotIn("curto", str(ctx.exception))
+
+    def test_estado_dir_cria_e_e_idempotente(self) -> None:
+        provisionador._passo_estado_dir("loja-x")
+        marca = Path("estado/loja-x/loja.txt")
+        self.assertEqual(marca.read_text(encoding="utf-8").strip(),
+                         "lojas/loja-x")
+        provisionador._passo_estado_dir("loja-x")  # rerun: sem erro
+
+    def test_estado_dir_com_dono_divergente_e_deterministico(self) -> None:
+        provisionador._passo_estado_dir("loja-x")
+        Path("estado/loja-x/loja.txt").write_text("lojas/outra\n",
+                                                  encoding="utf-8")
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_estado_dir("loja-x")
+
+    def test_lojas_dir_cria_o_esqueleto_sem_operar_a_loja(self) -> None:
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertTrue(Path("lojas/loja-x/knowledge/politicas.md").is_file())
+        self.assertTrue(Path("lojas/loja-x/prompt/voz.md").is_file())
+        # Fase 1 honesta: sem BLOQUEANTES, o loja.toml fica retido.
+        self.assertFalse(Path("lojas/loja-x/loja.toml").exists())
+        ficha_json = Path("estado/loja-x/ficha.json")
+        self.assertTrue(ficha_json.is_file())
+
+    def test_lojas_dir_rerun_nao_toca_em_nada(self) -> None:
+        provisionador._passo_lojas_dir("loja-x")
+        antes = {str(p): p.read_bytes()
+                 for p in sorted(Path("lojas").rglob("*")) if p.is_file()}
+        provisionador._passo_lojas_dir("loja-x")
+        depois = {str(p): p.read_bytes()
+                  for p in sorted(Path("lojas").rglob("*")) if p.is_file()}
+        self.assertEqual(antes, depois)
+
+    def test_lojas_dir_recusa_o_proprio_molde(self) -> None:
+        """A guarda `confirmar_fora_do_exemplo` protege `lojas/exemplo` mesmo
+        quando o payload traz o slug "exemplo" (válido para o slug_valido)."""
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_lojas_dir("exemplo")
+
+    def test_bases_cria_as_duas_e_e_idempotente(self) -> None:
+        provisionador._passo_estado_dir("loja-x")
+        provisionador._passo_bases("loja-x")
+        self.assertTrue(Path("estado/loja-x/assistente.db").is_file())
+        self.assertTrue(Path("estado/loja-x/descoberta.db").is_file())
+        provisionador._passo_bases("loja-x")  # rerun: sem erro
+
+    def test_bases_corrompidas_sao_deterministicas(self) -> None:
+        provisionador._passo_estado_dir("loja-x")
+        provisionador._passo_bases("loja-x")
+        Path("estado/loja-x/descoberta.db").write_bytes(b"lixo")
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_bases("loja-x")
+
+    def test_bases_com_erro_de_disco_sao_transitorias(self) -> None:
+        provisionador._passo_estado_dir("loja-x")
+        with mock.patch.object(provisionador.nucleo_registo, "abrir_db",
+                               side_effect=sqlite3.OperationalError("io")):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_bases("loja-x")
+
+
+class Runner(BaseHost):
+    """J.3/J.5.2–6 — o runner de duas fases, restart e reentrega."""
+
+    def test_happy_path_completo(self) -> None:
+        t = self.adotar()
+        self.assertEqual(self.correr(t), "concluida")
+        self.assertEqual(self.posts_de_passo(), list(provisionador.PASSOS))
+        metodo, chave, args = self.cliente.chamadas[-1]
+        self.assertEqual((metodo, chave), ("resultado", "succeeded"))
+        self.assertEqual(args, (JOB, "succeeded", None, NONCE_1))
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "succeeded")
+        self.assertIsNotNone(final.ack_em)
+        for p in livro.passos_da_tentativa(self.con, final):
+            self.assertIsNotNone(p.ack_em, p.passo)
+        # O disco corresponde: env, esqueleto e bases.
+        self.assertIn(f"AGENT_TOKEN={TOKEN_FALSO}",
+                      Path("env/loja-x.env").read_text(encoding="utf-8"))
+        self.assertTrue(Path("lojas/loja-x/knowledge/politicas.md").is_file())
+        self.assertTrue(Path("estado/loja-x/assistente.db").is_file())
+        self.assertTrue(Path("estado/loja-x/descoberta.db").is_file())
+        self.assertNotIn(TOKEN_FALSO, self.texto_de_logs())
+
+    def _contadores(self) -> dict[str, mock.Mock]:
+        """Os side effects reais, embrulhados em mocks que contam."""
+        embrulho = {
+            nome: mock.Mock(wraps=fn) for nome, fn in
+            provisionador._SIDE_EFFECTS.items()
+        }
+        mock.patch.dict(provisionador._SIDE_EFFECTS, embrulho).start()
+        return embrulho
+
+    def test_restart_depois_do_insert_so_reenvia_posts(self) -> None:
+        """J.5.2/3 — crash INSERT→POST payload_validado: o restart reenvia só
+        os POSTs derivados do ledger, sem o payload original em lado nenhum."""
+        contadores = self._contadores()
+        t = self.adotar()
+        self.cliente.programar("passo", "payload_validado",
+                               provisionador.ErroTransporte("timeout"))
+        self.assertEqual(self.correr(t), "transporte")
+        self.assertEqual(self.posts_de_passo(), ["payload_validado"])
+        # Restart: nova invocação, cliente são. Os POSTs dos dois runs
+        # concatenam-se: o payload_validado falhado e a sequência completa.
+        fresco = livro.obter(self.con, JOB, NONCE_1)
+        assert fresco is not None
+        self.assertEqual(self.correr(fresco), "concluida")
+        self.assertEqual(self.posts_de_passo(),
+                         ["payload_validado"] + list(provisionador.PASSOS))
+        for nome, m in contadores.items():
+            self.assertEqual(m.call_count, 1, nome)
+
+    def test_feito_sem_ack_nunca_reexecuta_o_side_effect(self) -> None:
+        """J.5.4 — feito_em sem ack_em: só se reenvia o POST, em qualquer
+        número de restarts."""
+        contadores = self._contadores()
+        t = self.adotar()
+        self.cliente.programar("passo", "estado_dir",
+                               provisionador.ErroTransporte("rede em baixo"),
+                               provisionador.ErroTransporte("ainda em baixo"))
+        self.assertEqual(self.correr(t), "transporte")
+        for esperado in ("transporte", "concluida"):
+            fresco = livro.obter(self.con, JOB, NONCE_1)
+            assert fresco is not None
+            self.assertEqual(self.correr(fresco), esperado)
+        for nome, m in contadores.items():
+            self.assertEqual(m.call_count, 1, nome)
+        # O POST de estado_dir foi reenviado em cada invocação até confirmar.
+        self.assertEqual(
+            len([c for c in self.cliente.chamadas
+                 if c[0] == "passo" and c[1] == "estado_dir"]), 3)
+
+    def test_crash_na_janela_side_effect_feito_converge(self) -> None:
+        """J.5.5 — o efeito aconteceu mas o feito_em não ficou gravado: a
+        reexecução reconcilia e o estado final do disco é o de uma corrida
+        limpa."""
+        contadores = self._contadores()
+        t = self.adotar()
+        marcar_real = livro.marcar_passo_feito
+        armado = {"ativo": True}
+
+        def marcar_que_falha(con, tentativa, nome):  # noqa: ANN001
+            if armado["ativo"] and nome == "estado_dir":
+                armado["ativo"] = False
+                raise sqlite3.OperationalError("crash simulado")
+            return marcar_real(con, tentativa, nome)
+
+        with mock.patch.object(provisionador.livro, "marcar_passo_feito",
+                               marcar_que_falha):
+            with self.assertRaises(provisionador.LedgerIndisponivel):
+                self.correr(t)
+        # O efeito ficou no disco; o ledger não sabe. O restart converge.
+        self.assertTrue(Path("estado/loja-x/loja.txt").is_file())
+        fresco = livro.obter(self.con, JOB, NONCE_1)
+        assert fresco is not None
+        self.assertEqual(self.correr(fresco), "concluida")
+        self.assertEqual(contadores["estado_dir"].call_count, 2)
+        esperado = provisionador._merge_env(
+            "loja-x", TOKEN_FALSO, "").encode("utf-8")
+        self.assertEqual(Path("env/loja-x.env").read_bytes(), esperado)
+        self.assertTrue(Path("lojas/loja-x/knowledge/politicas.md").is_file())
+
+    def test_dump_do_ledger_nao_contem_segredos_nem_payload(self) -> None:
+        """J.5.6 — nem o token nem o nome da loja (parte do payload) aparecem
+        em nenhuma tabela do ledger: a ausência é estrutural."""
+        t = self.adotar()
+        self.correr(t)
+        dump = "\n".join(
+            repr(linha)
+            for tabela in ("tentativas", "passos", "meta")
+            for linha in self.con.execute(f"SELECT * FROM {tabela}"))
+        self.assertNotIn(TOKEN_FALSO, dump)
+        self.assertNotIn("Loja X", dump)
+        self.assertNotIn(HOST_TOKEN_FALSO, dump)
+
+    def test_classificar(self) -> None:
+        c = provisionador._classificar
+        for s in (200, 201, 204, 299):
+            self.assertEqual(c(s), "confirmado")
+        for s in (404, 409):
+            self.assertEqual(c(s), "stale")
+        for s in (400, 401, 403, 405, 413):
+            self.assertEqual(c(s), "config")
+        for s in (429, 500, 502, 503):
+            self.assertEqual(c(s), "transporte")
+
+    def test_404_e_409_no_passo_matan_a_tentativa(self) -> None:
+        for status in (404, 409):
+            with self.subTest(status=status):
+                t = self.adotar(nonce=NONCE_1 if status == 404 else NONCE_2)
+                self.cliente.programar("passo", "payload_validado",
+                                       _Resp(status))
+                self.assertEqual(self.correr(t), "stale")
+                morta = livro.obter(self.con, JOB, t.claim_nonce)
+                assert morta is not None
+                self.assertEqual(morta.estado, "stale")
+                # Zero POSTs de resultado, zero reenvios desta tentativa.
+                self.assertFalse(
+                    [c for c in self.cliente.chamadas if c[0] == "resultado"])
+                self.assertIsNone(livro.tentativa_pendente(self.con))
+                self.cliente.chamadas.clear()
+
+    def test_404_e_409_no_resultado_matan_a_tentativa(self) -> None:
+        for status in (404, 409):
+            with self.subTest(status=status):
+                t = self.adotar(nonce=NONCE_1 if status == 404 else NONCE_2)
+                self.cliente.programar("resultado", "succeeded", _Resp(status))
+                self.assertEqual(self.correr(t), "stale")
+                morta = livro.obter(self.con, JOB, t.claim_nonce)
+                assert morta is not None
+                self.assertEqual(morta.estado, "stale")
+                self.assertIsNone(livro.tentativa_pendente(self.con))
+                self.cliente.chamadas.clear()
+
+    def test_401_e_403_mantem_a_tentativa_pendente_e_retomavel(self) -> None:
+        """Clarificação 3 — 401/403 são configuração do host, NÃO o fim da
+        tentativa: o ledger fica intacto, nada se reexecuta indevidamente, e
+        depois de corrigida a credencial a MESMA tentativa conclui."""
+        for status in (401, 403):
+            with self.subTest(status=status):
+                contadores = self._contadores()
+                t = self.adotar(nonce=NONCE_1 if status == 401 else NONCE_2)
+                self.cliente.programar("passo", "payload_validado",
+                                       _Resp(status))
+                self.assertEqual(self.correr(t), "config")
+                viva = livro.obter(self.con, JOB, t.claim_nonce)
+                assert viva is not None
+                self.assertEqual(viva.estado, "running")
+                self.assertIsNotNone(
+                    livro.tentativa_pendente(self.con))
+                # Credencial corrigida: retoma e conclui sem reexecutar nada.
+                fresco = livro.obter(self.con, JOB, t.claim_nonce)
+                assert fresco is not None
+                self.assertEqual(self.correr(fresco), "concluida")
+                for nome, m in contadores.items():
+                    self.assertEqual(m.call_count, 1, nome)
+                self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+                self.cliente.chamadas.clear()
+
+    def test_resultado_e_reenviado_byte_a_byte(self) -> None:
+        """Mesma tentativa, ACK perdido: o reenvio é idempotente e igual."""
+        t = self.adotar()
+        self.cliente.programar("resultado", "succeeded",
+                               provisionador.ErroTransporte("sem resposta"))
+        self.assertEqual(self.correr(t), "transporte")
+        fresco = livro.obter(self.con, JOB, NONCE_1)
+        assert fresco is not None
+        self.assertEqual(fresco.estado, "succeeded")
+        self.assertIsNone(fresco.ack_em)
+        # Restart: reenvia o MESMO resultado persistido, sem reexecutar.
+        contadores = self._contadores()
+        self.assertEqual(self.correr(fresco), "concluida")
+        for nome, m in contadores.items():
+            self.assertEqual(m.call_count, 0, nome)
+        resultado_posts = [c for c in self.cliente.chamadas
+                           if c[0] == "resultado"]
+        self.assertEqual(len(resultado_posts), 2)
+        self.assertEqual(resultado_posts[0], resultado_posts[1])
+
+    def test_falha_deterministica_persiste_failed_e_reporta(self) -> None:
+        """A guarda do molde dispara no slug "exemplo": resultado failed
+        persistido ANTES do POST, erro curto sem segredos, ACK fecha."""
+        t = self.adotar(slug="exemplo")
+        self.assertEqual(self.correr(t), "concluida")
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "failed")
+        self.assertIsNotNone(final.ack_em)
+        assert final.erro is not None
+        self.assertLessEqual(len(final.erro), 500)
+        self.assertNotIn(TOKEN_FALSO, final.erro)
+        metodo, chave, args = self.cliente.chamadas[-1]
+        self.assertEqual((metodo, chave), ("resultado", "failed"))
+        self.assertEqual(args[2], final.erro)
+        # Os passos posteriores nunca correram.
+        self.assertEqual(self.posts_de_passo()[-1], "estado_dir")
+
+    def test_orcamento_de_falhas_transitorias_e_bounded(self) -> None:
+        """Falha transitória persistente com ledger saudável: uma por tick,
+        contador persistido; ao atingir MAX_FALHAS_LOCAIS → failed + POST."""
+        t = self.adotar()
+        mock.patch.dict(provisionador._SIDE_EFFECTS, {
+            "bases": mock.Mock(
+                side_effect=provisionador.FalhaTransitoria("disco cheio")),
+        }).start()
+        for tick in range(1, provisionador.MAX_FALHAS_LOCAIS):
+            fresco = livro.obter(self.con, JOB, NONCE_1)
+            assert fresco is not None
+            self.assertEqual(self.correr(fresco), "falha_local")
+            gravada = livro.obter(self.con, JOB, NONCE_1)
+            assert gravada is not None
+            self.assertEqual(gravada.falhas, tick)
+            self.assertEqual(gravada.estado, "running")
+        fresco = livro.obter(self.con, JOB, NONCE_1)
+        assert fresco is not None
+        self.assertEqual(self.correr(fresco), "concluida")
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "failed")
+        self.assertEqual(final.erro, "disco cheio")
+        self.assertIsNotNone(final.ack_em)
+
+
 if __name__ == "__main__":
     unittest.main()

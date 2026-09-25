@@ -28,13 +28,21 @@ apenas o necessário para a loja passar a existir no host.
 
 from __future__ import annotations
 
+import os
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from nucleo.config import ler_ambiente, slug_valido
+from admissao import ficha, gerar, guardas
+from descoberta import registo as descoberta_registo
+from descoberta.candidatos import ErroCandidato
+from nucleo import livro
+from nucleo import registo as nucleo_registo
+from nucleo.config import ESTADO, LOJAS, ler_ambiente, pasta_de_estado, slug_valido
+from nucleo.texto import log
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuração do processo (fail-closed)
@@ -208,3 +216,410 @@ def validar_payload(payload: dict) -> str | None:
             or not _TOKEN_FORMA.fullmatch(token)):
         return "payload inválido: agent_token"
     return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Falhas classificadas (F do plano — quatro classes, nunca uma política única)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class FalhaDeterministica(Exception):
+    """Não se resolve repetindo: slug inválido, dono divergente, guardas do
+    molde, ficha corrompida, helper adulterado. O desfecho é um resultado
+    `failed` persistido e reportado — passa sempre pelo servidor."""
+
+
+class FalhaTransitoria(Exception):
+    """Pode resolver-se sozinha ou com reparo: disco, permissões, sqlite das
+    bases da loja, systemctl. Com o ledger saudável é bounded
+    (MAX_FALHAS_LOCAIS); sem ele, fail closed."""
+
+
+class LedgerIndisponivel(Exception):
+    """O state store falhou (abrir, transacionar, ou uma contradição interna).
+    FAIL CLOSED: a invocação aborta sem claim, sem side effects novos e sem
+    persistência alternativa — o lease/sweep do servidor governa a ownership
+    até a persistência ser reparada (D.5.9)."""
+
+
+class ErroTransporte(Exception):
+    """A chamada HTTP não obteve resposta utilizável: rede em baixo, timeout,
+    ou exceção do cliente depois das retentativas de nucleo/http.py. O timer
+    é o retry de fundo; nada fica fingido no ledger."""
+
+
+MAX_FALHAS_LOCAIS = 5
+
+
+def _escrita_livro(fn, *args):  # noqa: ANN001, ANN202 — wrapper tipado pelo retorno
+    """Uma chamada ao ledger com a política fail-closed aplicada: qualquer
+    falha (sqlite, IO, ou um invariante recusado pelo próprio livro) vira
+    LedgerIndisponivel e aborta a invocação. Não há contador em memória nem
+    persistência alternativa — a garantia bounded só existe com o contador
+    persistido."""
+    try:
+        return fn(*args)
+    except (livro.ErroLivro, sqlite3.Error, OSError) as e:
+        raise LedgerIndisponivel(redigir(e)) from e
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Escrita atómica e captura do token (E.2a — a exceção «antes do ledger»)
+# ─────────────────────────────────────────────────────────────────────────────
+
+ENV_DIR = Path("env")
+
+# As quatro chaves que o provisioning impõe no env da loja, nesta ordem, no
+# topo do ficheiro. O resto da configuração operacional chega pela desired
+# config (M2-E/M4), não por aqui.
+CHAVES_ENV = ("LOJA_DIR", "REGIME", "DRY_RUN", "AGENT_TOKEN")
+
+
+def _merge_env(slug: str, token: str, existente: str) -> str:
+    """O conteúdo final de `env/<slug>.env`: as nossas quatro chaves no topo,
+    por ordem fixa; tudo o resto preservado verbatim (comentários, linhas
+    vazias, chaves desconhecidas). Linhas com uma chave nossa — incluindo a
+    variante `export CHAVE=` que o dotenv lê — são substituídas, nunca
+    duplicadas. Idempotente: fundir um ficheiro já fundido devolve os mesmos
+    bytes."""
+    nossas = {
+        "LOJA_DIR": f"lojas/{slug}",
+        "REGIME": "ensaio",
+        "DRY_RUN": "true",
+        "AGENT_TOKEN": token,
+    }
+    resto: list[str] = []
+    for linha in existente.splitlines():
+        base = linha.strip()
+        if base.startswith("export "):
+            base = base[7:].lstrip()
+        chave = base.split("=", 1)[0].strip() if "=" in base else ""
+        if chave not in nossas:
+            resto.append(linha)
+    topo = [f"{chave}={nossas[chave]}" for chave in CHAVES_ENV]
+    return "\n".join(topo + resto) + "\n"
+
+
+def _escrever_atomico(alvo: Path, conteudo: bytes) -> None:
+    """temp no MESMO diretório → write+flush+fsync → chmod 600 → os.replace →
+    fsync do diretório (best-effort). Um crash nunca expõe ficheiro parcial:
+    ou o ficheiro antigo íntegro, ou o novo íntegro. Em qualquer falha o temp
+    é removido antes de propagar."""
+    tmp = alvo.parent / f".{alvo.name}.tmp-{os.getpid()}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(conteudo)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass  # Windows: a proteção real é a ACL da conta
+        os.replace(tmp, alvo)
+        try:
+            dfd = os.open(alvo.parent, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass  # não há fsync de diretório no Windows
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def capturar_token(slug: str, token: str) -> None:
+    """E.2a — a captura durável do segredo do claim, ANTES do INSERT no ledger
+    (a exceção única e deliberada à ordem «ledger primeiro», D.5.1).
+
+    Não é progresso e não vai ao ledger: é o que torna a tentativa retomável.
+    Corolário invariante: nunca existe no ledger uma tentativa retomável cujo
+    token não esteja em disco. Um crash a meio nunca expõe ficheiro parcial;
+    temps órfãos do nosso padrão são limpos à entrada. Se isto falhar, o token
+    morre com o processo e o lease/reclaim do servidor governa (W0/W2/W6)."""
+    ENV_DIR.mkdir(parents=True, exist_ok=True)
+    alvo = ENV_DIR / f"{slug}.env"
+    for orfao in ENV_DIR.glob(f".{slug}.env.tmp-*"):
+        try:
+            orfao.unlink()
+        except OSError:
+            pass
+    anterior = alvo.read_bytes() if alvo.is_file() else b""
+    conteudo = _merge_env(slug, token, anterior.decode("utf-8")).encode("utf-8")
+    if conteudo == anterior:
+        return  # já capturado: no-op
+    _escrever_atomico(alvo, conteudo)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Os passos locais (E) — todos idempotentes, todos classificados
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _passo_token_env(slug: str) -> None:
+    """E.2b — confirma que o env da loja está capturado e impõe o merge.
+
+    Todo o input vem do disco (o token NÃO está no ledger, por desenho), por
+    isso o passo comporta-se igual na primeira execução e num resume: lê o
+    token do ficheiro, exige a forma válida e reconcilia o conteúdo — no-op
+    quando a captura já escreveu o esperado. Sem ficheiro ou sem token válido
+    a tentativa é irrecuperável localmente: falha determinística."""
+    alvo = ENV_DIR / f"{slug}.env"
+    if not alvo.is_file():
+        raise FalhaDeterministica(
+            f"{alvo}: em falta — a captura do claim não está no disco")
+    try:
+        anterior = alvo.read_bytes()
+    except OSError as e:
+        raise FalhaTransitoria(f"{alvo}: {redigir(e)}") from e
+    try:
+        existente = anterior.decode("utf-8")
+    except UnicodeDecodeError:
+        raise FalhaDeterministica(f"{alvo}: não é UTF-8") from None
+    token = (ler_ambiente(alvo).get("AGENT_TOKEN") or "").strip()
+    if len(token) != TOKEN_CHARS or not _TOKEN_FORMA.fullmatch(token):
+        raise FalhaDeterministica(f"{alvo}: sem AGENT_TOKEN válido")
+    conteudo = _merge_env(slug, token, existente).encode("utf-8")
+    if conteudo != anterior:
+        try:
+            _escrever_atomico(alvo, conteudo)
+        except OSError as e:
+            raise FalhaTransitoria(f"{alvo}: {redigir(e)}") from e
+    try:
+        os.chmod(alvo, 0o600)
+    except OSError:
+        pass
+
+
+def _passo_estado_dir(slug: str) -> None:
+    """E.3 — `estado/<slug>/` com a marca de dono. Idempotente por construção;
+    um dono divergente é um conflito real e não se corrige em silêncio:
+    `_confirmar_dono` termina o processo, que aqui é o provisionador inteiro,
+    por isso o SystemExit é convertido em falha determinística."""
+    try:
+        pasta_de_estado(LOJAS / slug, criar=True)
+    except SystemExit as e:
+        raise FalhaDeterministica(redigir(e)) from None
+    except OSError as e:
+        raise FalhaTransitoria(redigir(e)) from e
+
+
+def _passo_lojas_dir(slug: str) -> None:
+    """E.4 — o esqueleto de `lojas/<slug>/` renderizado do molde, com a ficha
+    gravada e os sha registados. Com a ficha vazia da Fase 1, `loja.toml`
+    fica `retido` (não há BLOQUEANTES): a loja existe mas não fica operável —
+    exatamente o «instalar apenas o necessário». Idempotente por comparação
+    de bytes; edições humanas ficam retidas pela proteção de posse do gerar."""
+    destino = LOJAS / slug
+    try:
+        f = ficha.carregar(slug)
+        ficheiros = gerar.plano(f, destino, producao=True)
+        gerar.verificar(ficheiros, destino, f)
+        gerar.escrever(ficheiros, destino, f)
+        ficha.gravar(f, origem="provisionamento")
+    except guardas.GuardaFalhou as e:
+        raise FalhaDeterministica(redigir(e)) from e
+    except SystemExit as e:
+        raise FalhaDeterministica(redigir(e)) from None
+    except ValueError as e:
+        # ficha.json corrompida (JSONDecodeError) ou molde sem bloqueantes
+        raise FalhaDeterministica(redigir(e)) from e
+    except OSError as e:
+        raise FalhaTransitoria(redigir(e)) from e
+
+
+def _passo_bases(slug: str) -> None:
+    """E.5 — `assistente.db` e `descoberta.db` criadas/migradas já, «para a
+    falha aparecer aqui e não às 04:30» (§7.2). Ambas idempotentes por
+    construção. Ligações fechadas no fim, em LIFO (o Windows tranca)."""
+    conexoes: list[sqlite3.Connection] = []
+    try:
+        conexoes.append(
+            nucleo_registo.abrir_db(ESTADO / slug / "assistente.db"))
+        conexoes.append(descoberta_registo.abrir_db(
+            descoberta_registo.caminho_da_loja(slug)))
+    except (descoberta_registo.ErroEsquema, ErroCandidato) as e:
+        raise FalhaDeterministica(redigir(e)) from e
+    except SystemExit as e:
+        raise FalhaDeterministica(redigir(e)) from None
+    except (sqlite3.Error, OSError) as e:
+        raise FalhaTransitoria(redigir(e)) from e
+    finally:
+        for con in reversed(conexoes):
+            con.close()
+
+
+# A ordem fixa dos passos (E). `payload_validado` não tem side effect
+# reexecutável: a sua linha nasce com a tentativa (D.5.2). `sincronizar_timer`
+# junta-se no commit das units (E.6).
+PASSOS = (
+    livro.PASSO_PAYLOAD_VALIDADO,
+    "token_env",
+    "estado_dir",
+    "lojas_dir",
+    "bases",
+)
+
+_SIDE_EFFECTS = {
+    "token_env": _passo_token_env,
+    "estado_dir": _passo_estado_dir,
+    "lojas_dir": _passo_lojas_dir,
+    "bases": _passo_bases,
+}
+
+
+def _adotar_claim(
+    con: sqlite3.Connection, job_id: str, nonce: str, lease: str, payload: dict
+) -> livro.Tentativa:
+    """O nascimento local de uma tentativa: captura do token ANTES do INSERT
+    (D.5.1). Se a captura falhar não há linha nenhuma e o token morre com o
+    processo; se o INSERT falhar, o env fica com o token e o claim seguinte
+    converge por merge (W2). A stale defensiva das `running` anteriores do
+    MESMO job acontece na mesma transação do INSERT (clarificação 1)."""
+    capturar_token(str(payload["slug"]), str(payload["agent_token"]))
+    return _escrita_livro(
+        livro.registar_tentativa, con, job_id, nonce, str(payload["slug"]),
+        lease)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# O runner de duas fases (C/D.5)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_STATUS_CONFIG = frozenset({400, 401, 403, 405, 413})
+
+
+def _classificar(status: int) -> str:
+    """A classe de uma resposta a um POST de passo/resultado (matriz F):
+    2xx → confirmado; 404/409 → a tentativa está morta (stale); 400/401/403/
+    405/413 → configuração do host ou bug nosso (a tentativa fica intacta);
+    o resto → transporte, o timer repete."""
+    if 200 <= status < 300:
+        return "confirmado"
+    if status in (404, 409):
+        return "stale"
+    if status in _STATUS_CONFIG:
+        return "config"
+    return "transporte"
+
+
+def _fresco(con: sqlite3.Connection, t: livro.Tentativa) -> livro.Tentativa:
+    fresco = _escrita_livro(livro.obter, con, t.job_id, t.claim_nonce)
+    if fresco is None:  # inalcançável sem corrupção externa
+        raise LedgerIndisponivel("a tentativa desapareceu do ledger a meio.")
+    return fresco
+
+
+def enviar_resultado(con: sqlite3.Connection, t: livro.Tentativa, cliente) -> str:  # noqa: ANN001
+    """O POST do resultado persistido — reenviável à vontade: o servidor
+    responde `{idempotente: true}` à reentrega igual da mesma tentativa. Um
+    crash antes do 2xx repete o MESMO resultado; nunca se decide outro."""
+    try:
+        r = cliente.resultado(t.job_id, t.estado, t.erro, t.claim_nonce)
+    except ErroTransporte as e:
+        log("provisionador.transporte", loja=t.loja, job=t.job_id,
+            tentativa=t.claim_nonce[:8], onde="resultado",
+            erro=redigir(e)[:200])
+        return "transporte"
+    classe = _classificar(r.status_code)
+    if classe == "confirmado":
+        _escrita_livro(livro.marcar_ack, con, t)
+        log("provisionador.concluida", loja=t.loja, job=t.job_id,
+            tentativa=t.claim_nonce[:8], estado=t.estado)
+        return "concluida"
+    if classe == "stale":
+        _escrita_livro(livro.marcar_stale, con, t)
+        log("provisionador.stale", loja=t.loja, job=t.job_id,
+            tentativa=t.claim_nonce[:8], onde="resultado",
+            status=r.status_code)
+        return "stale"
+    log("provisionador.sem_confirmacao", loja=t.loja, job=t.job_id,
+        tentativa=t.claim_nonce[:8], onde="resultado", status=r.status_code)
+    return classe
+
+
+def _terminar_falha(
+    con: sqlite3.Connection, t: livro.Tentativa, cliente,  # noqa: ANN001
+    passo: str, erro: str,
+) -> str:
+    """Falha determinística ou orçamento esgotado: o resultado `failed` é
+    persistido ANTES do POST (ordem congelada) e depois entregue."""
+    _escrita_livro(livro.persistir_resultado, con, t, "failed", erro)
+    log("provisionador.falhou", loja=t.loja, job=t.job_id,
+        tentativa=t.claim_nonce[:8], passo=passo, erro=erro[:200])
+    return enviar_resultado(con, _fresco(con, t), cliente)
+
+
+def executar_ou_retomar(con: sqlite3.Connection, t: livro.Tentativa, cliente) -> str:  # noqa: ANN001
+    """Executa ou retoma a tentativa. Devolve o desfecho da invocação:
+    "concluida" | "stale" | "config" | "transporte" | "falha_local".
+
+    As duas fases de cada passo (D.5.3): `ack_em` → skip total; `feito_em`
+    sem `ack_em` → só se reenvia o POST, o side effect NÃO se repete; sem
+    linha → executa/reconcilia, persiste `feito_em` DEPOIS do efeito, envia.
+    A única reexecução possível é a janela side-effect→`feito_em` e é
+    convergente. LedgerIndisponivel propaga-se sempre: fail closed."""
+    if t.estado in ("succeeded", "failed"):
+        # Resultado decidido e persistido, ACK em falta: reenvio idempotente,
+        # sem reexecutar nada.
+        return enviar_resultado(con, t, cliente)
+    for nome in PASSOS:
+        row = livro.passo(con, t, nome)
+        if row is not None and row.ack_em:
+            continue
+        if row is None:
+            if nome == livro.PASSO_PAYLOAD_VALIDADO:
+                # Inalcançável sem corrupção externa: o INSERT da tentativa
+                # grava esta linha na mesma transação (D.5.2).
+                raise LedgerIndisponivel(
+                    "tentativa running sem a linha payload_validado")
+            try:
+                _SIDE_EFFECTS[nome](t.loja)
+            except FalhaDeterministica as e:
+                return _terminar_falha(con, t, cliente, nome, redigir(e)[:500])
+            except FalhaTransitoria as e:
+                erro = redigir(e)[:500]
+                falhas = _escrita_livro(livro.registar_falha, con, t, erro)
+                if falhas >= MAX_FALHAS_LOCAIS:
+                    log("provisionador.orcamento_esgotado", loja=t.loja,
+                        job=t.job_id, tentativa=t.claim_nonce[:8],
+                        passo=nome, falhas=falhas)
+                    return _terminar_falha(con, t, cliente, nome, erro)
+                log("provisionador.falha_local", loja=t.loja, job=t.job_id,
+                    tentativa=t.claim_nonce[:8], passo=nome, falhas=falhas,
+                    erro=erro[:200])
+                return "falha_local"
+            _escrita_livro(livro.marcar_passo_feito, con, t, nome)
+        # FASE 2 — feito_em garantido em disco (agora ou de um resume).
+        try:
+            r = cliente.passo(t.job_id, nome, t.claim_nonce)
+        except ErroTransporte as e:
+            log("provisionador.transporte", loja=t.loja, job=t.job_id,
+                tentativa=t.claim_nonce[:8], onde=f"passo {nome}",
+                erro=redigir(e)[:200])
+            return "transporte"
+        classe = _classificar(r.status_code)
+        if classe == "confirmado":
+            _escrita_livro(livro.marcar_passo_ack, con, t, nome)
+            log("provisionador.passo", loja=t.loja, job=t.job_id,
+                tentativa=t.claim_nonce[:8], passo=nome)
+            continue
+        if classe == "stale":
+            _escrita_livro(livro.marcar_stale, con, t)
+            log("provisionador.stale", loja=t.loja, job=t.job_id,
+                tentativa=t.claim_nonce[:8], onde=f"passo {nome}",
+                status=r.status_code)
+            return "stale"
+        # "config" (400/401/403/405/413): a tentativa fica intacta e pendente
+        # — clarificação 3. Só um 404/409 autoritativo a mata.
+        log("provisionador.sem_confirmacao", loja=t.loja, job=t.job_id,
+            tentativa=t.claim_nonce[:8], onde=f"passo {nome}",
+            status=r.status_code)
+        return classe
+    _escrita_livro(livro.persistir_resultado, con, t, "succeeded")
+    return enviar_resultado(con, _fresco(con, t), cliente)
