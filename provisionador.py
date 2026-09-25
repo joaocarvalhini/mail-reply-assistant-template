@@ -561,11 +561,12 @@ _SIDE_EFFECTS = {
 def _adotar_claim(
     con: sqlite3.Connection, job_id: str, nonce: str, lease: str, payload: dict
 ) -> livro.Tentativa:
-    """O nascimento local de uma tentativa: captura do token ANTES do INSERT
-    (D.5.1). Se a captura falhar não há linha nenhuma e o token morre com o
-    processo; se o registo falhar, o env fica com o token e o claim seguinte
-    converge por merge (W2). A stale defensiva das `running` anteriores do
-    MESMO job acontece na mesma transação dessa escrita (clarificação 1)."""
+    """O nascimento local de uma tentativa: captura do token ANTES do registo
+    no ledger (D.5.1). Se a captura falhar não há linha nenhuma e o token
+    morre com o processo; se o registo falhar, o env fica com o token e o
+    claim seguinte converge por merge (W2). A stale defensiva das `running`
+    anteriores do MESMO job acontece na mesma transação dessa escrita
+    (clarificação 1)."""
     capturar_token(str(payload["slug"]), str(payload["agent_token"]))
     return _escrita_livro(
         livro.registar_tentativa, con, job_id, nonce, str(payload["slug"]),
