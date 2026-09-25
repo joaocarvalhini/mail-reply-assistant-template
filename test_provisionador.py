@@ -1155,6 +1155,55 @@ class Runner(BaseHost):
         self.assertEqual(
             Path("lojas/loja-x/knowledge/politicas.md").read_bytes(), esperado)
 
+    def test_proveniencia_reconciliada_apos_crash_entre_replace_e_ficha(self) -> None:
+        """HIGH 3 — crash depois do os.replace do politicas.md e antes do
+        gravar da ficha: no retry os bytes já coincidem com o render, o sha é
+        reconciliado para ficha.gerados, o passo confirma-se, e uma evolução
+        posterior do conteúdo gerado é aplicada como gerada — enquanto uma
+        edição humana verdadeira continua protegida."""
+        t = self.adotar()
+        real = gerar._fsync_diretorio
+
+        def fsync_falso(pasta: Path) -> None:
+            if Path(str(pasta)).name == "knowledge":
+                raise OSError("crash depois do replace (simulado)")
+            real(pasta)
+
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            self.assertEqual(self.correr(t), "falha_local")
+        # Sem feito_em/ACK, sem ficha gravada — mas os bytes ficaram no disco.
+        self.assertIsNone(livro.passo(self.con, t, "lojas_dir"))
+        self.assertFalse(Path("estado/loja-x/ficha.json").exists())
+        canonico = moldes.base_de_conhecimento(
+            ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        self.assertEqual(politicas.read_bytes(), canonico)
+
+        # Restart (processo novo, ledger reaberto): o retry reconcilia o sha.
+        fresco = livro.obter(self.con, JOB, NONCE_1)
+        assert fresco is not None
+        self.assertEqual(self.correr(fresco), "concluida")
+        f = ficha_admissao.carregar("loja-x")
+        self.assertEqual(f.gerados.get("knowledge/politicas.md"),
+                         gerar._sha(canonico.decode("utf-8")))
+
+        # A evolução do conteúdo gerado é aplicada como gerada (não retida).
+        # Este campo liga uma linha condicional do molde: o render muda.
+        f.campos["envio.prazo_muda_em_pico"] = {"valor": "sim",
+                                                "estado": "confirmado"}
+        ficha_admissao.gravar(f)
+        provisionador._passo_lojas_dir("loja-x")
+        v2 = moldes.base_de_conhecimento(
+            ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
+        self.assertNotEqual(v2, canonico)
+        self.assertEqual(politicas.read_bytes(), v2)
+
+        # E uma edição humana verdadeira continua intocável.
+        edicao = politicas.read_bytes() + b"\nNota humana.\n"
+        politicas.write_bytes(edicao)
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(politicas.read_bytes(), edicao)
+
     def _contadores(self) -> dict[str, mock.Mock]:
         """Os side effects reais, embrulhados em mocks que contam."""
         embrulho = {

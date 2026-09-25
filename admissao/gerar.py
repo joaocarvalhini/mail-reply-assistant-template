@@ -204,13 +204,15 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
         if ficheiro.estado in ("retido", "editado"):
             continue
         if ficheiro.estado == "inalterado":
-            if (ficheiro.relativo == DO_MOLDE_PREENCHIDO
+            if (ficheiro.relativo not in A_COPIAR
                     and ficheiro.relativo not in ficha.gerados):
-                # Uma loja gerada antes de o shopify.app.toml entrar no registo
-                # tem em disco bytes iguais aos que a ferramenta renderiza —
-                # prova de que foi ela a escrevê-los. Registar o sha aqui é o
-                # que deixa o rerun seguinte atualizá-lo em vez de o proteger
-                # como «editado à mão».
+                # Bytes em disco iguais aos renderizados mas sha por
+                # registar: uma loja gerada antes do registo existir, ou um
+                # crash depois do rename e antes do gravar da ficha. A
+                # coincidência EXATA de bytes é a prova de proveniência —
+                # reconciliar o sha é o que deixa a próxima evolução do
+                # conteúdo ser aplicada como gerada em vez de retida para
+                # sempre como «editado à mão» (HIGH 3 da revisão 2 do M2-C).
                 ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
             continue
         alvo = destino / ficheiro.relativo
