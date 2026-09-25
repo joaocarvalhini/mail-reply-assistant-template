@@ -28,13 +28,18 @@ apenas o necessário para a loja passar a existir no host.
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import re
 import sqlite3
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
+
+import httpx
 
 from admissao import ficha, gerar, guardas
 from descoberta import registo as descoberta_registo
@@ -42,7 +47,8 @@ from descoberta.candidatos import ErroCandidato
 from nucleo import livro
 from nucleo import registo as nucleo_registo
 from nucleo.config import ESTADO, LOJAS, ler_ambiente, pasta_de_estado, slug_valido
-from nucleo.texto import log
+from nucleo.http import _com_retentativa
+from nucleo.texto import definir_loja, log, saida_utf8
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuração do processo (fail-closed)
@@ -623,3 +629,197 @@ def executar_ou_retomar(con: sqlite3.Connection, t: livro.Tentativa, cliente) ->
         return classe
     _escrita_livro(livro.persistir_resultado, con, t, "succeeded")
     return enviar_resultado(con, _fresco(con, t), cliente)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# O cliente HTTP real (só usado pelo main; os testes injetam um dublê)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class ClienteAgente:
+    """httpx com timeout explícito e TLS sempre verificado (default — nenhum
+    caminho desativa a verificação). O bearer vai só no header Authorization
+    e só para a AGENTE_URL já validada. 429/5xx passam pela retentativa
+    partilhada de nucleo/http.py; exceções de rede viram ErroTransporte.
+
+    Nunca se lê nem se loga `response.text` fora do parse do claim 200: é aí
+    que o AGENT_TOKEN viaja em plaintext. Em erros, só o status_code."""
+    TIMEOUT = 30.0
+
+    def __init__(self, cfg: ConfigHost) -> None:
+        self._http = httpx.Client(
+            base_url=cfg.base_url,
+            headers={"Authorization": f"Bearer {cfg.host_token}"},
+            timeout=self.TIMEOUT,
+        )
+
+    def fechar(self) -> None:
+        self._http.close()
+
+    def _post(self, path: str, corpo: dict) -> httpx.Response:
+        try:
+            return _com_retentativa(lambda: self._http.post(path, json=corpo))
+        except httpx.HTTPError as e:
+            raise ErroTransporte(redigir(e)) from e
+
+    def claim(self) -> tuple[int, object]:
+        """(status, dados). `dados` é o JSON parseado num 200, None no resto
+        — incluindo um 200 cujo corpo não é JSON, que o chamador trata como
+        claim malformado (clarificação 4A)."""
+        r = self._post("/v1/provisioning/claim", {})
+        if r.status_code != 200:
+            return r.status_code, None
+        try:
+            return 200, r.json()
+        except json.JSONDecodeError:
+            return 200, None
+
+    def passo(self, job_id: str, nome: str, nonce: str) -> httpx.Response:
+        # O job_id é UUID validado no claim: a composição do path é segura
+        # por construção.
+        return self._post(f"/v1/provisioning/{job_id}/passo",
+                          {"passo": nome, "claim_nonce": nonce})
+
+    def resultado(self, job_id: str, estado: str, erro: str | None,
+                  nonce: str) -> httpx.Response:
+        corpo: dict[str, str] = {"estado": estado, "claim_nonce": nonce}
+        if erro:
+            corpo["erro"] = erro
+        return self._post(f"/v1/provisioning/{job_id}/resultado", corpo)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# O lock global do host (D.6)
+# ─────────────────────────────────────────────────────────────────────────────
+
+LOCK_HOST = ESTADO / ".host" / "provisionador.lock"
+
+
+def _adquirir_flock(caminho: Path = LOCK_HOST):
+    """Um lock global por host, LOCK_NB, segurado durante TODA a invocação
+    (HTTP incluído) — é o que torna impossível a janela «N1 escreve o token
+    por cima do de N2 no mesmo disco» (G.1). Ocupado → None. O kernel
+    liberta-o se o processo morrer: não há lock fantasma."""
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    f = caminho.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A invocação (C)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_SAIDAS = {
+    "concluida": 0,
+    "stale": 0,      # a tentativa morreu, a invocação cumpriu
+    "transporte": 1,
+    "falha_local": 1,
+    "config": 2,
+}
+
+
+def _invocar(con: sqlite3.Connection, cliente) -> int:  # noqa: ANN001
+    """Uma invocação: retoma a tentativa pendente se houver (resume-first);
+    senão faz claim de um job. Um job por invocação — o timer é o loop."""
+    t = livro.tentativa_pendente(con)
+    if t is None:
+        try:
+            status, dados = cliente.claim()
+        except ErroTransporte as e:
+            log("provisionador.transporte", onde="claim",
+                erro=redigir(e)[:200])
+            return 1
+        if status == 204:
+            log("provisionador.sem_trabalho")
+            return 0
+        if status in _STATUS_CONFIG:
+            # 400/405/413: bug nosso. 401/403: configuração do host. Em
+            # nenhum caso se toca no ledger nem se repete na mesma invocação.
+            log("provisionador.config", onde="claim", status=status)
+            return 2
+        if status != 200:
+            log("provisionador.transporte", onde="claim", status=status)
+            return 1
+        try:
+            job_id, nonce, lease, payload = validar_identidade(dados)
+        except ClaimInvalido as e:
+            # Clarificação 4A: identidade inválida → ZERO captura, ZERO
+            # ledger, ZERO POST de resultado. Lease/sweep recuperam.
+            log("provisionador.claim_invalido", causa=e.causa)
+            return 1
+        causa = validar_payload(payload)
+        if causa is not None:
+            # Clarificação 4B: a identidade É válida, por isso o failed é
+            # reportado. A captura não acontece (o token é inválido) e o
+            # reenvio do resultado não precisa dele.
+            t = _escrita_livro(livro.registar_tentativa_falhada, con, job_id,
+                               nonce, str(payload["slug"]), lease, causa)
+            log("provisionador.falhou", loja=t.loja, job=job_id,
+                tentativa=nonce[:8], erro=causa[:200])
+            return _SAIDAS[enviar_resultado(con, t, cliente)]
+        try:
+            t = _adotar_claim(con, job_id, nonce, lease, payload)
+        except (OSError, UnicodeError) as e:
+            # A captura falhou: sem linha no ledger, o token morre com o
+            # processo, lease/reclaim governam (W6).
+            log("provisionador.captura_falhou", loja=str(payload["slug"]),
+                job=job_id, tentativa=nonce[:8], erro=redigir(e)[:200])
+            return 1
+        log("provisionador.claim", loja=t.loja, job=job_id,
+            tentativa=nonce[:8])
+    return _SAIDAS[executar_ou_retomar(con, t, cliente)]
+
+
+def main(argv: list[str] | None = None) -> int:
+    argparse.ArgumentParser(
+        description="O provisionador do host (M2-C). Invocado por timer; "
+        "retoma a tentativa pendente ou faz claim de um job e executa os "
+        "passos idempotentes da Fase 1.").parse_args(argv)
+    saida_utf8()
+    definir_loja("provisionador")
+    cfg, causa = carregar_config_host()
+    if cfg is None:
+        # Fail-closed: a causa nomeia o campo, nunca o valor; zero requests.
+        log("provisionador.config_invalida", causa=causa)
+        return 2
+    lock = _adquirir_flock()
+    if lock is None:
+        log("provisionador.ocupado")
+        return 0
+    try:
+        try:
+            con = livro.abrir(livro.caminho_padrao())
+        except (livro.ErroLivro, sqlite3.Error, OSError) as e:
+            # FAIL CLOSED (D.5.9): zero claim, zero side effects, zero
+            # persistência alternativa. O host está incapaz de provisionar
+            # até a persistência ser reparada; lease/sweep governam.
+            log("provisionador.ledger_indisponivel", causa=redigir(e)[:200])
+            return 1
+        try:
+            cliente = ClienteAgente(cfg)
+            try:
+                return _invocar(con, cliente)
+            except LedgerIndisponivel as e:
+                log("provisionador.ledger_indisponivel",
+                    causa=redigir(e)[:200])
+                return 1
+            finally:
+                cliente.fechar()
+        finally:
+            con.close()
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

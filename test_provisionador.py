@@ -440,14 +440,17 @@ TOKEN_NOVO = "b" * 43
 
 
 class _Resp:
-    def __init__(self, status_code: int) -> None:
+    def __init__(self, status_code: int, dados: object = None) -> None:
         self.status_code = status_code
+        self.dados = dados
 
 
 class ClienteFalso:
     """O dublê do cliente HTTP: regista chamadas, devolve o que estiver
-    programado para aquela chave (default 200), levanta exceções programadas.
-    As chaves são ("passo", nome) e ("resultado", estado)."""
+    programado para aquela chave (default 200 nos passos/resultados), levanta
+    exceções programadas. As chaves são ("passo", nome), ("resultado",
+    estado) e ("claim", "") — o claim sem programa levanta AssertionError,
+    porque um claim inesperado é exatamente o que vários testes proíbem."""
 
     def __init__(self) -> None:
         self.chamadas: list[tuple] = []
@@ -467,12 +470,26 @@ class ClienteFalso:
             return item
         return _Resp(200)
 
+    def claim(self) -> tuple[int, object]:
+        self.chamadas.append(("claim", "", ()))
+        fila = self._filas.get(("claim", ""))
+        if not fila:
+            raise AssertionError("claim chamado sem estar programado")
+        item = fila.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        assert isinstance(item, _Resp)
+        return item.status_code, item.dados
+
     def passo(self, job_id: str, nome: str, nonce: str) -> _Resp:
         return self._pedir("passo", nome, (job_id, nome, nonce))
 
     def resultado(self, job_id: str, estado: str, erro: object,
                   nonce: str) -> _Resp:
         return self._pedir("resultado", estado, (job_id, estado, erro, nonce))
+
+    def fechar(self) -> None:
+        pass
 
 
 class BaseHost(unittest.TestCase):
@@ -942,6 +959,259 @@ class Runner(BaseHost):
         self.assertEqual(final.estado, "failed")
         self.assertEqual(final.erro, "disco cheio")
         self.assertIsNotNone(final.ack_em)
+
+
+class Main(BaseHost):
+    """J.4 + J.5.7–10/16–18 + clarificações 3/4 — a invocação completa:
+    config, flock, fail-closed do ledger, resume-first, claim, saídas."""
+
+    def escrever_host_env(self, token: str = HOST_TOKEN_FALSO,
+                          url: str = "https://agente.exemplo.com") -> None:
+        Path("env").mkdir(exist_ok=True)
+        Path("env/.host.env").write_text(
+            f"HOST_TOKEN={token}\nAGENTE_URL={url}\n", encoding="utf-8")
+
+    def preparar_cliente(self) -> mock.Mock:
+        return mock.patch.object(
+            provisionador, "ClienteAgente", return_value=self.cliente).start()
+
+    def main(self) -> int:
+        return provisionador.main([])
+
+    def eventos(self) -> list[str]:
+        return [c.args[0] for c in self.logs.call_args_list]
+
+    # ── config e flock ──────────────────────────────────────────────────
+
+    def test_config_invalida_exit_2_e_zero_requests(self) -> None:
+        self.escrever_host_env(url="http://inseguro.exemplo.com")
+        fabrica = self.preparar_cliente()
+        self.assertEqual(self.main(), 2)
+        fabrica.assert_not_called()
+        self.assertIn("provisionador.config_invalida", self.eventos())
+        self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+
+    def test_flock_ocupado_sai_limpo_sem_pedidos(self) -> None:
+        self.escrever_host_env()
+        fabrica = self.preparar_cliente()
+        lock = provisionador._adquirir_flock()
+        assert lock is not None
+        try:
+            self.assertEqual(self.main(), 0)
+        finally:
+            lock.close()
+        self.assertIn("provisionador.ocupado", self.eventos())
+        fabrica.assert_not_called()
+
+    # ── ledger indisponível: fail closed (J.5.8/9) ──────────────────────
+
+    def test_ledger_corrompido_fail_closed_sem_claim(self) -> None:
+        self.escrever_host_env()
+        fabrica = self.preparar_cliente()
+        self.con.close()
+        livro.caminho_padrao().write_bytes(b"isto nao e sqlite")
+        self.assertEqual(self.main(), 1)
+        self.assertIn("provisionador.ledger_indisponivel", self.eventos())
+        fabrica.assert_not_called()
+
+    def test_ledger_reparado_retoma_a_pendente(self) -> None:
+        """J.5.9 — o armazenamento voltou: abre-se o ledger existente e
+        reconcilia-se a tentativa pendente, sem claim novo."""
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.adotar()
+        abrir_real = livro.abrir
+        falhado = {"sim": True}
+
+        def abrir_as_vezes(caminho):  # noqa: ANN001
+            if falhado["sim"]:
+                falhado["sim"] = False
+                raise livro.ErroLivro("disco em manutenção simulada")
+            return abrir_real(caminho)
+
+        with mock.patch.object(provisionador.livro, "abrir",
+                               abrir_as_vezes):
+            self.assertEqual(self.main(), 1)
+        self.assertIn("provisionador.ledger_indisponivel", self.eventos())
+        self.assertEqual(self.main(), 0)
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "succeeded")
+        self.assertIsNotNone(final.ack_em)
+        self.assertFalse([c for c in self.cliente.chamadas if c[0] == "claim"])
+
+    # ── claim ───────────────────────────────────────────────────────────
+
+    def test_204_sem_trabalho(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.cliente.programar("claim", "", _Resp(204))
+        self.assertEqual(self.main(), 0)
+        self.assertIn("provisionador.sem_trabalho", self.eventos())
+        self.assertIsNone(livro.tentativa_pendente(self.con))
+        self.assertFalse(Path("env/loja-x.env").exists())
+
+    def test_happy_path_via_main(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.cliente.programar("claim", "", _Resp(200, claim_valido()))
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.posts_de_passo(), list(provisionador.PASSOS))
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertIsNotNone(final.ack_em)
+        self.assertNotIn(TOKEN_FALSO, self.texto_de_logs())
+        self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+
+    def test_resume_first_nao_faz_claim(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.adotar()  # tentativa pendente local: o claim nem é chamado
+        self.assertEqual(self.main(), 0)
+        self.assertFalse([c for c in self.cliente.chamadas if c[0] == "claim"])
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "succeeded")
+
+    def test_claim_4xx_config_exit_2(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        for status in (400, 401, 403, 405, 413):
+            with self.subTest(status=status):
+                self.cliente.programar("claim", "", _Resp(status))
+                self.assertEqual(self.main(), 2)
+                self.assertIsNone(livro.tentativa_pendente(self.con))
+        self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+
+    def test_claim_5xx_e_erro_de_rede_exit_1(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.cliente.programar("claim", "", _Resp(500))
+        self.assertEqual(self.main(), 1)
+        self.cliente.programar("claim", "",
+                               provisionador.ErroTransporte("timeout"))
+        self.assertEqual(self.main(), 1)
+        self.assertIsNone(livro.tentativa_pendente(self.con))
+
+    # ── clarificação 4 — claim malformado vs payload inválido ───────────
+
+    def test_claim_malformado_zero_efeitos(self) -> None:
+        """Clarificação 4A: identidade inválida → ZERO captura, ZERO ledger,
+        ZERO POST de resultado; log sanitizado; exit 1."""
+        self.escrever_host_env()
+        self.preparar_cliente()
+        for mau in (None, {"job": {"id": "não-uuid"}},
+                    claim_valido(claim_nonce=None),
+                    claim_valido(payload__slug="NÃO É SLUG")):
+            with self.subTest(mau=mau):
+                self.cliente.programar("claim", "", _Resp(200, mau))
+                self.assertEqual(self.main(), 1)
+                self.assertFalse(Path("env/loja-x.env").exists())
+                self.assertEqual(self.con.execute(
+                    "SELECT COUNT(*) FROM tentativas").fetchone()[0], 0)
+                self.assertFalse(
+                    [c for c in self.cliente.chamadas if c[0] == "resultado"])
+        self.assertIn("provisionador.claim_invalido", self.eventos())
+        self.assertNotIn(TOKEN_FALSO, self.texto_de_logs())
+
+    def test_payload_invalido_nasce_failed_e_reporta(self) -> None:
+        """Clarificação 4B: identidade válida, payload inválido → a tentativa
+        nasce failed (sem captura, sem passos) e o resultado é entregue."""
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.cliente.programar("claim", "",
+                               _Resp(200, claim_valido(
+                                   payload__agent_token="curto")))
+        self.assertEqual(self.main(), 0)
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "failed")
+        self.assertEqual(final.erro, "payload inválido: agent_token")
+        self.assertIsNotNone(final.ack_em)
+        self.assertFalse(Path("env/loja-x.env").exists())
+        metodo, chave, args = self.cliente.chamadas[-1]
+        self.assertEqual((metodo, chave), ("resultado", "failed"))
+        self.assertEqual(args, (JOB, "failed", "payload inválido: agent_token",
+                                NONCE_1))
+
+    # ── clarificação 3 — 401/403 não são terminais ──────────────────────
+
+    def test_401_no_passo_exit_2_e_retoma_depois_de_corrigir(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.cliente.programar("claim", "", _Resp(200, claim_valido()))
+        self.cliente.programar("passo", "payload_validado", _Resp(401))
+        self.assertEqual(self.main(), 2)
+        viva = livro.obter(self.con, JOB, NONCE_1)
+        assert viva is not None
+        self.assertEqual(viva.estado, "running")
+        # Credencial corrigida (mesmo host, nova leitura do env): a MESMA
+        # tentativa retoma e conclui, sem reexecutar side effects.
+        self.assertEqual(self.main(), 0)
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "succeeded")
+        self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+
+    # ── J.5.7/10 — bounded retry exige ledger saudável ──────────────────
+
+    def test_falha_a_registar_falha_aborta_sem_politica_alternativa(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.adotar()
+        mock.patch.dict(provisionador._SIDE_EFFECTS, {
+            "token_env": mock.Mock(
+                side_effect=provisionador.FalhaTransitoria("disco lento")),
+        }).start()
+        with mock.patch.object(
+                provisionador.livro, "registar_falha",
+                side_effect=sqlite3.OperationalError("ledger io")):
+            self.assertEqual(self.main(), 1)
+        eventos = self.eventos()
+        self.assertIn("provisionador.ledger_indisponivel", eventos)
+        # J.5.10: nenhuma mensagem finge retry bounded sem contador persistido.
+        self.assertNotIn("provisionador.falha_local", eventos)
+        gravada = livro.obter(self.con, JOB, NONCE_1)
+        assert gravada is not None
+        self.assertEqual(gravada.falhas, 0)
+        self.assertEqual(gravada.estado, "running")
+
+    # ── J.5.16/17/18 — orçamento e lease perdida, via main ──────────────
+
+    def test_orcamento_esgotado_termina_em_failed_visivel(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.adotar()
+        mock.patch.dict(provisionador._SIDE_EFFECTS, {
+            "bases": mock.Mock(
+                side_effect=provisionador.FalhaTransitoria("sem espaço")),
+        }).start()
+        for _ in range(provisionador.MAX_FALHAS_LOCAIS - 1):
+            self.assertEqual(self.main(), 1)  # um incremento por invocação
+        self.assertEqual(self.main(), 0)      # orçamento esgotado → failed
+        final = livro.obter(self.con, JOB, NONCE_1)
+        assert final is not None
+        self.assertEqual(final.estado, "failed")
+        self.assertEqual(final.falhas, provisionador.MAX_FALHAS_LOCAIS)
+        self.assertIsNotNone(final.ack_em)
+
+    def test_lease_perdida_a_meio_de_falhas_converge_para_stale(self) -> None:
+        self.escrever_host_env()
+        self.preparar_cliente()
+        self.adotar()
+        falhar = mock.Mock(
+            side_effect=provisionador.FalhaTransitoria("nfs lento"))
+        mock.patch.dict(provisionador._SIDE_EFFECTS, {"bases": falhar}).start()
+        self.assertEqual(self.main(), 1)  # falhas = 1
+        falhar.side_effect = None
+        falhar.return_value = None
+        # Entretanto a lease expirou e outro host ganhou: 404 no passo.
+        self.cliente.programar("passo", "bases", _Resp(404))
+        self.assertEqual(self.main(), 0)
+        morta = livro.obter(self.con, JOB, NONCE_1)
+        assert morta is not None
+        self.assertEqual(morta.estado, "stale")
+        self.assertIsNone(livro.tentativa_pendente(self.con))
 
 
 if __name__ == "__main__":
