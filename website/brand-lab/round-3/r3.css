@@ -1,0 +1,116 @@
+/* Brand lab · ronda 3 — por cima de ../lab.css. Folhas, estados e movimento da ronda 3 (três refinamentos). */
+
+.chainline { margin-top: 18px; max-width: 78ch; font-size: 15px; color: var(--graphite); }
+.chainline span { color: var(--decision-text); font-weight: 700; }
+.sheet, .search, .gate { border-top: 1px solid var(--hair); margin-top: 64px; }
+.trio { display: grid; gap: 16px; margin-top: 22px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); }
+.trio-cell { padding: 16px; border-radius: var(--radius); background: rgba(255, 255, 255, .7); box-shadow: 0 0 0 1px var(--hair); min-width: 0; }
+.trio-cell > figcaption { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; margin-bottom: 14px; }
+.trio-cell.is-base { background: rgba(255, 255, 255, .4); }
+.trio-cell.is-base > figcaption { color: var(--muted); }
+.sil { display: flex; flex-wrap: wrap; gap: 18px; align-items: end; }
+.sil + .sil, .sil + .zooms { margin-top: 16px; }
+.big { border-radius: 14px; background: linear-gradient(180deg, #f5f8fb, #e3eaf1); box-shadow: 0 0 0 1px var(--hair); }
+.frame { display: inline-grid; place-items: center; padding: 10px; border-radius: 16px; background: #fff; box-shadow: 0 0 0 1px var(--hair); }
+.note { margin-top: 12px; font-size: 14px; color: var(--graphite); max-width: 70ch; }
+.hero-plantado .hero-line, .hero-imagem .hero-line, .hero-territorio .hero-line { bottom: calc(21% + 10px); }
+
+/* Pesquisa de forma */
+.passes { display: grid; gap: 22px; margin-top: 24px; }
+.pass h3 { font-size: 16px; }
+.pass > p { color: var(--graphite); font-size: 15px; max-width: 80ch; margin-top: 4px; }
+.sk-list { list-style: none; display: grid; gap: 10px; margin-top: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.sk-list li { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, .7); box-shadow: 0 0 0 1px var(--hair); font-size: 14px; }
+.sk-list li b { display: block; }
+.sk-list li span { color: var(--graphite); }
+.sk-list .kept { box-shadow: 0 0 0 2px var(--ink); }
+.sk-marks { display: inline-flex; gap: 8px; align-items: end; flex: none; }
+.lookalikes { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: #fff; box-shadow: 0 0 0 1px var(--hair); }
+.lookalikes figure { display: grid; justify-items: center; gap: 4px; }
+.lookalikes figcaption { font-size: 12px; color: var(--muted); }
+
+/* Relações intervalo / marco */
+.gap-row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); align-items: end; }
+.gap-row figure { display: grid; gap: 6px; }
+.gap-row figcaption { font-size: 13px; color: var(--graphite); }
+.close { border-radius: 14px; background: linear-gradient(180deg, #f5f8fb, #e3eaf1); box-shadow: 0 0 0 1px var(--hair); }
+
+/* Filmes e portão */
+.films { display: grid; gap: 14px; margin-top: 18px; }
+.films h4 { font-size: 14px; }
+.gate-verdict { margin-top: 18px; padding: 20px 22px; border-radius: var(--radius); background: #fff; box-shadow: 0 0 0 2px var(--ink); max-width: 90ch; }
+.gate-verdict b { font-size: 20px; letter-spacing: -.01em; }
+.gate .reco-block { margin-top: 18px; max-width: 80ch; }
+.gate .reco-block p + p { margin-top: 8px; }
+
+/* ==========================================================================================
+   Objetos: a lente move-se entre poses (dados em symbols.js → --p-*); os raios desenham-se; a decisão responde.
+   Tudo finito: evento → reação → transformação → estado final → silêncio.
+   ========================================================================================== */
+.obj3 { display: block; width: 100%; height: auto; overflow: hidden; }
+.obj3-hero .rays-in { display: none; }
+.obj3[data-still], .obj3[data-still] * { transition: none !important; animation: none !important; }
+.obj3 .lens-move { transition: transform .82s var(--settle); }
+.obj3 .lens { transition: filter .42s ease; }
+.obj3 .rays-in { opacity: 0; transition: opacity .4s ease; }
+.obj3 :is(.rays-out, .rays-div) path { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset .5s var(--ease); }
+.obj3 .focus-spot, .obj3 .focus-line { opacity: 0; transition: opacity .35s ease; }
+.obj3 .fog { opacity: 0; transition: opacity .42s ease; }
+.obj3 .inner { transition: filter .42s ease; }
+.obj3 .verified { opacity: .35; transition: opacity .3s ease; }
+.obj3 .human-glow { opacity: 0; }
+@keyframes human-pulse { 0% { opacity: 0; } 22% { opacity: .9; } 100% { opacity: 0; } }
+
+/* poses: só para trás da paragem */
+.obj3 .lens-move { transform: translateX(var(--p-normal)); }
+.obj3[data-state="entrada"] .lens-move { transform: translateX(var(--p-entrada)); }
+.obj3[data-state="ajusta"] .lens-move { transform: translateX(var(--p-ajusta)); }
+.obj3[data-state="aproxima"] .lens-move { transform: translateX(var(--p-aproxima)); }
+.obj3[data-state="foco"] .lens-move { transform: translateX(var(--p-foco)); }
+.obj3[data-state="incerteza"] .lens-move { transform: translateX(var(--p-incerteza)); }
+.obj3[data-state="confirmacao"] .lens-move { transform: translateX(var(--p-confirmacao)); }
+.obj3[data-state="confirmado"] .lens-move { transform: translateX(var(--p-confirmado)); }
+/* o fotograma da hesitação: um só desvio, para trás */
+.obj3[data-hesita] .lens { transform: translateX(-7px); }
+
+/* evento e reação: os raios entram com a lente, ainda desfocada */
+.obj3:is([data-state="ajusta"], [data-state="aproxima"], [data-state="foco"]) .rays-in { opacity: 1; }
+.obj3[data-state="incerteza"] .rays-in { opacity: .55; }
+.obj3[data-state="entrada"] .rays-in { opacity: .7; }
+.obj3[data-state="entrada"] .lens { filter: blur(2.6px); }
+.obj3:is([data-state="ajusta"], [data-state="aproxima"], [data-state="foco"], [data-state="confirmacao"], [data-state="confirmado"]) .verified { opacity: 1; }
+.obj3[data-state="entrada"] .verified { opacity: 0; }
+/* estado final: parada a lente, a luz atravessa o intervalo e chega à face do marco */
+.obj3[data-state="foco"] .rays-out path { stroke-dashoffset: 0; transition-delay: .6s; }
+.obj3[data-state="foco"] :is(.focus-spot, .focus-line) { opacity: 1; transition-delay: .95s; }
+.obj3:is([data-state="confirmacao"], [data-state="confirmado"]) :is(.focus-spot, .focus-line) { opacity: 1; }
+/* incerteza: névoa, raios que divergem, nada chega ao marco */
+.obj3[data-state="incerteza"] .fog { opacity: 1; }
+.obj3[data-state="incerteza"] .inner { filter: blur(1.8px); }
+.obj3[data-state="incerteza"] .verified { opacity: 0; }
+.obj3[data-state="incerteza"] .rays-div path { stroke-dashoffset: 0; transition-delay: .55s; }
+/* confirmação humana: a lente fica; o marco responde uma vez */
+.obj3[data-state="confirmacao"] .human-glow { animation: human-pulse .9s ease-out 1; }
+.obj3[data-still][data-state="confirmacao"] .human-glow { opacity: .45; }
+.obj3:is([data-state="confirmacao"], [data-state="confirmado"]) .focus-line { stroke: #fff; }
+.obj3[data-state="confirmado"] .dec-fill { filter: saturate(1.08) brightness(1.04); }
+
+@media (prefers-reduced-motion: reduce) {
+  .obj3, .obj3 * { transition: none !important; animation: none !important; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .obj3 .gs { stop-opacity: 1; }
+  .obj3 .fog rect:first-child { fill-opacity: 1; }
+}
+@media (forced-colors: active) {
+  .obj3 { forced-color-adjust: none; }
+  .obj3 .fx { display: none; }
+  .obj3 .body { fill: Canvas; }
+  .obj3 .rim { stroke: CanvasText; }
+  .obj3 .rail path { fill: CanvasText; }
+  .obj3 :is(.rays-in, .rays-out, .rays-div, .inner) path { stroke: CanvasText; }
+  .obj3 .fog rect:first-child { fill: Canvas; }
+  .obj3 .dec-fill, .obj3 .hero-mass rect { fill: Highlight; }
+  .chainline span { color: Highlight; }
+}
+.noname-row { flex-wrap: wrap; row-gap: 14px; }

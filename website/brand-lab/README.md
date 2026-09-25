@@ -74,3 +74,26 @@ Abrir `/brand-lab/round-2/`. Ficheiros: `round-2/symbols.js` (geometria, incluin
 `content.js`, `r2.js`, `r2.css` (por cima de `../lab.css`), `index.html`, `export-icons.mjs` e `icons/`.
 Testes (a partir de `website/`): `node --test tests/brand-lab-r2.test.js` e `node tests/brand-lab-r2-browser.cjs`
 (capturas em `qa/brand-lab-r2/`). A ronda 1 continua igual; só ganhou uma ligação para a ronda 2.
+
+## Ronda 3 — «Até ao marco», só forma (`round-3/`)
+
+Base: ronda 2 · variante 2. O conceito fica; muda a forma da lente, a relação com o rail, a proporção do marco e o
+intervalo. Duas correções valem para tudo: o rail é do sistema (tinta), e o magenta fica só no marco — a lente nunca
+toca em magenta. O intervalo passa a ser uma proporção, em módulos de 4/64.
+
+Uma pesquisa em bruto (cerca de 130 esboços em nove passagens, silhueta, cor e contorno a 128/32/16 px ao lado dos
+símbolos que o brief proíbe) chegou a três refinamentos da mesma identidade: **3·1 · Marco plantado** (lente
+simétrica, marco esguio plantado fora do rail, intervalo em cunha), **3·2 · Superfície de imagem** (lente best-form,
+chão cortado pelo arco da face traseira, marco de face côncava concêntrica: folga constante) e **3·3 · Território**
+(lente estreita, a decisão como massa magenta que sai do quadro; sinal enquadrado). Cada um tem silhueta, contorno,
+monocromático, 128/32/16 px, favicon, app icon, objeto grande, lockup, header e hero simplificados, lente e marco de
+perto, os três estados e movimento; há seis folhas de comparação, a pesquisa com os motivos das eliminações e o portão
+de decisão (avaliação do designer, não decisão: **B — a forma ainda não é própria o suficiente**).
+
+Abrir `/brand-lab/round-3/`. Ficheiros: `round-3/symbols.js` (geometria: lentes com faces em arco de círculo, sinais,
+favicons com grelha própria, app icons, objeto, poses do movimento como dados, esboços), `content.js`, `r3.js`,
+`r3.css` (por cima de `../lab.css` e `../round-2/r2.css`, que dá o objeto da ronda 2 usado como base), `index.html`,
+`export-icons.mjs` e `icons/`. Testes (a partir de `website/`): `node --test tests/brand-lab-r3.test.js` e
+`node tests/brand-lab-r3-browser.cjs` (capturas e `report.json` em `qa/brand-lab-r3/`; `MRA_BRAND_LAB_R3_URL` muda o
+endereço). O segundo verifica também, durante o movimento, que a lente nunca passa da paragem. As rondas 1 e 2
+continuam iguais; a ronda 2 só ganhou uma ligação para a ronda 3.
