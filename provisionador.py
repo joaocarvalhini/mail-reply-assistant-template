@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -328,16 +327,15 @@ def capturar_token(slug: str, token: str) -> None:
 
     Não é progresso e não vai ao ledger: é o que torna a tentativa retomável.
     Corolário invariante: nunca existe no ledger uma tentativa retomável cujo
-    token não esteja em disco. Um crash a meio nunca expõe ficheiro parcial;
-    temps órfãos do nosso padrão são limpos à entrada. Se isto falhar, o token
-    morre com o processo e o lease/reclaim do servidor governa (W0/W2/W6)."""
+    token não esteja em disco. A escrita é atómica e o temp exclusivo
+    (mkstemp): um crash nunca expõe ficheiro parcial, nunca toca num path
+    preexistente, e um órfão deixado por um crash NÃO é apagado por wildcard
+    — sem prova de posse, um órfão 0600 em `env/` é preferível a apagar
+    dados que não conseguimos provar nossos (HIGH 1/2 da revisão 2).
+    Se isto falhar, o token morre com o processo e o lease/reclaim do
+    servidor governa (W0/W2/W6)."""
     ENV_DIR.mkdir(parents=True, exist_ok=True)
     alvo = ENV_DIR / f"{slug}.env"
-    for orfao in ENV_DIR.glob(f".{slug}.env.tmp-*"):
-        try:
-            orfao.unlink()
-        except OSError:
-            pass
     anterior = alvo.read_bytes() if alvo.is_file() else b""
     conteudo = _merge_env(slug, token, anterior.decode("utf-8")).encode("utf-8")
     if conteudo == anterior:
@@ -398,22 +396,6 @@ def _passo_estado_dir(slug: str) -> None:
         raise FalhaTransitoria(redigir(e)) from e
 
 
-def _limpar_temps(pasta: Path) -> None:
-    """Apaga temps órfãos do nosso padrão `.*.tmp-*` (crash entre o temp e o
-    rename). Só debaixo da pasta dada, só o nosso padrão; uma falha a remover
-    um órfão não pode impedir o passo — o próximo arranque tenta outra vez."""
-    if not pasta.is_dir():
-        return
-    for orfao in pasta.rglob(".??*.tmp-*"):
-        try:
-            if orfao.is_dir() and not orfao.is_symlink():
-                shutil.rmtree(orfao, ignore_errors=True)
-            else:
-                orfao.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
 def _passo_lojas_dir(slug: str) -> None:
     """E.4 — o esqueleto de `lojas/<slug>/` renderizado do molde, com a ficha
     gravada e os sha registados. Com a ficha vazia da Fase 1, `loja.toml`
@@ -423,11 +405,10 @@ def _passo_lojas_dir(slug: str) -> None:
 
     As escritas do gerar/ficha são atómicas (nucleo/ficheiros.py): um crash
     nunca deixa um ficheiro parcial que no retry seria retido como «editado
-    à mão» — o temp órfão é varrido à entrada e o ficheiro converge para os
-    bytes canónicos."""
+    à mão». Temps órfãos de um crash NÃO são varridos: sem prova durável de
+    posse, apagar por wildcard podia destruir dados humanos — um órfão no
+    disco é preferível (HIGH 2 da revisão 2)."""
     destino = LOJAS / slug
-    _limpar_temps(destino)
-    _limpar_temps(ESTADO / slug)
     try:
         f = ficha.carregar(slug)
         ficheiros = gerar.plano(f, destino, producao=True)

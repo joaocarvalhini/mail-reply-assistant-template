@@ -690,14 +690,68 @@ class Captura(BaseHost):
         self.assertEqual(list(Path("env").glob("*.tmp-*")), [])
         self.assertIsNone(livro.obter(self.con, JOB, NONCE_1))
 
-    def test_temp_orfao_e_limpo_na_captura_seguinte(self) -> None:
+    def test_temp_orfao_nunca_e_apagado_e_a_captura_converge(self) -> None:
+        """HIGH 2 — um path cujo nome «parece» um temp nosso mas sem prova de
+        posse NUNCA é apagado nem truncado: prefere-se o órfão no disco. O
+        temp novo nasce de mkstemp (exclusivo, imprevisível) e a captura
+        converge na mesma."""
         Path("env").mkdir()
         orfao = Path("env/.loja-x.env.tmp-99999")
-        orfao.write_bytes(b"lixo de um crash antigo")
+        orfao.write_bytes(b"notas humanas com um nome azarado")
         self.adotar()
-        self.assertFalse(orfao.exists())
+        self.assertEqual(orfao.read_bytes(),
+                         b"notas humanas com um nome azarado")
         self.assertIn(f"AGENT_TOKEN={TOKEN_FALSO}",
                       Path("env/loja-x.env").read_text(encoding="utf-8"))
+        self.assertNotIn(TOKEN_FALSO.encode(), orfao.read_bytes())
+
+    def _caminhos_de_temp(self) -> list[Path]:
+        return list(Path("env").glob("*.tmp-*"))
+
+    @unittest.skipIf(os.name == "nt", "symlink exige privilégio no Windows")
+    def test_symlink_preexistente_nunca_e_escrito_nem_segue(self) -> None:
+        """HIGH 1 — um symlink com nome de temp nunca é seguido: o mkstemp
+        escolhe outro nome e o alvo do symlink fica byte a byte igual."""
+        Path("env").mkdir()
+        alvo_humano = Path("env/notas-humanas.txt")
+        alvo_humano.write_bytes(b"conteudo humano")
+        Path("env/.loja-x.env.tmp-link").symlink_to(
+            alvo_humano.name)
+        self.adotar()
+        self.assertEqual(alvo_humano.read_bytes(), b"conteudo humano")
+        self.assertTrue(Path("env/.loja-x.env.tmp-link").is_symlink())
+        self.assertIn(f"AGENT_TOKEN={TOKEN_FALSO}",
+                      Path("env/loja-x.env").read_text(encoding="utf-8"))
+
+    def test_hardlink_preexistente_nao_recebe_o_token(self) -> None:
+        """HIGH 1 — um hardlink com nome de temp aponta para um inode humano:
+        esse inode nunca pode receber o AGENT_TOKEN."""
+        Path("env").mkdir()
+        humano = Path("env/registo-humano.txt")
+        humano.write_bytes(b"historico humano")
+        link = Path("env/.loja-x.env.tmp-12345")
+        try:
+            os.link(humano, link)
+        except OSError:
+            self.skipTest("filesystem sem hardlinks")
+        self.adotar()
+        self.assertEqual(humano.read_bytes(), b"historico humano")
+        self.assertEqual(link.read_bytes(), b"historico humano")
+        self.assertNotIn(TOKEN_FALSO.encode(), link.read_bytes())
+
+    def test_falha_ao_garantir_permissoes_aborta_a_escrita(self) -> None:
+        """HIGH 1/MEDIUM — em POSIX, não conseguir garantir o modo do temp
+        aborta a captura: sem env novo, sem tentativa no ledger, e o temp
+        removido é só o que esta invocação criou."""
+        with mock.patch("nucleo.ficheiros._permissoes_garantidas",
+                        return_value=True), \
+                mock.patch.object(os, "chmod",
+                                  side_effect=PermissionError("simulado")):
+            with self.assertRaises(PermissionError):
+                self.adotar()
+        self.assertFalse(Path("env/loja-x.env").exists())
+        self.assertEqual(self._caminhos_de_temp(), [])
+        self.assertIsNone(livro.obter(self.con, JOB, NONCE_1))
 
     def test_fsync_do_diretorio_falhado_aborta_a_captura(self) -> None:
         """HIGH 4 — em POSIX uma falha real do fsync do diretório (a garantia
@@ -859,13 +913,14 @@ class PassosLocais(BaseHost):
                 provisionador._passo_lojas_dir("loja-x")
         alvo = Path("lojas/loja-x/knowledge/politicas.md")
         self.assertFalse(alvo.exists())
-        # Um temp órfão de um crash real (sem cleanup da exceção) também é
-        # varrido à entrada do passo seguinte.
+        # Um órfão com nome de temp mas sem prova de posse NUNCA é apagado
+        # nem truncado (HIGH 2) — e não impede a convergência do rerun.
         Path("lojas/loja-x/knowledge").mkdir(parents=True, exist_ok=True)
         orfao = Path("lojas/loja-x/knowledge/.politicas.md.tmp-99999")
-        orfao.write_bytes(b"metade de um ficheiro de um crash antigo")
+        orfao.write_bytes(b"notas humanas com um nome azarado")
         provisionador._passo_lojas_dir("loja-x")
-        self.assertFalse(orfao.exists())
+        self.assertEqual(orfao.read_bytes(),
+                         b"notas humanas com um nome azarado")
         esperado = moldes.base_de_conhecimento(
             ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
         self.assertEqual(alvo.read_bytes(), esperado)
@@ -917,9 +972,8 @@ class PassosLocais(BaseHost):
             self.skipTest("o molde deste checkout nao tem fixtures")
 
         def copytree_falso(src: object, dst: object, *a: object, **k: object) -> None:
-            alvo_tmp = Path(str(dst))
-            alvo_tmp.mkdir(parents=True)
-            (alvo_tmp / "parcial.bin").write_bytes(b"metade")
+            # O dst JÁ existe (mkdtemp): um crash depois de copiar metade.
+            (Path(str(dst)) / "parcial.bin").write_bytes(b"metade")
             raise OSError("crash simulado a meio da copia")
 
         with mock.patch.object(shutil, "copytree", copytree_falso):
@@ -936,6 +990,94 @@ class PassosLocais(BaseHost):
                     f.read_bytes())
         self.assertEqual(
             list(Path("lojas/loja-x").rglob("*.tmp-*")), [])
+
+    def test_ficheiros_humanos_com_nome_de_temp_sobrevivem(self) -> None:
+        """HIGH 2 — paths com nome «de temp» mas sem prova de posse sobrevivem
+        ao passo: um ficheiro humano e até uma pasta `.fixtures.tmp-*` humana
+        nunca são removidos. O copytree novo usa um mkdtemp exclusivo, por
+        isso a pasta humana também não colide com a instalação."""
+        Path("lojas/loja-x/knowledge").mkdir(parents=True)
+        notas = Path("lojas/loja-x/knowledge/.notes.tmp-123")
+        notas.write_bytes(b"notas humanas")
+        pasta_humana = Path("lojas/loja-x/.fixtures.tmp-123")
+        pasta_humana.mkdir()
+        (pasta_humana / "rascunho.txt").write_bytes(b"rascunho humano")
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(notas.read_bytes(), b"notas humanas")
+        self.assertEqual((pasta_humana / "rascunho.txt").read_bytes(),
+                         b"rascunho humano")
+        self.assertTrue(Path("lojas/loja-x/fixtures").is_dir())
+
+    def test_falha_de_durabilidade_das_fixtures_nao_publica_nem_confirma(self) -> None:
+        """HIGH 4 — uma falha no fsync da árvore (durabilidade ANTES do
+        rename) aborta o passo: o destino final não aparece, o temp nosso é
+        removido, e o retry converge."""
+        molde = REPO / "lojas" / "exemplo" / "fixtures"
+        if not molde.is_dir():
+            self.skipTest("o molde deste checkout nao tem fixtures")
+        with mock.patch.object(gerar, "sincronizar_arvore",
+                               side_effect=OSError("fsync falhou")):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_lojas_dir("loja-x")
+        self.assertFalse(Path("lojas/loja-x/fixtures").exists())
+        self.assertEqual(list(Path("lojas/loja-x").glob(".fixtures.tmp-*")),
+                         [])
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertTrue(Path("lojas/loja-x/fixtures").is_dir())
+
+    def test_falha_no_fsync_do_pai_depois_do_rename_nao_confirma(self) -> None:
+        """HIGH 4 — a árvore foi publicada mas a durabilidade do rename não
+        está confirmada: o passo falha (sem confirmação) e o retry reconhece
+        a árvore completa e converge."""
+        molde = REPO / "lojas" / "exemplo" / "fixtures"
+        if not molde.is_dir():
+            self.skipTest("o molde deste checkout nao tem fixtures")
+        real = gerar._fsync_diretorio
+
+        def fsync_falso(pasta: Path) -> None:
+            if Path(str(pasta)) == Path("lojas/loja-x"):
+                raise OSError("fsync do diretorio pai falhou (simulado)")
+            real(pasta)
+
+        with mock.patch.object(gerar, "_fsync_diretorio", fsync_falso):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_lojas_dir("loja-x")
+        destino = Path("lojas/loja-x/fixtures")
+        self.assertTrue(destino.is_dir())  # publicada, mas NÃO confirmada
+        provisionador._passo_lojas_dir("loja-x")  # retry converge
+        for f in molde.rglob("*"):
+            if f.is_file():
+                self.assertEqual(
+                    (destino / f.relative_to(molde)).read_bytes(),
+                    f.read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "modos POSIX não se aplicam no Windows")
+    def test_reescrita_preserva_o_modo_existente(self) -> None:
+        """MEDIUM — o temp+replace cria inode novo; a política definida é
+        preservar o modo do ficheiro existente numa reescrita gerada."""
+        provisionador._passo_lojas_dir("loja-x")
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        os.chmod(politicas, 0o640)
+        antes = politicas.read_bytes()
+        f = ficha_admissao.carregar("loja-x")
+        f.campos["envio.prazo_muda_em_pico"] = {"valor": "sim",
+                                                "estado": "confirmado"}
+        ficha_admissao.gravar(f)
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(politicas.stat().st_mode & 0o777, 0o640)
+        self.assertNotEqual(politicas.read_bytes(), antes)
+
+    @unittest.skipIf(os.name == "nt", "modos POSIX não se aplicam no Windows")
+    def test_ficheiro_novo_nasce_644_e_a_ficha_tambem(self) -> None:
+        """MEDIUM — o contrato anterior do write_bytes sob umask comum:
+        ficheiros normais da admissão (e a ficha) nascem legíveis (0o644);
+        só o env do token é 0o600."""
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(
+            Path("lojas/loja-x/knowledge/politicas.md").stat().st_mode
+            & 0o777, 0o644)
+        self.assertEqual(
+            Path("estado/loja-x/ficha.json").stat().st_mode & 0o777, 0o644)
 
     def test_lojas_dir_recusa_o_proprio_molde(self) -> None:
         """A guarda `confirmar_fora_do_exemplo` protege `lojas/exemplo` mesmo

@@ -32,13 +32,14 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from admissao import guardas, moldes
 from admissao.campos import BLOQUEANTES
 from admissao.ficha import Ficha
-from nucleo.ficheiros import escrever_atomico
+from nucleo.ficheiros import _fsync_diretorio, escrever_atomico, sincronizar_arvore
 
 MOLDE = Path("lojas/exemplo")
 
@@ -222,13 +223,17 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
     fixtures = MOLDE / "fixtures"
     alvo_fixtures = destino / "fixtures"
     if fixtures.is_dir() and not alvo_fixtures.is_dir():
-        # temp pontilhado + rename: um crash a meio da cópia não publica uma
-        # pasta de fixtures truncada, que o rerun seguinte trataria como
-        # completa («já existe»). O órfão é varrido à entrada do passo.
-        tmp = destino / f".fixtures.tmp-{os.getpid()}"
+        # mkdtemp: nome exclusivo e imprevisível, criado por ESTA invocação —
+        # só ele é removido em falha, nunca um path preexistente com um nome
+        # parecido. A árvore inteira é sincronizada (ficheiros e diretórios)
+        # antes do rename, e o pai depois: um crash de energia não pode
+        # evaporar uma árvore que o ledger marcaria como feita.
+        tmp = Path(tempfile.mkdtemp(prefix=".fixtures.tmp-", dir=destino))
         try:
-            shutil.copytree(fixtures, tmp)
+            shutil.copytree(fixtures, tmp, dirs_exist_ok=True)
+            sincronizar_arvore(tmp)
             os.replace(tmp, alvo_fixtures)
+            _fsync_diretorio(destino)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
