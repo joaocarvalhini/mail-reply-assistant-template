@@ -1546,12 +1546,33 @@ class HelperPrivilegiado(BaseHost):
         helper = (REPO / "deploy" / "ativar-sincronizar.sh").read_text(
             encoding="utf-8")
         self.assertIn("set -eu", helper)
-        self.assertIn('systemctl enable --now "sincronizar@${1}.timer"',
+        self.assertIn('/bin/systemctl enable --now "sincronizar@${1}.timer"',
                       helper)
         # O helper só executa uma coisa — nenhum outro comando externo.
         comandos = [l for l in helper.splitlines()
                     if l.strip() and not l.startswith("#")]
         self.assertEqual(sum(l.count("systemctl") for l in comandos), 1)
+
+    def test_helper_nao_depende_do_path(self) -> None:
+        """HIGH 3 — a fronteira privilegiada não pode depender do PATH:
+        interpretador por caminho absoluto, systemctl por caminho absoluto, e
+        nenhum outro comando externo (o resto são builtins do bash). Um PATH
+        com um bash/systemctl falsos nunca é consultado. O smoke real do
+        binário corre em Linux no M2-D; aqui a asserção é estática porque o
+        helper não existe no Windows de dev."""
+        helper = (REPO / "deploy" / "ativar-sincronizar.sh").read_text(
+            encoding="utf-8")
+        linhas = helper.splitlines()
+        self.assertEqual(linhas[0], "#!/bin/bash")
+        self.assertNotIn("/usr/bin/env", linhas[0])
+        executaveis = [l for l in linhas
+                       if l.strip() and not l.strip().startswith("#")]
+        for linha in executaveis:
+            # Nenhuma invocação nua de comandos externos: o único comando
+            # não-builtin do helper é o systemctl, sempre absoluto.
+            if "systemctl" in linha:
+                self.assertIn("/bin/systemctl", linha)
+            self.assertNotRegex(linha, r"(^|[|;&(]\s*|`\s*)(curl|wget|bash|sh|sudo|systemd-run)\b")
 
 
 if __name__ == "__main__":

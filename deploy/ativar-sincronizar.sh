@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Helper privilegiado do provisionador (M2-C, passo sincronizar_timer).
 #
 # Instalado UMA VEZ por host, no bootstrap humano, como root — fora da árvore
@@ -20,6 +20,12 @@
 # sudo, o provisionador verifica por lstat que este ficheiro e a cadeia de
 # diretórios são root-owned e não escritos por mais ninguém — um helper
 # adulterado nem chega ao sudo.
+#
+# A fronteira privilegiada não depende do PATH (HIGH 3 da revisão do M2-C):
+# interpretador e systemctl por caminho absoluto — um PATH controlável pelo
+# chamador não pode desviar nenhum dos dois para um executável falso. O
+# alvo é o host Debian-like do M2 (usrmerge: /bin/bash e /bin/systemctl são
+# os caminhos reais); os únicos outros comandos são builtins do bash.
 
 set -eu
 
@@ -41,4 +47,4 @@ if [ "${#1}" -lt 2 ] || [ "${#1}" -gt 32 ]; then
   exit 1
 fi
 
-systemctl enable --now "sincronizar@${1}.timer"
+/bin/systemctl enable --now "sincronizar@${1}.timer"
