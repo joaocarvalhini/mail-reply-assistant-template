@@ -15,6 +15,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 
+from nucleo.ficheiros import criar_diretorio
 from nucleo.taxonomia import REGIMES
 from nucleo.texto import definir_loja
 
@@ -301,7 +302,11 @@ def pasta_de_estado(raiz: Path, criar: bool = True) -> Path:
     """
     pasta = ESTADO / raiz.name
     if criar:
-        pasta.mkdir(parents=True, exist_ok=True)
+        # Durável: a entrada que liga a pasta nova ao pai só sobrevive a um
+        # ciclo de energia depois do fsync da cadeia (HIGH 3 da revisão 3 do
+        # M2-C). Num retry em que já existe, a mesma sincronização re-prova o
+        # que a tentativa anterior pode não ter confirmado.
+        criar_diretorio(pasta)
     _confirmar_dono(pasta, raiz, criar)
     return pasta
 

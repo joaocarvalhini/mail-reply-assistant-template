@@ -538,6 +538,7 @@ import stat  # noqa: E402
 
 from admissao import ficha as ficha_admissao  # noqa: E402
 from admissao import gerar, moldes  # noqa: E402
+from nucleo import ficheiros as nucleo_ficheiros  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
 LEASE = "2026-09-20T10:30:00.000Z"
@@ -757,25 +758,30 @@ class Captura(BaseHost):
         """HIGH 4 — em POSIX uma falha real do fsync do diretório (a garantia
         de durabilidade do rename) NÃO é engolida: a captura propaga, não
         nasce tentativa no ledger, nenhum passo corre, e o token não aparece
-        na exceção nem nos logs. No Windows o os.open do diretório já levanta
-        OSError — o mesmo caminho de falha."""
-        real_fsync = os.fsync
+        na exceção nem nos logs. O fsync alvo é o PÓS-rename: `env/` também é
+        sincronizado pela criação durável do diretório, antes da escrita."""
+        real = nucleo_ficheiros._fsync_diretorio
         chamadas = {"n": 0}
 
-        def fsync_falso(fd: int) -> None:
-            chamadas["n"] += 1
-            if chamadas["n"] == 1:
-                return real_fsync(fd)  # o fsync do FICHEIRO passa
-            raise OSError("fsync do diretorio falhou (simulado)")
+        def fsync_falso(pasta: Path) -> None:
+            if Path(str(pasta)) == Path("env"):
+                chamadas["n"] += 1
+                if chamadas["n"] == 2:
+                    # A 1.ª é a da criação durável do diretório; a 2.ª é a
+                    # que confirma o rename do env — é essa que falha.
+                    raise OSError("fsync do diretorio falhou (simulado)")
+            real(pasta)
 
-        with mock.patch("nucleo.ficheiros._fsync_diretorio_suportado",
-                        return_value=True), \
-                mock.patch.object(os, "fsync", fsync_falso):
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
             with self.assertRaises(OSError) as ctx:
                 self.adotar()
         self.assertIsNone(livro.obter(self.con, JOB, NONCE_1))
         self.assertNotIn(TOKEN_FALSO, str(ctx.exception))
         self.assertNotIn(TOKEN_FALSO, self.texto_de_logs())
+        # E o retry sem a falha converge.
+        self.adotar()
+        self.assertIn(f"AGENT_TOKEN={TOKEN_FALSO}",
+                      Path("env/loja-x.env").read_text(encoding="utf-8"))
 
     def test_merge_impoe_as_quatro_chaves_e_preserva_o_resto(self) -> None:
         Path("env").mkdir()
@@ -1102,6 +1108,75 @@ class PassosLocais(BaseHost):
                     (destino / f.relative_to(molde)).read_bytes(),
                     f.read_bytes())
 
+    def test_fsync_do_pai_de_estado_dir_falhado_aborta_e_retry_converge(self) -> None:
+        """HIGH 3 (rev 3) — criar estado/loja-x e fazer-lhe fsync não chega:
+        a entrada que o liga à árvore vive no PAI. Falha injetada no fsync de
+        `estado/` → o passo aborta antes da marca de dono; no retry, com o
+        diretório JÁ existente, a cadeia é sincronizada outra vez antes de o
+        passo poder confirmar-se."""
+        real = nucleo_ficheiros._fsync_diretorio
+        falhar = {"ativo": True}
+        chamadas: list[Path] = []
+
+        def fsync_falso(pasta: Path) -> None:
+            chamadas.append(pasta)
+            if falhar["ativo"] and Path(str(pasta)) == Path("estado"):
+                raise OSError("fsync do pai falhou (simulado)")
+            real(pasta)
+
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_estado_dir("loja-x")
+        self.assertTrue(Path("estado/loja-x").is_dir())  # criado…
+        # …mas não confirmado: a marca de dono nunca chegou a ser publicada.
+        self.assertFalse(Path("estado/loja-x/loja.txt").exists())
+        # Retry com a falha ativa: o diretório existe e MESMO ASSIM o fsync
+        # do pai é exigido outra vez — e ao falhar, sem sucesso.
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_estado_dir("loja-x")
+        falhar["ativo"] = False
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            provisionador._passo_estado_dir("loja-x")
+        marca = Path("estado/loja-x/loja.txt")
+        self.assertEqual(marca.read_text(encoding="utf-8").strip(),
+                         "lojas/loja-x")
+        # O fsync do pai foi tentado em todas as invocações (criação e
+        # retries), não só na primeira.
+        self.assertGreaterEqual(chamadas.count(Path("estado")), 3)
+
+    def test_fsync_do_pai_de_lojas_dir_falhado_aborta_e_retry_converge(self) -> None:
+        """HIGH 3 (rev 3) — a mesma regra para lojas/loja-x/knowledge: sem o
+        fsync do pai, a entrada do diretório novo pode evaporar num ciclo de
+        energia. Falha injetada no fsync de `lojas/loja-x` → passo aborta
+        (ficheiro nunca publicado); retries re-sincronizam e convergem."""
+        real = nucleo_ficheiros._fsync_diretorio
+        falhar = {"ativo": True}
+
+        def fsync_falso(pasta: Path) -> None:
+            if falhar["ativo"] and Path(str(pasta)) == Path("lojas/loja-x"):
+                raise OSError("fsync do pai falhou (simulado)")
+            real(pasta)
+
+        alvo = Path("lojas/loja-x/knowledge/politicas.md")
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_lojas_dir("loja-x")
+        self.assertFalse(alvo.exists())  # abortou antes de publicar
+        self.assertTrue(Path("lojas/loja-x/knowledge").is_dir())
+        # Retry com a falha ativa: os diretórios já existem e o fsync do pai
+        # continua a ser exigido — falha outra vez, sem confirmar nada.
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_lojas_dir("loja-x")
+        self.assertFalse(alvo.exists())
+        falhar["ativo"] = False
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertTrue(alvo.is_file())
+        esperado = moldes.base_de_conhecimento(
+            ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
+        self.assertEqual(alvo.read_bytes(), esperado)
+
     @unittest.skipIf(os.name == "nt", "modos POSIX não se aplicam no Windows")
     def test_reescrita_preserva_o_modo_existente(self) -> None:
         """MEDIUM — o temp+replace cria inode novo; a política definida é
@@ -1213,12 +1288,18 @@ class Runner(BaseHost):
         posterior do conteúdo gerado é aplicada como gerada — enquanto uma
         edição humana verdadeira continua protegida."""
         t = self.adotar()
-        real = gerar._fsync_diretorio
+        real_nucleo = nucleo_ficheiros._fsync_diretorio
+        chamadas = {"n": 0}
 
         def fsync_falso(pasta: Path) -> None:
             if Path(str(pasta)).name == "knowledge":
-                raise OSError("crash depois do replace (simulado)")
-            real(pasta)
+                chamadas["n"] += 1
+                if chamadas["n"] == 2:
+                    # A 1.ª é a da criação durável do diretório (antes da
+                    # escrita); a 2.ª é a que confirma o rename do
+                    # politicas.md — é aí que o processo «morre».
+                    raise OSError("crash depois do replace (simulado)")
+            real_nucleo(pasta)
 
         with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
             self.assertEqual(self.correr(t), "falha_local")
@@ -1230,13 +1311,19 @@ class Runner(BaseHost):
         politicas = Path("lojas/loja-x/knowledge/politicas.md")
         self.assertEqual(politicas.read_bytes(), canonico)
 
-        # Restart (processo novo, ledger reaberto): o retry reconcilia o sha.
+        # Restart REAL (LOW da revisão 3): fecha-se a ligação, reabre-se o
+        # ledger do disco e relê-se a ficha e os ficheiros — nada sobrevive
+        # em memória entre as duas «invocações».
+        self.con.close()
+        self.con = livro.abrir(livro.caminho_padrao())
+        self.addCleanup(self.con.close)
         fresco = livro.obter(self.con, JOB, NONCE_1)
         assert fresco is not None
         self.assertEqual(self.correr(fresco), "concluida")
-        f = ficha_admissao.carregar("loja-x")
+        f = ficha_admissao.carregar("loja-x")  # relida do disco
         self.assertEqual(f.gerados.get("knowledge/politicas.md"),
                          gerar._sha(canonico.decode("utf-8")))
+        self.assertEqual(politicas.read_bytes(), canonico)  # relido do disco
 
         # A evolução do conteúdo gerado é aplicada como gerada (não retida).
         # Este campo liga uma linha condicional do molde: o render muda.
@@ -1254,6 +1341,121 @@ class Runner(BaseHost):
         politicas.write_bytes(edicao)
         provisionador._passo_lojas_dir("loja-x")
         self.assertEqual(politicas.read_bytes(), edicao)
+
+    def test_retry_apos_fsync_falhado_resincroniza_o_ficheiro(self) -> None:
+        """HIGH 2 (rev 3) — replace publicado mas fsync do pai falhado: no
+        retry o ficheiro está «inalterado», e a presença dos bytes certos NÃO
+        é prova de durabilidade. O caminho «inalterado» executa a
+        sincronização (ficheiro + diretório) antes de o passo se confirmar;
+        enquanto o fsync falhar, não há feito_em."""
+        t = self.adotar()
+        real_nucleo = nucleo_ficheiros._fsync_diretorio
+        chamadas = {"n": 0}
+
+        def fsync_falso(pasta: Path) -> None:
+            if Path(str(pasta)).name == "knowledge":
+                chamadas["n"] += 1
+                if chamadas["n"] == 2:
+                    raise OSError("fsync do pai falhou (simulado)")
+            real_nucleo(pasta)
+
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            self.assertEqual(self.correr(t), "falha_local")
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        self.assertTrue(politicas.is_file())  # publicado, NÃO confirmado
+        self.assertIsNone(livro.passo(self.con, t, "lojas_dir"))
+
+        # Retry com a falha ainda ativa: o caminho «inalterado» volta a
+        # exigir a sincronização e o passo NÃO se confirma sem ela.
+        def fsync_sempre_falso(pasta: Path) -> None:
+            if Path(str(pasta)).name == "knowledge":
+                raise OSError("fsync do pai ainda falha (simulado)")
+            real_nucleo(pasta)
+
+        with mock.patch("nucleo.ficheiros._fsync_diretorio",
+                        fsync_sempre_falso):
+            fresco = livro.obter(self.con, JOB, NONCE_1)
+            assert fresco is not None
+            self.assertEqual(self.correr(fresco), "falha_local")
+        self.assertIsNone(livro.passo(self.con, t, "lojas_dir"))
+
+        # Retry são: a sincronização é EFETIVA (chamada contada, com o fsync
+        # real dentro) e o passo confirma-se — sem efeitos duplicados.
+        sincronizados: list[Path] = []
+        real_sync = gerar.sincronizar_ficheiro
+
+        def sync_contada(caminho: Path) -> None:
+            sincronizados.append(caminho)
+            real_sync(caminho)
+
+        with mock.patch.object(gerar, "sincronizar_ficheiro", sync_contada):
+            fresco = livro.obter(self.con, JOB, NONCE_1)
+            assert fresco is not None
+            self.assertEqual(self.correr(fresco), "concluida")
+        self.assertIn(politicas, sincronizados)
+        esperado = moldes.base_de_conhecimento(
+            ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
+        self.assertEqual(politicas.read_bytes(), esperado)
+
+    def test_retry_com_fixtures_publicadas_resincroniza_antes_de_confirmar(
+            self) -> None:
+        """HIGH 2 (rev 3) — rename das fixtures publicado mas fsync do pai
+        falhado: no retry a pasta «já existe», e isso não é prova de
+        durabilidade. O retry sincroniza a árvore e o pai antes de confirmar;
+        enquanto o fsync falhar, não há feito_em."""
+        molde = REPO / "lojas" / "exemplo" / "fixtures"
+        if not molde.is_dir():
+            self.skipTest("o molde deste checkout nao tem fixtures")
+        destino = Path("lojas/loja-x")
+        real = gerar._fsync_diretorio
+        falhar = {"ativo": True}
+
+        def fsync_falso(pasta: Path) -> None:
+            if falhar["ativo"] and Path(str(pasta)) == destino:
+                raise OSError("fsync do pai falhou (simulado)")
+            real(pasta)
+
+        t = self.adotar()
+        with mock.patch.object(gerar, "_fsync_diretorio", fsync_falso):
+            self.assertEqual(self.correr(t), "falha_local")
+        self.assertTrue((destino / "fixtures").is_dir())  # publicada…
+        self.assertIsNone(livro.passo(self.con, t, "lojas_dir"))  # …não confirmada
+
+        # Retry com a falha ativa: a pasta existe, mas o fsync é exigido
+        # outra vez — e ao falhar, o passo não se confirma.
+        with mock.patch.object(gerar, "_fsync_diretorio", fsync_falso):
+            fresco = livro.obter(self.con, JOB, NONCE_1)
+            assert fresco is not None
+            self.assertEqual(self.correr(fresco), "falha_local")
+        self.assertIsNone(livro.passo(self.con, t, "lojas_dir"))
+
+        # Retry são: a árvore existente e o pai são sincronizados (chamadas
+        # contadas, fsync real dentro) e o passo confirma-se.
+        falhar["ativo"] = False
+        arvores: list[Path] = []
+        pais: list[Path] = []
+        real_arvore = gerar.sincronizar_arvore
+
+        def arvore_contada(pasta: Path) -> None:
+            arvores.append(pasta)
+            real_arvore(pasta)
+
+        def fsync_contado(pasta: Path) -> None:
+            pais.append(pasta)
+            real(pasta)
+
+        with mock.patch.object(gerar, "sincronizar_arvore", arvore_contada), \
+                mock.patch.object(gerar, "_fsync_diretorio", fsync_contado):
+            fresco = livro.obter(self.con, JOB, NONCE_1)
+            assert fresco is not None
+            self.assertEqual(self.correr(fresco), "concluida")
+        self.assertIn(destino / "fixtures", arvores)
+        self.assertIn(destino, pais)
+        for f in molde.rglob("*"):
+            if f.is_file():
+                self.assertEqual(
+                    (destino / "fixtures" / f.relative_to(molde)).read_bytes(),
+                    f.read_bytes())
 
     def _contadores(self) -> dict[str, mock.Mock]:
         """Os side effects reais, embrulhados em mocks que contam."""

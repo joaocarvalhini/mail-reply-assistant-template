@@ -47,7 +47,7 @@ from descoberta.candidatos import ErroCandidato
 from nucleo import livro
 from nucleo import registo as nucleo_registo
 from nucleo.config import ESTADO, LOJAS, ler_ambiente, pasta_de_estado, slug_valido
-from nucleo.ficheiros import escrever_atomico
+from nucleo.ficheiros import criar_diretorio, escrever_atomico
 from nucleo.http import _com_retentativa
 from nucleo.texto import definir_loja, log, saida_utf8
 
@@ -334,7 +334,7 @@ def capturar_token(slug: str, token: str) -> None:
     dados que não conseguimos provar nossos (HIGH 1/2 da revisão 2).
     Se isto falhar, o token morre com o processo e o lease/reclaim do
     servidor governa (W0/W2/W6)."""
-    ENV_DIR.mkdir(parents=True, exist_ok=True)
+    criar_diretorio(ENV_DIR)  # a entrada de env/ no pai também fica durável
     alvo = ENV_DIR / f"{slug}.env"
     anterior = alvo.read_bytes() if alvo.is_file() else b""
     conteudo = _merge_env(slug, token, anterior.decode("utf-8")).encode("utf-8")

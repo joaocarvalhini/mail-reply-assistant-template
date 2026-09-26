@@ -44,7 +44,10 @@ from pathlib import Path
 from admissao import guardas, moldes
 from admissao.campos import BLOQUEANTES
 from admissao.ficha import Ficha
-from nucleo.ficheiros import _fsync_diretorio, escrever_atomico, sincronizar_arvore
+from nucleo.ficheiros import (
+    _fsync_diretorio, criar_diretorio, escrever_atomico,
+    sincronizar_arvore, sincronizar_ficheiro,
+)
 
 MOLDE = Path("lojas/exemplo")
 
@@ -209,6 +212,11 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
         if ficheiro.estado in ("retido", "editado"):
             continue
         if ficheiro.estado == "inalterado":
+            # Presença com os bytes certos NÃO é prova de durabilidade: um
+            # crash anterior pode ter publicado o rename sem o fsync final.
+            # Antes de este estado poder ser confirmado, sincroniza-se o
+            # ficheiro e o diretório (HIGH 2 da revisão 3 do M2-C).
+            sincronizar_ficheiro(destino / ficheiro.relativo)
             if (ficheiro.relativo not in A_COPIAR
                     and ficheiro.relativo not in ficha.gerados
                     and ficheiro.relativo not in ficha.adotados):
@@ -225,7 +233,7 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
                 ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
             continue
         alvo = destino / ficheiro.relativo
-        alvo.parent.mkdir(parents=True, exist_ok=True)
+        criar_diretorio(alvo.parent)
         escrever_atomico(alvo, ficheiro.conteudo.encode("utf-8"))
         tocados.append(ficheiro.relativo)
         if ficheiro.relativo not in A_COPIAR:
@@ -249,6 +257,13 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         tocados.append("fixtures/")
+    elif fixtures.is_dir():
+        # A árvore já existe — possivelmente publicada por uma corrida que
+        # falhou DEPOIS do rename e ANTES do fsync do pai. A presença não é
+        # prova de durabilidade: re-sincroniza-se a árvore e o pai antes de o
+        # passo poder confirmar-se (HIGH 2 da revisão 3 do M2-C).
+        sincronizar_arvore(alvo_fixtures)
+        _fsync_diretorio(destino)
     return tocados
 
 

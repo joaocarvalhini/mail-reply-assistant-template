@@ -31,6 +31,17 @@ estado que pode evaporar. No Windows não há fsync de diretório — o rename
 dentro do mesmo volume é a garantia disponível, e o alvo do M2 é um host
 Linux.
 
+Duas companheiras fecham as janelas que o retry expõe:
+
+- `sincronizar_ficheiro`: um destino que JÁ existe com os bytes certos não
+  está provado durável (o crash pode ter sido depois do rename e antes do
+  fsync); o caminho «inalterado» sincroniza ficheiro + diretório antes de
+  confirmar.
+- `criar_diretorio`: um mkdir novo também precisa do fsync do PAI — é lá
+  que vive a entrada que liga o diretório novo à árvore. Sincroniza a cadeia
+  toda, de cada retry, sem depender de saber o que a tentativa anterior
+  confirmou.
+
 Permissões (política por caller)
 --------------------------------
 O mkstemp cria o temp 0o600 — um segredo nunca passa por um inode permissivo.
@@ -70,6 +81,40 @@ def _fsync_diretorio(pasta: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def sincronizar_ficheiro(caminho: Path) -> None:
+    """fsync de um ficheiro JÁ publicado e do diretório que o contém.
+
+    A presença dos bytes certos no disco não prova durabilidade: um crash
+    anterior pode ter publicado o rename sem o fsync final. Num retry, o
+    caminho «já existe / inalterado» chama isto ANTES de o passo se poder
+    confirmar (HIGH 2 da revisão 3 do M2-C). No Windows o fsync de ficheiro
+    exige um handle com escrita; o de diretório é no-op, como no resto do
+    módulo. Em POSIX uma falha real propaga.
+    """
+    fd = os.open(caminho, os.O_RDONLY if os.name != "nt" else os.O_RDWR)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    _fsync_diretorio(caminho.parent)
+
+
+def criar_diretorio(pasta: Path) -> None:
+    """mkdir -p com durabilidade estrutural (HIGH 3 da revisão 3 do M2-C).
+
+    Criar um diretório e fazer-lhe fsync não chega: a ENTRADA que o liga à
+    árvore vive no diretório pai, e é o fsync do pai que a torna durável.
+    Depois do mkdir sincroniza-se cada diretório do caminho até à raiz
+    (relativa ou absoluta) — num retry em que tudo já existe, a mesma
+    sincronização re-prova o que a tentativa anterior pode não ter conseguido
+    confirmar, sem marcadores nem timestamps. Em POSIX uma falha real
+    propaga; no Windows o fsync de diretório é no-op (política do módulo).
+    """
+    pasta.mkdir(parents=True, exist_ok=True)
+    for nivel in (pasta, *pasta.parents):
+        _fsync_diretorio(nivel)
 
 
 def _permissoes_garantidas() -> bool:
