@@ -325,18 +325,27 @@ def _confirmar_dono(pasta: Path, raiz: Path, criar: bool = True) -> None:
     A marca é publicada atomicamente (temp exclusivo + fsync + rename +
     fsync do diretório, nucleo/ficheiros.py): um crash nunca deixa um
     loja.txt a meio, que a escrita antiga permitia — e o retry lia-o como
-    «outro dono», recusando a própria loja (HIGH 4 da revisão 3 do M2-C). Ao
-    reler, em bytes:
+    «outro dono», recusando a própria loja (HIGH 4 da revisão 3 do M2-C).
+    Como a escrita é atómica, o ficheiro canónico ou não existe, ou contém
+    um dono COMPLETO — e por isso a leitura não infere nada:
 
-    - conteúdo == dono: a marca é nossa. Com licença de escrita, a
+    - conteúdo == dono EXATO: a marca é nossa. Com licença de escrita, a
       durabilidade é re-provada (fsync do ficheiro e da pasta) antes de
       confirmar — uma corrida anterior pode ter publicado sem o fsync final;
-    - vazio, ou prefixo truncado do NOSSO dono: resíduo de uma publicação
-      interrompida. Nunca é uma marca válida de outro dono (a marca válida é
-      sempre o caminho completo), por isso republica-se a nossa;
-    - qualquer outro conteúdo — um caminho completo divergente, um prefixo
-      de outro caminho, ou bytes ilegíveis: dono divergente ou corrupção
-      que não conseguimos provar nossa. Fail-closed, sem tocar no ficheiro.
+    - qualquer outro conteúdo — outro caminho, vazio, prefixo (nosso ou
+      alheio), superstring, bytes ilegíveis: FAIL-CLOSED, sem tocar no
+      ficheiro. Um prefixo é ambíguo por construção: não se distingue um
+      truncamento nosso de um dono válido que por acaso é prefixo
+      (`lojas/loja-x` é prefixo de `lojas/loja-x/loja-x`, e ambos mapeiam
+      para `estado/loja-x`). Sem prova inequívoca de posse, reinterpretar
+      seria roubar ownership (HIGH 2 da revisão 4 do M2-C). Estados
+      ambíguos exigem intervenção humana explícita.
+
+    A representação canónica é única e a comparação é igualdade exata de
+    bytes: o caminho relativo tal como foi dado (LOJA_DIR), separadores
+    normalizados para `/`, UTF-8, uma nova linha no fim ao escrever,
+    whitespace das pontas ignorado ao ler. Sem startswith, prefixos,
+    substrings ou basenames como prova de posse.
     """
     marca = pasta / "loja.txt"
     dono = str(raiz).replace("\\", "/")
@@ -351,12 +360,6 @@ def _confirmar_dono(pasta: Path, raiz: Path, criar: bool = True) -> None:
     if anterior == esperado:
         if criar:
             sincronizar_ficheiro(marca)
-        return
-    if not anterior or esperado.startswith(anterior):
-        if criar:
-            escrever_atomico(marca, esperado + b"\n")
-        # Sem licença para escrever, um resíduo não confirmado é só isso:
-        # não há dono confirmado, mas também não há prova de outro dono.
         return
     sys.exit(
         f"A pasta de estado {pasta} é da loja "

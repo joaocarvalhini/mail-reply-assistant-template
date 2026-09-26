@@ -885,8 +885,10 @@ class PassosLocais(BaseHost):
 
 
 class MarcaDeDono(BaseHost):
-    """HIGH 4 (rev 3) — o loja.txt é publicado atomicamente e o retry
-    distingue marca nossa, dono divergente real e resíduo de crash."""
+    """HIGH 4 (rev 3) + HIGH 2 (rev 4) — o loja.txt é publicado atomicamente
+    e a leitura exige igualdade EXATA com o dono: ausente publica-se (com
+    licença de escrita), exato confirma-se, tudo o resto é fail-closed sem
+    tocar no ficheiro — prefixos são ambíguos e nunca prova de posse."""
 
     MARCA = Path("estado/loja-x/loja.txt")
 
@@ -954,27 +956,33 @@ class MarcaDeDono(BaseHost):
             provisionador._passo_estado_dir("loja-x")
         self.assertIn(self.MARCA, sincronizados)
 
-    def test_marca_vazia_nao_e_dono_valido_e_e_republicada(self) -> None:
-        """Marca vazia: não é dono válido nem prova de dono alheio — é
-        resíduo de publicação interrompida, e republica-se a nossa."""
+    def test_marca_vazia_e_fail_closed_e_intocada(self) -> None:
+        """HIGH 2 (rev 4) — marca vazia: não é prova inequívoca de posse
+        (pode ser resíduo de crash ou corrupção externa). Fail-closed, sem
+        tocar no ficheiro — estados ambíguos exigem intervenção humana."""
         Path("estado/loja-x").mkdir(parents=True)
         self.MARCA.write_bytes(b"")
-        provisionador._passo_estado_dir("loja-x")
-        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x\n")
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_estado_dir("loja-x")
+        self.assertEqual(self.MARCA.read_bytes(), b"")
 
-    def test_marca_parcial_nossa_e_republicada(self) -> None:
-        """Prefixo truncado do NOSSO caminho: só pode ser resíduo da nossa
-        publicação (a marca válida é sempre o caminho completo), por isso é
-        republicada — o retry converge em vez de recusar a própria loja."""
+    def test_prefixo_do_nosso_dono_e_fail_closed_e_intocado(self) -> None:
+        """HIGH 2 (rev 4) — um prefixo do nosso caminho NÃO é reinterpretado
+        como publicação truncada nossa: com a escrita atómica, o ficheiro
+        canónico nunca fica parcial; e um prefixo pode ser a marca COMPLETA
+        de outro dono (`lojas/loja-x` é prefixo de `lojas/loja-x/loja-x`).
+        Sem prova inequívoca, fail-closed e intocado."""
         Path("estado/loja-x").mkdir(parents=True)
         self.MARCA.write_bytes(b"lojas/loj")
-        provisionador._passo_estado_dir("loja-x")
-        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x\n")
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_estado_dir("loja-x")
+        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loj")
 
-    def test_marca_parcial_alheia_ou_ilegivel_e_fail_closed(self) -> None:
-        """Um prefixo de OUTRO caminho, ou bytes que não lemos: não se pode
-        provar que o resíduo é nosso — fail-closed, ficheiro intocado."""
-        for residuo in (b"outra/loj", b"\xff\xfe nao e texto"):
+    def test_prefixo_alheio_superstring_ou_ilegivel_e_fail_closed(self) -> None:
+        """Um prefixo de OUTRO caminho, uma superstring da nossa marca, ou
+        bytes que não lemos: fail-closed, ficheiro intocado."""
+        for residuo in (b"outra/loj", b"lojas/loja-x/loja-x",
+                        b"\xff\xfe nao e texto"):
             with self.subTest(residuo=residuo):
                 Path("estado/loja-x").mkdir(parents=True, exist_ok=True)
                 self.MARCA.write_bytes(residuo)
@@ -982,6 +990,30 @@ class MarcaDeDono(BaseHost):
                     provisionador._passo_estado_dir("loja-x")
                 self.assertEqual(self.MARCA.read_bytes(), residuo)
                 self.MARCA.unlink()
+
+    def test_dono_que_e_prefixo_de_outro_dono_nao_e_roubado(self) -> None:
+        """HIGH 2 (rev 4) — o contraexemplo do reviewer: o owner A
+        (`lojas/loja-x`) publica primeiro em `estado/loja-x`; o owner B
+        (`lojas/loja-x/loja-x` — MESMO nome de pasta, e a marca de A é
+        prefixo da de B) tenta reclamar a pasta. Fail-closed, com a marca
+        de A byte a byte intacta — em criar=True e em criar=False."""
+        nucleo_config.pasta_de_estado(Path("lojas/loja-x"), criar=True)
+        antes = self.MARCA.read_bytes()
+        self.assertEqual(antes, b"lojas/loja-x\n")
+        raiz_b = Path("lojas/loja-x/loja-x")
+        self.assertEqual(raiz_b.name, "loja-x")  # mesma pasta de estado
+        with self.assertRaises(SystemExit):
+            nucleo_config.pasta_de_estado(raiz_b, criar=True)
+        self.assertEqual(self.MARCA.read_bytes(), antes)
+        # E numa leitura de observação (criar=False) B também não é aceite.
+        with self.assertRaises(SystemExit):
+            nucleo_config.pasta_de_estado(raiz_b, criar=False)
+        self.assertEqual(self.MARCA.read_bytes(), antes)
+        # O simétrico: se B publicar primeiro, A não a reinterpreta.
+        self.MARCA.write_bytes(b"lojas/loja-x/loja-x\n")
+        with self.assertRaises(SystemExit):
+            nucleo_config.pasta_de_estado(Path("lojas/loja-x"), criar=True)
+        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x/loja-x\n")
 
     def test_dono_correto_confirmado_sem_reescrita(self) -> None:
         """A marca nossa e íntegra não é reescrita: só sincronizada."""
