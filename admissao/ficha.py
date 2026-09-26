@@ -74,6 +74,12 @@ class Ficha:
     origem_padrao: dict[str, str] = field(default_factory=dict)
     gerados: dict[str, str] = field(default_factory=dict)
     campos: dict[str, dict] = field(default_factory=dict)
+    # Ficheiros entregues aos humanos por `--adotar` (admissao/gerar.py). O
+    # sha é removido de `gerados` e o path fica registado AQUI: sem esta
+    # marca explícita, um rerun que encontrasse o ficheiro byte a byte igual
+    # ao render não conseguiria distinguir «adotado» de «crash antes do sha
+    # ser persistido» e reapropriava-se dele (HIGH 1 da revisão 3 do M2-C).
+    adotados: list[str] = field(default_factory=list)
 
     # ── leitura ──────────────────────────────────────────────────────────
     def estado(self, chave: str) -> str:
@@ -141,6 +147,7 @@ class Ficha:
             loja=self.loja,
             origem_padrao=dict(self.origem_padrao),
             gerados=dict(self.gerados),
+            adotados=list(self.adotados),
             campos={
                 chave: dict(envelope)
                 for chave, envelope in self.campos.items()
@@ -186,6 +193,7 @@ class Ficha:
             "atualizada_em": _agora(),
             "origem_padrao": self.origem_padrao,
             "gerados": self.gerados,
+            "adotados": sorted(self.adotados),
             "campos": self.campos,
         }
         return json.dumps(corpo, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -230,6 +238,7 @@ def de_ficheiro(alvo: Path, nome: str = "") -> Ficha:
         origem_padrao=dict(dados.get("origem_padrao", {})),
         gerados=dict(dados.get("gerados", {})),
         campos=dict(dados.get("campos", {})),
+        adotados=[str(p) for p in dados.get("adotados", [])],
     )
 
 
@@ -244,6 +253,10 @@ def carregar(nome: str) -> Ficha:
         origem_padrao=dict(dados.get("origem_padrao", {})),
         gerados=dict(dados.get("gerados", {})),
         campos=dict(dados.get("campos", {})),
+        # A chave é opcional: fichas gravadas antes desta versão não a têm, e
+        # código antigo ignora-a ao ler fichas novas. Compatível nos dois
+        # sentidos, sem migração.
+        adotados=[str(p) for p in dados.get("adotados", [])],
     )
 
 

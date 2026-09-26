@@ -963,6 +963,57 @@ class PassosLocais(BaseHost):
         provisionador._passo_lojas_dir("loja-x")
         self.assertEqual(politicas.read_bytes(), edicao)
 
+    def test_adotar_sobrevive_ao_rerun_e_a_evolucao_do_render(self) -> None:
+        """HIGH 1 (rev 3) — a adoção é definitiva: sha removido + path em
+        `adotados`, persistido na ficha. Um rerun que encontra o ficheiro
+        adotado byte a byte igual ao render NÃO reconcilia o sha (não
+        confunde adoção com crash de proveniência), e a evolução seguinte do
+        conteúdo renderizado deixa o ficheiro adotado intacto."""
+        # 1/2. Gerar e persistir.
+        provisionador._passo_lojas_dir("loja-x")
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        original = politicas.read_bytes()
+        # 3. --adotar (o mesmo par de chamadas que criar_loja.py faz).
+        f = ficha_admissao.carregar("loja-x")
+        self.assertTrue(gerar.adotar(f, "knowledge/politicas.md"))
+        ficha_admissao.gravar(f, origem="adotar")
+        # 4. Reabrir a ficha do disco (restart lógico): a marca sobrevive.
+        relida = ficha_admissao.carregar("loja-x")
+        self.assertIn("knowledge/politicas.md", relida.adotados)
+        self.assertNotIn("knowledge/politicas.md", relida.gerados)
+        # 5. Rerun sem edição: bytes iguais ao render, sha ausente — mas o
+        # path está em `adotados`, logo NÃO há reconciliação.
+        provisionador._passo_lojas_dir("loja-x")
+        depois = ficha_admissao.carregar("loja-x")
+        self.assertNotIn("knowledge/politicas.md", depois.gerados)
+        self.assertEqual(politicas.read_bytes(), original)
+        # 6/7. O render evolui: o ficheiro adotado permanece intocado.
+        depois.campos["envio.prazo_muda_em_pico"] = {"valor": "sim",
+                                                     "estado": "confirmado"}
+        ficha_admissao.gravar(depois)
+        provisionador._passo_lojas_dir("loja-x")
+        render_novo = moldes.base_de_conhecimento(
+            ficha_admissao.carregar("loja-x").confirmados()).encode("utf-8")
+        self.assertNotEqual(render_novo, original)  # o render mudou mesmo
+        self.assertEqual(politicas.read_bytes(), original)  # adotado intacto
+        final = ficha_admissao.carregar("loja-x")
+        self.assertNotIn("knowledge/politicas.md", final.gerados)
+        # E os outros ficheiros gerados evoluíram normalmente: a adoção de um
+        # não retém os restantes.
+        self.assertIn("prompt/voz.md", final.gerados)
+
+    def test_adotar_so_marca_o_que_estava_a_ser_gerado(self) -> None:
+        """Adotar um ficheiro que o gerador não conhece é no-op: nem marca
+        `adotados`, nem reporta sucesso."""
+        provisionador._passo_lojas_dir("loja-x")
+        f = ficha_admissao.carregar("loja-x")
+        self.assertFalse(gerar.adotar(f, "knowledge/nao-existe.md"))
+        self.assertEqual(f.adotados, [])
+        # E adotar duas vezes não duplica a marca.
+        self.assertTrue(gerar.adotar(f, "knowledge/politicas.md"))
+        self.assertFalse(gerar.adotar(f, "knowledge/politicas.md"))
+        self.assertEqual(f.adotados, ["knowledge/politicas.md"])
+
     def test_crash_nas_fixtures_nao_publica_pasta_parcial(self) -> None:
         """HIGH 1A — a cópia das fixtures também é tudo-ou-nada: um crash a
         meio não publica uma pasta truncada que o rerun tomaria por completa

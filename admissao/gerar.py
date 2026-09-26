@@ -25,6 +25,11 @@ ficheiro no disco não bate nem com o novo nem com o registado, foi editado à
 mão -- e aí recusa-se, porque a base de conhecimento real cresce sobretudo à
 mão, e um gerador que apague um mês de trabalho por cima é pior do que não
 haver gerador nenhum.
+
+A exceção ao sha é a adoção: `--adotar` tira o ficheiro de `gerados` e
+regista-o em `adotados`, uma lista explícita na ficha. Sem ela, «sha ausente
++ bytes iguais ao render» era ambíguo entre «adoção humana» e «crash antes
+de gravar a proveniência» -- e só o segundo pode ser reconciliado.
 """
 
 from __future__ import annotations
@@ -205,7 +210,8 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
             continue
         if ficheiro.estado == "inalterado":
             if (ficheiro.relativo not in A_COPIAR
-                    and ficheiro.relativo not in ficha.gerados):
+                    and ficheiro.relativo not in ficha.gerados
+                    and ficheiro.relativo not in ficha.adotados):
                 # Bytes em disco iguais aos renderizados mas sha por
                 # registar: uma loja gerada antes do registo existir, ou um
                 # crash depois do rename e antes do gravar da ficha. A
@@ -213,6 +219,9 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
                 # reconciliar o sha é o que deixa a próxima evolução do
                 # conteúdo ser aplicada como gerada em vez de retida para
                 # sempre como «editado à mão» (HIGH 3 da revisão 2 do M2-C).
+                # Um path em `adotados` NUNCA é reconciliado: o sha ausente é
+                # aí uma decisão humana explícita, não um crash (HIGH 1 da
+                # revisão 3 do M2-C).
                 ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
             continue
         alvo = destino / ficheiro.relativo
@@ -250,5 +259,18 @@ def adotar(ficha: Ficha, relativo: str) -> bool:
     go-live. Um ficheiro adotado nunca mais é reescrito nem reportado como
     alterado -- e isso é um fim de vida normal para um ficheiro gerado, não uma
     falha.
+
+    A adoção é um estado EXPLÍCITO e durável: o sha sai de `gerados` e o path
+    entra em `adotados`, que a ficha persiste. Sem a marca, um rerun que
+    encontrasse o ficheiro byte a byte igual ao render não distinguia
+    «adotado» de «crash antes do sha ser gravado» e reconciliava o sha —
+    reapropriando-se do ficheiro, que a evolução seguinte do render
+    sobrescrevia (HIGH 1 da revisão 3 do M2-C). A adoção só se desfaz por
+    ação humana explícita (editar a ficha), nunca por inferência de bytes.
     """
-    return ficha.gerados.pop(relativo, None) is not None
+    if ficha.gerados.pop(relativo, None) is None:
+        return False
+    if relativo not in ficha.adotados:
+        ficha.adotados.append(relativo)
+        ficha.adotados.sort()
+    return True
