@@ -97,3 +97,25 @@ favicons com grelha própria, app icons, objeto, poses do movimento como dados, 
 `node tests/brand-lab-r3-browser.cjs` (capturas e `report.json` em `qa/brand-lab-r3/`; `MRA_BRAND_LAB_R3_URL` muda o
 endereço). O segundo verifica também, durante o movimento, que a lente nunca passa da paragem. As rondas 1 e 2
 continuam iguais; a ronda 2 só ganhou uma ligação para a ronda 3.
+
+## Ronda 4 — só o intervalo, a partir da 3·2 (`round-4/`)
+
+Depois da revisão humana da ronda 3 (3·3 eliminada; 3·1 só como controlo; continuar só a 3·2, cuja face côncava lia
+como rampa), a ronda 4 mantém fixa a lente da 3·2 e mexe só no intervalo, no limiar, na face do marco e no espaço
+negativo. A regra: a lente é o sistema, o rail é tinta, o magenta é humano; a lente nunca toca, entra, é contida ou
+parece destinada a encaixar no magenta — só a luz atravessa.
+
+Doze estudos (com a 3·2 original como referência e os motivos das eliminações) chegaram a três refinamentos do mesmo
+gesto: **4·1 · Abrigo** (face côncava concêntrica só acima do eixo, vertical abaixo: sem pé de rampa), **4·2 ·
+Curvatura suave** (face de Petzval, três vezes mais aberta) e **4·3 · Fenda** (face plana a um módulo). Cada um tem
+silhueta, contorno, monocromático, 128/32/16 px, favicon, app icon, objeto grande, header e hero simplificados, o
+intervalo e o marco de perto, os três estados e movimento; há oito folhas de comparação (incluindo contra a 3·1 e
+contra a 3·2 original) e o portão (avaliação do designer, não decisão: **B — o intervalo ainda não é próprio o
+suficiente**; o mais forte é o 4·1 Abrigo).
+
+Abrir `/brand-lab/round-4/`. Ficheiros: `round-4/symbols.js` (geometria; importa a lente da ronda 3 sem a alterar),
+`content.js`, `r4.js`, `r4.css` (por cima de `../lab.css`), `index.html`, `export-icons.mjs` e `icons/`. Testes (a
+partir de `website/`): `node --test tests/brand-lab-r4.test.js` e `node tests/brand-lab-r4-browser.cjs` (capturas e
+`report.json` em `qa/brand-lab-r4/`; `MRA_BRAND_LAB_R4_URL` muda o endereço). O primeiro verifica também que a face
+não faz rampa; o segundo, que a lente nunca passa da paragem e que, na incerteza, nenhuma luz chega ao marco. As
+rondas 1, 2 e 3 não foram alteradas; a ronda 4 liga para a 3, não o contrário.
