@@ -15,7 +15,9 @@ from pathlib import Path
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 
-from nucleo.ficheiros import criar_diretorio
+from nucleo.ficheiros import (
+    criar_diretorio, escrever_atomico, sincronizar_ficheiro,
+)
 from nucleo.taxonomia import REGIMES
 from nucleo.texto import definir_loja
 
@@ -319,24 +321,51 @@ def _confirmar_dono(pasta: Path, raiz: Path, criar: bool = True) -> None:
     outra-pasta/x). Sem esta marca, essas duas lojas voltavam a partilhar o
     cursor -- exatamente o problema que a separação existe para resolver, com
     a agravante de já não se ver a olho.
+
+    A marca é publicada atomicamente (temp exclusivo + fsync + rename +
+    fsync do diretório, nucleo/ficheiros.py): um crash nunca deixa um
+    loja.txt a meio, que a escrita antiga permitia — e o retry lia-o como
+    «outro dono», recusando a própria loja (HIGH 4 da revisão 3 do M2-C). Ao
+    reler, em bytes:
+
+    - conteúdo == dono: a marca é nossa. Com licença de escrita, a
+      durabilidade é re-provada (fsync do ficheiro e da pasta) antes de
+      confirmar — uma corrida anterior pode ter publicado sem o fsync final;
+    - vazio, ou prefixo truncado do NOSSO dono: resíduo de uma publicação
+      interrompida. Nunca é uma marca válida de outro dono (a marca válida é
+      sempre o caminho completo), por isso republica-se a nossa;
+    - qualquer outro conteúdo — um caminho completo divergente, um prefixo
+      de outro caminho, ou bytes ilegíveis: dono divergente ou corrupção
+      que não conseguimos provar nossa. Fail-closed, sem tocar no ficheiro.
     """
     marca = pasta / "loja.txt"
     dono = str(raiz).replace("\\", "/")
+    esperado = dono.encode("utf-8")
     if not marca.is_file():
         if criar:
-            marca.write_text(dono + "\n", encoding="utf-8")
+            escrever_atomico(marca, esperado + b"\n")
         # Sem marca e sem licença para escrever não há nada a confirmar: a
         # pasta ainda não é de ninguém.
         return
-    anterior = marca.read_text(encoding="utf-8").strip()
-    if anterior and anterior != dono:
-        sys.exit(
-            f"A pasta de estado {pasta} é da loja {anterior}, não da {dono}.\n"
-            "Duas lojas com o mesmo nome de pasta partilhariam o cursor, e uma "
-            "delas passaria a saltar emails sem aviso.\n"
-            "Dê nomes de pasta diferentes às duas lojas, ou defina DB_FILE "
-            "explicitamente para uma delas."
-        )
+    anterior = marca.read_bytes().strip()
+    if anterior == esperado:
+        if criar:
+            sincronizar_ficheiro(marca)
+        return
+    if not anterior or esperado.startswith(anterior):
+        if criar:
+            escrever_atomico(marca, esperado + b"\n")
+        # Sem licença para escrever, um resíduo não confirmado é só isso:
+        # não há dono confirmado, mas também não há prova de outro dono.
+        return
+    sys.exit(
+        f"A pasta de estado {pasta} é da loja "
+        f"{anterior.decode('utf-8', errors='replace')}, não da {dono}.\n"
+        "Duas lojas com o mesmo nome de pasta partilhariam o cursor, e uma "
+        "delas passaria a saltar emails sem aviso.\n"
+        "Dê nomes de pasta diferentes às duas lojas, ou defina DB_FILE "
+        "explicitamente para uma delas."
+    )
 
 
 # As chaves que este módulo pôs no ambiente a partir de um ficheiro. Não é

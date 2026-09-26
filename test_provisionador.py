@@ -538,6 +538,7 @@ import stat  # noqa: E402
 
 from admissao import ficha as ficha_admissao  # noqa: E402
 from admissao import gerar, moldes  # noqa: E402
+from nucleo import config as nucleo_config  # noqa: E402
 from nucleo import ficheiros as nucleo_ficheiros  # noqa: E402
 
 REPO = Path(__file__).resolve().parent
@@ -874,10 +875,120 @@ class PassosLocais(BaseHost):
 
     def test_estado_dir_com_dono_divergente_e_deterministico(self) -> None:
         provisionador._passo_estado_dir("loja-x")
-        Path("estado/loja-x/loja.txt").write_text("lojas/outra\n",
-                                                  encoding="utf-8")
+        Path("estado/loja-x/loja.txt").write_bytes(b"lojas/outra\n")
         with self.assertRaises(provisionador.FalhaDeterministica):
             provisionador._passo_estado_dir("loja-x")
+        # Fail-closed não toca na marca: a divergência fica intacta para um
+        # humano resolver.
+        self.assertEqual(Path("estado/loja-x/loja.txt").read_bytes(),
+                         b"lojas/outra\n")
+
+
+class MarcaDeDono(BaseHost):
+    """HIGH 4 (rev 3) — o loja.txt é publicado atomicamente e o retry
+    distingue marca nossa, dono divergente real e resíduo de crash."""
+
+    MARCA = Path("estado/loja-x/loja.txt")
+
+    def test_crash_antes_da_publicacao_converge(self) -> None:
+        """A escrita atómica falha antes do rename: sem marca, sem efeitos,
+        e o retry publica-a inteira."""
+        with mock.patch.object(nucleo_config, "escrever_atomico",
+                               side_effect=OSError("disco cheio simulado")):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_estado_dir("loja-x")
+        self.assertFalse(self.MARCA.exists())
+        provisionador._passo_estado_dir("loja-x")
+        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x\n")
+
+    def test_crash_durante_a_escrita_deixa_so_temp_orfao(self) -> None:
+        """Um temp órfão de uma publicação interrompida NUNCA é apagado nem
+        lido como marca — e o retry publica a marca inteira ao lado dele."""
+        Path("estado/loja-x").mkdir(parents=True)
+        orfao = Path("estado/loja-x/.loja.txt.tmp-99999")
+        orfao.write_bytes(b"lojas/loj")  # metade de uma publicação antiga
+        provisionador._passo_estado_dir("loja-x")
+        self.assertEqual(orfao.read_bytes(), b"lojas/loj")
+        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x\n")
+
+    def test_replace_publicado_sem_fsync_e_reprovado_no_retry(self) -> None:
+        """Rename da marca feito, fsync do diretório falhado: a marca ficou
+        visível mas a durabilidade não está provada. O passo aborta; no retry
+        a marca é nossa, e mesmo assim o ficheiro e a pasta são sincronizados
+        antes de o passo se confirmar."""
+        real = nucleo_ficheiros._fsync_diretorio
+        chamadas = {"n": 0}
+
+        def fsync_falso(pasta: Path) -> None:
+            if Path(str(pasta)) == Path("estado/loja-x"):
+                chamadas["n"] += 1
+                if chamadas["n"] == 2:
+                    # A 1.ª é a da criação durável do diretório; a 2.ª é a
+                    # que confirma o rename do loja.txt — é essa que falha.
+                    raise OSError("fsync do diretorio falhou (simulado)")
+            real(pasta)
+
+        with mock.patch("nucleo.ficheiros._fsync_diretorio", fsync_falso):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_estado_dir("loja-x")
+        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x\n")
+
+        # Retry com a sincronização a falhar: marca nossa e correta, mas sem
+        # durabilidade provada o passo NÃO se confirma.
+        with mock.patch.object(nucleo_config, "sincronizar_ficheiro",
+                               side_effect=OSError("fsync ainda falha")):
+            with self.assertRaises(provisionador.FalhaTransitoria):
+                provisionador._passo_estado_dir("loja-x")
+
+        # Retry são: a sincronização é efetiva (chamada contada, fsync real
+        # dentro) e o passo completa.
+        sincronizados: list[Path] = []
+        real_sync = nucleo_config.sincronizar_ficheiro
+
+        def sync_contada(caminho: Path) -> None:
+            sincronizados.append(caminho)
+            real_sync(caminho)
+
+        with mock.patch.object(nucleo_config, "sincronizar_ficheiro",
+                               sync_contada):
+            provisionador._passo_estado_dir("loja-x")
+        self.assertIn(self.MARCA, sincronizados)
+
+    def test_marca_vazia_nao_e_dono_valido_e_e_republicada(self) -> None:
+        """Marca vazia: não é dono válido nem prova de dono alheio — é
+        resíduo de publicação interrompida, e republica-se a nossa."""
+        Path("estado/loja-x").mkdir(parents=True)
+        self.MARCA.write_bytes(b"")
+        provisionador._passo_estado_dir("loja-x")
+        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x\n")
+
+    def test_marca_parcial_nossa_e_republicada(self) -> None:
+        """Prefixo truncado do NOSSO caminho: só pode ser resíduo da nossa
+        publicação (a marca válida é sempre o caminho completo), por isso é
+        republicada — o retry converge em vez de recusar a própria loja."""
+        Path("estado/loja-x").mkdir(parents=True)
+        self.MARCA.write_bytes(b"lojas/loj")
+        provisionador._passo_estado_dir("loja-x")
+        self.assertEqual(self.MARCA.read_bytes(), b"lojas/loja-x\n")
+
+    def test_marca_parcial_alheia_ou_ilegivel_e_fail_closed(self) -> None:
+        """Um prefixo de OUTRO caminho, ou bytes que não lemos: não se pode
+        provar que o resíduo é nosso — fail-closed, ficheiro intocado."""
+        for residuo in (b"outra/loj", b"\xff\xfe nao e texto"):
+            with self.subTest(residuo=residuo):
+                Path("estado/loja-x").mkdir(parents=True, exist_ok=True)
+                self.MARCA.write_bytes(residuo)
+                with self.assertRaises(provisionador.FalhaDeterministica):
+                    provisionador._passo_estado_dir("loja-x")
+                self.assertEqual(self.MARCA.read_bytes(), residuo)
+                self.MARCA.unlink()
+
+    def test_dono_correto_confirmado_sem_reescrita(self) -> None:
+        """A marca nossa e íntegra não é reescrita: só sincronizada."""
+        provisionador._passo_estado_dir("loja-x")
+        with mock.patch.object(nucleo_config, "escrever_atomico") as escrita:
+            provisionador._passo_estado_dir("loja-x")
+        escrita.assert_not_called()
 
     def test_lojas_dir_cria_o_esqueleto_sem_operar_a_loja(self) -> None:
         provisionador._passo_lojas_dir("loja-x")
