@@ -66,6 +66,21 @@ def _hoje() -> str:
     return date.today().isoformat()
 
 
+def _confirmar_posse_disjunta(gerados: dict, adotados: list) -> None:
+    """`gerados` e `adotados` são conjuntos logicamente disjuntos: um path no
+    cruzamento é proveniência contraditória (o gerador diz-se dono e
+    entregue aos humanos ao mesmo tempo), e não há regra segura para
+    escolher um dos donos — falha-se em vez de adivinhar (HIGH 1 da revisão
+    4 do M2-C). Aplicada na leitura e na gravação: estado inválido não é
+    usado nem persistido. A mensagem nomeia paths intra-loja, nunca valores.
+    """
+    comuns = sorted(set(gerados) & set(adotados))
+    if comuns:
+        raise ValueError(
+            "ficha com proveniência contraditória — paths simultaneamente "
+            f"em gerados e adotados: {', '.join(comuns)}")
+
+
 @dataclass
 class Ficha:
     """As respostas de uma loja, e de onde vieram."""
@@ -233,12 +248,15 @@ def caminho(nome: str) -> Path:
 def de_ficheiro(alvo: Path, nome: str = "") -> Ficha:
     """Lê uma ficha de um caminho qualquer -- usado pela ficha de referência."""
     dados = json.loads(alvo.read_text(encoding="utf-8"))
+    gerados = dict(dados.get("gerados", {}))
+    adotados = [str(p) for p in dados.get("adotados", [])]
+    _confirmar_posse_disjunta(gerados, adotados)
     return Ficha(
         loja=str(dados.get("loja", nome or alvo.parent.name)),
         origem_padrao=dict(dados.get("origem_padrao", {})),
-        gerados=dict(dados.get("gerados", {})),
+        gerados=gerados,
         campos=dict(dados.get("campos", {})),
-        adotados=[str(p) for p in dados.get("adotados", [])],
+        adotados=adotados,
     )
 
 
@@ -248,15 +266,18 @@ def carregar(nome: str) -> Ficha:
     if not alvo.is_file():
         return Ficha(loja=nome)
     dados = json.loads(alvo.read_text(encoding="utf-8"))
+    gerados = dict(dados.get("gerados", {}))
+    # A chave é opcional: fichas gravadas antes desta versão não a têm, e
+    # código antigo ignora-a ao ler fichas novas. Compatível nos dois
+    # sentidos, sem migração.
+    adotados = [str(p) for p in dados.get("adotados", [])]
+    _confirmar_posse_disjunta(gerados, adotados)
     return Ficha(
         loja=str(dados.get("loja", nome)),
         origem_padrao=dict(dados.get("origem_padrao", {})),
-        gerados=dict(dados.get("gerados", {})),
+        gerados=gerados,
         campos=dict(dados.get("campos", {})),
-        # A chave é opcional: fichas gravadas antes desta versão não a têm, e
-        # código antigo ignora-a ao ler fichas novas. Compatível nos dois
-        # sentidos, sem migração.
-        adotados=[str(p) for p in dados.get("adotados", [])],
+        adotados=adotados,
     )
 
 
@@ -286,6 +307,7 @@ def gravar(ficha: Ficha, origem: str = "admissao") -> Path:
     campo, é um acontecimento, e um acontecimento sem registo não se audita
     depois. Custa trinta linhas agora e evita redesenhar o modelo mais tarde.
     """
+    _confirmar_posse_disjunta(ficha.gerados, ficha.adotados)
     alvo = caminho(ficha.loja)
     antes = carregar(ficha.loja).campos if alvo.is_file() else {}
 

@@ -73,7 +73,7 @@ DO_MOLDE_PREENCHIDO = "shopify-app/shopify.app.toml"
 class Ficheiro:
     relativo: str
     conteudo: str
-    estado: str  # novo · alterado · inalterado · editado · retido · copiado
+    estado: str  # novo · alterado · inalterado · editado · retido · copiado · adotado
 
 
 def _sha(texto: str) -> str:
@@ -81,6 +81,11 @@ def _sha(texto: str) -> str:
 
 
 def _estado(destino: Path, relativo: str, conteudo: str, ficha: Ficha) -> str:
+    # A adoção aplica-se ao PATH, não aos bytes: um ficheiro adotado não é
+    # criado, reescrito nem reconciliado, exista ele ou não (HIGH 1 da
+    # revisão 4 do M2-C). Apagado pelo humano, continua apagado.
+    if relativo in ficha.adotados:
+        return "adotado"
     alvo = destino / relativo
     if not alvo.is_file():
         return "novo"
@@ -209,7 +214,7 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
     """
     tocados: list[str] = []
     for ficheiro in ficheiros:
-        if ficheiro.estado in ("retido", "editado"):
+        if ficheiro.estado in ("retido", "editado", "adotado"):
             continue
         if ficheiro.estado == "inalterado":
             # Presença com os bytes certos NÃO é prova de durabilidade: um
@@ -276,7 +281,10 @@ def adotar(ficha: Ficha, relativo: str) -> bool:
     falha.
 
     A adoção é um estado EXPLÍCITO e durável: o sha sai de `gerados` e o path
-    entra em `adotados`, que a ficha persiste. Sem a marca, um rerun que
+    entra em `adotados`, que a ficha persiste — e aplica-se ao PATH, não aos
+    bytes. Um ficheiro adotado não é criado, reescrito nem reconciliado:
+    editado pelo humano, continua humano; apagado pelo humano, continua
+    apagado; o render evoluir não lhe toca. Sem a marca, um rerun que
     encontrasse o ficheiro byte a byte igual ao render não distinguia
     «adotado» de «crash antes do sha ser gravado» e reconciliava o sha —
     reapropriando-se do ficheiro, que a evolução seguinte do render

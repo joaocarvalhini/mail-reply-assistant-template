@@ -1131,6 +1131,69 @@ class MarcaDeDono(BaseHost):
         self.assertFalse(gerar.adotar(f, "knowledge/politicas.md"))
         self.assertEqual(f.adotados, ["knowledge/politicas.md"])
 
+    def test_ficheiro_adotado_apagado_nao_e_recriado(self) -> None:
+        """HIGH 1 (rev 4) — a adoção aplica-se ao PATH, não aos bytes:
+        gerar → gravar → adotar → reabrir a ficha → o humano APAGA o
+        ficheiro → rerun. O gerador não o recria como «novo», o path não
+        reaparece em `gerados` e continua em `adotados`."""
+        provisionador._passo_lojas_dir("loja-x")
+        f = ficha_admissao.carregar("loja-x")
+        self.assertTrue(gerar.adotar(f, "knowledge/politicas.md"))
+        ficha_admissao.gravar(f, origem="adotar")
+        # Restart lógico: ficha relida do disco.
+        relida = ficha_admissao.carregar("loja-x")
+        self.assertIn("knowledge/politicas.md", relida.adotados)
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        politicas.unlink()
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertFalse(politicas.exists())  # continua apagado
+        depois = ficha_admissao.carregar("loja-x")
+        self.assertNotIn("knowledge/politicas.md", depois.gerados)
+        self.assertIn("knowledge/politicas.md", depois.adotados)
+        # E mesmo com o render a evoluir, o path ausente não é recriado.
+        depois.campos["envio.prazo_muda_em_pico"] = {"valor": "sim",
+                                                     "estado": "confirmado"}
+        ficha_admissao.gravar(depois)
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertFalse(politicas.exists())
+
+    def test_ficheiro_adotado_editado_permanece_humano(self) -> None:
+        """HIGH 1 (rev 4) — adotar → editar à mão → rerun: os bytes humanos
+        ficam intocados e o path não volta a `gerados`."""
+        provisionador._passo_lojas_dir("loja-x")
+        f = ficha_admissao.carregar("loja-x")
+        self.assertTrue(gerar.adotar(f, "knowledge/politicas.md"))
+        ficha_admissao.gravar(f, origem="adotar")
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        politicas.write_bytes(b"inteiramente escrito a mao\n")
+        provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(politicas.read_bytes(), b"inteiramente escrito a mao\n")
+        depois = ficha_admissao.carregar("loja-x")
+        self.assertNotIn("knowledge/politicas.md", depois.gerados)
+
+    def test_path_em_gerados_e_adotados_e_estado_invalido_fail_closed(self) -> None:
+        """HIGH 1 (rev 4) — proveniência contraditória (path nos dois
+        conjuntos) não é reparada em silêncio: a gravação recusa persisti-la,
+        a leitura de uma ficha corrompida por fora falha, o passo é
+        determinístico e NADA é escrito nesse path."""
+        provisionador._passo_lojas_dir("loja-x")
+        politicas = Path("lojas/loja-x/knowledge/politicas.md")
+        antes = politicas.read_bytes()
+        f = ficha_admissao.carregar("loja-x")
+        f.adotados.append("knowledge/politicas.md")  # já está em gerados
+        with self.assertRaises(ValueError):
+            ficha_admissao.gravar(f)  # gravação recusa o estado contraditório
+        # Corrupção externa: o JSON contraditório chega ao disco por fora.
+        alvo = Path("estado/loja-x/ficha.json")
+        dados = json.loads(alvo.read_text(encoding="utf-8"))
+        dados["adotados"] = ["knowledge/politicas.md"]
+        alvo.write_text(json.dumps(dados), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            ficha_admissao.carregar("loja-x")
+        with self.assertRaises(provisionador.FalhaDeterministica):
+            provisionador._passo_lojas_dir("loja-x")
+        self.assertEqual(politicas.read_bytes(), antes)  # intocado
+
     def test_crash_nas_fixtures_nao_publica_pasta_parcial(self) -> None:
         """HIGH 1A — a cópia das fixtures também é tudo-ou-nada: um crash a
         meio não publica uma pasta truncada que o rerun tomaria por completa
