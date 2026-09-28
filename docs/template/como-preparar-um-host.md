@@ -217,6 +217,16 @@ o serviço tem `[Install]`, mas quem o agenda é o timer.
 **D.3.8 · Não instalar** as units `assistente*@` nem correr
 `deploy/instalar-loja.sh`: isso é a Fase 2, fora do M2-D.
 
+**D.3.9 · Preflight** (read-only; ver G.0) — depois de E.2:
+
+```bash
+sudo python3 /opt/assistente/deploy/verificar_host.py pre
+```
+
+Esperado: `RESULTADO: PASS`. O `WARN seg01` aparece sempre enquanto o
+host e o runtime partilharem o UID; não bloqueia o preflight, mas o ensaio
+só avança com o G0 registado.
+
 ---
 
 ## E · Config/secrets checklist
@@ -272,7 +282,10 @@ Pré-requisito: C0–C8 verificados e D completo.
 1. **Snapshot «antes»** (evidência L): `sha256sum` das units instaladas e do
    helper; `ls -la /opt/assistente /opt/assistente/env`; estado do job em D1
    (C6).
-2. **Prova de rede e de rota sem credencial** — smoke G2.
+2. **Prova de rede e de rota sem credencial** — smoke G2, ou
+   `sudo python3 deploy/verificar_host.py pre --rede` (a única forma do
+   preflight que sai para a rede: DNS, TLS verificado e o claim **sem**
+   Authorization, à espera de `401` JSON).
 3. **Go:** `systemctl enable --now provisionador.timer`. O timer tem
    `Requires=provisionador.service`: a ativação arranca também **uma
    invocação imediata**, e as seguintes chegam de 2 em 2 minutos
@@ -314,6 +327,36 @@ Pré-requisito: C0–C8 verificados e D completo.
 ---
 
 ## G · Smoke tests (gates)
+
+### G.0 · Preflight automático — `deploy/verificar_host.py`
+
+Os gates passados a código, para não se fazerem à mão nem arriscar imprimir
+um segredo. **Só leitura:** não escreve ficheiros nem bases (SQLite em
+`mode=ro`), não corre `sudo` nem nada que mude o systemd (allowlist de
+`systemctl is-enabled|is-active|show|--failed`, `journalctl`, `timedatectl
+show`), e **por omissão não faz nenhuma chamada remota** — a rede é opt-in
+com `--rede`. Os tokens são lidos para memória e só saem booleanos e
+contagens. Só stdlib: corre com o `python3` do sistema, como root (para ler
+o journal e os sudoers). **Não abre bases SQLite**: cada base tem um único
+módulo dono do seu SQL (gate `SqlNumSitioSo` do `test_assistente.py`) e o
+preflight não é um deles — o conteúdo e a integridade do ledger e das bases
+(G5, G9) verificam-se com os snippets abaixo.
+
+| Modo | Quando | Cobre |
+|---|---|---|
+| `pre` | D.3.9, antes do go | D.1–D.3, E.2, SEG-01 (WARN) |
+| `pre --rede` | F.2 | G2 |
+| `pos --loja <slug>` | Depois do F.5 | G6, G7, G8 (lado do host), G10, G10b, G11 (último resultado), G14; existência e modos do ledger e das bases |
+| `pos --loja <slug> --contrato-env LOJA_DIR,REGIME,DRY_RUN,AGENT_TOKEN,AGENTE_URL` | **Gate após integração M2-E Pass 2** (R1) | O contrato do env com as cinco chaves, e o `AGENTE_URL` da loja https pura |
+
+O contrato do env **não está fixo no preflight**: lê o `CHAVES_ENV` (e os
+`PASSOS`) do `provisionador.py` instalado no host, por `ast`, sem o importar.
+Na base M2-C imprime `INFO contrato … LOJA_DIR,REGIME,DRY_RUN,AGENT_TOKEN`;
+depois do M2-E tem de imprimir as cinco, e o `--contrato-env` dá FAIL se o
+código instalado não for esse. Exit: `0` sem FAIL, `1` com FAIL, `2` uso
+inválido ou fora de Linux. O preflight **não substitui** G0, G2/C4 no
+control plane, G3/G4 (D1 e o journal de claim), G12/G13 nem os gates R —
+esses continuam manuais.
 
 Cada gate: comando → resultado esperado. Tudo read-only, salvo G12/G13, que
 só voltam a disparar o provisionador (sem efeitos, por construção). Nos
@@ -401,13 +444,26 @@ print("agent_token_noutros_envs", sum(1 for p in outros if at and at in p.read_t
 PY
 ```
 
-**Snippet G9 — bases:**
+**Snippet G9 — bases**, pelos acessores read-only dos módulos donos
+(`abrir_db_para_leitura`: `mode=ro`, nunca cria, nunca migra):
 
 ```bash
-cd /opt/assistente && for db in assistente descoberta; do
-  sudo -u assistente .venv/bin/python -c "import sqlite3,sys; print(sys.argv[1], sqlite3.connect('file:'+sys.argv[1]+'?mode=ro', uri=True).execute('PRAGMA integrity_check').fetchone()[0])" "estado/<slug>/$db.db"
-done
+cd /opt/assistente && sudo -u assistente .venv/bin/python -B - <slug> <<'PY'
+import sys
+from pathlib import Path
+from nucleo import registo
+from descoberta import registo as descoberta
+pasta = Path("estado") / sys.argv[1]
+for abrir, nome in ((registo.abrir_db_para_leitura, "assistente.db"),
+                    (descoberta.abrir_db_para_leitura, "descoberta.db")):
+    con = abrir(pasta / nome)
+    print(nome, con.execute("PRAGMA integrity_check").fetchone()[0])
+    con.close()
+PY
 ```
+
+O snippet G5 lê o ledger diretamente em `mode=ro` porque o `nucleo/livro.py`
+não tem um acessor de leitura (o `livro.abrir()` cria/migra) — lacuna L12.
 
 **Snippet G14 — journal sem tokens:**
 
@@ -675,6 +731,7 @@ do ensaio.
 | L9 | Resposta de claim perdida — risco aceite (~35 min) | Um ensaio pode parecer parado | Nenhuma; esperar o recuo antes de declarar FAIL por timeout |
 | L10 | `ProtectSystem=strict` + `sudo` + `systemctl enable` nunca exercitados juntos | O último passo pode falhar só em Linux | Nenhuma prévia; G10 prova-o. Se falhar, é decisão de desenho (não improvisar no host) |
 | L11 | Tudo o que é Pass 2 (R1–R8, o `AGENTE_URL` no env da loja) | Os comandos só se escrevem contra o código congelado | Revalidar este documento depois do freeze do M2-E |
+| L12 | O `nucleo/livro.py` não tem acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | O G5 lê o ledger em `mode=ro` por fora do dono, e o preflight não o pode verificar | Acrescentar `abrir_para_leitura()` ao dono do ledger (fora desta branch: `nucleo/` está a ser tocado pelo M2-E) |
 
 ## Related
 
