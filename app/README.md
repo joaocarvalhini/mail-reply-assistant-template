@@ -242,6 +242,43 @@ recebe trabalho. Nome repetido falha no INSERT e não imprime token. Se o
 wrangler falhar DEPOIS de o INSERT chegar à base, a linha fica sem token
 conhecido: apaga-se à mão (runbook, L7) antes de repetir.
 
+**Loja e job de teste (C7).** Pelo fluxo canónico do produto — sem SQL
+ad-hoc em `provisioning_jobs`, sem endpoint admin e sem contornar o Access:
+
+1. **Onboarding de teste** na INTAKE, pelo formulário público do website
+   (`POST /api/onboarding`), com um nome de loja inequivocamente de ensaio.
+   A resposta traz o `id`; também se lê em `GET /api/admin/onboardings`
+   (`website/README.md`).
+2. **Convite** — o único passo operacional, porque `criarClaim()` não tem
+   outro caller:
+
+   ```bash
+   node scripts/emitir-convite.mjs --email <email do operador> --onboarding <id> --remote
+   ```
+
+   Corre o `criarClaim()` canónico e leva ao wrangler só o SQL com o hash.
+   Antes de escrever, recusa (leitura apenas): um onboarding sem
+   `onb.nome_loja` ou com um nome que não dá slug; um onboarding que já deu
+   loja; convites pendentes do mesmo onboarding — dois links usados davam
+   duas lojas e dois jobs no pool (C6). `--substituir-pendentes` expira os
+   pendentes antes de emitir o novo. O link
+   `https://app.mailreplyassistant.com/claim#<token>` é impresso **uma vez**,
+   depois do INSERT confirmado: abre-se logo no browser, não se copia.
+3. **Claim no browser:** abrir o link → Access (OTP para esse email) → a loja
+   nasce com o operador como `owner`.
+4. **Wizard, passo «Loja»:** confirmar os campos críticos e submeter. Quando
+   o passo fecha, o Worker cria o job — `pending`, pool `beta`, sem
+   `host_id`, payload `provisionar/3` sem token. Verificar (C6/C7):
+
+   ```bash
+   npx wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, store_id, estado, pool, host_id, attempts, created_at FROM provisioning_jobs WHERE pool = 'beta' AND estado IN ('pending','running')"
+   #   → uma única linha: a do job de teste, pending, host_id NULL, attempts 0
+   ```
+
+O `tests/m2d-control-plane.test.js` prova esta composição ponta a ponta em
+memória: os dois scripts contra D1 com SQL real, o fluxo canónico pelo
+Worker e o protocolo do host no hostname lido do `wrangler.toml`.
+
 ## O que NÃO está aqui (macros seguintes)
 
 Passos 2–6 do wizard, `provisionador.py` e `sincronizar.py` (M2), OAuth

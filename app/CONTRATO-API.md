@@ -399,7 +399,10 @@ evento noutra moeda é recusado (409) — EUR + USD nunca são somados.
 ## Claim de onboarding (§7.1)
 
 `criarClaim()` gera token opaco de 256 bits; na APP D1 fica só o hash. O valor
-em claro existe no email do convite e mais lado nenhum.
+em claro existe no email do convite e mais lado nenhum. Enquanto não houver
+envio de convites no produto, o caller operacional é
+`scripts/emitir-convite.mjs` (M2-D): corre o próprio `criarClaim()`, leva ao
+wrangler só o SQL com o hash e imprime o link uma vez, depois do INSERT.
 
 **Link do convite: `https://app.<dominio>/claim#<token>`.** O token vive no
 fragmento, que o browser não envia em pedido HTTP nenhum; a SPA lê-o de
