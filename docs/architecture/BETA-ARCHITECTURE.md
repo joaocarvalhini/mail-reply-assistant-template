@@ -1343,9 +1343,11 @@ semântica acima integralmente. Forma do fio: CONTRATO-API §«Comandos de loja�
   claim_nonce)` da tentativa viva fecha o comando. A reentrega do mesmo
   resultado com o mesmo nonce é confirmada sem escrever; um resultado de um
   nonce stale é `409` e não altera estado nenhum.
-- **FIFO, um comando em voo por loja.** O comando mais antigo bloqueia os
-  seguintes, também durante o recuo — um comando mais novo nunca ultrapassa
-  um mais antigo.
+- **FIFO, um comando em voo por loja.** O comando enfileirado primeiro
+  bloqueia os seguintes, também durante o recuo — um comando mais novo nunca
+  ultrapassa um mais antigo. A ordem é uma sequência de enfileiramento
+  persistida e explícita (`commands.queue_seq`), atribuída atomicamente na
+  entrada da fila; nunca o `rowid` implícito.
 - **Lease de 15 minutos, 3 tentativas, recuo de 5 e depois 15 minutos**,
   contado a partir do fim da lease perdida. Esgotadas as tentativas → `failed`
   (visível); TTL (`expires_at`, que é só o TTL do comando e nunca a lease)

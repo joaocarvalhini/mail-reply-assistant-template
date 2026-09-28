@@ -267,18 +267,22 @@ function baseAte0004() {
   return sqlite;
 }
 
-test('a 0005 acrescenta claim_nonce, lease_expires_at e available_at a commands no upgrade estrito', () => {
+test('a 0005 acrescenta claim_nonce, lease_expires_at, available_at e queue_seq no upgrade estrito', () => {
   const sqlite = baseAte0004();
   aplicarFicheiroEstrito(sqlite, M0005);
-  for (const coluna of ['claim_nonce', 'lease_expires_at', 'available_at']) {
+  for (const coluna of ['claim_nonce', 'lease_expires_at', 'available_at', 'queue_seq']) {
     assert.ok(temColuna(sqlite, 'commands', coluna), `falta ${coluna}`);
   }
   assert.ok(temIndice(sqlite, 'idx_commands_fila'));
+  assert.ok(temIndice(sqlite, 'idx_commands_queue_seq'));
+  const unico = sqlite.prepare("PRAGMA index_list('commands')").all()
+    .find((i) => i.name === 'idx_commands_queue_seq');
+  assert.equal(unico.unique, 1);
   // expires_at continua lá, com o seu único significado (TTL do comando).
   assert.ok(temColuna(sqlite, 'commands', 'expires_at'));
 });
 
-test('a 0005 preserva comandos existentes: as colunas novas nascem NULL', () => {
+test('a 0005 preserva comandos existentes: sem tentativa nova, com ordem de fila atribuída', () => {
   const sqlite = baseAte0004();
   sqlite.prepare("INSERT INTO stores (id, slug, nome, criado_em) VALUES ('loja-a', 'loja-a', 'A', ?)")
     .run(AGORA.toISOString());
@@ -292,6 +296,45 @@ test('a 0005 preserva comandos existentes: as colunas novas nascem NULL', () => 
   assert.equal(linha.claim_nonce, null);
   assert.equal(linha.lease_expires_at, null);
   assert.equal(linha.available_at, null);
+  assert.equal(linha.queue_seq, 1);
+});
+
+test('a 0005 atribui às linhas existentes uma ordem de fila total (created_at; desempate só na migração)', () => {
+  const sqlite = baseAte0004();
+  sqlite.prepare("INSERT INTO stores (id, slug, nome, criado_em) VALUES ('loja-a', 'loja-a', 'A', ?)")
+    .run(AGORA.toISOString());
+  const inserir = (id, minutosDepois) => sqlite.prepare(
+    `INSERT INTO commands (id, store_id, type, state, created_at, expires_at)
+     VALUES (?, 'loja-a', 'teste', 'pending', ?, ?)`,
+  ).run(id, new Date(AGORA.getTime() + minutosDepois * 60_000).toISOString(), AGORA.toISOString());
+  inserir('tarde', 10);
+  inserir('cedo', 0);
+  inserir('cedo-empate', 0);
+  aplicarFicheiroEstrito(sqlite, M0005);
+  const ordem = sqlite.prepare('SELECT id, queue_seq FROM commands ORDER BY queue_seq').all()
+    .map((l) => [l.id, l.queue_seq]);
+  assert.deepEqual(ordem, [['cedo', 1], ['cedo-empate', 2], ['tarde', 3]]);
+});
+
+test('a 0005 deixa um running legado recuperável: a lease passa a ter terminado no início da tentativa', () => {
+  const sqlite = baseAte0004();
+  sqlite.prepare("INSERT INTO stores (id, slug, nome, criado_em) VALUES ('loja-a', 'loja-a', 'A', ?)")
+    .run(AGORA.toISOString());
+  const inserir = (id, iniciado) => sqlite.prepare(
+    `INSERT INTO commands (id, store_id, type, state, attempts, created_at, started_at, expires_at)
+     VALUES (?, 'loja-a', 'teste', 'running', 1, ?, ?, ?)`,
+  ).run(id, AGORA.toISOString(), iniciado, AGORA.toISOString());
+  inserir('com-inicio', '2026-09-17T11:30:00.000Z');
+  inserir('sem-inicio', null);
+  aplicarFicheiroEstrito(sqlite, M0005);
+  const lease = (id) => sqlite.prepare('SELECT lease_expires_at FROM commands WHERE id = ?')
+    .get(id).lease_expires_at;
+  assert.equal(lease('com-inicio'), '2026-09-17T11:30:00.000Z');
+  assert.equal(lease('sem-inicio'), AGORA.toISOString());
+  // Nenhum running fica sem lease depois do upgrade.
+  assert.equal(sqlite.prepare(
+    "SELECT COUNT(*) AS n FROM commands WHERE state = 'running' AND lease_expires_at IS NULL",
+  ).get().n, 0);
 });
 
 test('a 0005 NÃO é idempotente sob execução SQL estrita — «duplicate column» na re-aplicação', () => {

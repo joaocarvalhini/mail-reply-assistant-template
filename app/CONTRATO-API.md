@@ -116,8 +116,18 @@ Resposta `200` com `Cache-Control: no-store`:
 ```
 
 No máximo um elemento na beta: FIFO, **um comando em voo por loja** — a
-cabeça é o comando mais antigo em `pending`/`running`, e uma cabeça em recuo
-bloqueia os seguintes. `204` (também `no-store`) quando não há nada a entregar,
+cabeça é o comando em `pending`/`running` com a menor `queue_seq`, e uma
+cabeça em recuo bloqueia os seguintes. A `queue_seq` é a ordem de
+ENFILEIRAMENTO, persistida e explícita: atribuída quando o comando entra na
+fila (`enfileirarComando`, `MAX + 1` dentro da própria statement do
+`INSERT`, com índice único como backstop — criações concorrentes nunca
+empatam), e é a mesma ordem na seleção da cabeça e na guarda do claim. O
+`rowid` implícito nunca entra na ordem em runtime (não é identidade
+contratual e um `VACUUM` pode renumerá-lo); um comando sem `queue_seq` não
+entrou na fila — nunca é entregue nem bloqueia, e o TTL expira-o. Um
+`running` sem lease (linha anterior à migration 0005, ou escrita fora do
+caminho normal) é tratado pelo sweep como lease perdida, contada a partir do
+início da tentativa: nunca prende a fila. `204` (também `no-store`) quando não há nada a entregar,
 incluindo a cabeça em recuo. Reclamar a cabeça é UMA escrita condicional
 (`pending → running`, UUID novo, `attempts + 1`, `started_at`,
 `lease_expires_at = agora + 15 min`): dois `GET` concorrentes nunca criam duas

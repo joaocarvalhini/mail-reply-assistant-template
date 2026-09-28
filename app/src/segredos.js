@@ -32,14 +32,17 @@ export function chaveSecreta(nome) {
 
 // Devolve uma cópia com os valores das chaves sensíveis substituídos por
 // REDIGIDO, em profundidade. Não muta o original.
+//
+// A cópia é construída com Object.fromEntries, que DEFINE cada chave como
+// propriedade própria. Uma atribuição `copia[chave] = v` num `{}` normal
+// acionava o setter de `__proto__` — a chave JSON própria "__proto__"
+// desaparecia da cópia (e o protótipo da cópia mudava) em vez de ser
+// preservada como dado (M2-E fix pass 1).
 export function redigir(valor) {
   if (Array.isArray(valor)) return valor.map(redigir);
   if (valor && typeof valor === 'object') {
-    const copia = {};
-    for (const [chave, v] of Object.entries(valor)) {
-      copia[chave] = chaveSecreta(chave) ? REDIGIDO : redigir(v);
-    }
-    return copia;
+    return Object.fromEntries(Object.entries(valor)
+      .map(([chave, v]) => [chave, chaveSecreta(chave) ? REDIGIDO : redigir(v)]));
   }
   return valor;
 }

@@ -64,8 +64,14 @@ const RECUO_CASE = `CASE attempts ${RECUO_COMANDO_MINUTOS
   .map((minutos, i) => `WHEN ${i + 1} THEN '+${minutos} minutes'`)
   .join(' ')} ELSE '+${RECUO_COMANDO_MINUTOS[RECUO_COMANDO_MINUTOS.length - 1]} minutes' END`;
 
-// A cabeça da fila de uma loja: o comando não terminal mais antigo.
+// A cabeça da fila de uma loja: o comando não terminal com a menor
+// `queue_seq` — a ordem de ENFILEIRAMENTO, persistida e explícita. Nunca o
+// rowid: a tabela tem PRIMARY KEY TEXT, o rowid implícito não é identidade
+// contratual e um VACUUM pode renumerá-lo. Um comando sem queue_seq não
+// entrou na fila (não passou por enfileirarComando): nunca é entregue nem
+// bloqueia a fila, e o TTL acaba por expirá-lo.
 const NAO_TERMINAL = `state IN ('pending', 'running')`;
+const NA_FILA = `${NAO_TERMINAL} AND queue_seq IS NOT NULL`;
 
 // Sweep oportunista, à entrada de cada operação do canal (não há cron no
 // Worker). Global, como o do provisioning: é manutenção, não leitura — nada
@@ -76,9 +82,15 @@ const NAO_TERMINAL = `state IN ('pending', 'running')`;
 // O recuo conta a partir do FIM DA LEASE perdida, não do instante em que o
 // sweep correu: o sweep é oportunista (corre quando alguém chama o canal), e
 // o recuo não pode depender de quando o host voltou a perguntar.
+//
+// Um `running` com lease NULL não tem tentativa viva que o possa fechar nem
+// lease que o GET possa reentregar: é tratado como lease perdida, com o fim
+// da lease no início da tentativa (started_at, senão created_at) — o mesmo
+// que a migração 0005 grava nas linhas anteriores a ela. Sem isto, uma linha
+// assim bloqueava a fila da loja para sempre.
 export async function varrerComandos(db, agora = new Date()) {
   const iso = agora.toISOString();
-  const leasePerdida = `state = 'running' AND lease_expires_at <= ?`;
+  const leasePerdida = `state = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)`;
   await db.batch([
     db.prepare(
       `UPDATE commands
@@ -96,7 +108,8 @@ export async function varrerComandos(db, agora = new Date()) {
       `UPDATE commands
        SET state = 'pending', started_at = NULL, last_error = ?,
            claim_nonce = NULL, lease_expires_at = NULL,
-           available_at = strftime('%Y-%m-%dT%H:%M:%fZ', lease_expires_at, ${RECUO_CASE})
+           available_at = strftime('%Y-%m-%dT%H:%M:%fZ',
+             COALESCE(lease_expires_at, started_at, created_at), ${RECUO_CASE})
        WHERE ${leasePerdida}`,
     ).bind(ERRO_LEASE, iso),
     db.prepare(
@@ -131,12 +144,39 @@ export async function varrerComandos(db, agora = new Date()) {
   ]);
 }
 
+// A entrada na fila. É a ÚNICA forma de um comando ganhar `queue_seq`: o
+// MAX + 1 é calculado DENTRO da própria statement do INSERT, por isso duas
+// criações concorrentes nunca recebem a mesma ordem (o SQLite/D1 serializa
+// as escritas; o índice único idx_commands_queue_seq é o backstop — uma
+// colisão falha alto, nunca duplica). A sequência é global à tabela: dentro
+// de cada loja continua estritamente crescente, e as filas das lojas não se
+// influenciam (a guarda do claim filtra por store_id).
+//
+// Devolve a statement, para quem cria o comando (M2-F) a incluir no mesmo
+// db.batch que o audit da emissão. Não decide tipos nem payloads: validá-los
+// é de quem cria o comando.
+export function statementEnfileirar(db, {
+  id, storeId, tipo, payload = {}, expiraEm, desiredRevision = null, agora = new Date(),
+}) {
+  return db.prepare(
+    `INSERT INTO commands
+       (id, store_id, type, payload, state, desired_revision, created_at, expires_at, queue_seq)
+     SELECT ?, ?, ?, ?, 'pending', ?, ?, ?, COALESCE(MAX(queue_seq), 0) + 1 FROM commands`,
+  ).bind(id, storeId, tipo, JSON.stringify(payload), desiredRevision,
+    agora.toISOString(), expiraEm.toISOString());
+}
+
+export async function enfileirarComando(db, campos) {
+  await statementEnfileirar(db, campos).run();
+  return db.prepare('SELECT id, queue_seq FROM commands WHERE id = ?').bind(campos.id).first();
+}
+
 function cabecaDaFila(db, storeId) {
   return db.prepare(
     `SELECT id, type, payload, state, attempts, claim_nonce, lease_expires_at,
             available_at, expires_at
-     FROM commands WHERE store_id = ? AND ${NAO_TERMINAL}
-     ORDER BY created_at, rowid LIMIT 1`,
+     FROM commands WHERE store_id = ? AND ${NA_FILA}
+     ORDER BY queue_seq LIMIT 1`,
   ).bind(storeId).first();
 }
 
@@ -174,8 +214,8 @@ export async function entregarComando(db, { storeId, agora = new Date() }) {
     if (!disponivel) return null; // cabeça em recuo: bloqueia a fila inteira
 
     // A transição pending -> running é UMA statement condicional: continua
-    // pending, continua disponível, continua a ser a cabeça e não há outro
-    // comando da loja em voo. Dois GET concorrentes geram cada um o seu UUID,
+    // pending, continua disponível, continua a ser a cabeça (a MESMA ordem
+    // da seleção: queue_seq) e não há outro comando da loja em voo. Dois GET concorrentes geram cada um o seu UUID,
     // mas só um grava — o outro relê e recebe a tentativa do vencedor. O
     // last_error da tentativa morta sai: a tentativa nova recomeça limpa.
     const lease = new Date(agora.getTime() + LEASE_COMANDO_MINUTOS * 60_000).toISOString();
@@ -183,15 +223,13 @@ export async function entregarComando(db, { storeId, agora = new Date() }) {
       `UPDATE commands
        SET state = 'running', claim_nonce = ?, attempts = attempts + 1,
            started_at = ?, lease_expires_at = ?, available_at = NULL, last_error = NULL
-       WHERE id = ? AND store_id = ? AND state = 'pending'
+       WHERE id = ? AND store_id = ? AND state = 'pending' AND queue_seq IS NOT NULL
          AND (available_at IS NULL OR available_at <= ?) AND expires_at > ?
          AND NOT EXISTS (
            SELECT 1 FROM commands AS outro
            WHERE outro.store_id = commands.store_id AND outro.id <> commands.id
              AND (outro.state = 'running'
-               OR (outro.state = 'pending'
-                 AND (outro.created_at < commands.created_at
-                   OR (outro.created_at = commands.created_at AND outro.rowid < commands.rowid)))))`,
+               OR (outro.state = 'pending' AND outro.queue_seq < commands.queue_seq)))`,
     ).bind(crypto.randomUUID(), iso, lease, cabeca.id, storeId, iso, iso).run();
   }
 
@@ -214,7 +252,12 @@ function canonico(valor) {
 }
 
 // A política de redação para o `resultado`: chaves com nome de segredo
-// (segredos.redigir) e qualquer texto com a FORMA de uma credencial.
+// (segredos.redigir) e qualquer texto com a FORMA de uma credencial. As
+// cópias usam Object.fromEntries (propriedades PRÓPRIAS): uma chave JSON
+// «__proto__» sobrevive como dado — nunca aciona o setter do protótipo nem
+// desaparece —, e o canonico() só LÊ chaves próprias, sem reconstruir
+// objetos. Dois resultados que só diferem dentro de «__proto__» continuam
+// diferentes para a idempotência.
 function redigirResultado(valor) {
   if (Array.isArray(valor)) return valor.map(redigirResultado);
   if (valor && typeof valor === 'object') {
