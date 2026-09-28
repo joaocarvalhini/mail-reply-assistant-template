@@ -17,7 +17,9 @@ corrigida); o resto é transporte e o tick seguinte repete.
 Segredos: o HOST_TOKEN vive em `env/.host.env` (600) e vai só no header
 Authorization, e só depois de AGENTE_URL validada; o AGENT_TOKEN chega uma
 vez na resposta do claim e é capturado em `env/<slug>.env` (600) antes de
-qualquer escrita ao ledger. Nenhum dos dois entra em logs, exceções, no
+qualquer escrita ao ledger, na mesma escrita atómica que a AGENTE_URL
+validada (configuração, não segredo — é o que o sincronizar@ da loja usa sem
+ler o env do host). Nenhum dos dois entra em logs, exceções, no
 ledger ou em argumentos de subprocessos. O que vai para logs e para o campo
 `erro` passa por redigir().
 
@@ -30,26 +32,25 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
-
-import httpx
+from typing import TYPE_CHECKING
 
 from admissao import ficha, gerar, guardas
 from descoberta import registo as descoberta_registo
 from descoberta.candidatos import ErroCandidato
-from nucleo import livro
+from nucleo import agente_http, livro
 from nucleo import registo as nucleo_registo
 from nucleo.config import ESTADO, LOJAS, ler_ambiente, pasta_de_estado, slug_valido
 from nucleo.ficheiros import criar_diretorio, escrever_atomico
-from nucleo.http import _com_retentativa
 from nucleo.texto import definir_loja, log, saida_utf8
+
+if TYPE_CHECKING:  # só para as anotações: o HTTP real é do canal partilhado
+    import httpx
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuração do processo (fail-closed)
@@ -60,19 +61,15 @@ from nucleo.texto import definir_loja, log, saida_utf8
 # começam por letra ou dígito). Criado à mão no bootstrap, modo 600.
 ENV_HOST = Path("env/.host.env")
 
-# A forma que o registar-host.mjs emite (256 bits, base64url sem padding) e
-# que o claim entrega como agent_token. É também a regra de redação: qualquer
-# sequência desta forma com 43+ caracteres é tratada como segredo.
-_TOKEN_FORMA = re.compile(r"[A-Za-z0-9_-]{43,}")
-TOKEN_CHARS = 43
-
-# O que o servidor gera (crypto.randomUUID) para job.id e claim_nonce. O
-# job_id entra no URL dos POSTs de passo/resultado — validar a forma é o que
-# torna a composição do path segura por construção.
-_UUID = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
+# A forma de um token, a de um UUID de identidade e a validação da
+# AGENTE_URL vivem em nucleo/agente_http.py, partilhadas com o sincronizador
+# (M2-E): uma regra, uma cópia. Os nomes locais ficam — são a API que o resto
+# deste módulo e os testes do M2-C usam.
+_TOKEN_FORMA = agente_http.TOKEN_FORMA
+TOKEN_CHARS = agente_http.TOKEN_CHARS
+# O job_id entra no URL dos POSTs de passo/resultado — validar a forma é o
+# que torna a composição do path segura por construção.
+_UUID = agente_http.UUID
 
 TIPO_JOB = "provisionar"
 VERSAO_PAYLOAD = "provisionar/3"
@@ -86,23 +83,9 @@ class ConfigHost:
     host_token: str
 
 
-def _url_utilizavel(url: str) -> str | None:
-    """A base URL validada, ou None. Regras (plano M2-C, H.2): scheme
-    exatamente https, hostname obrigatório, sem userinfo, sem query, sem
-    fragment, path vazio ou `/`, port opcional. O bearer nunca sai para uma
-    origin que não passe aqui."""
-    try:
-        p = urlparse(url.strip())
-        port = p.port  # levanta ValueError se o porto for inválido
-    except ValueError:
-        return None
-    if p.scheme != "https" or not p.hostname:
-        return None
-    if p.username is not None or p.password is not None:
-        return None
-    if p.query or p.fragment or p.path not in ("", "/"):
-        return None
-    return f"https://{p.hostname}" + (f":{port}" if port else "")
+# Regras (plano M2-C, H.2): https exato, hostname, sem userinfo/query/
+# fragment, path vazio ou `/`. O bearer nunca sai para outra origin.
+_url_utilizavel = agente_http.url_utilizavel
 
 
 def carregar_config_host(caminho: Path = ENV_HOST) -> tuple[ConfigHost | None, str]:
@@ -140,14 +123,10 @@ def carregar_config_host(caminho: Path = ENV_HOST) -> tuple[ConfigHost | None, s
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def redigir(texto: object) -> str:
-    """Qualquer sequência com a forma de um token vira [redigido].
-
-    A regra primária continua a ser nunca construir mensagens com segredos;
-    isto é a rede para a mensagem de exceção que ninguém previu. UUIDs (36
-    chars) não são apanhados — não são segredos, são identidade.
-    """
-    return _TOKEN_FORMA.sub("[redigido]", str(texto))
+# Qualquer sequência com a forma de um token vira [redigido]. A regra
+# primária continua a ser nunca construir mensagens com segredos; isto é a
+# rede para a mensagem de exceção que ninguém previu.
+redigir = agente_http.redigir
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -255,10 +234,10 @@ class LedgerIndisponivel(Exception):
     até a persistência ser reparada (D.5.9)."""
 
 
-class ErroTransporte(Exception):
-    """A chamada HTTP não obteve resposta utilizável: rede em baixo, timeout,
-    ou exceção do cliente depois das retentativas de nucleo/http.py. O timer
-    é o retry de fundo; nada fica fingido no ledger."""
+# A chamada HTTP não obteve resposta utilizável (rede, timeout, exceção do
+# cliente depois das retentativas). A MESMA classe do canal partilhado: é o
+# que o ClienteAgente levanta e o que o runner apanha.
+ErroTransporte = agente_http.ErroTransporte
 
 
 MAX_FALHAS_LOCAIS = 5
@@ -282,24 +261,30 @@ def _escrita_livro(fn, *args):  # noqa: ANN001, ANN202 — wrapper tipado pelo r
 
 ENV_DIR = Path("env")
 
-# As quatro chaves que o provisioning impõe no env da loja, nesta ordem, no
-# topo do ficheiro. O resto da configuração operacional chega pela desired
-# config (M2-E/M4), não por aqui.
-CHAVES_ENV = ("LOJA_DIR", "REGIME", "DRY_RUN", "AGENT_TOKEN")
+# As chaves que o provisioning impõe no env da loja, nesta ordem, no topo do
+# ficheiro. O resto da configuração operacional chega pela desired config
+# (M2-E/M4), não por aqui.
+#
+# AGENTE_URL (M2-E Pass 2) é configuração, não segredo: é a origin validada
+# do plano de agente, a mesma do env/.host.env, materializada aqui para o
+# sincronizar@<slug> falar com o control plane lendo SÓ o env da sua loja.
+# O HOST_TOKEN nunca vem para este ficheiro — nem há chave para ele.
+CHAVES_ENV = ("LOJA_DIR", "REGIME", "DRY_RUN", "AGENT_TOKEN", "AGENTE_URL")
 
 
-def _merge_env(slug: str, token: str, existente: str) -> str:
-    """O conteúdo final de `env/<slug>.env`: as nossas quatro chaves no topo,
-    por ordem fixa; tudo o resto preservado verbatim (comentários, linhas
-    vazias, chaves desconhecidas). Linhas com uma chave nossa — incluindo a
-    variante `export CHAVE=` que o dotenv lê — são substituídas, nunca
-    duplicadas. Idempotente: fundir um ficheiro já fundido devolve os mesmos
-    bytes."""
+def _merge_env(slug: str, token: str, existente: str, agente_url: str) -> str:
+    """O conteúdo final de `env/<slug>.env`: as nossas chaves no topo, por
+    ordem fixa; tudo o resto preservado verbatim (comentários, linhas vazias,
+    chaves desconhecidas). Linhas com uma chave nossa — incluindo a variante
+    `export CHAVE=` que o dotenv lê — são substituídas, nunca duplicadas.
+    Idempotente: fundir um ficheiro já fundido devolve os mesmos bytes.
+    `agente_url` chega sempre já validada (url_utilizavel)."""
     nossas = {
         "LOJA_DIR": f"lojas/{slug}",
         "REGIME": "ensaio",
         "DRY_RUN": "true",
         "AGENT_TOKEN": token,
+        "AGENTE_URL": agente_url,
     }
     resto: list[str] = []
     for linha in existente.splitlines():
@@ -321,7 +306,7 @@ def _escrever_atomico(alvo: Path, conteudo: bytes) -> None:
     escrever_atomico(alvo, conteudo, modo=0o600)
 
 
-def capturar_token(slug: str, token: str) -> None:
+def capturar_token(slug: str, token: str, agente_url: str) -> None:
     """E.2a — a captura durável do segredo do claim, ANTES do registo da tentativa no ledger
     (a exceção única e deliberada à ordem «ledger primeiro», D.5.1).
 
@@ -333,11 +318,15 @@ def capturar_token(slug: str, token: str) -> None:
     — sem prova de posse, um órfão 0600 em `env/` é preferível a apagar
     dados que não conseguimos provar nossos (HIGH 1/2 da revisão 2).
     Se isto falhar, o token morre com o processo e o lease/reclaim do
-    servidor governa (W0/W2/W6)."""
+    servidor governa (W0/W2/W6).
+
+    A AGENTE_URL do host (já validada) entra na MESMA escrita atómica: o env
+    da loja nunca existe com o token e sem a origin para onde o levar."""
     criar_diretorio(ENV_DIR)  # a entrada de env/ no pai também fica durável
     alvo = ENV_DIR / f"{slug}.env"
     anterior = alvo.read_bytes() if alvo.is_file() else b""
-    conteudo = _merge_env(slug, token, anterior.decode("utf-8")).encode("utf-8")
+    conteudo = _merge_env(slug, token, anterior.decode("utf-8"),
+                          agente_url).encode("utf-8")
     if conteudo == anterior:
         return  # já capturado: no-op
     _escrever_atomico(alvo, conteudo)
@@ -353,9 +342,11 @@ def _passo_token_env(slug: str) -> None:
 
     Todo o input vem do disco (o token NÃO está no ledger, por desenho), por
     isso o passo comporta-se igual na primeira execução e num resume: lê o
-    token do ficheiro, exige a forma válida e reconcilia o conteúdo — no-op
-    quando a captura já escreveu o esperado. Sem ficheiro ou sem token válido
-    a tentativa é irrecuperável localmente: falha determinística."""
+    token e a AGENTE_URL do ficheiro, exige a forma válida de ambos e
+    reconcilia o conteúdo — no-op quando a captura já escreveu o esperado.
+    Sem ficheiro, sem token válido ou sem AGENTE_URL válida a tentativa é
+    irrecuperável localmente: falha determinística (a captura, que as
+    escreve juntas, não está no disco)."""
     alvo = ENV_DIR / f"{slug}.env"
     if not alvo.is_file():
         raise FalhaDeterministica(
@@ -368,10 +359,15 @@ def _passo_token_env(slug: str) -> None:
         existente = anterior.decode("utf-8")
     except UnicodeDecodeError:
         raise FalhaDeterministica(f"{alvo}: não é UTF-8") from None
-    token = (ler_ambiente(alvo).get("AGENT_TOKEN") or "").strip()
+    valores = ler_ambiente(alvo)
+    token = (valores.get("AGENT_TOKEN") or "").strip()
     if len(token) != TOKEN_CHARS or not _TOKEN_FORMA.fullmatch(token):
         raise FalhaDeterministica(f"{alvo}: sem AGENT_TOKEN válido")
-    conteudo = _merge_env(slug, token, existente).encode("utf-8")
+    # A causa nomeia a chave, nunca o valor.
+    agente_url = _url_utilizavel((valores.get("AGENTE_URL") or "").strip())
+    if agente_url is None:
+        raise FalhaDeterministica(f"{alvo}: sem AGENTE_URL válida")
+    conteudo = _merge_env(slug, token, existente, agente_url).encode("utf-8")
     if conteudo != anterior:
         try:
             _escrever_atomico(alvo, conteudo)
@@ -545,7 +541,8 @@ _SIDE_EFFECTS = {
 
 
 def _adotar_claim(
-    con: sqlite3.Connection, job_id: str, nonce: str, lease: str, payload: dict
+    con: sqlite3.Connection, job_id: str, nonce: str, lease: str, payload: dict,
+    agente_url: str,
 ) -> livro.Tentativa:
     """O nascimento local de uma tentativa: captura do token ANTES do registo
     no ledger (D.5.1). Se a captura falhar não há linha nenhuma e o token
@@ -553,7 +550,8 @@ def _adotar_claim(
     claim seguinte converge por merge (W2). A stale defensiva das `running`
     anteriores do MESMO job acontece na mesma transação dessa escrita
     (clarificação 1)."""
-    capturar_token(str(payload["slug"]), str(payload["agent_token"]))
+    capturar_token(str(payload["slug"]), str(payload["agent_token"]),
+                   agente_url)
     return _escrita_livro(
         livro.registar_tentativa, con, job_id, nonce, str(payload["slug"]),
         lease)
@@ -563,21 +561,12 @@ def _adotar_claim(
 # O runner de duas fases (C/D.5)
 # ─────────────────────────────────────────────────────────────────────────────
 
-_STATUS_CONFIG = frozenset({400, 401, 403, 405, 413})
-
-
-def _classificar(status: int) -> str:
-    """A classe de uma resposta a um POST de passo/resultado (matriz F):
-    2xx → confirmado; 404/409 → a tentativa está morta (stale); 400/401/403/
-    405/413 → configuração do host ou bug nosso (a tentativa fica intacta);
-    o resto → transporte, o timer repete."""
-    if 200 <= status < 300:
-        return "confirmado"
-    if status in (404, 409):
-        return "stale"
-    if status in _STATUS_CONFIG:
-        return "config"
-    return "transporte"
+# A matriz F de uma resposta a um POST de passo/resultado — partilhada com
+# os comandos de loja (nucleo/agente_http.py): 2xx → confirmado; 404/409 →
+# stale; 400/401/403/405/413 → configuração ou bug nosso (a tentativa fica
+# intacta); o resto → transporte, o timer repete.
+_STATUS_CONFIG = agente_http.STATUS_CONFIG
+_classificar = agente_http.classificar
 
 
 def _fresco(con: sqlite3.Connection, t: livro.Tentativa) -> livro.Tentativa:
@@ -703,30 +692,24 @@ def executar_ou_retomar(con: sqlite3.Connection, t: livro.Tentativa, cliente) ->
 
 
 class ClienteAgente:
-    """httpx com timeout explícito e TLS sempre verificado (default — nenhum
-    caminho desativa a verificação). O bearer vai só no header Authorization
-    e só para a AGENTE_URL já validada. 429/5xx passam pela retentativa
-    partilhada de nucleo/http.py; exceções de rede viram ErroTransporte.
+    """O cliente do provisioning sobre o canal partilhado
+    (nucleo/agente_http.CanalAgente): timeout explícito, TLS sempre
+    verificado, bearer HOST_TOKEN só no header Authorization e só para a
+    AGENTE_URL já validada, 429/5xx pela retentativa partilhada, exceções de
+    rede como ErroTransporte. Este objeto só conhece as rotas do provisioning.
 
     Nunca se lê nem se loga `response.text` fora do parse do claim 200: é aí
     que o AGENT_TOKEN viaja em plaintext. Em erros, só o status_code."""
-    TIMEOUT = 30.0
+    TIMEOUT = agente_http.CanalAgente.TIMEOUT
 
     def __init__(self, cfg: ConfigHost) -> None:
-        self._http = httpx.Client(
-            base_url=cfg.base_url,
-            headers={"Authorization": f"Bearer {cfg.host_token}"},
-            timeout=self.TIMEOUT,
-        )
+        self._canal = agente_http.CanalAgente(cfg.base_url, cfg.host_token)
 
     def fechar(self) -> None:
-        self._http.close()
+        self._canal.fechar()
 
     def _post(self, path: str, corpo: dict) -> httpx.Response:
-        try:
-            return _com_retentativa(lambda: self._http.post(path, json=corpo))
-        except httpx.HTTPError as e:
-            raise ErroTransporte(redigir(e)) from e
+        return self._canal.post(path, corpo)
 
     def claim(self) -> tuple[int, object]:
         """(status, dados). `dados` é o JSON parseado num 200, None no resto
@@ -797,9 +780,11 @@ _SAIDAS = {
 }
 
 
-def _invocar(con: sqlite3.Connection, cliente) -> int:  # noqa: ANN001
+def _invocar(con: sqlite3.Connection, cliente, agente_url: str) -> int:  # noqa: ANN001
     """Uma invocação: retoma a tentativa pendente se houver (resume-first);
-    senão faz claim de um job. Um job por invocação — o timer é o loop."""
+    senão faz claim de um job. Um job por invocação — o timer é o loop.
+    `agente_url` é a do env do host, já validada: a captura materializa-a
+    no env da loja."""
     t = livro.tentativa_pendente(con)
     if t is None:
         try:
@@ -837,7 +822,7 @@ def _invocar(con: sqlite3.Connection, cliente) -> int:  # noqa: ANN001
                 tentativa=nonce[:8], erro=causa[:200])
             return _SAIDAS[enviar_resultado(con, t, cliente)]
         try:
-            t = _adotar_claim(con, job_id, nonce, lease, payload)
+            t = _adotar_claim(con, job_id, nonce, lease, payload, agente_url)
         except (OSError, UnicodeError) as e:
             # A captura falhou: sem linha no ledger, o token morre com o
             # processo, lease/reclaim governam (W6).
@@ -877,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             cliente = ClienteAgente(cfg)
             try:
-                return _invocar(con, cliente)
+                return _invocar(con, cliente, cfg.base_url)
             except LedgerIndisponivel as e:
                 log("provisionador.ledger_indisponivel",
                     causa=redigir(e)[:200])

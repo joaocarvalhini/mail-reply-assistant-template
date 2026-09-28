@@ -324,6 +324,9 @@ import provisionador  # noqa: E402
 
 TOKEN_FALSO = "a" * 43  # forma válida; valor inventado
 HOST_TOKEN_FALSO = "h" * 43
+# A origin do plano de agente que o harness dá ao provisionador — a mesma que
+# o env/.host.env dos testes de Main declara.
+AGENTE_URL_FALSA = "https://agente.exemplo.com"
 
 
 def claim_valido(**over: object) -> dict:
@@ -644,7 +647,7 @@ class BaseHost(unittest.TestCase):
                              payload__agent_token=token)
         payload = claim["job"]["payload"]
         return provisionador._adotar_claim(
-            self.con, JOB, nonce, LEASE, payload)
+            self.con, JOB, nonce, LEASE, payload, AGENTE_URL_FALSA)
 
     def correr(self, t: livro.Tentativa) -> str:
         return provisionador.executar_ou_retomar(self.con, t, self.cliente)
@@ -791,11 +794,12 @@ class Captura(BaseHost):
             "OUTRA_CHAVE=fica\nREGIME=producao\n", encoding="utf-8")
         self.adotar()
         linhas = Path("env/loja-x.env").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(linhas[:4], [
+        self.assertEqual(linhas[:5], [
             "LOJA_DIR=lojas/loja-x",
             "REGIME=ensaio",
             "DRY_RUN=true",
             f"AGENT_TOKEN={TOKEN_FALSO}",
+            f"AGENTE_URL={AGENTE_URL_FALSA}",
         ])
         self.assertIn("# nota do operador", linhas)
         self.assertIn("OUTRA_CHAVE=fica", linhas)
@@ -808,7 +812,8 @@ class Captura(BaseHost):
     def test_captura_repetida_e_noop(self) -> None:
         self.adotar()
         with mock.patch.object(provisionador, "_escrever_atomico") as escrita:
-            provisionador.capturar_token("loja-x", TOKEN_FALSO)
+            provisionador.capturar_token("loja-x", TOKEN_FALSO,
+                                         AGENTE_URL_FALSA)
         escrita.assert_not_called()
 
     @unittest.skipIf(os.name == "nt", "chmod POSIX não se aplica no Windows")
@@ -847,12 +852,33 @@ class PassosLocais(BaseHost):
     def test_token_env_reconcilia_um_env_incompleto(self) -> None:
         self.adotar()
         Path("env/loja-x.env").write_text(
-            f"AGENT_TOKEN={TOKEN_FALSO}\nEXTRA=sim\n", encoding="utf-8")
+            f"AGENT_TOKEN={TOKEN_FALSO}\nEXTRA=sim\n"
+            f"AGENTE_URL={AGENTE_URL_FALSA}\n", encoding="utf-8")
         provisionador._passo_token_env("loja-x")
         texto = Path("env/loja-x.env").read_text(encoding="utf-8")
         self.assertIn("LOJA_DIR=lojas/loja-x", texto)
         self.assertIn("REGIME=ensaio", texto)
         self.assertIn("EXTRA=sim", texto)
+        # A reconciliação repõe a ordem canónica: as chaves nossas no topo.
+        self.assertEqual(texto.splitlines()[4],
+                         f"AGENTE_URL={AGENTE_URL_FALSA}")
+
+    def test_token_env_sem_agente_url_valida_e_deterministico_e_mudo(self) -> None:
+        """M2-E Pass 2 — a captura escreve o token e a AGENTE_URL juntos; um
+        env com o token mas sem uma AGENTE_URL válida não é a captura, e o
+        passo não inventa a origin: falha determinística, sem o valor na
+        causa."""
+        Path("env").mkdir()
+        for conteudo in (f"AGENT_TOKEN={TOKEN_FALSO}\n",
+                         f"AGENT_TOKEN={TOKEN_FALSO}\n"
+                         "AGENTE_URL=http://inseguro.exemplo.com/caminho\n"):
+            with self.subTest(conteudo=conteudo.splitlines()[-1][:12]):
+                Path("env/loja-x.env").write_text(conteudo, encoding="utf-8")
+                with self.assertRaises(provisionador.FalhaDeterministica) as ctx:
+                    provisionador._passo_token_env("loja-x")
+                self.assertIn("AGENTE_URL", str(ctx.exception))
+                self.assertNotIn("inseguro", str(ctx.exception))
+                self.assertNotIn(TOKEN_FALSO, str(ctx.exception))
 
     def test_token_env_sem_ficheiro_e_deterministico(self) -> None:
         with self.assertRaises(provisionador.FalhaDeterministica):
@@ -1861,7 +1887,7 @@ class Runner(BaseHost):
         self.assertEqual(self.correr(fresco), "concluida")
         self.assertEqual(contadores["estado_dir"].call_count, 2)
         esperado = provisionador._merge_env(
-            "loja-x", TOKEN_FALSO, "").encode("utf-8")
+            "loja-x", TOKEN_FALSO, "", AGENTE_URL_FALSA).encode("utf-8")
         self.assertEqual(Path("env/loja-x.env").read_bytes(), esperado)
         self.assertTrue(Path("lojas/loja-x/knowledge/politicas.md").is_file())
 
@@ -2116,6 +2142,22 @@ class Main(BaseHost):
         assert final is not None
         self.assertIsNotNone(final.ack_em)
         self.assertNotIn(TOKEN_FALSO, self.texto_de_logs())
+        self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+
+    def test_main_materializa_agente_url_no_env_da_loja_sem_host_token(self) -> None:
+        """M2-E Pass 2 — a origin validada do env do host chega ao env da
+        loja pela captura do claim, e é tudo o que de lá vem: o HOST_TOKEN
+        (nem o valor, nem a chave) nunca entra no env/<slug>.env."""
+        self.escrever_host_env(url="https://agente.exemplo.com/")
+        self.preparar_cliente()
+        self.cliente.programar("claim", "", _Resp(200, claim_valido()))
+        self.assertEqual(self.main(), 0)
+        texto = Path("env/loja-x.env").read_text(encoding="utf-8")
+        # A forma normalizada pela validação — nunca o texto cru do .host.env.
+        self.assertIn("AGENTE_URL=https://agente.exemplo.com\n", texto)
+        self.assertEqual(texto.count("AGENTE_URL="), 1)
+        self.assertNotIn(HOST_TOKEN_FALSO, texto)
+        self.assertNotIn("HOST_TOKEN", texto)
         self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
 
     def test_resume_first_nao_faz_claim(self) -> None:
@@ -2398,6 +2440,121 @@ class HelperPrivilegiado(BaseHost):
             if "systemctl" in linha:
                 self.assertIn("/bin/systemctl", linha)
             self.assertNotRegex(linha, r"(^|[|;&(]\s*|`\s*)(curl|wget|bash|sh|sudo|systemd-run)\b")
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# M2-E Pass 2 — o canal HTTP partilhado, visto pelo provisionador
+# ─────────────────────────────────────────────────────────────────────────────
+
+import httpx  # noqa: E402
+
+from nucleo import agente_http  # noqa: E402
+
+
+class CanalPartilhado(unittest.TestCase):
+    """O refactor que partilha as primitivas com o sincronizador não pode
+    mudar nada ao provisioning: as mesmas regras, os mesmos objetos, o mesmo
+    fio — o bearer HOST_TOKEN, só para a origin validada, sem redirects."""
+
+    def test_as_regras_do_provisionador_sao_as_partilhadas(self) -> None:
+        """Uma regra, uma cópia: o provisionador usa exatamente os objetos
+        de nucleo/agente_http.py (sem cópia local que possa divergir)."""
+        self.assertIs(provisionador.redigir, agente_http.redigir)
+        self.assertIs(provisionador.ErroTransporte, agente_http.ErroTransporte)
+        self.assertIs(provisionador._classificar, agente_http.classificar)
+        self.assertIs(provisionador._url_utilizavel, agente_http.url_utilizavel)
+        self.assertIs(provisionador._TOKEN_FORMA, agente_http.TOKEN_FORMA)
+        self.assertIs(provisionador._UUID, agente_http.UUID)
+        self.assertEqual(provisionador._STATUS_CONFIG,
+                         frozenset({400, 401, 403, 405, 413}))
+
+    def test_o_provisionador_nao_constroi_cliente_http_proprio(self) -> None:
+        fonte = (REPO / "provisionador.py").read_text(encoding="utf-8")
+        self.assertNotIn("httpx.Client(", fonte)
+        self.assertNotIn("_com_retentativa", fonte)
+        partilhado = (REPO / "nucleo" / "agente_http.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("verify=False", partilhado)
+        self.assertNotIn("verify = False", partilhado)
+        self.assertNotIn("follow_redirects=True", partilhado)
+
+    def _cliente_com_transporte(self, tratar) -> provisionador.ClienteAgente:  # noqa: ANN001
+        """Um ClienteAgente real cujo httpx.Client usa um MockTransport —
+        tudo o resto (headers, base_url, timeout, redirects) é o de produção."""
+        real = httpx.Client
+
+        def fabrica(**kw: object) -> httpx.Client:
+            kw["transport"] = httpx.MockTransport(tratar)
+            self.kw = kw
+            return real(**kw)
+
+        with mock.patch.object(agente_http.httpx, "Client", fabrica):
+            cfg = provisionador.ConfigHost(
+                base_url=AGENTE_URL_FALSA, host_token=HOST_TOKEN_FALSO)
+            cliente = provisionador.ClienteAgente(cfg)
+        self.addCleanup(cliente.fechar)
+        return cliente
+
+    def test_o_fio_do_provisioning_nao_mudou(self) -> None:
+        vistos: list[httpx.Request] = []
+
+        def tratar(pedido: httpx.Request) -> httpx.Response:
+            vistos.append(pedido)
+            return httpx.Response(204)
+
+        cliente = self._cliente_com_transporte(tratar)
+        self.assertEqual(cliente.claim(), (204, None))
+        r = cliente.passo(JOB, "token_env", NONCE_1)
+        self.assertEqual(r.status_code, 204)
+        pedido = vistos[0]
+        self.assertEqual(pedido.method, "POST")
+        self.assertEqual(str(pedido.url),
+                         "https://agente.exemplo.com/v1/provisioning/claim")
+        self.assertEqual(pedido.headers["authorization"],
+                         f"Bearer {HOST_TOKEN_FALSO}")
+        self.assertEqual(json.loads(vistos[1].content),
+                         {"passo": "token_env", "claim_nonce": NONCE_1})
+        self.assertEqual(self.kw["timeout"], 30.0)
+        self.assertIs(self.kw["follow_redirects"], False)
+        self.assertNotIn("verify", self.kw)  # o default do httpx: verifica
+
+    def test_um_redirect_nao_leva_o_bearer_a_outra_origin(self) -> None:
+        vistos: list[httpx.Request] = []
+
+        def tratar(pedido: httpx.Request) -> httpx.Response:
+            vistos.append(pedido)
+            return httpx.Response(
+                307, headers={"Location": "https://atacante.exemplo.net/x"})
+
+        cliente = self._cliente_com_transporte(tratar)
+        status, dados = cliente.claim()
+        self.assertEqual((status, dados), (307, None))
+        self.assertEqual(len(vistos), 1)  # nenhum pedido à outra origin
+
+    def test_erro_de_rede_vira_erro_transporte_redigido(self) -> None:
+        def tratar(pedido: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError(f"falhou com {HOST_TOKEN_FALSO}")
+
+        cliente = self._cliente_com_transporte(tratar)
+        with self.assertRaises(provisionador.ErroTransporte) as ctx:
+            cliente.claim()
+        self.assertNotIn(HOST_TOKEN_FALSO, str(ctx.exception))
+        self.assertIn("[redigido]", str(ctx.exception))
+
+    def test_o_canal_recusa_origin_ou_token_por_validar_sem_os_mostrar(self) -> None:
+        for base, token in (
+            ("http://agente.exemplo.com", HOST_TOKEN_FALSO),
+            ("https://agente.exemplo.com/v1", HOST_TOKEN_FALSO),
+            ("https://agente.exemplo.com/", HOST_TOKEN_FALSO),  # não normalizada
+            (AGENTE_URL_FALSA, "curto"),
+            (AGENTE_URL_FALSA, HOST_TOKEN_FALSO + "x"),
+        ):
+            with self.subTest(base=base, token=len(token)):
+                with self.assertRaises(ValueError) as ctx:
+                    agente_http.CanalAgente(base, token)
+                self.assertNotIn(token, str(ctx.exception))
+                self.assertNotIn(base, str(ctx.exception))
 
 
 if __name__ == "__main__":
