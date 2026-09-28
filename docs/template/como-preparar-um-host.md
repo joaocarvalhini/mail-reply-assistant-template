@@ -119,7 +119,7 @@ gestor de notas: vai direto para o `env/.host.env` do host (E.2).
 | `/opt/assistente/.venv/` | `assistente` | `preparar-host.sh instalar` | venv (`ExecStart=/opt/assistente/.venv/bin/python …`) |
 | `/opt/assistente/env/` | `assistente`, **700** | `preparar-host.sh instalar` | Envs do host e das lojas |
 | `/opt/assistente/estado/`, `estado/.host/` | `assistente`, 750 / **700** | `preparar-host.sh instalar` (o provisionador também os cria se faltarem) | Estado das lojas / do host |
-| `/root/mra-bootstrap/` | `root`, 700 | operador (D.3.0) | Cópia root-owned de `deploy/` e `requirements.txt` do commit C1, de onde root corre o bootstrap e o preflight |
+| `/root/mra-bootstrap/` | `root`, 700 | `deploy/enviar-referencia.sh` (D.3.0) | Referência root-owned: o payload inteiro do `enviar.sh` (`COMUNS`) do commit C1. Root corre daqui o bootstrap e o preflight, e o bootstrap compara-a com `/opt/assistente` |
 | `/opt/assistente/env/.host.env` | `assistente`, **600** | humano, no bootstrap | `HOST_TOKEN` + `AGENTE_URL` |
 | `/opt/assistente/env/<slug>.env` | `assistente`, **600** | provisionador (escrita atómica) | Env da loja (ver E.3) |
 | `/opt/assistente/lojas/<slug>/` | `assistente` | provisionador (`admissao/gerar.py` sobre o molde `lojas/exemplo`) | Configuração da loja |
@@ -139,40 +139,60 @@ O bootstrap é **`deploy/preparar-host.sh`**, em dois modos, idempotente: pode
 ser reexecutado a qualquer momento (também num host já em produção) sem
 apagar dados, recriar o utilizador, tocar em segredos, limpar estado, reemitir
 tokens nem resetar bases. Uma divergência perigosa (symlink, dono errado, venv
-partido, sudoers editado à mão, `docs/` de um deploy antigo, cópia e envio de
-commits diferentes) pára com a correção por escrito e nada mais é feito.
+partido, sudoers editado à mão, conta `assistente` diferente da canónica,
+`docs/` de um deploy antigo, árvore que não é o payload da referência) pára
+com a correção por escrito e nada mais é feito.
 **Nunca ativa** o `provisionador.timer` — o GO é F.3.
 
 Tudo o que o script faz, e o que se verifica depois, está no cabeçalho dele.
 Parar ao primeiro passo que falhe.
 
-**D.3.0 · Cópia root-owned** — na máquina da agência, na raiz do checkout do
-commit C1:
+**D.3.0 · Referência root-owned** — na máquina da agência, na raiz do
+checkout do commit C1 (o **mesmo** checkout do D.3.2):
 
 ```bash
-git archive HEAD deploy requirements.txt | ssh root@<ip-do-host> \
-  'umask 077 && mkdir -p /root/mra-bootstrap && tar -x --no-same-owner --no-same-permissions -C /root/mra-bootstrap'
+SERVIDOR=root@<ip-do-host> deploy/enviar-referencia.sh
 ```
 
-Porquê uma cópia: a `/opt/assistente` pertence ao `assistente` (o `enviar.sh`
-faz `chown -R`), e root nunca executa nem instala em sítios privilegiados um
-ficheiro que esse utilizador possa reescrever — um runtime comprometido que
-editasse `deploy/provisionador.service` (`User=root`) ganhava root no bootstrap
-seguinte. O helper, o sudoers e as units saem da cópia; a árvore só serve para
-confirmar que as duas são do mesmo commit. O script recusa correr de dentro de
-`/opt/assistente` ou de uma pasta que não seja root-owned sem escrita g/o.
+Põe em `/root/mra-bootstrap` (root, 700) o payload **inteiro** que o
+`enviar.sh` envia: o `git archive HEAD` da lista `COMUNS` do próprio
+`enviar.sh` — lida pelo mesmo leitor (`ler_comuns`) que o bootstrap usa no
+host, nunca copiada para uma segunda lista. A pasta é substituída inteira a
+cada envio, para que um ficheiro que o commit já não tem não fique na
+referência. Só aceita `SERVIDOR=root@…`.
+
+Porquê uma referência: a `/opt/assistente` pertence ao `assistente` (o
+`enviar.sh` faz `chown -R`), e root nunca executa, importa nem instala em
+sítios privilegiados um ficheiro que esse utilizador possa reescrever — um
+runtime comprometido que editasse `deploy/provisionador.service` (`User=root`)
+ganhava root no bootstrap seguinte. Por isso o bootstrap e o preflight correm
+da referência, e o helper, o sudoers e as units saem dela; da árvore, root só
+lê bytes. O script recusa correr de dentro de `/opt/assistente` ou de uma
+pasta que não seja root-owned sem escrita g/o.
 
 Os `*.sh` e as units de `deploy/` saem sempre em LF (`.gitattributes`): num
 checkout Windows com `core.autocrlf=true`, o `git archive` aplica a conversão
-do checkout, e um `#!/bin/bash\r` não arranca.
+do checkout, e um `#!/bin/bash\r` não arranca. Os `.py` e o resto não têm
+atributo e podem sair em CRLF — é mais uma razão para a referência e o envio
+saírem do **mesmo** checkout: a comparação do D.3.3 é byte a byte, e dois
+checkouts com configurações de fim de linha diferentes dão «não são o mesmo
+commit».
 
 **D.3.1 · Base** (no host, como root) — SO Debian-like com systemd ≥ 244,
-pacotes, Python ≥ 3.12 com venv, utilizador e grupo de sistema `assistente`
-(sem login, sem grupos extra), `/opt/assistente` (750):
+pacotes, Python ≥ 3.12 com venv, utilizador e grupo de sistema `assistente`,
+`/opt/assistente` (750):
 
 ```bash
 bash /root/mra-bootstrap/deploy/preparar-host.sh base
 ```
+
+A conta `assistente` tem de ser **exatamente** a que o `useradd` do script
+cria: UID ≠ 0, grupo primário `assistente`, nenhum grupo suplementar, home
+`/opt/assistente`, shell `/usr/sbin/nologin`. É a mesma validação para uma
+conta acabada de criar e para uma que já existia. Uma conta pré-existente
+diferente pára o bootstrap — recebe os segredos do host, o estado e o sudo do
+helper, por isso o script **nunca** a corrige sozinho (nada de `usermod`
+automático): o operador decide e volta a correr.
 
 **D.3.2 · Código** — na máquina da agência, do mesmo checkout. O `enviar.sh`
 exige um `LOJA_DIR`: num host sem lojas usa-se o molde, que já faz parte do
@@ -196,7 +216,7 @@ Por esta ordem, cada passo com a sua verificação:
 
 | # | O quê | Como |
 |---|---|---|
-| 1 | Código presente e do mesmo commit | `cmp` das 4 units, do helper e do próprio script entre a cópia e `/opt/assistente/deploy/` |
+| 1 | A árvore é o payload da referência | `comparar_payload`: cada ficheiro da referência (a `COMUNS` inteira — os `.py` da raiz como `provisionador.py` e `sincronizar.py`, os pacotes `nucleo/`, `admissao/`, `descoberta/`…, `deploy/`, `requirements.txt`, `lojas/exemplo`) existe em `/opt/assistente`, é regular e igual byte a byte. Pára com um ficheiro em falta, diferente ou symlink; com algo a mais que o runtime possa carregar (um ficheiro dentro de uma entrada da lista, exceto `__pycache__/`; um `.py`/`.pyc`/`.so` solto na raiz; uma pasta na raiz que o envio não conhece); ou com uma referência que não é a `COMUNS` atual. Nunca olha para `env/`, `estado/`, `lojas/<loja>` nem `.venv/`. Uma mistura de versões não é corrigida: refazer D.3.0 e D.3.2 do mesmo checkout (e retirar à mão o que sobrar de envios anteriores — o `tar -x` do `enviar.sh` nunca apaga) |
 | 2 | `env/` 700, `estado/` 750, `estado/.host/` 700 | Criados como `assistente` (`runuser`); os modos de `env/` e `estado/.host/` convergem |
 | 3 | `.host.env` e ledger, se existirem | Só verificados: regulares, dono `assistente`, 600. Nunca lidos, criados nem corrigidos |
 | 4 | venv + requirements | `python3 -m venv` e `pip install --no-cache-dir -r requirements.txt` como `assistente`; um venv partido não é apagado |
@@ -204,6 +224,13 @@ Por esta ordem, cada passo com a sua verificação:
 | 6 | sudoers | Só a regra do helper, 0440, `visudo -cf` antes de entrar; um ficheiro existente com outra coisa pára. Depois, `sudo -l -U assistente` tem de conceder **apenas** o helper |
 | 7 | Units | As 4, `root` 0644, atómicas; `daemon-reload`; `LoadState=loaded` (o template por uma instância que nunca é ativada); `systemd-analyze verify` informativo |
 | 8 | Estado final | `provisionador.timer` disabled (enabled só se um GO anterior o fez — não é tocado); `provisionador.service` nunca enabled; cada `sincronizar@<slug>.timer` enabled tem `lojas/<slug>` e a marca de dono; nenhuma unit do provisionador/sincronizar falhada |
+
+O que o passo 1 prova é o estado **no momento da instalação**: o
+`assistente` pode mudar a árvore depois, e isso só afeta código que corre como
+ele (não é escalada para root, mas deixa de se poder afirmar «o mesmo
+commit»). A proteção do root não depende disso: as escritas privilegiadas dos
+passos 5–7 saem sempre da referência, nunca da árvore, e os passos 2 e 4
+correm como `assistente`.
 
 O systemctl do script passa por uma allowlist sem `enable`/`start`/`restart`,
 e nenhuma unit `assistente*@` é instalada: isso é a Fase 2 (`deploy/instalar-loja.sh`),
@@ -224,9 +251,10 @@ host e o runtime partilharem o UID; não bloqueia o preflight, mas o ensaio
 só avança com o G0 registado. Depois da rede e do control plane (C4, F.2):
 `python3 -I /root/mra-bootstrap/deploy/verificar_host.py pre --rede`.
 
-**Voltar a correr** depois de um envio novo: D.3.0 e D.3.2 do mesmo commit, e
-`preparar-host.sh instalar` — atualiza o helper e as units que o commit mudou,
-instala requirements novos e não desliga nada.
+**Voltar a correr** depois de um envio novo: D.3.0 e D.3.2 do mesmo checkout, e
+`preparar-host.sh instalar` — prova outra vez o payload inteiro, atualiza o
+helper e as units que o commit mudou, instala requirements novos e não
+desliga nada.
 
 ---
 
@@ -732,7 +760,7 @@ do ensaio.
 | L1 | Não há ferramenta para emitir o convite: `criarClaim()` (`app/src/claims.js`) não tem caller fora dos testes | Sem convite não há loja nem job de teste (C7) | Como se cria o job de teste: script operacional novo, ou SQL manual aprovado |
 | L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar (o `wrangler.toml` adia-a para «o bootstrap do primeiro host (M2-D)») | Sem ela não há plano de agente | Aprovar a alteração ao `wrangler.toml` (`{ pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }`, forma aceite pelo guard) e o deploy |
 | L3 | Estado real das migrations na APP D1 desconhecido a partir do repo | A 0003 em falta parte o claim; a 0004/0005 partem o M2-E | Verificar C2 |
-| L4 | O bootstrap único do host passou a `deploy/preparar-host.sh` (D.3), com testes estáticos em `test_verificar_host.py`; **ainda não corrido num host real** | O M2-D é a primeira execução contra systemd, sudo e apt reais | Nenhuma prévia; D.3.1/D.3.3 e o `pre` verde são a prova |
+| L4 | O bootstrap único do host passou a `deploy/preparar-host.sh` + `deploy/enviar-referencia.sh` (D.3), com testes estáticos e comportamentais (funções em bash, árvores temporárias) em `test_verificar_host.py`; **ainda não corrido num host real** | O M2-D é a primeira execução contra systemd, sudo e apt reais | Nenhuma prévia; D.3.1/D.3.3 e o `pre` verde são a prova |
 | L5 | BETA-ARCHITECTURE §7.2 diz «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Divergência doc ↔ código (o código manda) | Atualizar a §7.2 depois do freeze (não feito aqui) |
 | L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para o M2-D |
 | L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1 |
