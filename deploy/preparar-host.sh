@@ -8,21 +8,23 @@
 #
 # O caminho completo está em docs/template/como-preparar-um-host.md (D.3).
 #
-# De ONDE corre, e porquê: de uma cópia root-owned, posta pelo operador fora
-# da árvore da aplicação (/root/mra-bootstrap, a partir do `git archive` do
-# mesmo commit que o enviar.sh envia). A /opt/assistente pertence ao
-# `assistente` — o enviar.sh faz `chown -R` — e root nunca executa nem copia
-# para sítios privilegiados um ficheiro que esse utilizador possa reescrever:
-# um runtime comprometido que editasse deploy/provisionador.service (User=root)
-# ou este script ganhava root no bootstrap seguinte. Por isso o helper, o
-# sudoers e as units saem da cópia root-owned, e a árvore só serve para
-# confirmar que as duas vêm do mesmo commit.
+# De ONDE corre, e porquê: de uma referência root-owned, posta pelo operador
+# fora da árvore da aplicação com deploy/enviar-referencia.sh — o payload
+# inteiro que o enviar.sh envia (a COMUNS dele), do mesmo commit, em
+# /root/mra-bootstrap. A /opt/assistente pertence ao `assistente` — o
+# enviar.sh faz `chown -R` — e root nunca executa nem copia para sítios
+# privilegiados um ficheiro que esse utilizador possa reescrever: um runtime
+# comprometido que editasse deploy/provisionador.service (User=root) ou este
+# script ganhava root no bootstrap seguinte. Por isso o helper, o sudoers e
+# as units saem da referência, e a árvore só é lida, para provar que é
+# byte a byte o mesmo payload (comparar_payload).
 #
 # `base`     — SO, systemd, pacotes, Python >= 3.12, utilizador/grupo
-#              `assistente`, /opt/assistente. É o que o enviar.sh precisa para
-#              conseguir fazer o `chown -R`.
-# `instalar` — tudo o de `base`, e depois: código presente e do mesmo commit,
-#              env/ estado/ estado/.host, venv e requirements, helper
+#              `assistente` (conta exatamente como o useradd a cria),
+#              /opt/assistente. É o que o enviar.sh precisa para conseguir
+#              fazer o `chown -R`.
+# `instalar` — tudo o de `base`, e depois: a árvore é o payload da
+#              referência, env/ estado/ estado/.host, venv e requirements, helper
 #              privilegiado, sudoers mínimo, as 4 units, daemon-reload e a
 #              verificação do estado final.
 #
@@ -49,16 +51,15 @@
 # /bin/bash e /bin/systemctl têm de existir (é o que o helper usa).
 
 set -euo pipefail
-umask 022
 # Antes do `cd /`: um caminho relativo na invocação resolve-se a partir daqui.
 AQUI="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-cd /
-PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export PATH LC_ALL=C
 
 # ── O que o host deve ter (paridade com verificar_host.py, provada nos testes)
 RAIZ=/opt/assistente
 UTILIZADOR=assistente
+# A conta como o useradd a cria — e exatamente como tem de estar se já existir.
+CASA_CONTA="$RAIZ"
+SHELL_CONTA=/usr/sbin/nologin
 HELPER=/usr/local/libexec/mail-reply-assistant/ativar-sincronizar
 SUDOERS=/etc/sudoers.d/mail-reply-assistant
 REGRA_SUDOERS='assistente ALL=(root) NOPASSWD: /usr/local/libexec/mail-reply-assistant/ativar-sincronizar'
@@ -84,14 +85,6 @@ uso() {
   echo "uso: bash <cópia root-owned>/deploy/preparar-host.sh base|instalar" >&2
   exit 2
 }
-
-# Um só argumento, e só um destes dois. Nada de flags nem valores: um segredo
-# em argv fica no `ps` e no histórico da shell.
-[ "$#" -eq 1 ] || uso
-case "$1" in
-  base|instalar) MODO="$1" ;;
-  *) uso ;;
-esac
 
 # ── Primitivas ───────────────────────────────────────────────────────────────
 
@@ -179,6 +172,146 @@ versao_ok() {  # <atual> <mínima>  (x.y)
   [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]
 }
 
+# A conta de serviço: exatamente como o useradd deste script a cria. Uma
+# conta pré-existente diferente não é corrigida aqui (nada de usermod
+# automático): recebe os segredos do host, o estado e o sudo do helper, e
+# quem decide o que ela é é o operador.
+validar_conta() {  # <linha de `getent passwd`> <gid do grupo> <`id -nG`>
+  local linha="$1" gid_grupo="$2" grupos="$3" nome uid gid casa shell
+  IFS=: read -r nome _ uid gid _ casa shell <<< "$linha"
+  [ "$nome" = "$UTILIZADOR" ] || falhar "interno: entrada de passwd de '$nome'"
+  case "$uid" in ''|*[!0-9]*) falhar "o $UTILIZADOR tem um UID inválido ('$uid')" ;; esac
+  [ "$((10#$uid))" -ne 0 ] || falhar "o $UTILIZADOR tem UID 0"
+  [ -n "$gid_grupo" ] && [ "$gid" = "$gid_grupo" ] \
+    || falhar "o grupo primário do $UTILIZADOR não é o grupo $UTILIZADOR"
+  # Um grupo a mais (sudo, adm, docker…) dava ao runtime da loja mais do que
+  # o helper. O sudoers mínimo só é mínimo se não houver outra porta.
+  [ "$grupos" = "$UTILIZADOR" ] \
+    || falhar "o $UTILIZADOR pertence a mais grupos do que o seu ($grupos). Rever: gpasswd -d $UTILIZADOR <grupo>"
+  [ "$casa" = "$CASA_CONTA" ] \
+    || falhar "a home do $UTILIZADOR é '$casa', não $CASA_CONTA. A conta não é alterada aqui: rever conscientemente (usermod -d $CASA_CONTA $UTILIZADOR) e voltar a correr."
+  [ "$shell" = "$SHELL_CONTA" ] \
+    || falhar "a shell do $UTILIZADOR é '$shell', não $SHELL_CONTA. A conta não é alterada aqui: rever conscientemente (usermod -s $SHELL_CONTA $UTILIZADOR) e voltar a correr."
+}
+
+# A lista do que o enviar.sh envia (a COMUNS dele), lida do próprio enviar.sh
+# e nunca repetida: é a única definição do payload. Uma entrada por linha.
+# O enviar-referencia.sh usa esta mesma função para montar a referência.
+ler_comuns() {  # <enviar.sh>
+  local e n=0
+  while IFS= read -r e; do
+    case "$e" in
+      /*|..|../*|*/..|*/../*|*[!A-Za-z0-9._/@-]*)
+        falhar "entrada inválida na COMUNS de $1: '$e'" ;;
+    esac
+    printf '%s\n' "$e"
+    n=$((n + 1))
+  done < <(sed -n '/^COMUNS=($/,/^)$/p' -- "$1" \
+             | sed '1d; $d; s/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d')
+  [ "$n" -gt 0 ] || falhar "não consegui ler a lista COMUNS de $1"
+}
+
+# A prova de consistência do runtime: a árvore da aplicação tem, byte a byte,
+# o payload da referência root-owned — o `git archive` da COMUNS do mesmo
+# commit (enviar-referencia.sh). Tudo o que o enviar.sh instala e os
+# serviços executam ou importam: os .py da raiz, os pacotes, deploy/ (units,
+# helper, este script), requirements.txt e o molde lojas/exemplo.
+#
+# Pára se na árvore faltar um ficheiro, se um diferir, se houver um symlink
+# onde se espera um ficheiro, ou se houver a mais algo que o runtime pode
+# carregar: um ficheiro dentro de uma entrada da lista (exceto os
+# __pycache__ do próprio Python), um .py/.pyc/.so solto na raiz, ou uma
+# pasta na raiz que o envio não conhece. Não compara nem olha para o que é
+# mutável: env/, estado/, lojas/<loja>, .venv/.
+#
+# O que isto prova é o estado no momento em que corre: o `assistente` pode
+# mudar a árvore depois, o que só afeta código que corre como ele. As
+# escritas root que se seguem saem sempre da referência, nunca da árvore.
+comparar_payload() {  # <referência> <raiz> <lista COMUNS, uma por linha>
+  local ref="$1" raiz="$2" e f rel nome n=0
+  local -a comuns
+  local -A topo=([lojas]=1 [estado]=1 [env]=1 [.venv]=1 [__pycache__]=1)
+  [ -n "$3" ] || falhar "interno: lista COMUNS vazia"
+  mapfile -t comuns <<< "$3"
+
+  dentro_da_lista() {
+    local x
+    for x in "${comuns[@]}"; do
+      if [ "$1" = "$x" ] || [ "${1#"$x"/}" != "$1" ]; then return 0; fi
+    done
+    return 1
+  }
+
+  for e in "${comuns[@]}"; do
+    [ -e "$ref/$e" ] || falhar "a referência não tem '$e' — refazer D.3.0 (enviar-referencia.sh)"
+    topo[${e%%/*}]=1
+  done
+  [ -z "$(find "$ref" ! -type f ! -type d -print -quit)" ] \
+    || falhar "a referência $ref tem entradas que não são ficheiros nem pastas (symlinks?)"
+
+  # 1. Cada ficheiro da referência existe na árvore, regular, e igual.
+  while IFS= read -r -d '' f; do
+    rel="${f#"$ref"/}"
+    dentro_da_lista "$rel" \
+      || falhar "a referência tem '$rel', que a COMUNS do enviar.sh não envia — refazer D.3.0"
+    [ ! -L "$raiz/$rel" ] && [ -f "$raiz/$rel" ] \
+      || falhar "$raiz/$rel em falta, symlink ou não regular — reenviar (D.3.2) do mesmo checkout da referência"
+    cmp -s -- "$f" "$raiz/$rel" \
+      || falhar "$rel difere entre a referência e $raiz: não são o mesmo commit. Refazer D.3.0 e D.3.2 do mesmo checkout."
+    n=$((n + 1))
+  done < <(find "$ref" -type f -print0)
+  [ "$n" -gt 0 ] || falhar "a referência $ref está vazia"
+
+  # 2. Dentro das entradas da lista, nada a mais que o runtime possa carregar.
+  for e in "${comuns[@]}"; do
+    [ -d "$ref/$e" ] || continue
+    [ ! -L "$raiz/$e" ] || falhar "$raiz/$e é um symlink"
+    while IFS= read -r -d '' f; do
+      rel="${f#"$raiz"/}"
+      [ ! -L "$f" ] && [ -f "$f" ] || falhar "$f é um symlink ou não é um ficheiro regular"
+      [ -f "$ref/$rel" ] \
+        || falhar "$f não faz parte do envio deste commit (resto de um envio anterior?) e pode mudar o runtime. Rever e retirar à mão."
+    done < <(find "$raiz/$e" -name __pycache__ -type d -prune -o ! -type d -print0)
+  done
+
+  # 3. Na raiz: nenhum symlink, nenhum módulo solto, nenhuma pasta estranha.
+  while IFS= read -r -d '' f; do
+    nome="${f##*/}"
+    if [ -L "$f" ]; then
+      falhar "$f é um symlink na raiz da aplicação. Rever à mão."
+    elif [ -d "$f" ]; then
+      case "$nome" in .*) continue ;; esac
+      [ -n "${topo[$nome]:-}" ] \
+        || falhar "$f é uma pasta que o envio não conhece e o runtime pode importar. Rever à mão."
+    else
+      case "$nome" in
+        *.py|*.pyc|*.so)
+          [ -f "$ref/$nome" ] \
+            || falhar "$f não faz parte do envio deste commit e pode ser importado pelo runtime. Rever à mão." ;;
+      esac
+    fi
+  done < <(find "$raiz" -mindepth 1 -maxdepth 1 -print0)
+
+  ok "$raiz = referência, byte a byte ($n ficheiros do payload do enviar.sh)"
+}
+
+# Carregado com `source` (os testes, o enviar-referencia.sh): só as
+# definições acima; nada do que se segue corre.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
+# Um só argumento, e só um destes dois. Nada de flags nem valores: um segredo
+# em argv fica no `ps` e no histórico da shell.
+[ "$#" -eq 1 ] || uso
+case "$1" in
+  base|instalar) MODO="$1" ;;
+  *) uso ;;
+esac
+
+umask 022
+cd /
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+
 # ── 0 · quem, e de onde ──────────────────────────────────────────────────────
 passo "0 · root e cópia root-owned"
 [ "$(id -u)" -eq 0 ] || falhar "correr como root (sudo bash .../preparar-host.sh $MODO)"
@@ -242,31 +375,21 @@ ok "$PYTHON_SISTEMA $versao_python com venv"
 
 # ── 4 · utilizador e grupo ───────────────────────────────────────────────────
 passo "4 · utilizador $UTILIZADOR"
-if linha="$(getent passwd "$UTILIZADOR")"; then
-  IFS=: read -r _ _ uid gid _ casa shell <<< "$linha"
-  [ "$uid" != 0 ] || falhar "o $UTILIZADOR tem UID 0"
-  gid_grupo="$(getent group "$UTILIZADOR" | cut -d: -f3 || true)"
-  [ -n "$gid_grupo" ] && [ "$gid" = "$gid_grupo" ] \
-    || falhar "o grupo primário do $UTILIZADOR não é o grupo $UTILIZADOR"
-  ok "$UTILIZADOR existe (uid $uid)"
-  case "$shell" in
-    */nologin|*/false) ;;
-    *) aviso "o $UTILIZADOR tem shell de login ($shell); o esperado é /usr/sbin/nologin" ;;
-  esac
-  [ "$casa" = "$RAIZ" ] || aviso "a home do $UTILIZADOR é $casa, não $RAIZ"
+if getent passwd "$UTILIZADOR" >/dev/null; then
+  ok "$UTILIZADOR já existe"
 else
   if getent group "$UTILIZADOR" >/dev/null; then
     falhar "o grupo $UTILIZADOR existe sem o utilizador. Rever à mão antes de criar o utilizador."
   fi
-  useradd --system --user-group --home-dir "$RAIZ" --no-create-home \
-          --shell /usr/sbin/nologin "$UTILIZADOR"
+  useradd --system --user-group --home-dir "$CASA_CONTA" --no-create-home \
+          --shell "$SHELL_CONTA" "$UTILIZADOR"
   feito "utilizador e grupo $UTILIZADOR criados (sistema, sem login)"
 fi
-# Um grupo a mais (sudo, adm, docker…) dava ao runtime da loja mais do que o
-# helper. O sudoers mínimo só é mínimo se não houver outra porta.
-grupos="$(id -nG "$UTILIZADOR")"
-[ "$grupos" = "$UTILIZADOR" ] \
-  || falhar "o $UTILIZADOR pertence a mais grupos do que o seu ($grupos). Rever: gpasswd -d $UTILIZADOR <grupo>"
+# A mesma validação para a conta acabada de criar e para uma que já existia.
+validar_conta "$(getent passwd "$UTILIZADOR")" \
+  "$(getent group "$UTILIZADOR" | cut -d: -f3 || true)" \
+  "$(id -nG "$UTILIZADOR")"
+ok "$UTILIZADOR: UID não-root, só o grupo $UTILIZADOR, home $CASA_CONTA, shell $SHELL_CONTA"
 
 # ── 5 · a árvore da aplicação ────────────────────────────────────────────────
 passo "5 · $RAIZ"
@@ -305,24 +428,20 @@ FIM
   exit 0
 fi
 
-# ── 6 · o código enviado, e do mesmo commit ─────────────────────────────────
-passo "6 · código em $RAIZ"
-for f in provisionador.py requirements.txt nucleo/livro.py lojas/exemplo/loja.toml \
-         deploy/verificar_host.py; do
-  [ -f "$RAIZ/$f" ] && [ ! -L "$RAIZ/$f" ] \
-    || falhar "$RAIZ/$f em falta — o enviar.sh ainda não correu (ver o fim de 'base')"
-done
-ok "código presente"
-# A cópia root-owned e a árvore têm de ser o mesmo commit: o verificar_host.py
-# compara as units e o helper instalados com os de $RAIZ/deploy.
-for f in "${UNIDADES[@]}" ativar-sincronizar.sh preparar-host.sh; do
-  componente_root "$AQUI/$f" f
-  arvore="$RAIZ/deploy/$f"
-  [ -f "$arvore" ] && [ ! -L "$arvore" ] || falhar "$arvore em falta ou symlink"
-  cmp -s -- "$AQUI/$f" "$arvore" \
-    || falhar "deploy/$f difere entre $AQUI e $RAIZ: a cópia e o envio são de commits diferentes (ou alguém mexeu). Repor os dois a partir do mesmo commit."
-done
-ok "$AQUI e $RAIZ/deploy são o mesmo commit"
+# ── 6 · o envio é, byte a byte, o payload da referência ─────────────────────
+passo "6 · $RAIZ = payload da referência"
+[ -f "$RAIZ/provisionador.py" ] \
+  || falhar "$RAIZ/provisionador.py em falta — o enviar.sh ainda não correu (ver o fim de 'base')"
+REFERENCIA="$(dirname -- "$AQUI")"
+# A referência inteira é de root e ninguém mais a escreve (os pais até / já
+# foram vistos no passo 0).
+[ -z "$(find "$REFERENCIA" \( ! -user root -o -perm /022 \) -print -quit)" ] \
+  || falhar "a referência $REFERENCIA tem entradas que não são de root ou são escritas por group/other"
+comuns="$(ler_comuns "$AQUI/enviar.sh")"
+comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"
+# O helper, o sudoers e as units que se seguem saem de $AQUI (a referência),
+# nunca de $RAIZ: o que a comparação provou vale para AGORA, e o $UTILIZADOR
+# pode mudar a árvore a seguir.
 
 # ── 7 · pastas da aplicação e o que o provisionador já lá deixou ─────────────
 passo "7 · env/, estado/, estado/.host"

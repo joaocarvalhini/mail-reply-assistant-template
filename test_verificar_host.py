@@ -860,7 +860,7 @@ class PrepararHost(unittest.TestCase):
 
     def test_ordem_do_instalar(self):
         t = self.texto
-        mesmo_commit = t.index('cmp -s -- "$AQUI/$f" "$arvore"')
+        mesmo_commit = t.index('comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
         primeira_escrita = t.index('pasta_da_app "$RAIZ/env" 700 sim')
         venv = t.index('como_app "$PYTHON_SISTEMA" -m venv "$VENV"')
         helper = t.index('instalar_root "$AQUI/ativar-sincronizar.sh" "$HELPER" 0755')
@@ -882,7 +882,7 @@ class PrepararHost(unittest.TestCase):
     def test_divergencias_perigosas_param(self):
         for frase in ("é um symlink", "não pertence a root", "é escrito por group/other",
                       "venv partido", "não é só a regra do helper",
-                      "isto não é um host novo", "commits diferentes",
+                      "isto não é um host novo", "não são o mesmo commit", "não faz parte do envio deste commit",
                       "mais grupos do que o seu", "não pertence a $UTILIZADOR"):
             with self.subTest(frase=frase):
                 self.assertIn(frase, self.texto)
@@ -894,7 +894,7 @@ class PrepararHost(unittest.TestCase):
         eol=lf, um checkout com autocrlf=true enviava `#!/bin/bash\\r`."""
         if not shutil.which("git"):
             self.skipTest("sem git")
-        caminhos = ["deploy/preparar-host.sh", "deploy/ativar-sincronizar.sh",
+        caminhos = ["deploy/preparar-host.sh", "deploy/enviar-referencia.sh", "deploy/ativar-sincronizar.sh",
                     "deploy/enviar.sh", "deploy/instalar-loja.sh",
                     *[f"deploy/{u}" for u in vh.UNIDADES]]
 
@@ -925,6 +925,286 @@ class PrepararHost(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn("uso:", r.stderr)
                 self.assertNotIn("==", r.stdout)  # nenhum passo começou
+
+
+class _BashDoBootstrap(unittest.TestCase):
+    """As funções do preparar-host.sh a correr a sério, num bash, carregadas
+    com `source` (a guarda do script faz com que só as definições corram)."""
+
+    SCRIPT = RAIZ_REPO / "deploy" / "preparar-host.sh"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bash_exe = _bash_seguro()
+        if cls.bash_exe is None:
+            raise unittest.SkipTest("sem bash seguro nesta máquina")
+
+    def bash(self, comandos: str) -> subprocess.CompletedProcess:
+        prologo = (f'export PATH="/usr/bin:/bin:$PATH"; '
+                   f'source "{self.SCRIPT.as_posix()}" && ')
+        return subprocess.run([self.bash_exe, "-c", prologo + comandos],
+                              capture_output=True, text=True, encoding="utf-8",
+                              timeout=120)
+
+
+class PayloadCompleto(_BashDoBootstrap):
+    """Finding 2 da review: o bootstrap só comparava as 4 units, o helper e
+    ele próprio — uma referência do commit A com um runtime do commit B
+    passava. Agora a árvore tem de ser, byte a byte, o payload inteiro que o
+    enviar.sh envia (a COMUNS dele), e nada a mais que o runtime carregue."""
+
+    ENVIAR = ("#!/usr/bin/env bash\n# um enviar.sh mínimo: só a lista conta\n"
+              "COMUNS=(\n  provisionador.py\n  sincronizar.py\n  nucleo\n  deploy\n"
+              "  lojas/exemplo\n  requirements.txt\n)\n")
+    PAYLOAD = {
+        "provisionador.py": "import nucleo.livro\n",
+        "sincronizar.py": "import nucleo\n",
+        "nucleo/__init__.py": "",
+        "nucleo/livro.py": "LIVRO = 1\n",
+        "nucleo/sub/canal.py": "CANAL = 1\n",
+        "deploy/provisionador.service": "[Service]\nUser=assistente\n",
+        "deploy/ativar-sincronizar.sh": "#!/bin/bash\nexit 0\n",
+        "deploy/preparar-host.sh": "#!/bin/bash\n",
+        "deploy/enviar.sh": ENVIAR,
+        "lojas/exemplo/loja.toml": "[loja]\n",
+        "requirements.txt": "httpx>=0.27\n",
+    }
+    # O que é mutável ou de uma loja: nunca entra na comparação.
+    MUTAVEIS = {
+        "env/.host.env": "HOST_TOKEN=nao-e-lido\n",
+        "env/m2d-ensaio.env": "AGENT_TOKEN=nao-e-lido\n",
+        "estado/m2d-ensaio/assistente.db": "base",
+        "estado/.host/provisionador.db": "ledger",
+        "lojas/m2d-ensaio/loja.toml": "[loja]\nnome='outra'\n",
+        ".venv/bin/python": "",
+        "nucleo/__pycache__/livro.cpython-312.pyc": "bytecode",
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.ref, self.raiz = base / "mra-bootstrap", base / "assistente"
+        for arvore in (self.ref, self.raiz):
+            for rel, texto in self.PAYLOAD.items():
+                self.escrever(arvore / rel, texto)
+        for rel, texto in self.MUTAVEIS.items():
+            self.escrever(self.raiz / rel, texto)
+
+    @staticmethod
+    def escrever(caminho: Path, texto: str) -> None:
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        caminho.write_bytes(texto.encode("utf-8"))
+
+    def comparar(self) -> subprocess.CompletedProcess:
+        ref, raiz = self.ref.as_posix(), self.raiz.as_posix()
+        return self.bash(f'comparar_payload "{ref}" "{raiz}" '
+                         f'"$(ler_comuns "{ref}/deploy/enviar.sh")"')
+
+    def assertFalha(self, frase: str) -> None:
+        r = self.comparar()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(frase, r.stderr)
+
+    def test_payload_inteiro_igual_passa(self):
+        r = self.comparar()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"byte a byte ({len(self.PAYLOAD)} ficheiros", r.stdout)
+
+    def test_dados_mutaveis_nao_fazem_parte_da_comparacao(self):
+        for rel in self.MUTAVEIS:
+            self.escrever(self.raiz / rel, "mudou depois do envio\n")
+        r = self.comparar()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Contados só os do payload: nenhum mutável entrou no manifesto.
+        self.assertIn(f"({len(self.PAYLOAD)} ficheiros", r.stdout)
+
+    def test_qualquer_ficheiro_do_runtime_divergente_falha(self):
+        for rel in ("provisionador.py", "sincronizar.py", "nucleo/livro.py",
+                    "nucleo/sub/canal.py", "requirements.txt",
+                    "deploy/provisionador.service", "deploy/ativar-sincronizar.sh",
+                    "deploy/preparar-host.sh", "lojas/exemplo/loja.toml"):
+            with self.subTest(rel=rel):
+                original = (self.raiz / rel).read_bytes()
+                (self.raiz / rel).write_bytes(original + b"# commit B\n")
+                try:
+                    self.assertFalha(f"{rel} difere entre a referência")
+                finally:
+                    (self.raiz / rel).write_bytes(original)
+
+    def test_ficheiro_em_falta_na_arvore_falha(self):
+        (self.raiz / "nucleo" / "livro.py").unlink()
+        self.assertFalha("nucleo/livro.py em falta")
+
+    def test_a_mais_dentro_do_payload_falha(self):
+        for rel in ("nucleo/novo.py", "nucleo/antigo.pyc", "nucleo/sub/x.so",
+                    "deploy/outra.service", "lojas/exemplo/prompt.md"):
+            with self.subTest(rel=rel):
+                self.escrever(self.raiz / rel, "resto de outro envio\n")
+                try:
+                    self.assertFalha("não faz parte do envio deste commit")
+                finally:
+                    (self.raiz / rel).unlink()
+
+    def test_a_mais_na_raiz_que_o_runtime_carrega_falha(self):
+        casos = {"httpx.py": "não faz parte do envio deste commit",
+                 "antigo.pyc": "não faz parte do envio deste commit",
+                 "_ext.so": "não faz parte do envio deste commit",
+                 "httpx/__init__.py": "pasta que o envio não conhece"}
+        for rel, frase in casos.items():
+            with self.subTest(rel=rel):
+                self.escrever(self.raiz / rel, "sombra\n")
+                try:
+                    self.assertFalha(frase)
+                finally:
+                    shutil.rmtree(self.raiz / "httpx", ignore_errors=True)
+                    (self.raiz / rel).unlink(missing_ok=True)
+
+    def test_na_raiz_o_que_nao_e_importavel_nao_conta(self):
+        self.escrever(self.raiz / ".cache" / "x", "cache\n")
+        self.escrever(self.raiz / "notas.txt", "operador\n")
+        r = self.comparar()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_referencia_de_outro_commit_falha(self):
+        self.escrever(self.ref / "velho.py", "do commit anterior\n")
+        self.assertFalha("que a COMUNS do enviar.sh não envia")
+
+    def test_referencia_incompleta_falha(self):
+        (self.ref / "sincronizar.py").unlink()
+        self.assertFalha("a referência não tem 'sincronizar.py'")
+
+    @unittest.skipIf(os.name == "nt", "o Git Bash não cria symlinks reais")
+    def test_symlink_onde_se_espera_ficheiro_falha(self):
+        alvo = self.raiz / "nucleo" / "livro.py"
+        alvo.unlink()
+        os.symlink(self.ref / "nucleo" / "livro.py", alvo)
+        self.assertFalha("em falta, symlink ou não regular")
+
+    @unittest.skipIf(os.name == "nt", "o Git Bash não cria symlinks reais")
+    def test_pasta_do_payload_como_symlink_falha(self):
+        shutil.rmtree(self.raiz / "nucleo")
+        os.symlink(self.ref / "nucleo", self.raiz / "nucleo", target_is_directory=True)
+        self.assertFalha("symlink")
+
+    # ── a lista: uma só definição, a do enviar.sh ──────────────────────
+
+    def test_a_lista_e_a_comuns_do_enviar_sh_real(self):
+        """Lida pelo mesmo leitor que o host e o enviar-referencia.sh usam, e
+        igual à que o test_assistente lê do enviar.sh (EnvioPorLoja)."""
+        r = self.bash(f'ler_comuns "{(RAIZ_REPO / "deploy" / "enviar.sh").as_posix()}"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        guiao = (RAIZ_REPO / "deploy" / "enviar.sh").read_text(encoding="utf-8")
+        bloco = guiao.partition("COMUNS=(")[2].partition(")")[0]
+        esperado = [l.strip() for l in bloco.splitlines() if l.strip()]
+        self.assertEqual(r.stdout.splitlines(), esperado)
+        for obrigatorio in ("provisionador.py", "sincronizar.py", "nucleo", "deploy",
+                            "requirements.txt", "lojas/exemplo"):
+            self.assertIn(obrigatorio, esperado)
+
+    def test_a_lista_recusa_caminhos_fora_da_arvore(self):
+        for mau in ("../etc", "/etc/passwd", "nucleo/../../x", "a b"):
+            with self.subTest(entrada=mau):
+                enviar = self.ref / "deploy" / "enviar.sh"
+                enviar.write_text(f"COMUNS=(\n  nucleo\n  {mau}\n)\n", encoding="utf-8")
+                r = self.bash(f'x="$(ler_comuns "{enviar.as_posix()}")"')
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("entrada inválida", r.stderr)
+
+    def test_o_enviar_referencia_nao_tem_lista_propria(self):
+        texto = (RAIZ_REPO / "deploy" / "enviar-referencia.sh").read_text(encoding="utf-8")
+        self.assertNotIn("COMUNS=(", texto)
+        self.assertIn("source deploy/preparar-host.sh", texto)
+        self.assertIn('comuns="$(ler_comuns deploy/enviar.sh)"', texto)
+        self.assertIn('git archive HEAD -- "${COMUNS[@]}"', texto)
+        # A referência é substituída inteira: ficheiros velhos não ficam.
+        self.assertLess(texto.index('mkdir -- "$R.nova"'), texto.index('mv -- "$R.nova" "$R"'))
+
+    def test_o_enviar_referencia_so_aceita_root(self):
+        for servidor in ("", "assistente@1.2.3.4", "1.2.3.4"):
+            with self.subTest(servidor=servidor):
+                r = subprocess.run(
+                    [self.bash_exe, "-c",
+                     f'export PATH="/usr/bin:/bin:$PATH"; SERVIDOR="{servidor}" '
+                     f'bash deploy/enviar-referencia.sh'],
+                    cwd=RAIZ_REPO, capture_output=True, text=True, encoding="utf-8",
+                    timeout=60)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("root@<host>", r.stderr)
+                self.assertNotIn("==", r.stdout)  # nada foi arquivado nem enviado
+
+    def test_o_bootstrap_compara_antes_de_qualquer_escrita_root(self):
+        t = (RAIZ_REPO / "deploy" / "preparar-host.sh").read_text(encoding="utf-8")
+        compara = t.index('comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
+        for escrita in ('pasta_da_app "$RAIZ/env"', 'instalar_root "$AQUI/ativar-sincronizar.sh"',
+                        'mv -f -- "$tmp" "$SUDOERS"', 'instalar_root "$AQUI/$u"',
+                        "sc daemon-reload"):
+            with self.subTest(escrita=escrita):
+                self.assertLess(compara, t.index(escrita))
+
+
+class ContaDeServico(_BashDoBootstrap):
+    """Finding 3 da review: uma conta `assistente` pré-existente com home ou
+    shell diferentes era só um aviso — e recebe os segredos do host, o
+    estado e o sudo do helper. Agora tem de ser exatamente a que o useradd
+    deste script cria; o script nunca a corrige sozinho."""
+
+    CANONICA = "assistente:x:998:998::/opt/assistente:/usr/sbin/nologin"
+
+    def validar(self, linha: str = CANONICA, gid: str = "998",
+                grupos: str = "assistente") -> subprocess.CompletedProcess:
+        return self.bash(f'validar_conta "{linha}" "{gid}" "{grupos}"')
+
+    def conta(self, **campos: str) -> str:
+        nomes = ("nome", "pw", "uid", "gid", "gecos", "casa", "shell")
+        valores = dict(zip(nomes, self.CANONICA.split(":")))
+        valores.update(campos)
+        return ":".join(valores[n] for n in nomes)
+
+    def assertRecusa(self, frase: str, **kw: str) -> None:
+        r = self.validar(**kw)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(frase, r.stderr)
+
+    def test_a_conta_canonica_passa(self):
+        r = self.validar()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_home_diferente_falha(self):
+        for casa in ("/home/assistente", "/opt/assistente/", "/", "/opt/outra"):
+            with self.subTest(casa=casa):
+                self.assertRecusa("a home do assistente", linha=self.conta(casa=casa))
+
+    def test_shell_diferente_falha(self):
+        for shell in ("/bin/bash", "/bin/sh", "/bin/false", "/sbin/nologin", ""):
+            with self.subTest(shell=shell):
+                self.assertRecusa("a shell do assistente", linha=self.conta(shell=shell))
+
+    def test_uid_root_continua_a_falhar(self):
+        for uid in ("0", "00"):
+            with self.subTest(uid=uid):
+                self.assertRecusa("UID 0", linha=self.conta(uid=uid))
+
+    def test_grupo_primario_errado_continua_a_falhar(self):
+        self.assertRecusa("grupo primário", gid="999")
+        self.assertRecusa("grupo primário", gid="")
+
+    def test_grupo_extra_continua_a_falhar(self):
+        for grupos in ("assistente sudo", "assistente docker", "sudo"):
+            with self.subTest(grupos=grupos):
+                self.assertRecusa("mais grupos do que o seu", grupos=grupos)
+
+    def test_criacao_e_validacao_usam_os_mesmos_valores(self):
+        t = (RAIZ_REPO / "deploy" / "preparar-host.sh").read_text(encoding="utf-8")
+        self.assertIn('CASA_CONTA="$RAIZ"', t)
+        self.assertIn("SHELL_CONTA=/usr/sbin/nologin", t)
+        self.assertIn('--home-dir "$CASA_CONTA"', t)
+        self.assertIn('--shell "$SHELL_CONTA"', t)
+        # Validada depois do if/else: a conta criada agora e a que já existia.
+        self.assertLess(t.index('--shell "$SHELL_CONTA" "$UTILIZADOR"'),
+                        t.index('validar_conta "$(getent passwd "$UTILIZADOR")"'))
+        # Nunca corrige a conta sozinho.
+        self.assertIsNone(re.search(r"^\s*(usermod|gpasswd|chsh)\b", t, re.MULTILINE))
 
 
 if __name__ == "__main__":
