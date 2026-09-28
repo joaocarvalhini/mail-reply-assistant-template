@@ -25,8 +25,9 @@
 --                 única em toda a tabela. É a única ordem que define a cabeça
 --                 — o rowid implícito NÃO é identidade contratual (a tabela
 --                 tem PRIMARY KEY TEXT, e um VACUUM pode renumerá-lo). Um
---                 comando sem queue_seq não entrou na fila: nunca é entregue
---                 nem bloqueia a fila, e o TTL acaba por expirá-lo.
+--                 comando não terminal sem queue_seq não tem posição
+--                 conhecida: nunca é entregue e BLOQUEIA a fila da sua loja
+--                 (fail-closed) até o sweep o fechar pelo TTL.
 --
 -- Fix pass 1 (pré-deploy; esta migration ainda não foi aplicada a nenhuma
 -- APP D1 real, por isso corrige-se aqui em vez de numa 0006):

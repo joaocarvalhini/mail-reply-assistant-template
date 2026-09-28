@@ -67,11 +67,17 @@ const RECUO_CASE = `CASE attempts ${RECUO_COMANDO_MINUTOS
 // A cabeça da fila de uma loja: o comando não terminal com a menor
 // `queue_seq` — a ordem de ENFILEIRAMENTO, persistida e explícita. Nunca o
 // rowid: a tabela tem PRIMARY KEY TEXT, o rowid implícito não é identidade
-// contratual e um VACUUM pode renumerá-lo. Um comando sem queue_seq não
-// entrou na fila (não passou por enfileirarComando): nunca é entregue nem
-// bloqueia a fila, e o TTL acaba por expirá-lo.
+// contratual e um VACUUM pode renumerá-lo.
+//
+// Um comando NÃO TERMINAL sem queue_seq (não passou por enfileirarComando)
+// não tem posição conhecida na fila — por isso não pode ser ultrapassado:
+// é FAIL-CLOSED. Fica à cabeça da fila da SUA loja, nunca é entregue (não se
+// inventa uma queue_seq em runtime nem se reordena a fila) e bloqueia todos
+// os comandos seguintes dessa loja até sair pelo fluxo normal — o sweep
+// fecha-o pelo TTL (`expires_at` é NOT NULL), ou por esgotamento se estava
+// running. Outras lojas não são afetadas. A mesma regra está na seleção
+// (cabecaDaFila) e na guarda do claim (NOT EXISTS), para não haver bypass.
 const NAO_TERMINAL = `state IN ('pending', 'running')`;
-const NA_FILA = `${NAO_TERMINAL} AND queue_seq IS NOT NULL`;
 
 // Sweep oportunista, à entrada de cada operação do canal (não há cron no
 // Worker). Global, como o do provisioning: é manutenção, não leitura — nada
@@ -174,9 +180,9 @@ export async function enfileirarComando(db, campos) {
 function cabecaDaFila(db, storeId) {
   return db.prepare(
     `SELECT id, type, payload, state, attempts, claim_nonce, lease_expires_at,
-            available_at, expires_at
-     FROM commands WHERE store_id = ? AND ${NA_FILA}
-     ORDER BY queue_seq LIMIT 1`,
+            available_at, expires_at, queue_seq
+     FROM commands WHERE store_id = ? AND ${NAO_TERMINAL}
+     ORDER BY queue_seq IS NULL DESC, queue_seq LIMIT 1`,
   ).bind(storeId).first();
 }
 
@@ -207,6 +213,8 @@ export async function entregarComando(db, { storeId, agora = new Date() }) {
 
   const cabeca = await cabecaDaFila(db, storeId);
   if (!cabeca) return null;
+  // Cabeça sem posição na fila: bloqueia a loja e nunca é entregue.
+  if (cabeca.queue_seq == null) return null;
 
   if (cabeca.state === 'pending') {
     const disponivel = (cabeca.available_at == null || cabeca.available_at <= iso)
@@ -229,14 +237,16 @@ export async function entregarComando(db, { storeId, agora = new Date() }) {
            SELECT 1 FROM commands AS outro
            WHERE outro.store_id = commands.store_id AND outro.id <> commands.id
              AND (outro.state = 'running'
-               OR (outro.state = 'pending' AND outro.queue_seq < commands.queue_seq)))`,
+               OR (outro.state = 'pending'
+                 AND (outro.queue_seq IS NULL OR outro.queue_seq < commands.queue_seq))))`,
     ).bind(crypto.randomUUID(), iso, lease, cabeca.id, storeId, iso, iso).run();
   }
 
   // Relê: o vencedor da corrida (este pedido ou outro) deixou a cabeça
   // running; a lease viva é reentregue tal e qual.
   const emVoo = await cabecaDaFila(db, storeId);
-  if (!emVoo || emVoo.state !== 'running' || !(emVoo.lease_expires_at > iso)) return null;
+  if (!emVoo || emVoo.queue_seq == null || emVoo.state !== 'running'
+      || !(emVoo.lease_expires_at > iso)) return null;
   return tentativaEntregue(emVoo);
 }
 

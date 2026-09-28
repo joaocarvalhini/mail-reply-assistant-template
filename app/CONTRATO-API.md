@@ -123,8 +123,13 @@ fila (`enfileirarComando`, `MAX + 1` dentro da própria statement do
 `INSERT`, com índice único como backstop — criações concorrentes nunca
 empatam), e é a mesma ordem na seleção da cabeça e na guarda do claim. O
 `rowid` implícito nunca entra na ordem em runtime (não é identidade
-contratual e um `VACUUM` pode renumerá-lo); um comando sem `queue_seq` não
-entrou na fila — nunca é entregue nem bloqueia, e o TTL expira-o. Um
+contratual e um `VACUUM` pode renumerá-lo). Um comando não terminal sem
+`queue_seq` (escrito fora de `enfileirarComando`) não tem posição conhecida
+e por isso **não pode ser ultrapassado**: é fail-closed — fica à cabeça da
+fila da sua loja, nunca é entregue (não se inventa ordem nem se reordena) e
+bloqueia os seguintes dessa loja, na seleção e na guarda do claim, até o
+sweep o fechar pelo fluxo normal (TTL, ou esgotamento se estava `running`);
+outras lojas não são afetadas. Um
 `running` sem lease (linha anterior à migration 0005, ou escrita fora do
 caminho normal) é tratado pelo sweep como lease perdida, contada a partir do
 início da tentativa: nunca prende a fila. `204` (também `no-store`) quando não há nada a entregar,

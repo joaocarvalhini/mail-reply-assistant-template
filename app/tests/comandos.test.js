@@ -638,16 +638,123 @@ test('FIFO: lojas independentes — enfileiramentos intercalados não se bloquei
   assert.equal(unica(await buscar()).id, 'a-1'); // A continua na sua cabeça
 });
 
-test('um comando sem queue_seq (fora da fila) nunca é entregue nem bloqueia; o TTL expira-o', async () => {
-  const { db, buscar, comando, inserir } = await montar();
-  await db.prepare(
+// ── Fix pass 2 — um comando sem queue_seq bloqueia a fila (fail-closed) ───
+
+// Um comando não terminal sem posição na fila, escrito fora de
+// enfileirarComando (queue_seq NULL). `ttl` em minutos a partir de AGORA.
+function inserirSemOrdem(db, { id, storeId = 'loja-a', state = 'pending', ttl = 30 }) {
+  return db.prepare(
     `INSERT INTO commands (id, store_id, type, state, created_at, expires_at)
-     VALUES ('fora', 'loja-a', 'teste', 'pending', ?, ?)`,
-  ).bind(minutos(-10).toISOString(), minutos(30).toISOString()).run();
-  await inserir({ id: 'na-fila' });
-  assert.equal(unica(await buscar()).id, 'na-fila');
-  await varrerComandos(db, minutos(31));
-  assert.equal((await comando('fora')).state, 'expired');
+     VALUES (?, ?, 'teste', ?, ?, ?)`,
+  ).bind(id, storeId, state, minutos(-10).toISOString(), minutos(ttl).toISOString()).run();
+}
+
+test('um pending sem queue_seq bloqueia a loja: GET 204 e o comando seguinte não é reclamado', async () => {
+  const { db, buscar, comando, inserir } = await montar();
+  await inserirSemOrdem(db, { id: 'sem-ordem' });
+  await inserir({ id: 'seguinte' });
+
+  for (const m of [0, 5, 29]) {
+    const r = await buscar({ agora: minutos(m) });
+    assert.equal(r.estado, 204, `minuto ${m}`);
+    assert.equal(r.cache, 'no-store');
+  }
+  const seguinte = await comando('seguinte');
+  assert.equal(seguinte.state, 'pending');
+  assert.equal(seguinte.attempts, 0);
+  assert.equal(seguinte.claim_nonce, null);
+  // Não se inventa ordem nem se entrega o bloqueador.
+  const bloqueador = await comando('sem-ordem');
+  assert.equal(bloqueador.state, 'pending');
+  assert.equal(bloqueador.queue_seq, null);
+  assert.equal(bloqueador.attempts, 0);
+});
+
+test('quando o bloqueador expira pelo TTL, o comando seguinte passa a ser entregue', async () => {
+  const { buscar, comando, audits, inserir, db } = await montar();
+  await inserirSemOrdem(db, { id: 'sem-ordem', ttl: 30 });
+  await inserir({ id: 'seguinte' });
+  assert.equal((await buscar({ agora: minutos(29) })).estado, 204);
+
+  const t = unica(await buscar({ agora: minutos(30) }));
+  assert.equal(t.id, 'seguinte');
+  assert.equal(t.tentativa, 1);
+  assert.equal((await comando('sem-ordem')).state, 'expired');
+  assert.deepEqual((await audits('comando.expirado')).map((a) => a.alvo), ['sem-ordem']);
+});
+
+test('um running sem queue_seq também bloqueia e sai pelo fluxo normal (lease perdida → TTL)', async () => {
+  const { db, buscar, comando, inserir } = await montar();
+  await inserirSemOrdem(db, { id: 'sem-ordem', ttl: 60 });
+  await db.prepare(
+    `UPDATE commands SET state = 'running', attempts = 1, claim_nonce = ?, lease_expires_at = ?
+     WHERE id = 'sem-ordem'`,
+  ).bind(crypto.randomUUID(), minutos(15).toISOString()).run();
+  await inserir({ id: 'seguinte' });
+
+  // Nem é reentregue (não tem posição) nem deixa passar o seguinte.
+  assert.equal((await buscar({ agora: minutos(1) })).estado, 204);
+  // Lease perdida: volta a pending, continua sem ordem e continua a bloquear.
+  assert.equal((await buscar({ agora: minutos(20) })).estado, 204);
+  assert.equal((await comando('sem-ordem')).state, 'pending');
+  assert.equal((await comando('seguinte')).attempts, 0);
+  // TTL atingido: sai, e a fila avança.
+  assert.equal(unica(await buscar({ agora: minutos(60) })).id, 'seguinte');
+  assert.equal((await comando('sem-ordem')).state, 'expired');
+});
+
+test('um comando sem queue_seq na loja A não bloqueia a loja B', async () => {
+  const { db, buscar, inserir, tokenB } = await montar();
+  await inserirSemOrdem(db, { id: 'sem-ordem-a' });
+  await inserir({ id: 'a-1' });
+  await inserir({ id: 'b-1', storeId: 'loja-b' });
+  assert.equal((await buscar()).estado, 204);
+  assert.equal(unica(await buscar({ bearer: tokenB })).id, 'b-1');
+});
+
+test('a guarda do claim também bloqueia: um sem-ordem que aparece depois da seleção impede o claim', async () => {
+  // A seleção já escolheu `seguinte` como cabeça; imediatamente antes do
+  // UPDATE condicional aparece um sem-ordem na mesma loja. Só a guarda
+  // pode travar o claim — se ela não considerasse NULL bloqueante, havia
+  // ultrapassagem.
+  const base = d1Memoria();
+  await criarLoja(base, { id: 'loja-a', slug: 'loja-a', nome: 'Loja A' });
+  await criarLoja(base, { id: 'loja-b', slug: 'loja-b', nome: 'Loja B' });
+  let injetado = false;
+  const db = {
+    sqlite: base.sqlite,
+    batch: (statements) => base.batch(statements),
+    prepare(sql) {
+      if (!injetado && sql.includes("SET state = 'running', claim_nonce = ?")) {
+        injetado = true;
+        base.sqlite.prepare(
+          `INSERT INTO commands (id, store_id, type, state, created_at, expires_at)
+           VALUES ('sem-ordem', 'loja-a', 'teste', 'pending', ?, ?)`,
+        ).run(minutos(-10).toISOString(), minutos(30).toISOString());
+      }
+      return base.prepare(sql);
+    },
+  };
+  const { buscar, comando, inserir } = await montar({ db });
+  await inserir({ id: 'seguinte' });
+
+  assert.equal((await buscar()).estado, 204);
+  assert.ok(injetado, 'o cenário não chegou à guarda do claim');
+  assert.equal((await comando('seguinte')).state, 'pending');
+  assert.equal((await comando('seguinte')).attempts, 0);
+});
+
+test('concorrência e retries não ultrapassam um sem-ordem', async () => {
+  const { db, buscar, comando, inserir } = await montar();
+  await inserirSemOrdem(db, { id: 'sem-ordem' });
+  await inserir({ id: 'seguinte-1' });
+  await inserir({ id: 'seguinte-2' });
+  const respostas = await Promise.all(Array.from({ length: 5 }, () => buscar()));
+  assert.deepEqual(respostas.map((r) => r.estado), [204, 204, 204, 204, 204]);
+  for (let m = 1; m < 30; m += 7) assert.equal((await buscar({ agora: minutos(m) })).estado, 204);
+  for (const id of ['seguinte-1', 'seguinte-2']) {
+    assert.equal((await comando(id)).attempts, 0, id);
+  }
 });
 
 // ── Fix pass 1 — MEDIUM 3: running legado com lease NULL ──────────────────
