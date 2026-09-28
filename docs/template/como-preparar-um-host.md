@@ -106,7 +106,7 @@ gestor de notas: vai direto para o `env/.host.env` do host (E.2).
 | SQLite | O do módulo `sqlite3` do Python; o CLI `sqlite3` é opcional | `nucleo/livro.py`, `nucleo/registo.py` |
 | systemd | ≥ 244 (`MONITOR_UNIT` no `OnFailure=`); `network-online.target` funcional (wait-online ativo) | `.env.example`, units |
 | sudo | Necessário: o passo `sincronizar_timer` usa `sudo -n` para o helper | `provisionador.py` |
-| Pacotes (proposta) | `python3 python3-venv sudo ca-certificates curl tar openssh-server` | — |
+| Pacotes | `python3 python3-venv sudo ca-certificates curl tar` (instalados pelo bootstrap se faltarem); `openssh-server` já tem de existir para o operador entrar | `deploy/preparar-host.sh` (`PACOTES`) |
 | Inbound | **Só SSH** do operador (o `deploy/enviar.sh` usa `ssh` + `tar`). Nenhuma outra porta — o control plane nunca liga ao host | BETA-ARCHITECTURE §7.2 |
 | Outbound | HTTPS/443 para `agente.mailreplyassistant.com`; PyPI durante o `pip install`; NTP | `provisionador.py`, `requirements.txt` |
 | DNS/TLS | Resolver `agente.mailreplyassistant.com`; cadeia TLS verificada pelo trust store do sistema (o `httpx` nunca desativa a verificação) | `ClienteAgente` |
@@ -115,8 +115,11 @@ gestor de notas: vai direto para o `env/.host.env` do host (E.2).
 
 | Caminho | Dono / modo | Quem cria | O que é |
 |---|---|---|---|
-| `/opt/assistente/` | `assistente:assistente` | bootstrap + `enviar.sh` (faz `chown -R`) | Árvore da aplicação (`WorkingDirectory=`) |
-| `/opt/assistente/.venv/` | `assistente` | bootstrap | venv (`ExecStart=/opt/assistente/.venv/bin/python …`) |
+| `/opt/assistente/` | `assistente:assistente`, 750 | `preparar-host.sh base` + `enviar.sh` (faz `chown -R`) | Árvore da aplicação (`WorkingDirectory=`) |
+| `/opt/assistente/.venv/` | `assistente` | `preparar-host.sh instalar` | venv (`ExecStart=/opt/assistente/.venv/bin/python …`) |
+| `/opt/assistente/env/` | `assistente`, **700** | `preparar-host.sh instalar` | Envs do host e das lojas |
+| `/opt/assistente/estado/`, `estado/.host/` | `assistente`, 750 / **700** | `preparar-host.sh instalar` (o provisionador também os cria se faltarem) | Estado das lojas / do host |
+| `/root/mra-bootstrap/` | `root`, 700 | operador (D.3.0) | Cópia root-owned de `deploy/` e `requirements.txt` do commit C1, de onde root corre o bootstrap e o preflight |
 | `/opt/assistente/env/.host.env` | `assistente`, **600** | humano, no bootstrap | `HOST_TOKEN` + `AGENTE_URL` |
 | `/opt/assistente/env/<slug>.env` | `assistente`, **600** | provisionador (escrita atómica) | Env da loja (ver E.3) |
 | `/opt/assistente/lojas/<slug>/` | `assistente` | provisionador (`admissao/gerar.py` sobre o molde `lojas/exemplo`) | Configuração da loja |
@@ -124,29 +127,56 @@ gestor de notas: vai direto para o `env/.host.env` do host (E.2).
 | `/opt/assistente/estado/<slug>/assistente.db`, `descoberta.db` | `assistente` | provisionador (passo `bases`) | Bases da loja |
 | `/opt/assistente/estado/.host/provisionador.db` | `assistente`, **600** (dir **700**) | provisionador (`nucleo/livro.py`) | Ledger do host |
 | `/opt/assistente/estado/.host/provisionador.lock` | `assistente` | provisionador | `flock` global (um por host) |
-| `/usr/local/libexec/mail-reply-assistant/ativar-sincronizar` | `root:root`, **0755**, cadeia até `/usr` sem escrita por group/other e sem symlinks | humano, como root | Helper privilegiado |
-| `/etc/sudoers.d/mail-reply-assistant` | `root`, **0440** | humano, com `visudo` | Autoriza SÓ o helper |
-| `/etc/systemd/system/provisionador.{service,timer}` | `root`, 0644 | humano | Host-level |
-| `/etc/systemd/system/sincronizar@.{service,timer}` | `root`, 0644 | humano | Template por loja |
+| `/usr/local/libexec/mail-reply-assistant/ativar-sincronizar` | `root:root`, **0755**, cadeia até `/usr` sem escrita por group/other e sem symlinks | `preparar-host.sh instalar` | Helper privilegiado |
+| `/etc/sudoers.d/mail-reply-assistant` | `root`, **0440** | `preparar-host.sh instalar` (validado com `visudo -c` antes de entrar) | Autoriza SÓ o helper |
+| `/etc/systemd/system/provisionador.{service,timer}` | `root`, 0644 | `preparar-host.sh instalar` | Host-level |
+| `/etc/systemd/system/sincronizar@.{service,timer}` | `root`, 0644 | `preparar-host.sh instalar` | Template por loja |
 | Logs | journal | systemd | `journalctl -u provisionador.service`, `-u sincronizar@<slug>.service` |
 
 ### D.3 · Passos (por ordem)
 
-Cada passo tem uma verificação. Parar ao primeiro que falhe.
+O bootstrap é **`deploy/preparar-host.sh`**, em dois modos, idempotente: pode
+ser reexecutado a qualquer momento (também num host já em produção) sem
+apagar dados, recriar o utilizador, tocar em segredos, limpar estado, reemitir
+tokens nem resetar bases. Uma divergência perigosa (symlink, dono errado, venv
+partido, sudoers editado à mão, `docs/` de um deploy antigo, cópia e envio de
+commits diferentes) pára com a correção por escrito e nada mais é feito.
+**Nunca ativa** o `provisionador.timer` — o GO é F.3.
 
-**D.3.1 · Pacotes e utilizador** (proposta; como root):
+Tudo o que o script faz, e o que se verifica depois, está no cabeçalho dele.
+Parar ao primeiro passo que falhe.
+
+**D.3.0 · Cópia root-owned** — na máquina da agência, na raiz do checkout do
+commit C1:
 
 ```bash
-apt-get update && apt-get install -y python3 python3-venv sudo ca-certificates curl tar
-python3 --version                                   # ≥ 3.12, senão PARAR
-useradd --system --user-group --home-dir /opt/assistente --no-create-home \
-        --shell /usr/sbin/nologin assistente
-install -d -o assistente -g assistente -m 0750 /opt/assistente
+git archive HEAD deploy requirements.txt | ssh root@<ip-do-host> \
+  'umask 077 && mkdir -p /root/mra-bootstrap && tar -x --no-same-owner --no-same-permissions -C /root/mra-bootstrap'
 ```
 
-**D.3.2 · Código** — na máquina da agência, na raiz do checkout do commit C1.
-O `enviar.sh` exige um `LOJA_DIR`: num host sem lojas usa-se o molde, que já
-faz parte do envio (`COMUNS`):
+Porquê uma cópia: a `/opt/assistente` pertence ao `assistente` (o `enviar.sh`
+faz `chown -R`), e root nunca executa nem instala em sítios privilegiados um
+ficheiro que esse utilizador possa reescrever — um runtime comprometido que
+editasse `deploy/provisionador.service` (`User=root`) ganhava root no bootstrap
+seguinte. O helper, o sudoers e as units saem da cópia; a árvore só serve para
+confirmar que as duas são do mesmo commit. O script recusa correr de dentro de
+`/opt/assistente` ou de uma pasta que não seja root-owned sem escrita g/o.
+
+Os `*.sh` e as units de `deploy/` saem sempre em LF (`.gitattributes`): num
+checkout Windows com `core.autocrlf=true`, o `git archive` aplica a conversão
+do checkout, e um `#!/bin/bash\r` não arranca.
+
+**D.3.1 · Base** (no host, como root) — SO Debian-like com systemd ≥ 244,
+pacotes, Python ≥ 3.12 com venv, utilizador e grupo de sistema `assistente`
+(sem login, sem grupos extra), `/opt/assistente` (750):
+
+```bash
+bash /root/mra-bootstrap/deploy/preparar-host.sh base
+```
+
+**D.3.2 · Código** — na máquina da agência, do mesmo checkout. O `enviar.sh`
+exige um `LOJA_DIR`: num host sem lojas usa-se o molde, que já faz parte do
+envio (`COMUNS`):
 
 ```bash
 SERVIDOR=root@<ip-do-host> LOJA_DIR=lojas/exemplo deploy/enviar.sh
@@ -156,76 +186,47 @@ Corre os testes e a triagem localmente **antes** de enviar e faz `chown -R
 assistente:assistente /opt/assistente`. A impressão digital remota falha neste
 primeiro envio (ainda não há venv) — é informativa, não é gate.
 
-Verificação (no host): `ls /opt/assistente` mostra `provisionador.py`,
-`nucleo/`, `admissao/`, `descoberta/`, `lojas/exemplo/`, `deploy/` e
-`requirements.txt`, e **não** mostra `docs/`, `website/` nem `documentos/`.
-
-**D.3.3 · venv** (proposta; como root):
+**D.3.3 · Instalar** (no host, como root):
 
 ```bash
-sudo -u assistente python3 -m venv /opt/assistente/.venv
-sudo -u assistente /opt/assistente/.venv/bin/python -m pip install -r /opt/assistente/requirements.txt
-sudo -u assistente /opt/assistente/.venv/bin/python -c "import httpx, dotenv, anthropic, msal, sqlite3; print(sqlite3.sqlite_version)"
+bash /root/mra-bootstrap/deploy/preparar-host.sh instalar
 ```
 
-**D.3.4 · Pasta `env/`**:
+Por esta ordem, cada passo com a sua verificação:
+
+| # | O quê | Como |
+|---|---|---|
+| 1 | Código presente e do mesmo commit | `cmp` das 4 units, do helper e do próprio script entre a cópia e `/opt/assistente/deploy/` |
+| 2 | `env/` 700, `estado/` 750, `estado/.host/` 700 | Criados como `assistente` (`runuser`); os modos de `env/` e `estado/.host/` convergem |
+| 3 | `.host.env` e ledger, se existirem | Só verificados: regulares, dono `assistente`, 600. Nunca lidos, criados nem corrigidos |
+| 4 | venv + requirements | `python3 -m venv` e `pip install --no-cache-dir -r requirements.txt` como `assistente`; um venv partido não é apagado |
+| 5 | Helper | `install -m 0755 -o root -g root` atómico (temp + `mv`), cadeia até `/usr` verificada por `lstat` antes e depois; prova de arranque com um slug inválido (exit 1, sem chegar ao `systemctl`) |
+| 6 | sudoers | Só a regra do helper, 0440, `visudo -cf` antes de entrar; um ficheiro existente com outra coisa pára. Depois, `sudo -l -U assistente` tem de conceder **apenas** o helper |
+| 7 | Units | As 4, `root` 0644, atómicas; `daemon-reload`; `LoadState=loaded` (o template por uma instância que nunca é ativada); `systemd-analyze verify` informativo |
+| 8 | Estado final | `provisionador.timer` disabled (enabled só se um GO anterior o fez — não é tocado); `provisionador.service` nunca enabled; cada `sincronizar@<slug>.timer` enabled tem `lojas/<slug>` e a marca de dono; nenhuma unit do provisionador/sincronizar falhada |
+
+O systemctl do script passa por uma allowlist sem `enable`/`start`/`restart`,
+e nenhuma unit `assistente*@` é instalada: isso é a Fase 2 (`deploy/instalar-loja.sh`),
+fora do M2-D.
+
+**D.3.4 · `env/.host.env`** — passo manual, E.2.
+
+**D.3.5 · Preflight** (read-only; ver G.0) — depois de E.2, da cópia
+root-owned (pela mesma razão de D.3.0: root não corre código que o
+`assistente` possa reescrever):
 
 ```bash
-install -d -o assistente -g assistente -m 0700 /opt/assistente/env
-```
-
-**D.3.5 · Helper privilegiado** (comando do cabeçalho de
-`deploy/ativar-sincronizar.sh`):
-
-```bash
-install -D -m 0755 -o root -g root /opt/assistente/deploy/ativar-sincronizar.sh \
-    /usr/local/libexec/mail-reply-assistant/ativar-sincronizar
-cmp /opt/assistente/deploy/ativar-sincronizar.sh /usr/local/libexec/mail-reply-assistant/ativar-sincronizar
-stat -c '%U:%G %a %F %n' /usr/local/libexec/mail-reply-assistant/ativar-sincronizar \
-    /usr/local/libexec/mail-reply-assistant /usr/local/libexec /usr/local /usr
-```
-
-Esperado: tudo `root:root`, nenhum modo com escrita por group/other, o helper
-`regular file` e os pais `directory`. O provisionador faz a mesma verificação
-por `lstat` antes de qualquer `sudo` e recusa (falha determinística, zero
-sudo) se algo divergir.
-
-**D.3.6 · sudoers** — só esta linha, sem mais nenhuma para `assistente`:
-
-```bash
-visudo -f /etc/sudoers.d/mail-reply-assistant
-#   assistente ALL=(root) NOPASSWD: /usr/local/libexec/mail-reply-assistant/ativar-sincronizar
-chmod 0440 /etc/sudoers.d/mail-reply-assistant
-sudo -l -U assistente        # tem de listar APENAS o helper
-```
-
-**D.3.7 · Units** — copiadas por root; nenhum processo `assistente` copia
-units:
-
-```bash
-install -m 0644 -o root -g root \
-    /opt/assistente/deploy/provisionador.service /opt/assistente/deploy/provisionador.timer \
-    /opt/assistente/deploy/sincronizar@.service  /opt/assistente/deploy/sincronizar@.timer \
-    /etc/systemd/system/
-systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/provisionador.service /etc/systemd/system/provisionador.timer
-```
-
-**Não** ativar nada ainda. **Nunca** `systemctl enable provisionador.service`:
-o serviço tem `[Install]`, mas quem o agenda é o timer.
-
-**D.3.8 · Não instalar** as units `assistente*@` nem correr
-`deploy/instalar-loja.sh`: isso é a Fase 2, fora do M2-D.
-
-**D.3.9 · Preflight** (read-only; ver G.0) — depois de E.2:
-
-```bash
-sudo python3 /opt/assistente/deploy/verificar_host.py pre
+python3 /root/mra-bootstrap/deploy/verificar_host.py pre
 ```
 
 Esperado: `RESULTADO: PASS`. O `WARN seg01` aparece sempre enquanto o
 host e o runtime partilharem o UID; não bloqueia o preflight, mas o ensaio
-só avança com o G0 registado.
+só avança com o G0 registado. Depois da rede e do control plane (C4, F.2):
+`python3 /root/mra-bootstrap/deploy/verificar_host.py pre --rede`.
+
+**Voltar a correr** depois de um envio novo: D.3.0 e D.3.2 do mesmo commit, e
+`preparar-host.sh instalar` — atualiza o helper e as units que o commit mudou,
+instala requirements novos e não desliga nada.
 
 ---
 
@@ -246,10 +247,11 @@ só avança com o G0 registado.
 ### E.2 · Criar `env/.host.env`
 
 O token é colado no stdin de um `cat` — nunca em argv, variável de shell ou
-histórico:
+histórico. O `set -C` (noclobber) faz o comando recusar se o ficheiro já
+existir: nunca substitui um `.host.env` por engano (a rotação é K.7):
 
 ```bash
-sudo -u assistente sh -c 'umask 077; cat > /opt/assistente/env/.host.env'
+sudo -u assistente sh -c 'umask 077; set -C; cat > /opt/assistente/env/.host.env'
 # colar as duas linhas e terminar com Ctrl-D:
 #   HOST_TOKEN=<o valor impresso pelo registar-host.mjs>
 #   AGENTE_URL=https://agente.mailreplyassistant.com
@@ -344,7 +346,7 @@ preflight não é um deles — o conteúdo e a integridade do ledger e das bases
 
 | Modo | Quando | Cobre |
 |---|---|---|
-| `pre` | D.3.9, antes do go | D.1–D.3, E.2, SEG-01 (WARN) |
+| `pre` | D.3.5, antes do go | D.1–D.3, E.2, SEG-01 (WARN) |
 | `pre --rede` | F.2 | G2 |
 | `pos --loja <slug>` | Depois do F.5 | G6, G7, G8 (lado do host), G10, G10b, G11 (último resultado), G14; existência e modos do ledger e das bases |
 | `pos --loja <slug> --contrato-env LOJA_DIR,REGIME,DRY_RUN,AGENT_TOKEN,AGENTE_URL` | **Gate após integração M2-E Pass 2** (R1) | O contrato do env com as cinco chaves, e o `AGENTE_URL` da loja https pura |
@@ -556,7 +558,7 @@ Exit codes do provisionador: **0** concluída/stale/sem trabalho/ocupado,
 | **Control plane** | 5xx/429 persistentes, 404 em rotas | `provisionador.transporte … status=5xx`; G2 ≠ 401 | Cloudflare (Worker logs); `wrangler d1 migrations list` | Migrations em falta (a 0003 parte o claim), rota mal configurada, deploy antigo |
 | **Provisioning** | Passo falha | `provisionador.falha_local passo=… falhas=N` / `provisionador.falhou passo=…` | journal; snippet G5; D1 `provisioning_jobs.last_error` | Disco/permissões em `/opt/assistente`, marca de dono divergente, guardas do molde, `lojas/exemplo` em falta |
 | **Provisioning (ledger)** | Aborta sem claim | `provisionador.ledger_indisponivel`, exit 1 | `ls -la estado/.host`; snippet G5 | Permissões, disco cheio, base alterada à mão |
-| **systemd/sudo** | Falha no último passo | `falha_local passo=sincronizar_timer` (transitória) ou `falhou … helper: …` (determinística) | `sudo -l -U assistente`; D.3.5; `journalctl -t sudo` | Helper não instalado, sudoers em falta, cadeia não-root/escrita g/o/symlink, `systemctl enable` bloqueado pelo sandbox (ver N) |
+| **systemd/sudo** | Falha no último passo | `falha_local passo=sincronizar_timer` (transitória) ou `falhou … helper: …` (determinística) | `sudo -l -U assistente`; D.3.3 (passos 5–6); `journalctl -t sudo` | Helper não instalado, sudoers em falta, cadeia não-root/escrita g/o/symlink, `systemctl enable` bloqueado pelo sandbox (ver N) |
 | **systemd (timers)** | Nada corre | — | `systemctl list-timers provisionador.timer 'sincronizar@*'`; `systemctl status provisionador.service` | Timer não ativado; `network-online.target` nunca chega |
 | **Runtime** | `sincronizar@` sem efeito | `ConditionResult=no` | `systemctl show sincronizar@<slug>.service` | Esperado nesta base (sem `sincronizar.py`). **Gate após integração M2-E Pass 2** para o resto |
 | **Concorrência** | Invocação sai logo | `provisionador.ocupado`, exit 0 | `ls -la estado/.host/provisionador.lock`; `systemctl status` | Outra invocação em curso (normal); o `flock` morre com o processo |
@@ -683,8 +685,8 @@ não arranca.
 - [ ] Escrita atómica: nenhum `.*.tmp-*` órfão em `env/`, `estado/<slug>/`,
       `lojas/<slug>/`.
 - [ ] Helper e cadeia root-owned, sem escrita g/o, sem symlinks, byte a byte
-      iguais a `deploy/ativar-sincronizar.sh` (D.3.5).
-- [ ] sudoers: `assistente` só pode correr o helper (D.3.6).
+      iguais a `deploy/ativar-sincronizar.sh` (D.3.3, passo 5).
+- [ ] sudoers: `assistente` só pode correr o helper (D.3.3, passo 6).
 - [ ] Hostname de agente só serve `/v1/*` (C4, G2).
 - [ ] Nenhuma porta inbound nova (`ss -ltn` = só SSH).
 - [ ] Nenhuma unit `assistente*@<slug>` e nenhum segredo de cliente no env da
@@ -700,7 +702,7 @@ significam que o M2-D é a **primeira prova real** de várias garantias:
 
 | Baseline Windows | No host Linux |
 |---|---|
-| Checkout com `core.autocrlf=true` (CRLF no disco) | O `git archive` envia o conteúdo do repositório (LF). Tamanhos/hashes medidos no disco do Windows não servem de referência |
+| Checkout com `core.autocrlf=true` (CRLF no disco) | O `git archive` aplica a conversão do checkout: sem atributo, envia CRLF (verificado nesta máquina, Git 2.44 com `autocrlf=true` no gitconfig do sistema). Os `*.sh` e as units de `deploy/` têm `eol=lf` no `.gitattributes` e saem sempre em LF; os `.py` e o resto podem sair em CRLF (o Python tolera). Tamanhos/hashes medidos no disco do Windows não servem de referência |
 | `loja.txt` com `dono + \r\n` aceite como exceção legada (writer antigo em Windows) | O provisionador só escreve LF; G6 exige `lojas/<slug>\n` exato |
 | Lock com `msvcrt.locking` | `fcntl.flock` (o ramo real no host) |
 | `chmod` best-effort (ACL da conta) — testes de modos POSIX com `skipIf(os.name == "nt")` | Os modos 600/700 são reais e são gate (G7, M.2) — nunca antes provados neste SO |
@@ -723,7 +725,7 @@ do ensaio.
 | L1 | Não há ferramenta para emitir o convite: `criarClaim()` (`app/src/claims.js`) não tem caller fora dos testes | Sem convite não há loja nem job de teste (C7) | Como se cria o job de teste: script operacional novo, ou SQL manual aprovado |
 | L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar (o `wrangler.toml` adia-a para «o bootstrap do primeiro host (M2-D)») | Sem ela não há plano de agente | Aprovar a alteração ao `wrangler.toml` (`{ pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }`, forma aceite pelo guard) e o deploy |
 | L3 | Estado real das migrations na APP D1 desconhecido a partir do repo | A 0003 em falta parte o claim; a 0004/0005 partem o M2-E | Verificar C2 |
-| L4 | O bootstrap único do host (utilizador, pasta, venv) é referido («ver o guião») mas não está documentado | Os comandos de D.3.1/D.3.3 são proposta | Aprovar/ajustar os comandos propostos |
+| L4 | O bootstrap único do host passou a `deploy/preparar-host.sh` (D.3), com testes estáticos em `test_verificar_host.py`; **ainda não corrido num host real** | O M2-D é a primeira execução contra systemd, sudo e apt reais | Nenhuma prévia; D.3.1/D.3.3 e o `pre` verde são a prova |
 | L5 | BETA-ARCHITECTURE §7.2 diz «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Divergência doc ↔ código (o código manda) | Atualizar a §7.2 depois do freeze (não feito aqui) |
 | L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para o M2-D |
 | L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1 |
