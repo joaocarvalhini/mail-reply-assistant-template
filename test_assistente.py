@@ -6270,7 +6270,8 @@ class EnvioPorLoja(unittest.TestCase):
 
     # Os pontos de entrada que correm no servidor: o que os units do systemd
     # chamam, mais o que o guião de instalação manda correr lá.
-    ENTRADAS = ("assistente.py", "provisionador.py", "aquecer.py",
+    ENTRADAS = ("assistente.py", "provisionador.py", "sincronizar.py",
+                "aquecer.py",
                 "aprender.py", "eval.py",
                 "verificar.py", "verificar_kb.py", "metricas.py", "lacunas.py",
                 "manutencao.py", "medir_deriva.py", "reprocessar.py",

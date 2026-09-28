@@ -190,6 +190,9 @@ echo "== 4/4 · a enviar para $SERVIDOR:$DESTINO =="
 #
 # admissao/ e descoberta/ passaram a ir com o M2-C: o provisionador.py precisa
 # delas para criar o esqueleto da loja e as bases no primeiro provisioning.
+# sincronizar.py entrou com o M2-E Pass 2 — é o que o sincronizar@.service
+# corre; o canal partilhado (nucleo/agente_http.py) e o ledger de comandos
+# (nucleo/livro_comandos.py) vão dentro de nucleo/.
 #
 # Acrescentar um módulo novo à raiz obriga a acrescentá-lo aqui. É o custo
 # desta forma, e é deliberado: o esquecimento dá um ImportError no primeiro
@@ -198,6 +201,7 @@ echo "== 4/4 · a enviar para $SERVIDOR:$DESTINO =="
 COMUNS=(
   assistente.py
   provisionador.py
+  sincronizar.py
   passagem.py
   aprender.py
   aquecer.py

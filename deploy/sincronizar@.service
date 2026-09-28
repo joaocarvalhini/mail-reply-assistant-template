@@ -3,10 +3,16 @@
 # Instalada UMA VEZ por host, no bootstrap humano, a partir de deploy/ —
 # nenhum processo a correr como `assistente` copia units.
 #
-# M2-C entrega e ativa o timer; o script que este serviço corre chega com
-# M2-E. Enquanto /opt/assistente/sincronizar.py não existir, o systemd SALTA
-# este serviço em cada disparo do timer: uma linha informativa no journal,
-# sem estado de falha, sem OnFailure, sem loop de erro.
+# M2-C entrega e ativa o timer (helper ativar-sincronizar); o script chega com
+# o M2-E Pass 2 no deploy (deploy/enviar.sh, allowlist COMUNS). Um host cujo
+# deploy ainda não o trouxe SALTA este serviço em cada disparo do timer
+# (ConditionPathExists): uma linha informativa no journal, sem estado de
+# falha, sem OnFailure, sem loop de erro.
+#
+# Uma invocação: reporta o estado real da loja (POST /v1/estado, situacao/1),
+# reenvia resultados por confirmar e processa no máximo um comando. O timer é
+# o loop. Um lock por loja (estado/%i/sincronizar.lock) impede duas
+# instâncias de executarem o mesmo efeito em paralelo, com ou sem systemd.
 Description=Sincronização da loja %i com o control plane (M2-E)
 ConditionPathExists=/opt/assistente/sincronizar.py
 After=network-online.target
@@ -19,6 +25,10 @@ User=assistente
 Group=assistente
 WorkingDirectory=/opt/assistente
 
+# O ambiente é SÓ o da loja: LOJA_DIR e o env/<slug>.env que o provisionador
+# escreveu (AGENT_TOKEN + AGENTE_URL). Sem EnvironmentFile= de propósito — o
+# env/.host.env (HOST_TOKEN) nunca entra neste processo, e o sincronizar.py
+# recusa arrancar se encontrar um HOST_TOKEN no ambiente ou no env da loja.
 Environment=LOJA_DIR=lojas/%i
 Environment=ENV_FILE=/opt/assistente/env/%i.env
 

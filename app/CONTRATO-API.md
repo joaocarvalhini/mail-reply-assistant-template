@@ -189,6 +189,16 @@ tentativa atual com o resultado persistido; `2xx` → ack; `404`/`409` → a
 tentativa fica stale localmente, nunca é reexecutada, e espera-se pela
 entrega seguinte.
 
+Implementação do host: `sincronizar.py` (por loja, `sincronizar@<slug>`,
+`AGENT_TOKEN` + `AGENTE_URL` do `env/<slug>.env`, nunca o `HOST_TOKEN`) e o
+ledger `estado/<slug>/comandos.db` (`nucleo/livro_comandos.py`, separado do
+ledger de provisioning). Ordem: executor replay-safe → desfecho persistido
+(durável) → `POST` do resultado → ack. Rede, timeout, `429`/`5xx` deixam o
+ack pendente — o run seguinte reenvia o MESMO desfecho, sem reexecutar;
+`401`/`403` é configuração (fail closed). Um tipo sem executor no host fecha
+`failed` sem side effect; uma entrega fora da forma não é registada nem
+reportada (a lease expira).
+
 Corpos do plano de agente têm limite de 16 KB **em bytes, aplicado durante a
 leitura do stream** — um corpo chunked sem `Content-Length` não contorna o
 limite, e um `Content-Length` inválido é `400` (nunca um número estranho

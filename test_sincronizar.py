@@ -1156,5 +1156,130 @@ class Seguranca(BaseLoja):
         self.assertIs(sincronizar.redigir, agente_http.redigir)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# G — wiring: systemd e deploy
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _diretivas(caminho: Path) -> list[tuple[str, str]]:
+    """(chave, valor) de cada linha não-comentário de uma unit do systemd."""
+    pares = []
+    for linha in caminho.read_text(encoding="utf-8").splitlines():
+        linha = linha.strip()
+        if not linha or linha.startswith(("#", ";", "[")) or "=" not in linha:
+            continue
+        chave, valor = linha.split("=", 1)
+        pares.append((chave.strip(), valor.strip()))
+    return pares
+
+
+class Wiring(unittest.TestCase):
+    """A unit corre o runner real, com o env SÓ da loja; o timer que o
+    provisionador ativa dispara essa unit; o deploy leva o que o runner
+    importa. Asserções estáticas: nenhum teste toca em systemd."""
+
+    SERVICO = REPO / "deploy" / "sincronizar@.service"
+    TIMER = REPO / "deploy" / "sincronizar@.timer"
+    GUIAO = REPO / "deploy" / "enviar.sh"
+
+    def test_a_unit_corre_o_sincronizar_real_como_oneshot(self) -> None:
+        d = _diretivas(self.SERVICO)
+        valores = dict(d)
+        self.assertEqual(valores["ExecStart"],
+                         "/opt/assistente/.venv/bin/python /opt/assistente/sincronizar.py")
+        self.assertEqual(valores["Type"], "oneshot")
+        self.assertEqual(valores["WorkingDirectory"], "/opt/assistente")
+        self.assertEqual((valores["User"], valores["Group"]),
+                         ("assistente", "assistente"))
+        # O sincronizador não precisa de sudo: o hardening fica inteiro.
+        self.assertEqual(valores["NoNewPrivileges"], "true")
+        self.assertEqual(valores["RestrictSUIDSGID"], "true")
+        # Um só mecanismo: sem [Install], é o timer que o dispara.
+        seccoes = [l.strip() for l in self.SERVICO.read_text(
+            encoding="utf-8").splitlines() if l.strip().startswith("[")]
+        self.assertEqual(seccoes, ["[Unit]", "[Service]"])
+        self.assertTrue((REPO / valores["ExecStart"].split()[-1]
+                         .removeprefix("/opt/assistente/")).is_file())
+
+    def test_o_env_da_unit_e_so_o_da_loja(self) -> None:
+        d = _diretivas(self.SERVICO)
+        ambiente = [v for k, v in d if k == "Environment"]
+        self.assertEqual(ambiente, ["LOJA_DIR=lojas/%i",
+                                    "ENV_FILE=/opt/assistente/env/%i.env"])
+        self.assertNotIn("EnvironmentFile", dict(d))
+        fonte = "\n".join(f"{k}={v}" for k, v in d)
+        self.assertNotIn("HOST_TOKEN", fonte)
+        self.assertNotIn(".host.env", fonte)
+
+    def test_o_env_da_unit_e_o_que_o_provisionador_escreve(self) -> None:
+        """O ENV_FILE da unit é exatamente o env/<slug>.env da captura, e o
+        sincronizador aceita-o (o nome do ficheiro é o slug da LOJA_DIR)."""
+        import provisionador
+        self.assertEqual(provisionador.ENV_DIR, Path("env"))
+        valores = dict(_diretivas(self.SERVICO))
+        self.assertEqual(valores["ExecStart"].split()[-1].rsplit("/", 1)[0],
+                         valores["WorkingDirectory"])
+        with mock.patch.dict(os.environ, {"LOJA_DIR": "lojas/loja-x",
+                                          "ENV_FILE": "/opt/assistente/env/loja-x.env"}):
+            os.environ.pop("HOST_TOKEN", None)
+            # Sem o disco do host, a validação pára no ficheiro em falta —
+            # nunca no nome: o par (LOJA_DIR, ENV_FILE) da unit é aceite.
+            with TemporaryDirectory() as d:
+                anterior = os.getcwd()
+                os.chdir(d)
+                try:
+                    Path("lojas/loja-x").mkdir(parents=True)
+                    _, causa = sincronizar.carregar_config_loja()
+                finally:
+                    os.chdir(anterior)
+        self.assertEqual(causa, "ENV_FILE em falta no disco")
+
+    def test_o_timer_dispara_esta_unit_e_e_o_que_o_helper_ativa(self) -> None:
+        valores = dict(_diretivas(self.TIMER))
+        self.assertEqual(valores["Unit"], "sincronizar@%i.service")
+        self.assertEqual(valores["OnUnitActiveSec"], "2min")
+        helper = (REPO / "deploy" / "ativar-sincronizar.sh").read_text(
+            encoding="utf-8")
+        self.assertIn('/bin/systemctl enable --now "sincronizar@${1}.timer"', helper)
+
+    def _allowlist(self) -> list[str]:
+        guiao = self.GUIAO.read_text(encoding="utf-8")
+        bloco = guiao.partition("COMUNS=(")[2].partition(")")[0]
+        return [l.strip() for l in bloco.splitlines() if l.strip()]
+
+    def test_a_allowlist_do_deploy_leva_o_runner_e_os_modulos_novos(self) -> None:
+        nomes = self._allowlist()
+        self.assertIn("sincronizar.py", nomes)
+        self.assertIn("nucleo", nomes)   # agente_http.py e livro_comandos.py
+        self.assertIn("situacao.py", nomes)  # o documento situacao/1
+        self.assertIn("deploy", nomes)   # a unit e o timer
+        # Explícita, nunca genérica: nada de globs nem da raiz inteira.
+        for nome in nomes:
+            with self.subTest(nome=nome):
+                self.assertNotIn("*", nome)
+                self.assertNotIn(nome, (".", "./", "/"))
+
+    def test_o_arquivo_real_leva_o_runtime_do_sincronizador(self) -> None:
+        try:
+            r = subprocess.run(["git", "archive", "HEAD", "--", *self._allowlist()],
+                               capture_output=True, cwd=REPO, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise unittest.SkipTest(f"git indisponível: {exc}") from exc
+        if r.returncode != 0:
+            raise unittest.SkipTest(f"git archive devolveu {r.returncode}")
+        import io
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
+            nomes = set(tar.getnames())
+        for ficheiro in ("sincronizar.py", "situacao.py",
+                         "nucleo/agente_http.py", "nucleo/livro_comandos.py",
+                         "nucleo/ficheiros.py", "deploy/sincronizar@.service",
+                         "deploy/sincronizar@.timer"):
+            with self.subTest(ficheiro=ficheiro):
+                self.assertIn(ficheiro, nomes)
+        self.assertNotIn("test_sincronizar.py", nomes)
+
+
 if __name__ == "__main__":
     unittest.main()

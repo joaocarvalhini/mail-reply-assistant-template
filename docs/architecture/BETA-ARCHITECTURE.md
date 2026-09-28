@@ -1363,7 +1363,11 @@ semântica acima integralmente. Forma do fio: CONTRATO-API §«Comandos de loja�
 
 O ledger local do host para comandos (por loja, keyed por `command_id` para o
 efeito e por `(command_id, claim_nonce)` para a tentativa) é M2-E Pass 2,
-depois do freeze de M2-C.
+depois do freeze de M2-C: `estado/<loja>/comandos.db`
+(`nucleo/livro_comandos.py`), escrito pelo `sincronizar.py`, separado do
+ledger de provisioning do host. Nenhum executor de comando existe ainda
+(`pausar`/`retomar` são M2-F); um tipo sem executor fecha `failed` sem side
+effect.
 
 ---
 
