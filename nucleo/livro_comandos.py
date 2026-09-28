@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -233,8 +234,10 @@ def _inspecionar_existente(caminho: Path) -> int:
     """A versão do schema de uma base que já existe, **sem lhe tocar**.
 
     Ligação `mode=ro`: nada aqui cria, altera, repara ou migra — uma base
-    recusada fica byte a byte como estava. Sem tabelas → 0 (base nova).
-    Senão, por esta ordem, e qualquer divergência → ErroLivroComandos:
+    recusada fica byte a byte como estava. Um ficheiro que EXISTE nunca é
+    «base nova»: vazio (0 bytes), sem tabelas, só com uma view ou um
+    trigger — tudo isso é recusado. Só um path ausente chega ao bootstrap
+    (ver abrir()). Por esta ordem, e qualquer divergência → ErroLivroComandos:
 
     1. exatamente as nossas tabelas, com as nossas colunas;
     2. a versão registada em `meta` (mais nova → quem chama recusa);
@@ -249,7 +252,12 @@ def _inspecionar_existente(caminho: Path) -> int:
     ler às cegas era executar efeitos contra um registo em que não se pode
     confiar.
     """
-    ro = sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+    try:
+        ro = sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        # Uma pasta, um ficheiro sem leitura: existe e não é um ledger.
+        raise ErroLivroComandos(
+            f"{caminho} existe mas não se abre como base de dados.") from None
     try:
         try:
             tabelas = {
@@ -258,7 +266,10 @@ def _inspecionar_existente(caminho: Path) -> int:
                     "SELECT name FROM sqlite_master WHERE type = 'table'")
             }
             if not tabelas:
-                return 0
+                raise ErroLivroComandos(
+                    f"A base {caminho} existe mas não tem o schema do ledger. "
+                    "Um ficheiro existente nunca é adotado nem completado: "
+                    "se for mesmo para recomeçar, afaste-o à mão.")
             if tabelas != set(_ESTRUTURA):
                 raise ErroLivroComandos(
                     f"A base {caminho} tem uma estrutura que este código não "
@@ -322,59 +333,92 @@ def _objetos_conferem(con: sqlite3.Connection) -> bool:
     return reais == esperados
 
 
+def _criar(caminho: Path) -> None:
+    """O bootstrap — o ÚNICO caminho que escreve um schema, e só para um path
+    que não existia.
+
+    A base nasce num temp exclusivo na mesma pasta (mkstemp: nome aleatório
+    + O_EXCL — ser devolvido pelo mkstemp é a prova de posse), recebe o
+    schema e a versão numa só transação, fica durável (fsync do ficheiro e da
+    pasta) e só então é publicada com `os.link`, que FALHA se o destino já
+    existir: um ficheiro que apareça entre a verificação e a publicação nunca
+    é substituído nem adotado. Um crash a meio deixa, no máximo, um temp
+    órfão (nunca apagado por wildcard — a política de nucleo/ficheiros.py) e
+    nunca uma comandos.db parcial, que o pré-exame recusaria para sempre.
+    """
+    fd, nome = tempfile.mkstemp(prefix=f".{caminho.name}.tmp-",
+                                dir=str(caminho.parent))
+    os.close(fd)
+    tmp = Path(nome)
+    try:
+        con = sqlite3.connect(tmp, isolation_level=None)
+        try:
+            con.execute("PRAGMA synchronous = FULL")
+            con.execute("BEGIN IMMEDIATE")
+            for ddl in _CRIACAO:
+                con.execute(ddl)
+            con.execute("INSERT INTO meta (chave, valor) VALUES ('esquema', ?)",
+                        (str(SCHEMA_VERSAO),))
+            con.execute("COMMIT")
+        finally:
+            con.close()
+        _chmod(tmp, 0o600)
+        sincronizar_ficheiro(tmp)
+        try:
+            os.link(tmp, caminho)
+        except FileExistsError:
+            raise ErroLivroComandos(
+                f"Apareceu um {caminho} entre a verificação e a criação: "
+                "não se substitui nem se adota um ficheiro que não é nosso."
+            ) from None
+        # A entrada nova na pasta da loja também tem de ser durável.
+        sincronizar_ficheiro(caminho)
+    finally:
+        # Só o temp que ESTA invocação criou. Depois do link, o ledger vive
+        # no nome canónico; isto remove apenas o segundo nome.
+        tmp.unlink(missing_ok=True)
+
+
 def abrir(caminho: Path) -> sqlite3.Connection:
-    """Abre o ledger para escrita: cria se não existir ou estiver vazio.
+    """Abre o ledger para escrita.
 
     A pasta de estado da loja tem de existir — é o provisioning que a cria,
     com a marca de dono. O ledger de comandos não a inventa: uma loja sem
     pasta de estado não é uma loja deste host.
 
-    Nada se escreve numa base que já existe antes do pré-exame read-only; o
-    bootstrap corre tudo-ou-nada numa só transação. `synchronous = FULL`
-    explícito: cada commit está no disco quando o commit() volta — é o que
-    faz de registar_desfecho() uma prova durável ANTES do POST.
+    Existência do ficheiro e validade do schema são estados SEPARADOS:
+
+    - path ausente (nenhuma entrada: nem ficheiro, nem pasta, nem symlink)
+      → bootstrap (_criar), e mais nada;
+    - path existente — qualquer um, incluindo o que _criar acabou de
+      publicar — → o pré-exame read-only completo (_inspecionar_existente).
+      Vazio, sem tabelas, só com objetos desconhecidos, parcial, corrompido
+      ou de outra versão → FAIL CLOSED, sem tocar num byte. Um ficheiro
+      existente nunca é adotado nem completado.
+
+    `synchronous = FULL` explícito: cada commit está no disco quando o
+    commit() volta — é o que faz de registar_desfecho() uma prova durável
+    ANTES do POST. Não há migrações (_MIGRACOES vazio): uma versão que não a
+    atual é recusada pelo pré-exame.
     """
     if not caminho.parent.is_dir():
         raise ErroLivroComandos(
             f"A pasta {caminho.parent} não existe: a loja não está "
             "provisionada neste host.")
-    versao = _inspecionar_existente(caminho) if caminho.is_file() else 0
-    if versao > SCHEMA_VERSAO:
+    if not os.path.lexists(caminho):
+        _criar(caminho)
+    versao = _inspecionar_existente(caminho)
+    if versao != SCHEMA_VERSAO:
         raise ErroLivroComandos(
             f"A base {caminho} é da versão {versao} do esquema e este código "
-            f"só conhece até à {SCHEMA_VERSAO}.")
-    if versao and versao < SCHEMA_VERSAO and any(
-            alvo not in _MIGRACOES
-            for alvo in range(versao + 1, SCHEMA_VERSAO + 1)):
-        raise ErroLivroComandos(
-            f"Falta uma migração para a base {caminho}. Nada foi escrito.")
+            f"só conhece a {SCHEMA_VERSAO}.")
     con = sqlite3.connect(caminho, isolation_level=None)
     try:
         con.execute("PRAGMA foreign_keys = ON")
         con.execute("PRAGMA synchronous = FULL")
-        if versao != SCHEMA_VERSAO:
-            con.execute("BEGIN IMMEDIATE")
-            if versao:
-                for alvo in range(versao + 1, SCHEMA_VERSAO + 1):
-                    _MIGRACOES[alvo](con)
-            else:
-                for ddl in _CRIACAO:
-                    con.execute(ddl)
-            con.execute(
-                "INSERT INTO meta (chave, valor) VALUES ('esquema', ?) "
-                "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
-                (str(SCHEMA_VERSAO),))
-            con.execute("COMMIT")
     except BaseException:
-        if con.in_transaction:
-            con.execute("ROLLBACK")
         con.close()
         raise
-    if not versao:
-        # Base acabada de criar: a entrada do ficheiro na pasta da loja também
-        # tem de ser durável — fsync do ficheiro e do diretório
-        # (nucleo/ficheiros.py).
-        sincronizar_ficheiro(caminho)
     _chmod(caminho, 0o600)
     return con
 

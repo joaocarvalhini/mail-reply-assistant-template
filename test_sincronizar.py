@@ -915,6 +915,40 @@ def criar_base_com_trigger(caminho: Path) -> None:
         con.close()
 
 
+def criar_ficheiro_vazio(caminho: Path) -> None:
+    caminho.write_bytes(b"")
+
+
+def criar_base_so_com_view(caminho: Path) -> None:
+    con = sqlite3.connect(caminho)
+    try:
+        con.execute("CREATE VIEW intrusa AS SELECT 1 AS x")
+        con.commit()
+    finally:
+        con.close()
+
+
+def criar_base_sem_objetos_nao_vazia(caminho: Path) -> None:
+    """Um SQLite válido, com cabeçalho e páginas, mas sem objeto nenhum —
+    uma tabela criada e largada deixa exatamente isso."""
+    con = sqlite3.connect(caminho)
+    try:
+        con.execute("PRAGMA user_version = 7")
+        con.execute("CREATE TABLE efemera (x)")
+        con.execute("DROP TABLE efemera")
+        con.commit()
+    finally:
+        con.close()
+    assert caminho.stat().st_size > 0
+
+
+def sidecars(pasta: Path) -> list[str]:
+    """Journal, WAL, SHM ou temps do bootstrap deixados numa pasta."""
+    return sorted(p.name for p in pasta.iterdir()
+                  if p.name.endswith(("-journal", "-wal", "-shm"))
+                  or ".tmp-" in p.name)
+
+
 def impressao_do_ficheiro(caminho: Path) -> tuple[bytes, int]:
     return caminho.read_bytes(), caminho.stat().st_mtime_ns
 
@@ -933,6 +967,7 @@ class LedgerCorrompido(BaseLoja):
         self.assertEqual(self.main(), 1)
         # Recusada sem mutação: nem reparo, nem migração, nem recriação.
         self.assertEqual(impressao_do_ficheiro(caminho), antes)
+        self.assertEqual(sidecars(caminho.parent), [])
         self.assertEqual(self.canal.de("GET", "/v1/comandos"), [])
         self.assertEqual(len(self.canal.de("POST", "/v1/estado")), 1)
         self.assertEqual(executor.chamadas, [])
@@ -981,6 +1016,14 @@ class LedgerCorrompido(BaseLoja):
 
     def test_objeto_a_mais_e_recusado(self) -> None:
         self._correr_com_base(criar_base_com_trigger)
+
+    def test_ledger_existente_so_com_view_nao_chega_ao_executor(self) -> None:
+        """M2-E fix pass 4 — um ficheiro que existe nunca é «base nova»."""
+        self._correr_com_base(criar_base_so_com_view)
+
+    def test_ledger_existente_com_zero_bytes_nao_chega_ao_executor(self) -> None:
+        self._correr_com_base(criar_ficheiro_vazio)
+        self.assertEqual(Path("estado/loja-x/comandos.db").stat().st_size, 0)
 
     def test_falha_de_escrita_a_meio_aborta_sem_post(self) -> None:
         executor = self.registar_executor()
@@ -1078,6 +1121,82 @@ class SchemaDoLedger(unittest.TestCase):
         con.commit()
         con.close()
         self.recusada("estrutura que este código não conhece")
+
+    # ── existência do ficheiro ≠ validade do schema (fix pass 4) ─────────
+
+    def test_path_ausente_faz_o_bootstrap_do_schema_legitimo(self) -> None:
+        self.assertFalse(self.caminho.exists())
+        livro_comandos.abrir(self.caminho).close()
+        self.assertEqual(sorted(p.name for p in self.caminho.parent.iterdir()),
+                         ["comandos.db"])  # sem temp nem journal deixados
+        ro = sqlite3.connect(f"file:{self.caminho.as_posix()}?mode=ro", uri=True)
+        try:
+            self.assertEqual(livro_comandos._assinatura(ro),
+                             livro_comandos._assinatura_esperada())
+            self.assertEqual(ro.execute(
+                "SELECT valor FROM meta WHERE chave = 'esquema'").fetchone(),
+                (str(livro_comandos.SCHEMA_VERSAO),))
+        finally:
+            ro.close()
+        # E um ledger válido existente continua a abrir, sem ser reescrito.
+        antes = impressao_do_ficheiro(self.caminho)
+        livro_comandos.abrir(self.caminho).close()
+        self.assertEqual(impressao_do_ficheiro(self.caminho), antes)
+
+    def test_ficheiro_existente_com_zero_bytes_e_recusado(self) -> None:
+        criar_ficheiro_vazio(self.caminho)
+        self.recusada("não tem o schema do ledger")
+        self.assertEqual(self.caminho.stat().st_size, 0)
+
+    def test_base_existente_so_com_view_e_recusada_e_a_view_fica(self) -> None:
+        criar_base_so_com_view(self.caminho)
+        self.recusada("não tem o schema do ledger")
+        con = sqlite3.connect(f"file:{self.caminho.as_posix()}?mode=ro", uri=True)
+        try:
+            self.assertEqual(con.execute(
+                "SELECT type, name FROM sqlite_master").fetchall(),
+                [("view", "intrusa")])
+        finally:
+            con.close()
+
+    def test_base_existente_sem_tabelas_mas_nao_vazia_e_recusada(self) -> None:
+        criar_base_sem_objetos_nao_vazia(self.caminho)
+        self.recusada("não tem o schema do ledger")
+
+    def test_path_existente_que_nao_e_ficheiro_e_recusado(self) -> None:
+        self.caminho.mkdir()
+        with self.assertRaises(livro_comandos.ErroLivroComandos):
+            livro_comandos.abrir(self.caminho).close()
+        self.assertTrue(self.caminho.is_dir())
+        self.assertEqual(list(self.caminho.iterdir()), [])
+        self.assertEqual(sidecars(self.caminho.parent), [])
+
+    def test_ficheiro_que_aparece_durante_o_bootstrap_nao_e_substituido(self) -> None:
+        """A corrida verificação→criação: o path estava ausente quando se
+        olhou e existe quando se publica. O link falha, o intruso fica
+        intacto, o temp é removido."""
+        criar_base_so_com_view(self.caminho)
+        antes = impressao_do_ficheiro(self.caminho)
+        with mock.patch.object(livro_comandos.os.path, "lexists",
+                               return_value=False):
+            with self.assertRaises(livro_comandos.ErroLivroComandos) as ctx:
+                livro_comandos.abrir(self.caminho).close()
+        self.assertIn("não se substitui nem se adota", str(ctx.exception))
+        self.assertEqual(impressao_do_ficheiro(self.caminho), antes)
+        self.assertEqual(sidecars(self.caminho.parent), [])
+
+    def test_crash_no_bootstrap_nao_deixa_ledger_parcial(self) -> None:
+        """Um crash antes da publicação deixa o path AUSENTE — e por isso o
+        run seguinte faz o bootstrap normalmente, em vez de ficar preso num
+        ficheiro parcial que a regra nova recusaria para sempre."""
+        with mock.patch.object(livro_comandos.os, "link",
+                               side_effect=OSError("crash simulado")):
+            with self.assertRaises(OSError):
+                livro_comandos.abrir(self.caminho).close()
+        self.assertFalse(self.caminho.exists())
+        self.assertEqual(sidecars(self.caminho.parent), [])
+        livro_comandos.abrir(self.caminho).close()
+        self.assertTrue(self.caminho.is_file())
 
     def test_base_corrompida_continua_fail_closed(self) -> None:
         self.caminho.write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
