@@ -26,6 +26,7 @@ desenvolvimento e histórico de uma instalação.
 | perceber como isto está organizado | [`template/README.md`](template/README.md) |
 | admitir um cliente novo | [`template/admissao-de-uma-loja.md`](template/admissao-de-uma-loja.md) |
 | pôr o assistente numa loja nova | [`template/como-acrescentar-uma-loja.md`](template/como-acrescentar-uma-loja.md) |
+| preparar um host novo de provisionamento (ensaio M2-D) | [`template/como-preparar-um-host.md`](template/como-preparar-um-host.md) |
 | saber porque é que umas lojas partilham servidor e outras não | [`decisoes/2026-09-10-alojamento-hibrido.md`](decisoes/2026-09-10-alojamento-hibrido.md) |
 | preparar a chamada com um lojista novo | [`template/guiao-de-onboarding.md`](template/guiao-de-onboarding.md) |
 | usar Gmail ou IMAP em vez do Outlook | [`template/como-acrescentar-um-fornecedor.md`](template/como-acrescentar-um-fornecedor.md) |

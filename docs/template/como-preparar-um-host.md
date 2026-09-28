@@ -1,0 +1,688 @@
+---
+title: Como preparar um host de provisionamento (ensaio M2-D)
+type: guide
+status: draft
+tags:
+  - template
+  - operacao
+  - m2
+---
+
+# Como preparar um host de provisionamento (ensaio M2-D)
+
+> **Pergunta que este documento responde:** como se leva um host Linux novo e
+> limpo até ao primeiro provisioning real de uma loja de teste — com gates de
+> PASS/FAIL objetivos e um rollback que não destrói evidência.
+
+**Estado:** rascunho preparado sobre a base `3149697` (M2-C congelado + M2-E
+Pass 1), **antes** da integração do M2-E Pass 2. Tudo o que depende do Pass 2
+está marcado **«Gate após integração M2-E Pass 2»** e tem de ser revalidado
+contra o código congelado do M2-E antes do ensaio. Nada neste documento foi
+executado num host real.
+
+**Autoridade:** o código e a configuração mandam (`provisionador.py`,
+`nucleo/livro.py`, `deploy/`, `app/`). A arquitetura está em
+[BETA-ARCHITECTURE §7.2](../architecture/BETA-ARCHITECTURE.md) e o contrato do
+fio em [`app/CONTRATO-API.md`](../../app/CONTRATO-API.md). Onde este documento
+diverge deles, o erro é deste documento.
+
+Convenção: `<slug>` é o slug técnico da loja de teste (o que o control plane
+atribuiu; ex. `m2d-ensaio`). `<host>` é o nome operacional do host (ex.
+`beta-1`). Os comandos no host correm como **root** (os que precisam de ser
+`assistente` dizem-no com `sudo -u assistente`), na pasta `/opt/assistente`,
+salvo indicação em contrário. **Proposta** marca um comando que o repositório não
+documenta e que é a prática Debian corrente — confirmar antes de correr.
+
+---
+
+## A · Objetivo do M2-D
+
+Provar, num host que nunca correu o assistente, a cadeia completa da Fase 1 do
+provisionamento (BETA-ARCHITECTURE §7.2):
+
+```
+host novo e limpo
+  → pré-requisitos validados
+  → segredos/config do host instalados (env/.host.env)
+  → provisionador.timer ativo
+  → claim de UM job de teste (pool beta)
+  → passos locais: token_env, estado_dir, lojas_dir, bases, sincronizar_timer
+  → resultado succeeded confirmado pelo control plane
+  → sincronizar@<slug>.timer ativo
+  → smoke tests → PASS ou FAIL inequívoco
+  → rollback/cleanup seguro, se necessário
+```
+
+## B · Scope
+
+| Dentro | Fora |
+|---|---|
+| Um host novo, dedicado ao ensaio | O host legacy da Tripat3s (nem leitura, nem escrita) |
+| Uma loja de teste, sem caixa real nem credenciais de cliente | Integrações Microsoft/Shopify (M3) |
+| Fase 1 — provisionar | Fase 2 — `deploy/instalar-loja.sh` e os timers `assistente*@<slug>` |
+| Provisionador + `sincronizar@<slug>.timer` | `pausar`/`retomar` (M2-F) |
+| Ações reversíveis | Apagar dados, reutilizar tokens, qualquer ação irreversível sem aprovação |
+
+---
+
+## C · Preconditions
+
+Nenhuma é executada por este documento: cada uma tem de estar **verificada e
+registada** (quem, quando, evidência) antes do passo F.
+
+| # | Precondição | Como verificar (read-only) | Responsável |
+|---|---|---|---|
+| C0 | **Decisão SEG-01 registada** (secção M.1) | Registo escrito: quem aprovou, data, opção (a) ou (b) | Humano |
+| C1 | M2-E congelado; o código a enviar é esse commit | `git log -1 --oneline` no checkout de envio = commit do freeze | Operador |
+| C2 | Migrations 0001–0005 aplicadas à APP D1 real | Em `app/`: `npx wrangler d1 migrations list mail-reply-assistant-app --remote` → «No migrations to apply» | Operador |
+| C3 | Worker com o código do freeze deployado | Painel Cloudflare / `npx wrangler deployments list` | Operador |
+| C4 | Rota do plano de agente configurada: `agente.mailreplyassistant.com/v1/*`, **path-qualified, nunca `custom_domain`**, e registo DNS proxied para o hostname | `wrangler.toml` com a rota; em `app/`: `npm test` (o `tests/wrangler-agente.test.js` recusa qualquer forma insegura); smoke G2 | Operador + aprovação |
+| C5 | Host registado no pool **`beta`** (é o `POOL_PADRAO` dos jobs em `app/src/provisioning.js`) | Em `app/`: `npx wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, nome, pool, visto_em FROM hosts WHERE nome = '<host>'"` | Operador |
+| C6 | **O pool `beta` não tem outros jobs `pending`/`running`** além do de teste — o host reclama QUALQUER job do pool, não escolhe loja | `... --command "SELECT id, store_id, estado, created_at FROM provisioning_jobs WHERE pool = 'beta' AND estado IN ('pending','running')"` → só o job de teste | Operador |
+| C7 | Job de teste criado (loja de teste com o passo «Loja» concluído) — ver lacuna L1 | Mesma query de C6 → uma linha `pending`; `SELECT id, slug FROM stores WHERE id = '<store_id>'` | Operador |
+| C8 | Relógio do host sincronizado (NTP) — o control plane recusa `em` com mais de 5 min no futuro (M2-E) e as leases são por relógio | `timedatectl show -p NTPSynchronized` → `NTPSynchronized=yes` | Operador |
+
+**Registo do host (C5)** — em `app/`, na máquina do operador:
+
+```bash
+node scripts/registar-host.mjs --nome <host> --pool beta --remote
+```
+
+O script recusa correr sem o índice `idx_hosts_nome` (migration 0002) e
+imprime o `HOST_TOKEN` **uma única vez**, só depois do INSERT confirmado. Não
+copiar o token para nenhum ficheiro da máquina do operador, chat, ticket ou
+gestor de notas: vai direto para o `env/.host.env` do host (E.2).
+
+---
+
+## D · Host bootstrap checklist
+
+### D.1 · Requisitos do host
+
+| Requisito | Valor | Origem |
+|---|---|---|
+| SO | Debian-like com **usrmerge** (`/bin/bash` e `/bin/systemctl` são os caminhos reais). Na prática Debian 13 ou Ubuntu 24.04 LTS | `deploy/ativar-sincronizar.sh` |
+| Python | **≥ 3.12** (o Debian 12 traz 3.11 → não serve), com `venv` | `README.md` («Requer Python 3.12 ou superior»); CI em 3.12 |
+| SQLite | O do módulo `sqlite3` do Python; o CLI `sqlite3` é opcional | `nucleo/livro.py`, `nucleo/registo.py` |
+| systemd | ≥ 244 (`MONITOR_UNIT` no `OnFailure=`); `network-online.target` funcional (wait-online ativo) | `.env.example`, units |
+| sudo | Necessário: o passo `sincronizar_timer` usa `sudo -n` para o helper | `provisionador.py` |
+| Pacotes (proposta) | `python3 python3-venv sudo ca-certificates curl tar openssh-server` | — |
+| Inbound | **Só SSH** do operador (o `deploy/enviar.sh` usa `ssh` + `tar`). Nenhuma outra porta — o control plane nunca liga ao host | BETA-ARCHITECTURE §7.2 |
+| Outbound | HTTPS/443 para `agente.mailreplyassistant.com`; PyPI durante o `pip install`; NTP | `provisionador.py`, `requirements.txt` |
+| DNS/TLS | Resolver `agente.mailreplyassistant.com`; cadeia TLS verificada pelo trust store do sistema (o `httpx` nunca desativa a verificação) | `ClienteAgente` |
+
+### D.2 · Layout no host
+
+| Caminho | Dono / modo | Quem cria | O que é |
+|---|---|---|---|
+| `/opt/assistente/` | `assistente:assistente` | bootstrap + `enviar.sh` (faz `chown -R`) | Árvore da aplicação (`WorkingDirectory=`) |
+| `/opt/assistente/.venv/` | `assistente` | bootstrap | venv (`ExecStart=/opt/assistente/.venv/bin/python …`) |
+| `/opt/assistente/env/.host.env` | `assistente`, **600** | humano, no bootstrap | `HOST_TOKEN` + `AGENTE_URL` |
+| `/opt/assistente/env/<slug>.env` | `assistente`, **600** | provisionador (escrita atómica) | Env da loja (ver E.3) |
+| `/opt/assistente/lojas/<slug>/` | `assistente` | provisionador (`admissao/gerar.py` sobre o molde `lojas/exemplo`) | Configuração da loja |
+| `/opt/assistente/estado/<slug>/loja.txt` | `assistente` | provisionador (`pasta_de_estado`) | Marca de dono: bytes exatos `lojas/<slug>\n` |
+| `/opt/assistente/estado/<slug>/assistente.db`, `descoberta.db` | `assistente` | provisionador (passo `bases`) | Bases da loja |
+| `/opt/assistente/estado/.host/provisionador.db` | `assistente`, **600** (dir **700**) | provisionador (`nucleo/livro.py`) | Ledger do host |
+| `/opt/assistente/estado/.host/provisionador.lock` | `assistente` | provisionador | `flock` global (um por host) |
+| `/usr/local/libexec/mail-reply-assistant/ativar-sincronizar` | `root:root`, **0755**, cadeia até `/usr` sem escrita por group/other e sem symlinks | humano, como root | Helper privilegiado |
+| `/etc/sudoers.d/mail-reply-assistant` | `root`, **0440** | humano, com `visudo` | Autoriza SÓ o helper |
+| `/etc/systemd/system/provisionador.{service,timer}` | `root`, 0644 | humano | Host-level |
+| `/etc/systemd/system/sincronizar@.{service,timer}` | `root`, 0644 | humano | Template por loja |
+| Logs | journal | systemd | `journalctl -u provisionador.service`, `-u sincronizar@<slug>.service` |
+
+### D.3 · Passos (por ordem)
+
+Cada passo tem uma verificação. Parar ao primeiro que falhe.
+
+**D.3.1 · Pacotes e utilizador** (proposta; como root):
+
+```bash
+apt-get update && apt-get install -y python3 python3-venv sudo ca-certificates curl tar
+python3 --version                                   # ≥ 3.12, senão PARAR
+useradd --system --user-group --home-dir /opt/assistente --no-create-home \
+        --shell /usr/sbin/nologin assistente
+install -d -o assistente -g assistente -m 0750 /opt/assistente
+```
+
+**D.3.2 · Código** — na máquina da agência, na raiz do checkout do commit C1.
+O `enviar.sh` exige um `LOJA_DIR`: num host sem lojas usa-se o molde, que já
+faz parte do envio (`COMUNS`):
+
+```bash
+SERVIDOR=root@<ip-do-host> LOJA_DIR=lojas/exemplo deploy/enviar.sh
+```
+
+Corre os testes e a triagem localmente **antes** de enviar e faz `chown -R
+assistente:assistente /opt/assistente`. A impressão digital remota falha neste
+primeiro envio (ainda não há venv) — é informativa, não é gate.
+
+Verificação (no host): `ls /opt/assistente` mostra `provisionador.py`,
+`nucleo/`, `admissao/`, `descoberta/`, `lojas/exemplo/`, `deploy/` e
+`requirements.txt`, e **não** mostra `docs/`, `website/` nem `documentos/`.
+
+**D.3.3 · venv** (proposta; como root):
+
+```bash
+sudo -u assistente python3 -m venv /opt/assistente/.venv
+sudo -u assistente /opt/assistente/.venv/bin/python -m pip install -r /opt/assistente/requirements.txt
+sudo -u assistente /opt/assistente/.venv/bin/python -c "import httpx, dotenv, anthropic, msal, sqlite3; print(sqlite3.sqlite_version)"
+```
+
+**D.3.4 · Pasta `env/`**:
+
+```bash
+install -d -o assistente -g assistente -m 0700 /opt/assistente/env
+```
+
+**D.3.5 · Helper privilegiado** (comando do cabeçalho de
+`deploy/ativar-sincronizar.sh`):
+
+```bash
+install -D -m 0755 -o root -g root /opt/assistente/deploy/ativar-sincronizar.sh \
+    /usr/local/libexec/mail-reply-assistant/ativar-sincronizar
+cmp /opt/assistente/deploy/ativar-sincronizar.sh /usr/local/libexec/mail-reply-assistant/ativar-sincronizar
+stat -c '%U:%G %a %F %n' /usr/local/libexec/mail-reply-assistant/ativar-sincronizar \
+    /usr/local/libexec/mail-reply-assistant /usr/local/libexec /usr/local /usr
+```
+
+Esperado: tudo `root:root`, nenhum modo com escrita por group/other, o helper
+`regular file` e os pais `directory`. O provisionador faz a mesma verificação
+por `lstat` antes de qualquer `sudo` e recusa (falha determinística, zero
+sudo) se algo divergir.
+
+**D.3.6 · sudoers** — só esta linha, sem mais nenhuma para `assistente`:
+
+```bash
+visudo -f /etc/sudoers.d/mail-reply-assistant
+#   assistente ALL=(root) NOPASSWD: /usr/local/libexec/mail-reply-assistant/ativar-sincronizar
+chmod 0440 /etc/sudoers.d/mail-reply-assistant
+sudo -l -U assistente        # tem de listar APENAS o helper
+```
+
+**D.3.7 · Units** — copiadas por root; nenhum processo `assistente` copia
+units:
+
+```bash
+install -m 0644 -o root -g root \
+    /opt/assistente/deploy/provisionador.service /opt/assistente/deploy/provisionador.timer \
+    /opt/assistente/deploy/sincronizar@.service  /opt/assistente/deploy/sincronizar@.timer \
+    /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/provisionador.service /etc/systemd/system/provisionador.timer
+```
+
+**Não** ativar nada ainda. **Nunca** `systemctl enable provisionador.service`:
+o serviço tem `[Install]`, mas quem o agenda é o timer.
+
+**D.3.8 · Não instalar** as units `assistente*@` nem correr
+`deploy/instalar-loja.sh`: isso é a Fase 2, fora do M2-D.
+
+---
+
+## E · Config/secrets checklist
+
+### E.1 · Mapa de segredos
+
+| Segredo | Onde vive | Quem pode ler | Quem NUNCA o recebe |
+|---|---|---|---|
+| `HOST_TOKEN` (43 chars base64url, 256 bits) | Em claro: só `env/.host.env` no host. Em D1: só o hash (`hosts.token_hash`) | O `provisionador.service`, e — **tecnicamente** — qualquer processo com UID `assistente` (ver M.1) | `env/<slug>.env`, units de loja, logs, ledger, argv, repositório, chat/tickets, máquina do operador depois do bootstrap |
+| `AGENT_TOKEN` (idem, um por loja) | Em claro: só `env/<slug>.env`, escrito pelo provisionador a partir da resposta do claim. Em D1: só o hash (`agent_tokens`) | O runtime DESSA loja (M2-E) e o provisionador na captura | `.host.env`, env de outra loja, logs, ledger (não tem coluna para isso), argv, `erro` reportado (redigido pela forma nos dois lados) |
+| `AGENTE_URL` | `env/.host.env`. No env da loja: **Gate após integração M2-E Pass 2** | Não é segredo, mas é a fronteira do bearer: só `https://`, sem path/query/userinfo | — |
+| Token de convite (claim da loja) | Email/link do lojista (fragmento `#`); em D1 só o hash | Lojista / operador de teste | Host |
+| Credenciais Cloudflare (`wrangler login`) | Máquina do operador | Operador | Host |
+| `CREDENTIALS_KEKS` | Secret do Worker | Worker | Host (o provisioning não o usa desde o M4) |
+| `ANTHROPIC_API_KEY`, Graph, Shopify | **Não existem no M2-D** | — | `env/<slug>.env` do ensaio não pode conter nenhum |
+
+### E.2 · Criar `env/.host.env`
+
+O token é colado no stdin de um `cat` — nunca em argv, variável de shell ou
+histórico:
+
+```bash
+sudo -u assistente sh -c 'umask 077; cat > /opt/assistente/env/.host.env'
+# colar as duas linhas e terminar com Ctrl-D:
+#   HOST_TOKEN=<o valor impresso pelo registar-host.mjs>
+#   AGENTE_URL=https://agente.mailreplyassistant.com
+stat -c '%U %a' /opt/assistente/env/.host.env                         # assistente 600
+sudo -u assistente awk -F= '/^HOST_TOKEN=/{print length($2)}' /opt/assistente/env/.host.env   # 43
+sudo -u assistente grep -c '^AGENT_TOKEN' /opt/assistente/env/.host.env                        # 0
+```
+
+O provisionador valida isto sozinho e falha fechado (exit 2, zero requests)
+se faltar o ficheiro, se o token não tiver a forma ou se a URL não for `https`
+pura (`carregar_config_host`). A causa no log nomeia o campo, nunca o valor.
+
+### E.3 · O env da loja (escrito pelo provisionador, nunca à mão)
+
+No código desta base (M2-C), `_merge_env` impõe no topo, por esta ordem:
+`LOJA_DIR=lojas/<slug>`, `REGIME=ensaio`, `DRY_RUN=true`, `AGENT_TOKEN=…`, e
+preserva o resto verbatim.
+
+**Gate após integração M2-E Pass 2:** o contrato pós-M2-E tem **cinco**
+chaves — `LOJA_DIR`, `REGIME`, `DRY_RUN`, `AGENT_TOKEN`, `AGENTE_URL`. O
+ensaio M2-D corre com o código do freeze do M2-E, por isso o gate G7 exige
+as cinco (ver G).
+
+---
+
+## F · Provisioning procedure
+
+Pré-requisito: C0–C8 verificados e D completo.
+
+1. **Snapshot «antes»** (evidência L): `sha256sum` das units instaladas e do
+   helper; `ls -la /opt/assistente /opt/assistente/env`; estado do job em D1
+   (C6).
+2. **Prova de rede e de rota sem credencial** — smoke G2.
+3. **Go:** `systemctl enable --now provisionador.timer`. O timer tem
+   `Requires=provisionador.service`: a ativação arranca também **uma
+   invocação imediata**, e as seguintes chegam de 2 em 2 minutos
+   (`OnUnitActiveSec=2min`, `RandomizedDelaySec=30s`).
+4. **Seguir** (noutro terminal):
+   `journalctl -u provisionador.service -f -o cat`. A sequência esperada
+   numa invocação que reclama o job:
+
+   ```
+   … | provisionador.claim | loja=<slug> job=<uuid> tentativa=<8 chars>
+   … | provisionador.passo | loja=<slug> … passo=token_env
+   … | provisionador.passo | loja=<slug> … passo=estado_dir
+   … | provisionador.passo | loja=<slug> … passo=lojas_dir
+   … | provisionador.passo | loja=<slug> … passo=bases
+   … | provisionador.passo | loja=<slug> … passo=sincronizar_timer
+   … | provisionador.concluida | loja=<slug> … estado=succeeded
+   ```
+
+   (`payload_validado` nasce com a tentativa, no ledger; o seu ACK aparece
+   como `provisionador.passo … passo=payload_validado` antes do `token_env`.)
+   As invocações seguintes: `provisionador.sem_trabalho`.
+5. **Control plane:**
+   `SELECT id, estado, passo, attempts, host_id, last_error, started_at, finished_at FROM provisioning_jobs WHERE id = '<job_id>'`
+   → `succeeded`, `host_id` = id deste host, `last_error` NULL.
+6. **Correr os gates G** e decidir PASS/FAIL (H/I).
+
+**Retry e idempotência (o que é normal):**
+
+| Situação | Comportamento do código |
+|---|---|
+| Rede em baixo / 5xx / 429 | `provisionador.transporte`, exit 1; o tick seguinte retoma do ledger (resume-first) |
+| Falha local transitória (disco, sqlite, helper em falta, sudo) | `provisionador.falha_local … falhas=N`, exit 1; no 5.º falha (`MAX_FALHAS_LOCAIS`) → `orcamento_esgotado` → `failed` |
+| Falha determinística (dono divergente, guardas do molde, helper adulterado) | `provisionador.falhou`, resultado `failed` persistido e reportado |
+| 404/409 num passo/resultado | `provisionador.stale`: a tentativa morreu; espera-se um claim novo |
+| 401/403 | `provisionador.config`/`sem_confirmacao`, exit 2; a tentativa fica intacta até a credencial ser corrigida |
+| Lease perdida (30 min) | O control plane devolve o job a `pending` com recuo de 5/15 min; no máximo 3 tentativas; o claim seguinte cunha um `AGENT_TOKEN` novo e revoga o anterior |
+| Resposta de claim perdida | Risco aceite (CONTRATO-API): ~lease + recuo (≈35 min) até nova entrega |
+
+---
+
+## G · Smoke tests (gates)
+
+Cada gate: comando → resultado esperado. Tudo read-only, salvo G12/G13, que
+só voltam a disparar o provisionador (sem efeitos, por construção). Nos
+snippets Python, os tokens são lidos para memória e **só se imprimem
+booleanos e contagens**.
+
+| Gate | Prova | Comando | Esperado |
+|---|---|---|---|
+| **G0** | Decisão SEG-01 | Registo (M.1) | Opção (a) ou (b) aprovada por um humano identificado, com data |
+| **G1** | Config do host | E.2 (`stat`, `awk`, `grep`) | `assistente 600`, `43`, `0` |
+| **G2** | DNS + TLS + rota + Worker + auth, **sem credencial** | `curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -X POST https://agente.mailreplyassistant.com/v1/provisioning/claim` | `401 application/json…` (sem Authorization o Worker responde 401 antes de qualquer leitura ou escrita). HTML ou 200 → rota errada (SPA no hostname de agente). Erro TLS/DNS → camada network |
+| **G3** | Claim aceite | journal (F.4) + D1 (F.5) | `provisionador.claim` e depois `concluida estado=succeeded`; job `succeeded` com o `host_id` deste host |
+| **G4** | Loja correta | `journalctl -u provisionador.service -o cat \| grep -o 'loja=[^ ]*' \| sort -u` | Só `loja=<slug>` e `loja=provisionador` (a etiqueta do processo) |
+| **G5** | Ledger íntegro e completo | Snippet G5 | `integrity=ok`, uma tentativa `succeeded` com `ack_em`, os 6 passos com `ack_em`, zero `running` |
+| **G6** | Marca de dono | `printf 'lojas/%s\n' <slug> \| cmp - /opt/assistente/estado/<slug>/loja.txt` | Sem output, exit 0 (igualdade byte a byte) |
+| **G7** | Env da loja, escrito atomicamente | `stat -c '%U %a' env/<slug>.env`; `sudo -u assistente cut -d= -f1 env/<slug>.env \| head -5`; `sudo -u assistente grep -E '^(LOJA_DIR\|REGIME\|DRY_RUN)=' env/<slug>.env`; `ls -la env/ \| grep -c '\.tmp-'` | `assistente 600`; chaves no topo pela ordem do contrato; `LOJA_DIR=lojas/<slug>`, `REGIME=ensaio`, `DRY_RUN=true`; `0` temps órfãos. **Gate após integração M2-E Pass 2:** as cinco chaves `LOJA_DIR, REGIME, DRY_RUN, AGENT_TOKEN, AGENTE_URL`, e `AGENTE_URL` https pura |
+| **G8** | Âmbito dos tokens | Snippet G8 + D1: `SELECT COUNT(*) FROM agent_tokens WHERE store_id = '<store_id>' AND revogado_em IS NULL` | `host_token_no_env_da_loja=False`, `agent_token_no_host_env=False`, `agent_token_noutros_envs=0`, `tokens_iguais=False`, forma válida; D1 → `1` |
+| **G9** | Bases criadas e íntegras | Snippet G9 | `ok` para `assistente.db` e `descoberta.db` |
+| **G10** | systemd esperado | `systemctl is-enabled provisionador.timer sincronizar@<slug>.timer`; `systemctl is-active provisionador.timer sincronizar@<slug>.timer`; `systemctl --failed --no-legend`; `systemctl list-unit-files 'assistente*@*' --no-legend` | `enabled enabled`; `active active`; nenhuma unit falhada; nenhuma unit `assistente*@<slug>` ativada (Fase 2 fora) |
+| **G10b** | `sincronizar@` enquanto o `sincronizar.py` não existe | `systemctl show sincronizar@<slug>.service -p ConditionResult -p Result` | `ConditionResult=no`, `Result=success` (skip limpo). **Gate após integração M2-E Pass 2:** o `sincronizar.py` existe e o serviço corre com exit 0 — ver R2 |
+| **G11** | Sem crash loop | `systemctl show provisionador.service -p Result -p ExecMainStatus`; `journalctl -u provisionador.service --since '-30 min' -o cat \| grep -c sem_trabalho` | `Result=success`, `ExecMainStatus=0`; uma invocação a cada ~2 min, todas `sem_trabalho` depois da conclusão |
+| **G12** | Rerun não duplica nem estraga | Snapshot S (abaixo) → `systemctl start provisionador.service` → snapshot S outra vez | O journal diz `sem_trabalho`; os snapshots são idênticos |
+| **G13** | Restart não destrói estado | Snapshot S → `systemctl restart provisionador.timer` (e, opcionalmente, `reboot`) → snapshot S | Idênticos; `sincronizar@<slug>.timer` continua `enabled` |
+| **G14** | Logs sem tokens | Snippet G14 | `host_token_exato=0`, `agent_token_exato=0`, `forma_de_token=0` (qualquer valor >0 é FAIL até explicado) |
+| **G15** | Isolamento entre lojas | Local: G6 (a marca de dono recusa outra `LOJA_DIR` sobre `estado/<slug>`). Control plane: `app/tests/` (token A nunca alcança B). **Gate após integração M2-E Pass 2** para a prova ao vivo com duas lojas | Ver M.1: **não** há isolamento ao nível do SO entre lojas no mesmo host |
+
+**Snapshot S** (G12/G13):
+
+```bash
+cd /opt/assistente
+sudo -u assistente sha256sum env/<slug>.env estado/<slug>/loja.txt
+sudo find lojas/<slug> -type f -exec sha256sum {} + | sort -k2 | sha256sum
+sudo -u assistente .venv/bin/python -c "
+import sqlite3
+c = sqlite3.connect('file:estado/.host/provisionador.db?mode=ro', uri=True)
+print(c.execute('SELECT COUNT(*), MAX(atualizado_em) FROM tentativas').fetchone(),
+      c.execute('SELECT COUNT(*) FROM passos').fetchone())"
+```
+
+(O `sha256sum` do env imprime o hash do ficheiro, não o conteúdo — um hash de
+um ficheiro com 256 bits de segredo não revela o segredo.)
+
+**Snippet G5 — ledger** (como `assistente`, read-only):
+
+```bash
+cd /opt/assistente && sudo -u assistente .venv/bin/python - <slug> <<'PY'
+import sqlite3, sys
+slug = sys.argv[1]
+c = sqlite3.connect("file:estado/.host/provisionador.db?mode=ro", uri=True)
+print("integrity=" + c.execute("PRAGMA integrity_check").fetchone()[0])
+for t in c.execute("SELECT job_id, claim_nonce, estado, ack_em, falhas FROM tentativas "
+                   "WHERE loja = ? ORDER BY criado_em", (slug,)):
+    print("tentativa", t[0], t[1][:8], t[2], "ack" if t[3] else "SEM-ACK", "falhas=%d" % t[4])
+    for p in c.execute("SELECT passo, feito_em IS NOT NULL, ack_em IS NOT NULL FROM passos "
+                       "WHERE job_id = ? AND claim_nonce = ?", (t[0], t[1])):
+        print("   ", p[0], "feito" if p[1] else "-", "ack" if p[2] else "SEM-ACK")
+print("running=%d" % c.execute("SELECT COUNT(*) FROM tentativas WHERE estado='running'").fetchone()[0])
+PY
+```
+
+**Snippet G8 — âmbito dos tokens** (só booleanos e contagens):
+
+```bash
+cd /opt/assistente && sudo -u assistente .venv/bin/python - <slug> <<'PY'
+import pathlib, re, sys
+slug = sys.argv[1]
+forma = re.compile(r"[A-Za-z0-9_-]{43}")
+def chaves(p):
+    d = {}
+    for l in pathlib.Path(p).read_text(encoding="utf-8").splitlines():
+        l = l.strip()
+        l = l[7:].lstrip() if l.startswith("export ") else l
+        if "=" in l and not l.startswith("#"):
+            k, v = l.split("=", 1)
+            d[k.strip()] = v.strip().strip('"').strip("'")
+    return d
+host, loja = chaves("env/.host.env"), chaves(f"env/{slug}.env")
+at, ht = loja.get("AGENT_TOKEN", ""), host.get("HOST_TOKEN", "")
+print("agent_token_forma_valida", bool(forma.fullmatch(at)))
+print("host_token_no_env_da_loja", "HOST_TOKEN" in loja or bool(ht and ht in pathlib.Path(f"env/{slug}.env").read_text(encoding="utf-8")))
+print("agent_token_no_host_env", "AGENT_TOKEN" in host or bool(at and at in pathlib.Path("env/.host.env").read_text(encoding="utf-8")))
+print("tokens_iguais", at == ht)
+outros = [p for p in pathlib.Path("env").glob("*.env") if p.name not in (f"{slug}.env", ".host.env")]
+print("agent_token_noutros_envs", sum(1 for p in outros if at and at in p.read_text(encoding="utf-8")))
+PY
+```
+
+**Snippet G9 — bases:**
+
+```bash
+cd /opt/assistente && for db in assistente descoberta; do
+  sudo -u assistente .venv/bin/python -c "import sqlite3,sys; print(sys.argv[1], sqlite3.connect('file:'+sys.argv[1]+'?mode=ro', uri=True).execute('PRAGMA integrity_check').fetchone()[0])" "estado/<slug>/$db.db"
+done
+```
+
+**Snippet G14 — journal sem tokens:**
+
+```bash
+cd /opt/assistente && journalctl -u provisionador.service -u 'sincronizar@<slug>.service' --no-pager -o cat \
+ | sudo -u assistente .venv/bin/python -c "
+import re, sys
+def val(p, k):
+    for l in open(p, encoding='utf-8'):
+        if l.strip().startswith(k + '='): return l.split('=', 1)[1].strip()
+    return ''
+texto = sys.stdin.read()
+ht, at = val('env/.host.env', 'HOST_TOKEN'), val('env/<slug>.env', 'AGENT_TOKEN')
+print('host_token_exato=%d' % (texto.count(ht) if ht else 0))
+print('agent_token_exato=%d' % (texto.count(at) if at else 0))
+print('forma_de_token=%d' % len(re.findall(r'[A-Za-z0-9_-]{43,}', texto)))"
+```
+
+### G.R · Gates após integração M2-E Pass 2
+
+Não há comandos aqui para código que ainda não existe nesta base. Cada gate
+diz **o que** tem de ficar provado; o **como** escreve-se contra o código
+congelado do M2-E, antes do ensaio.
+
+| Gate | O que tem de ficar provado |
+|---|---|
+| **R1** | Env da loja com as 5 chaves (`LOJA_DIR, REGIME, DRY_RUN, AGENT_TOKEN, AGENTE_URL`), pela ordem do contrato congelado, e `AGENTE_URL` https pura |
+| **R2** | `sincronizar@<slug>.service` corre (já não é skip por `ConditionPathExists`), com exit 0 e sem crash loop |
+| **R3** | Runtime state reportado: `store_runtime_state` tem a linha da loja, com `reportado_em` recente, `regime=ensaio` e `dry_run=1`; o dashboard mostra `online` |
+| **R4** | Command poll seguro: sem comandos, o poll dá `204` e não há efeitos; o ledger de comandos do host (Pass 2) fica íntegro |
+| **R5** | O processo de runtime não tem `HOST_TOKEN` no ambiente (`systemctl show sincronizar@<slug>.service -p Environment` e o código do Pass 2). **Isto não prova que o ficheiro seja ilegível** — ver M.1 |
+| **R6** | Restart do runtime (`systemctl restart sincronizar@<slug>.timer`, reboot) não perde nem duplica estado |
+| **R7** | G14 alargado ao journal do `sincronizar@<slug>` com o runtime a correr |
+| **R8** | G15 ao vivo, com uma segunda loja de teste: o token da loja A recebe `404`/`403` sobre dados da B |
+
+---
+
+## H · PASS criteria
+
+O M2-D é **PASS** se, e só se:
+
+1. C0–C8 estão verificados e registados;
+2. G0–G15 dão todos o resultado esperado;
+3. R1–R7 passam contra o código congelado do M2-E (R8 é opcional para o
+   M2-D e obrigatório antes da beta com duas lojas no mesmo host);
+4. nenhum critério I se verificou em momento nenhum do ensaio (não só no
+   fim);
+5. a evidência L está recolhida.
+
+## I · FAIL criteria
+
+Qualquer um destes é **FAIL imediato** — parar, preservar evidência (L),
+diagnosticar (J), e só depois decidir entre retry e rollback (K):
+
+- `provisionador.config_invalida` ou exit 2 depois de E.2 validado;
+- `provisionador.claim_invalido`, `provisionador.falhou`,
+  `provisionador.orcamento_esgotado`, `provisionador.ledger_indisponivel`
+  ou `provisionador.captura_falhou`;
+- `provisionador.stale` na tentativa de teste (a tentativa morreu sem
+  concluir);
+- o host reclamar um job que **não** é o de teste (G4) — incidente, não só
+  FAIL;
+- job em D1 `failed`/`expired`, ou `succeeded` com outro `host_id`;
+- G6 (marca de dono) diferente, ou G7 com modo ≠ 600, chave em falta ou temp
+  órfão;
+- `HOST_TOKEN` no env da loja, `AGENT_TOKEN` no `.host.env` ou noutro env, ou
+  os dois tokens iguais;
+- qualquer ocorrência de token no journal (G14 > 0 por explicar);
+- `integrity_check` ≠ `ok` em qualquer base ou no ledger;
+- qualquer unit `failed`, invocações repetidas com exit ≠ 0 depois da
+  conclusão, ou uma unit `assistente*@<slug>` ativada;
+- G12/G13 com snapshots diferentes;
+- mais do que um `agent_tokens` ativo para a loja depois da conclusão.
+
+---
+
+## J · Diagnóstico por camada
+
+O journal tem uma linha por acontecimento no formato
+`<ts> | <evento> | loja=… job=… tentativa=<8 chars> …` (`nucleo/texto.log`).
+Exit codes do provisionador: **0** concluída/stale/sem trabalho/ocupado,
+**1** transporte/falha local/ledger/claim inválido, **2** config/auth.
+
+| Camada | Sintoma | Evento / exit | Onde olhar | Causas típicas |
+|---|---|---|---|---|
+| **Config** | Nenhum request sai | `provisionador.config_invalida causa=…`, exit 2 | journal; E.2 | `.host.env` em falta/ilegível, token fora da forma, URL não https pura |
+| **Auth** | Claim recusado | `provisionador.config onde=claim status=401\|403`, exit 2 | journal; D1 `hosts` | Token errado ou colado com espaços; host apagado de `hosts`; 403 = token de loja no lugar do de host |
+| **Auth/pool** | `sem_trabalho` para sempre com o job `pending` | `provisionador.sem_trabalho`, exit 0 | D1: `hosts.pool` vs `provisioning_jobs.pool`, `available_at`, `expires_at` | Host registado noutro pool que não `beta`; job em recuo; job expirado (TTL 7 dias) |
+| **Network** | Timeouts, DNS, TLS | `provisionador.transporte onde=…`, exit 1 | journal; G2; `getent hosts agente.mailreplyassistant.com` | Firewall outbound, DNS, trust store, relógio (TLS) |
+| **Control plane** | 5xx/429 persistentes, 404 em rotas | `provisionador.transporte … status=5xx`; G2 ≠ 401 | Cloudflare (Worker logs); `wrangler d1 migrations list` | Migrations em falta (a 0003 parte o claim), rota mal configurada, deploy antigo |
+| **Provisioning** | Passo falha | `provisionador.falha_local passo=… falhas=N` / `provisionador.falhou passo=…` | journal; snippet G5; D1 `provisioning_jobs.last_error` | Disco/permissões em `/opt/assistente`, marca de dono divergente, guardas do molde, `lojas/exemplo` em falta |
+| **Provisioning (ledger)** | Aborta sem claim | `provisionador.ledger_indisponivel`, exit 1 | `ls -la estado/.host`; snippet G5 | Permissões, disco cheio, base alterada à mão |
+| **systemd/sudo** | Falha no último passo | `falha_local passo=sincronizar_timer` (transitória) ou `falhou … helper: …` (determinística) | `sudo -l -U assistente`; D.3.5; `journalctl -t sudo` | Helper não instalado, sudoers em falta, cadeia não-root/escrita g/o/symlink, `systemctl enable` bloqueado pelo sandbox (ver N) |
+| **systemd (timers)** | Nada corre | — | `systemctl list-timers provisionador.timer 'sincronizar@*'`; `systemctl status provisionador.service` | Timer não ativado; `network-online.target` nunca chega |
+| **Runtime** | `sincronizar@` sem efeito | `ConditionResult=no` | `systemctl show sincronizar@<slug>.service` | Esperado nesta base (sem `sincronizar.py`). **Gate após integração M2-E Pass 2** para o resto |
+| **Concorrência** | Invocação sai logo | `provisionador.ocupado`, exit 0 | `ls -la estado/.host/provisionador.lock`; `systemctl status` | Outra invocação em curso (normal); o `flock` morre com o processo |
+
+---
+
+## K · Rollback / cleanup (ensaio M2-D)
+
+Princípios: **congelar → preservar evidência → revogar → mover (nunca apagar)
+→ só a loja de teste**. O job `desprovisionar` da §7.2 não está implementado;
+isto é a sua versão manual e só se aplica à loja de teste. Nada disto é
+executado sem decisão humana registada.
+
+1. **Congelar** (host, root):
+   ```bash
+   systemctl disable --now provisionador.timer
+   systemctl disable --now sincronizar@<slug>.timer
+   systemctl is-active provisionador.service    # esperar por inactive antes de continuar
+   ```
+2. **Preservar evidência** (L) **antes** de tocar em qualquer ficheiro:
+   ```bash
+   TS=$(date -u +%Y%m%dT%H%M%SZ); E=/root/m2d-evidencia-$TS; install -d -m 0700 "$E"
+   journalctl -u provisionador.service -u 'sincronizar@<slug>.service' --no-pager -o short-iso > "$E/journal.txt"
+   sudo -u assistente /opt/assistente/.venv/bin/python -c "import sqlite3; s=sqlite3.connect('file:/opt/assistente/estado/.host/provisionador.db?mode=ro',uri=True); d=sqlite3.connect('$E/provisionador.db'); s.backup(d)"
+   ```
+   Correr os snippets G5/G8/G14 e guardar a saída em `$E/`. O `env/<slug>.env`
+   **não** entra na evidência (tem o token).
+3. **Revogar o AGENT_TOKEN da loja de teste** em D1 (SQL manual, aprovado —
+   lacuna L7):
+   `UPDATE agent_tokens SET revogado_em = '<ISO agora>' WHERE store_id = '<store_id>' AND revogado_em IS NULL`.
+   Verificar com o `COUNT` de G8 → `0`.
+4. **Retirar os artefactos da loja** para quarentena (mesmo filesystem →
+   `mv` atómico), como `assistente`:
+   ```bash
+   cd /opt/assistente && Q=estado/.abandonadas/<slug>-$TS
+   sudo -u assistente mkdir -p "$Q"
+   sudo -u assistente mv lojas/<slug> "$Q/lojas"
+   sudo -u assistente mv estado/<slug> "$Q/estado"
+   sudo -u assistente rm env/<slug>.env       # só DEPOIS do passo 3: o token já está revogado
+   ```
+   O env é o único ficheiro removido: guardar um segredo revogado não tem valor
+   de evidência e mantém o risco.
+5. **Não tocar** em `estado/.host/provisionador.db` (estado global do host; a
+   cópia está na evidência), no `.host.env`, nas units nem no helper — o host
+   continua pronto para um segundo ensaio.
+6. **Control plane:** a loja e o job de teste ficam em D1 como estão — limpar
+   D1 é decisão humana (lacuna L7). Para reensaiar, um job novo é criado pelo
+   fluxo normal (recuperação §11.5 se o anterior estiver `failed`/`expired`);
+   o claim desse job cunha um `AGENT_TOKEN` **novo**. Nunca reutilizar um
+   token.
+7. **HOST_TOKEN comprometido** (apareceu num log, num ecrã partilhado, num
+   ticket): apagar a linha em `hosts` (é assim que se revoga — não há coluna
+   de revogação), registar um host novo (C5), reescrever `.host.env` (E.2).
+
+**Voltar ao estado pré-ensaio** (host dedicado ao ensaio, decisão humana):
+passos 1–7, e depois `systemctl disable provisionador.timer`, remover as 4
+units de `/etc/systemd/system` + `daemon-reload`, remover o helper e
+`/etc/sudoers.d/mail-reply-assistant`, apagar a linha do host em D1. A árvore
+`/opt/assistente` e o utilizador ficam, ou o host é reinstalado — não há
+«unbootstrap» parcial a meio caminho.
+
+---
+
+## L · Evidence to retain
+
+| Evidência | Como | Nunca incluir |
+|---|---|---|
+| Commit enviado | `git rev-parse HEAD` na máquina de envio | — |
+| Hashes | `sha256sum` das 4 units instaladas, do helper, de `provisionador.py`, e snapshot S antes/depois | Conteúdo de `env/*.env` |
+| Journal | `journalctl … -o short-iso` do provisionador (e do `sincronizar@<slug>`) | — (G14 prova que não tem tokens) |
+| Ledger | Cópia por backup API (K.2) + saída do snippet G5 | — (o ledger não tem tokens por desenho) |
+| IDs não sensíveis | `host_id`, `store_id`, `job_id`, os 8 primeiros chars do `claim_nonce`, `slug` | `HOST_TOKEN`, `AGENT_TOKEN`, token de convite, hashes de tokens |
+| D1 | Linhas de `provisioning_jobs`, `hosts` (sem `token_hash`), `COUNT` de `agent_tokens`, `audit_log` com `acao LIKE 'provisionamento.%'` para a loja | `token_hash`, `payload` completo |
+| Timestamps | Início/fim de cada fase, em UTC | — |
+| Outputs dos gates | Texto de G1–G15 (e R1–R8) | — |
+| Screenshots | Só o dashboard com `runtime` da loja (R3), se ajudar | Consolas com tokens |
+
+---
+
+## M · Security checks
+
+### M.1 · DECISÃO DE SEGURANÇA PRÉ-M2-D — SEG-01: mesmo UID para host e lojas
+
+**Boundary atual, exato:**
+
+- `env/.host.env` (com o `HOST_TOKEN`) é modo 600, dono `assistente`;
+- o `provisionador.service` corre como `User=assistente`;
+- o `sincronizar@.service` (runtime por loja, M2-E) também corre como
+  `User=assistente`, com `ReadWritePaths=/opt/assistente`, e as units da
+  Fase 2 (`assistente*@`) idem;
+- logo, **qualquer processo de runtime de loja consegue tecnicamente abrir e
+  ler `env/.host.env`** (e o env de qualquer outra loja), mesmo que o
+  `HOST_TOKEN` nunca esteja no `Environment=` do serviço nem no ficheiro da
+  loja. O que hoje separa os segredos é **disciplina de código** (cada
+  processo só lê o seu ficheiro: `ENV_FILE`, `carregar_config_host`), não uma
+  fronteira do SO.
+
+Este documento **não afirma** que o `HOST_TOKEN` é inacessível ao runtime.
+Enquanto os dois correrem com o mesmo UID, não é.
+
+**Gate G0 — decisão humana, registada antes do ensaio real:**
+
+- **(a)** aceitar conscientemente este boundary para a beta (com o risco
+  escrito: um runtime comprometido ou com um bug de leitura de ficheiros
+  obtém o `HOST_TOKEN`, que reclama jobs do pool e recebe `AGENT_TOKEN`s de
+  lojas novas); **ou**
+- **(b)** separar o acesso ao segredo host-level antes do ensaio (por
+  exemplo, UID próprio para o provisionador ou credencial entregue ao serviço
+  pelo systemd) — trabalho de desenho à parte, fora desta branch.
+
+Registo: quem aprovou, data, opção, âmbito, referência. Sem registo, o M2-D
+não arranca.
+
+### M.2 · Checklist
+
+- [ ] G0 registado.
+- [ ] `HOST_TOKEN` só em `env/.host.env` (G1, G8); nunca em argv, histórico
+      (E.2), logs (G14), ledger ou envs de loja.
+- [ ] `AGENT_TOKEN` só em `env/<slug>.env` da loja certa (G8), e um único
+      token ativo em D1.
+- [ ] Marca de dono exata (G6).
+- [ ] Modos: `.host.env` 600, `env/<slug>.env` 600, `env/` 700, ledger 600,
+      `estado/.host` 700.
+- [ ] Escrita atómica: nenhum `.*.tmp-*` órfão em `env/`, `estado/<slug>/`,
+      `lojas/<slug>/`.
+- [ ] Helper e cadeia root-owned, sem escrita g/o, sem symlinks, byte a byte
+      iguais a `deploy/ativar-sincronizar.sh` (D.3.5).
+- [ ] sudoers: `assistente` só pode correr o helper (D.3.6).
+- [ ] Hostname de agente só serve `/v1/*` (C4, G2).
+- [ ] Nenhuma porta inbound nova (`ss -ltn` = só SSH).
+- [ ] Nenhuma unit `assistente*@<slug>` e nenhum segredo de cliente no env da
+      loja.
+- [ ] O host legacy da Tripat3s não foi tocado.
+
+---
+
+## N · Baselines Windows-dev que NÃO se aplicam ao host Linux
+
+O desenvolvimento e os testes correram em Windows. Estas diferenças
+significam que o M2-D é a **primeira prova real** de várias garantias:
+
+| Baseline Windows | No host Linux |
+|---|---|
+| Checkout com `core.autocrlf=true` (CRLF no disco) | O `git archive` envia o conteúdo do repositório (LF). Tamanhos/hashes medidos no disco do Windows não servem de referência |
+| `loja.txt` com `dono + \r\n` aceite como exceção legada (writer antigo em Windows) | O provisionador só escreve LF; G6 exige `lojas/<slug>\n` exato |
+| Lock com `msvcrt.locking` | `fcntl.flock` (o ramo real no host) |
+| `chmod` best-effort (ACL da conta) — testes de modos POSIX com `skipIf(os.name == "nt")` | Os modos 600/700 são reais e são gate (G7, M.2) — nunca antes provados neste SO |
+| Testes de symlink saltados no Windows | O pre-check `lstat` do helper corre a sério pela primeira vez |
+| `deploy/agendar-windows.ps1`, `deploy/correr.ps1`, Task Scheduler | systemd; os `.ps1` não se usam |
+| `.venv/Scripts/python.exe` | `/opt/assistente/.venv/bin/python` |
+| Sem sandbox de serviço | `ProtectSystem=strict`, `PrivateTmp`, `ProtectHome` etc. O `provisionador.service` corre `sudo -n` → helper → `systemctl enable --now` **dentro** desse sandbox: combinação nunca exercitada; G10 e o passo `sincronizar_timer` são a prova |
+| Sem `network-online.target` | As units dependem dele — confirmar que o wait-online está ativo |
+
+---
+
+## Lacunas e decisões pendentes
+
+Registadas, **não resolvidas** aqui. Cada uma precisa de dono e decisão antes
+do ensaio.
+
+| # | Lacuna | Porque importa | Decisão necessária |
+|---|---|---|---|
+| **SEG-01** | Mesmo UID para provisionador e runtime (M.1) | O runtime consegue ler o `HOST_TOKEN` | **(a)** aceitar para a beta ou **(b)** separar — gate G0 |
+| L1 | Não há ferramenta para emitir o convite: `criarClaim()` (`app/src/claims.js`) não tem caller fora dos testes | Sem convite não há loja nem job de teste (C7) | Como se cria o job de teste: script operacional novo, ou SQL manual aprovado |
+| L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar (o `wrangler.toml` adia-a para «o bootstrap do primeiro host (M2-D)») | Sem ela não há plano de agente | Aprovar a alteração ao `wrangler.toml` (`{ pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }`, forma aceite pelo guard) e o deploy |
+| L3 | Estado real das migrations na APP D1 desconhecido a partir do repo | A 0003 em falta parte o claim; a 0004/0005 partem o M2-E | Verificar C2 |
+| L4 | O bootstrap único do host (utilizador, pasta, venv) é referido («ver o guião») mas não está documentado | Os comandos de D.3.1/D.3.3 são proposta | Aprovar/ajustar os comandos propostos |
+| L5 | BETA-ARCHITECTURE §7.2 diz «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Divergência doc ↔ código (o código manda) | Atualizar a §7.2 depois do freeze (não feito aqui) |
+| L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para o M2-D |
+| L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1 |
+| L8 | Pool `beta` partilhado: o host reclama qualquer job `pending` | Um host de ensaio podia provisionar uma loja real | C6 obrigatório; ou pool dedicado ao ensaio (implica criar o job nesse pool — hoje só `POOL_PADRAO`) |
+| L9 | Resposta de claim perdida — risco aceite (~35 min) | Um ensaio pode parecer parado | Nenhuma; esperar o recuo antes de declarar FAIL por timeout |
+| L10 | `ProtectSystem=strict` + `sudo` + `systemctl enable` nunca exercitados juntos | O último passo pode falhar só em Linux | Nenhuma prévia; G10 prova-o. Se falhar, é decisão de desenho (não improvisar no host) |
+| L11 | Tudo o que é Pass 2 (R1–R8, o `AGENTE_URL` no env da loja) | Os comandos só se escrevem contra o código congelado | Revalidar este documento depois do freeze do M2-E |
+
+## Related
+
+- [Como acrescentar uma loja](como-acrescentar-uma-loja.md) — a Fase 2
+  (instalar-loja.sh) e a operação corrente
+- [BETA-ARCHITECTURE §7.2](../architecture/BETA-ARCHITECTURE.md) — o
+  provisionamento em duas fases
+- [`app/CONTRATO-API.md`](../../app/CONTRATO-API.md) — claim, passos,
+  resultado, leases e retry
+- [`app/README.md`](../../app/README.md) — migrations e ordem de deploy do
+  control plane
