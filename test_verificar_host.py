@@ -21,6 +21,7 @@ que o que lê é o que o módulo tem.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import io
 import json
@@ -58,13 +59,41 @@ vh = _carregar_vh()
 UID = 1001
 SLUG = "m2d-ensaio"
 URL = "https://agente.exemplo.pt"
+# O contrato pós-M2-E (o do código integrado) e o histórico do M2-C, que fica
+# como fixture: o preflight tem de ler qualquer um deles tal como está.
 CINCO = ("LOJA_DIR", "REGIME", "DRY_RUN", "AGENT_TOKEN", "AGENTE_URL")
+QUATRO = CINCO[:4]
 
 
 def _token() -> str:
     t = secrets.token_urlsafe(32)
     assert len(t) == 43
     return t
+
+
+def _com_contrato(fonte: str, contrato: tuple) -> str:
+    """O provisionador.py real com a atribuição de CHAVES_ENV trocada por
+    `contrato`. A atribuição é localizada por ast (linhas do nó), não pelo
+    texto do literal — sobrevive a mudanças de formatação ou de chaves."""
+    alvos = [no for no in ast.parse(fonte).body
+             if isinstance(no, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == "CHAVES_ENV" for t in no.targets)]
+    assert len(alvos) == 1, "provisionador.py sem uma atribuição única de CHAVES_ENV"
+    linhas = fonte.splitlines(keepends=True)
+    no = alvos[0]
+    linhas[no.lineno - 1:no.end_lineno] = [f"CHAVES_ENV = {contrato!r}\n"]
+    nova = "".join(linhas)
+    assert _chaves_de(nova) == contrato
+    return nova
+
+
+def _chaves_de(fonte: str) -> tuple:
+    """CHAVES_ENV de uma fonte, avaliado aqui de forma independente do vh."""
+    for no in ast.parse(fonte).body:
+        if isinstance(no, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "CHAVES_ENV" for t in no.targets):
+            return ast.literal_eval(no.value)
+    raise AssertionError("CHAVES_ENV não encontrado")
 
 
 class Arvore:
@@ -92,10 +121,7 @@ class Arvore:
         shutil.copy(RAIZ_REPO / "nucleo" / "config.py", r / "nucleo" / "config.py")
         fonte = (RAIZ_REPO / "provisionador.py").read_text(encoding="utf-8")
         if contrato is not None:
-            fonte = fonte.replace(
-                'CHAVES_ENV = ("LOJA_DIR", "REGIME", "DRY_RUN", "AGENT_TOKEN")',
-                f"CHAVES_ENV = {contrato!r}")
-            assert repr(contrato) in fonte
+            fonte = _com_contrato(fonte, contrato)
         (r / "provisionador.py").write_text(fonte, encoding="utf-8")
         self.contrato = contrato or provisionador.CHAVES_ENV
         (r / "deploy").mkdir()
@@ -116,9 +142,9 @@ class Arvore:
         shutil.copy(RAIZ_REPO / "deploy" / "sincronizar@.service",
                     self.unidades / "sincronizar@.service")
 
-    def escrever_env_loja(self, extra: str = "", sem: str = "") -> None:
+    def escrever_env_loja(self, extra: str = "", sem: str = "", url: str = URL) -> None:
         valores = {"LOJA_DIR": f"lojas/{SLUG}", "REGIME": "ensaio", "DRY_RUN": "true",
-                   "AGENT_TOKEN": self.agent_token, "AGENTE_URL": URL}
+                   "AGENT_TOKEN": self.agent_token, "AGENTE_URL": url}
         linhas = [f"{k}={valores[k]}" for k in self.contrato if k != sem]
         texto = "\n".join(linhas) + "\n# comentário do operador\n" + extra
         (self.raiz / "env" / f"{SLUG}.env").write_text(texto, encoding="utf-8")
@@ -208,10 +234,23 @@ class ContratoDoCodigo(unittest.TestCase):
     def test_chaves_env_sao_as_do_modulo(self):
         self.assertEqual(vh.contrato_env(RAIZ_REPO), provisionador.CHAVES_ENV)
 
+    def test_o_contrato_integrado_e_o_pos_m2e(self):
+        # M2-E Pass 2 acrescentou AGENTE_URL; o HOST_TOKEN nunca é chave da loja.
+        self.assertEqual(provisionador.CHAVES_ENV, CINCO)
+        self.assertNotIn("HOST_TOKEN", provisionador.CHAVES_ENV)
+
+    def test_o_preflight_nao_tem_copia_do_contrato(self):
+        self.assertFalse(hasattr(vh, "CHAVES_ENV"))
+
     def test_um_contrato_de_cinco_chaves_e_lido_tal_como_esta(self):
         a = Arvore(contrato=CINCO)
         self.addCleanup(a.fechar)
         self.assertEqual(vh.contrato_env(a.raiz), CINCO)
+
+    def test_o_contrato_historico_de_quatro_chaves_e_lido_tal_como_esta(self):
+        a = Arvore(contrato=QUATRO)
+        self.addCleanup(a.fechar)
+        self.assertEqual(vh.contrato_env(a.raiz), QUATRO)
 
 
 class Allowlist(unittest.TestCase):
@@ -256,7 +295,7 @@ class Pos(unittest.TestCase):
     def test_provisionamento_correto_passa_sem_imprimir_segredos(self):
         # O env escrito pelo PRÓPRIO provisionador, não uma imitação.
         (self.a.raiz / "env" / f"{SLUG}.env").write_text(
-            provisionador._merge_env(SLUG, self.a.agent_token, "# nota\n"),
+            provisionador._merge_env(SLUG, self.a.agent_token, "# nota\n", URL),
             encoding="utf-8")
         rc, saida = self.a.pos()
         self.assertEqual(rc, 0, saida)
@@ -269,10 +308,21 @@ class Pos(unittest.TestCase):
         _, saida = self.a.pos()
         self.assertRegex(saida, r"WARN\s+seg01\s+SEG-01")
 
-    def test_contrato_pos_m2e_exige_cinco_chaves_do_codigo(self):
-        # Base M2-C (4 chaves) com o contrato pós-M2-E pedido: FAIL — é o gate
-        # que só passa depois da integração do M2-E Pass 2.
+    def test_contrato_pos_m2e_passa_no_codigo_integrado(self):
+        # O gate do runbook no código real (pós-M2-E): as 5 chaves pedidas são
+        # as do provisionador.py instalado, e o env tem-nas bem formadas.
         rc, saida = self.a.pos("--contrato-env", ",".join(CINCO))
+        self.assertEqual(rc, 0, saida)
+        self.assertIn("contrato do código = contrato pedido", saida)
+        self.assertIn("AGENTE_URL https pura", saida)
+        self.assertSemSegredos(saida)
+
+    def test_codigo_de_quatro_chaves_falha_o_contrato_pos_m2e(self):
+        # Código anterior ao M2-E Pass 2 (M2-C, 4 chaves) com o contrato
+        # pós-M2-E pedido: FAIL — o gate apanha um host com código velho.
+        a = Arvore(contrato=QUATRO)
+        self.addCleanup(a.fechar)
+        rc, saida = a.pos("--contrato-env", ",".join(CINCO))
         self.assertEqual(rc, 1)
         self.assertIn("contrato do código ≠ contrato pedido", saida)
 
@@ -292,6 +342,16 @@ class Pos(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("topo do env ≠ contrato", saida)
         self.assertIn("AGENTE_URL em falta ou fora da forma", saida)
+
+    def test_agente_url_fora_da_forma_falha(self):
+        for url in ("http://agente.exemplo.pt", "https://agente.exemplo.pt/v1",
+                    "https://u:p@agente.exemplo.pt", ""):
+            with self.subTest(url=url):
+                self.a.escrever_env_loja(url=url)
+                rc, saida = self.a.pos()
+                self.assertEqual(rc, 1)
+                self.assertIn("AGENTE_URL em falta ou fora da forma", saida)
+                self.assertSemSegredos(saida)
 
     def test_host_token_no_env_da_loja_falha(self):
         self.a.escrever_env_loja(extra=f"HOST_TOKEN={self.a.host_token}\n")
