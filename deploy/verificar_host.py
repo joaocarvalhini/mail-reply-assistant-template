@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Preflight read-only de um host de provisionamento (ensaio M2-D).
 
-    sudo python3 /opt/assistente/deploy/verificar_host.py pre
-    sudo python3 /opt/assistente/deploy/verificar_host.py pre --rede
-    sudo python3 /opt/assistente/deploy/verificar_host.py pos --loja <slug>
-    sudo python3 /opt/assistente/deploy/verificar_host.py pos --loja <slug> \\
+Como root, SEMPRE a partir da cópia root-owned (runbook D.3.0), nunca da
+que está em /opt/assistente/deploy — essa o `assistente` pode reescrever:
+
+    python3 -I /root/mra-bootstrap/deploy/verificar_host.py pre
+    python3 -I /root/mra-bootstrap/deploy/verificar_host.py pre --rede
+    python3 -I /root/mra-bootstrap/deploy/verificar_host.py pos --loja <slug>
+    python3 -I /root/mra-bootstrap/deploy/verificar_host.py pos --loja <slug> \\
         --contrato-env LOJA_DIR,REGIME,DRY_RUN,AGENT_TOKEN,AGENTE_URL
 
 Os gates do runbook (docs/template/como-preparar-um-host.md) passados a
@@ -24,8 +27,13 @@ O que isto NUNCA faz, por construção:
     runbook;
   - mudar o sistema: os subprocessos passam por uma allowlist de leitura
     (`systemctl is-enabled|is-active|show|--version|--failed`, `journalctl`,
-    `timedatectl show`, o python do venv com `-B -c`); não há sudo, nem
+    `timedatectl show`, o python do venv com `-I -B -c`); não há sudo, nem
     enable/start/restart;
+  - executar ou importar como root código que o `assistente` controla: o
+    venv inteiro é dele, por isso o python do venv só corre como ele
+    (`runuser -u assistente --`, em modo isolado `-I`, com ambiente mínimo
+    e cwd `/`); da árvore só se leem bytes (comparações, `ast.parse`), e o
+    script recusa correr como root a partir de dentro dela;
   - falar com a rede sem `--rede`. Com `--rede`: DNS, TLS verificado e um
     POST ao claim SEM Authorization, à espera de 401 (o Worker recusa antes
     de ler ou escrever o que quer que seja);
@@ -160,10 +168,23 @@ class Relatorio:
 # ─────────────────────────────────────────────────────────────────────────────
 
 _SYSTEMCTL_LEITURA = {"is-enabled", "is-active", "show", "--version"}
+# O python do venv: modo isolado (-I: sem PYTHONPATH/PYTHONHOME, sem
+# user-site, sem cwd no sys.path), sem bytecode, só `-c`.
+_PYTHON_ISOLADO = ["-I", "-B", "-c"]
+# Os subprocessos não herdam o ambiente de quem chama (PYTHONPATH, LD_*…).
+AMBIENTE_MINIMO = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C",
+                   "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def comando_permitido(argv: list, python_venv: Optional[str] = None) -> bool:
-    """A allowlist. Tudo o que não está aqui é recusado antes de correr."""
+def _python_venv_isolado(resto: list) -> bool:
+    return len(resto) == 4 and resto[:3] == _PYTHON_ISOLADO
+
+
+def comando_permitido(argv: list, python_venv: Optional[str] = None,
+                      root: bool = False) -> bool:
+    """A allowlist. Tudo o que não está aqui é recusado antes de correr.
+    Com `root`, o python do venv — código que o `assistente` pode reescrever
+    — só passa embrulhado em `runuser -u assistente --`."""
     if not argv:
         return False
     exe, resto = argv[0], argv[1:]
@@ -178,18 +199,36 @@ def comando_permitido(argv: list, python_venv: Optional[str] = None) -> bool:
         return not any(a.split("=", 1)[0] in proibidas for a in resto)
     if exe == "timedatectl":
         return resto[:1] == ["show"]
+    if exe == "runuser":
+        return (python_venv is not None
+                and resto[:4] == ["-u", UTILIZADOR, "--", python_venv]
+                and _python_venv_isolado(resto[4:]))
     if python_venv is not None and exe == python_venv:
-        return resto[:2] == ["-B", "-c"]
+        return not root and _python_venv_isolado(resto)
     return False
 
 
-def correr_real(argv: list, python_venv: Optional[str] = None) -> tuple:
-    if not comando_permitido(argv, python_venv):
+def comando_python_venv(amb: "Ambiente", codigo: str) -> Optional[list]:
+    """O argv para correr `codigo` no python do venv, SEMPRE como
+    `assistente`: como root desce privilégios com runuser; como o próprio
+    `assistente` corre direto; como outro utilizador não corre (None) —
+    seria dar-lhe código que o `assistente` escreve."""
+    base = [amb.python_venv, *_PYTHON_ISOLADO, codigo]
+    if amb.euid == 0:
+        return ["runuser", "-u", UTILIZADOR, "--", *base]
+    uid = amb.uid_de(UTILIZADOR)
+    if uid is not None and amb.euid == uid:
+        return base
+    return None
+
+
+def correr_real(argv: list, python_venv: Optional[str] = None,
+                root: bool = False) -> tuple:
+    if not comando_permitido(argv, python_venv, root):
         raise PermissionError(f"comando fora da allowlist: {argv[0]}")
-    ambiente = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", LC_ALL="C")
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=60,
-                           env=ambiente, errors="replace")
+                           env=dict(AMBIENTE_MINIMO), cwd="/", errors="replace")
     except (OSError, subprocess.SubprocessError) as e:
         return 127, f"{type(e).__name__}"
     return r.returncode, r.stdout
@@ -227,9 +266,10 @@ class Ambiente:
         return str(self.raiz / ".venv" / "bin" / "python")
 
     def run(self, argv: list) -> tuple:
+        root = self.euid == 0
         if self.correr is correr_real:
-            return correr_real(argv, self.python_venv)
-        if not comando_permitido(argv, self.python_venv):
+            return correr_real(argv, self.python_venv, root)
+        if not comando_permitido(argv, self.python_venv, root):
             raise PermissionError(f"comando fora da allowlist: {argv[0]}")
         return self.correr(argv)
 
@@ -455,12 +495,17 @@ def verificar_pre(amb: Ambiente, rede: bool = False) -> Relatorio:
 
     # Python do venv
     py = Path(amb.python_venv)
+    versao = comando_python_venv(
+        amb, "import sys, sqlite3; "
+        "print('%d.%d' % sys.version_info[:2], sqlite3.sqlite_version)")
     if not py.exists():
         rel.falha("python", f"{py} em falta (D.3.3)")
+    elif versao is None:
+        rel.falha("python", f"o python do venv só corre como {UTILIZADOR}: "
+                  "correr este preflight como root (desce privilégios) ou como "
+                  f"{UTILIZADOR}")
     else:
-        rc, saida = amb.run([amb.python_venv, "-B", "-c",
-                             "import sys, sqlite3; "
-                             "print('%d.%d' % sys.version_info[:2], sqlite3.sqlite_version)"])
+        rc, saida = amb.run(versao)
         partes = saida.split()
         if rc != 0 or len(partes) != 2:
             rel.falha("python", "o python do venv não arranca")
@@ -470,8 +515,7 @@ def verificar_pre(amb: Ambiente, rede: bool = False) -> Relatorio:
                           f"python do venv {partes[0]}",
                           f"python do venv {partes[0]} < 3.12")
             rel.info("sqlite", f"sqlite {partes[1]}")
-        rc, _ = amb.run([amb.python_venv, "-B", "-c",
-                         "import httpx, dotenv, anthropic, msal"])
+        rc, _ = amb.run(comando_python_venv(amb, "import httpx, dotenv, anthropic, msal"))
         rel.verificar(rc == 0, "dependencias", "requirements importáveis no venv",
                       "requirements por instalar no venv (D.3.3)")
 
@@ -832,6 +876,18 @@ def verificar_journal(rel: Relatorio, amb: Ambiente, slug: str,
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+ESTE = Path(__file__)
+
+
+def dentro_da_arvore(caminho: Path, raiz: Path) -> bool:
+    """`caminho` (resolvido, symlinks incluídos) está dentro de `raiz`."""
+    try:
+        caminho.resolve().relative_to(raiz.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 def main(argv: Optional[list] = None, amb: Optional[Ambiente] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Preflight read-only do host de provisionamento (M2-D). "
@@ -859,6 +915,11 @@ def main(argv: Optional[list] = None, amb: Optional[Ambiente] = None) -> int:
             print("verificar_host.py só corre no host Linux.", file=sys.stderr)
             return 2
         amb = Ambiente(raiz=args.raiz)
+    if amb.euid == 0 and dentro_da_arvore(ESTE, amb.raiz):
+        print(f"Como root, este script corre da cópia root-owned (runbook D.3.0), "
+              f"nunca de {amb.raiz}: essa o {UTILIZADOR} pode reescrever.",
+              file=sys.stderr)
+        return 2
     if sys.version_info[:2] < PYTHON_MINIMO:
         print(f"INFO  python3 do sistema {sys.version_info[0]}.{sys.version_info[1]}"
               " (< 3.12; o que conta é o do venv)")

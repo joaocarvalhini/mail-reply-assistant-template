@@ -263,7 +263,8 @@ class Allowlist(unittest.TestCase):
         for argv in (["systemctl", "is-enabled", "x.timer"], ["systemctl", "show", "x"],
                      ["systemctl", "--version"], ["systemctl", "--failed", "--no-legend", "--plain"],
                      ["journalctl", "-u", "x", "--no-pager"], ["timedatectl", "show"],
-                     [py, "-B", "-c", "print(1)"]):
+                     [py, "-I", "-B", "-c", "print(1)"],
+                     ["runuser", "-u", "assistente", "--", py, "-I", "-B", "-c", "print(1)"]):
             with self.subTest(argv=argv):
                 self.assertTrue(vh.comando_permitido(argv, py))
 
@@ -273,7 +274,11 @@ class Allowlist(unittest.TestCase):
                      ["systemctl", "restart", "x"], ["systemctl", "daemon-reload"],
                      ["systemctl", "--failed", "stop"], ["journalctl", "--vacuum-time=1s"],
                      ["journalctl", "--rotate"], ["timedatectl", "set-ntp", "true"],
-                     ["sudo", "-n", "x"], ["sh", "-c", "x"], [py, "-c", "x"], [py, "script.py"], []):
+                     ["sudo", "-n", "x"], ["sh", "-c", "x"], [py, "-c", "x"], [py, "script.py"],
+                     [py, "-B", "-c", "x"], [py, "-I", "-B", "-c", "x", "extra"],
+                     ["runuser", "-u", "root", "--", py, "-I", "-B", "-c", "x"],
+                     ["runuser", "-u", "assistente", "--", "/bin/sh", "-I", "-B", "-c", "x"],
+                     ["runuser", "-u", "assistente", "--", py, "-B", "-c", "x"], []):
             with self.subTest(argv=argv):
                 self.assertFalse(vh.comando_permitido(argv, py))
 
@@ -458,11 +463,21 @@ class Pre(unittest.TestCase):
         self.os_release = self.a.base / "os-release"
         self.os_release.write_text('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n',
                                    encoding="utf-8")
+        # O preflight corre como root: o sudoers é lido de um falso.
+        self.sudoers_d = self.a.base / "sudoers.d"
+        self.sudoers_d.mkdir()
+        self.sudoers = self.a.base / "sudoers"
+        self.sudoers.write_text("@includedir /etc/sudoers.d\n", encoding="utf-8")
+        (self.sudoers_d / "mail-reply-assistant").write_text(
+            vh.SUDOERS_ESPERADO + "\n", encoding="utf-8")
+        self.python_como = []
         correr_pos = self.a.correr
 
         def correr(argv):
-            if argv[0].endswith("python"):
-                return 0, "3.13 3.46.1\n" if "print" in argv[3] else ""
+            if argv[0] in ("runuser", self.a.raiz.joinpath(".venv", "bin", "python").as_posix(),
+                           str(self.a.raiz / ".venv" / "bin" / "python")):
+                self.python_como.append(argv)
+                return 0, "3.13 3.46.1\n" if "print" in argv[-1] else ""
             if argv[:2] == ["systemctl", "--version"]:
                 return 0, "systemd 257 (257.7-1)\n"
             if argv[0] == "timedatectl":
@@ -474,6 +489,7 @@ class Pre(unittest.TestCase):
         amb = self.a.ambiente()
         amb.correr, amb.helper, amb.helper_ate = self.correr, self.helper, self.usr
         amb.os_release = self.os_release
+        amb.euid, amb.sudoers, amb.sudoers_d = 0, self.sudoers, self.sudoers_d
         return amb
 
     def pre(self, *extra: str) -> tuple:
@@ -554,6 +570,126 @@ class Pre(unittest.TestCase):
     def test_fora_do_linux_sai_com_2(self):
         with redirect_stdout(io.StringIO()), patch("sys.stderr", io.StringIO()):
             self.assertEqual(vh.main(["pre"]), 2)
+
+
+class RootNaoCorreCodigoDoAssistente(unittest.TestCase):
+    """Finding 1 da review do bootstrap: o venv inteiro (binário, site-
+    packages, .pth) e a árvore /opt/assistente são do `assistente`. Como
+    root, o preflight nunca os executa nem importa — desce privilégios."""
+
+    # A mesma árvore do Pre, sem herdar (e repetir) os testes dele.
+    setUp, ambiente, pre = Pre.setUp, Pre.ambiente, Pre.pre
+
+    RUNBOOK = RAIZ_REPO / "docs" / "template" / "como-preparar-um-host.md"
+    FONTE = RAIZ_REPO / "deploy" / "verificar_host.py"
+
+    def test_como_root_o_venv_so_corre_como_assistente_e_isolado(self):
+        rc, saida = self.pre()
+        self.assertEqual(rc, 0, saida)
+        self.assertEqual(len(self.python_como), 2)
+        py = str(self.a.raiz / ".venv" / "bin" / "python")
+        for argv in self.python_como:
+            with self.subTest(argv=argv):
+                self.assertEqual(argv[:5], ["runuser", "-u", "assistente", "--", py])
+                self.assertEqual(argv[5:8], ["-I", "-B", "-c"])
+
+    def test_nada_da_arvore_e_executado_como_root(self):
+        """Todo o argv que toca na árvore do assistente passa pelo runuser."""
+        self.pre()
+        raiz = str(self.a.raiz)
+        for argv in self.a.comandos + self.python_como:
+            if any(str(a).startswith(raiz) for a in argv):
+                with self.subTest(argv=argv):
+                    self.assertEqual(argv[:4], ["runuser", "-u", "assistente", "--"])
+
+    def test_um_venv_malicioso_nao_chega_a_root(self):
+        """Mesmo que o comando chegasse ao runner real: como root, o python do
+        venv direto é recusado ANTES do subprocess."""
+        py = str(self.a.raiz / ".venv" / "bin" / "python")
+        with patch.object(vh.subprocess, "run",
+                          side_effect=AssertionError("não devia correr")) as run:
+            with self.assertRaises(PermissionError):
+                vh.correr_real([py, "-I", "-B", "-c", "import os"], py, root=True)
+            with self.assertRaises(PermissionError):
+                vh.correr_real(["runuser", "-u", "root", "--", py, "-I", "-B", "-c", "x"],
+                               py, root=True)
+        run.assert_not_called()
+
+    def test_o_subprocess_nao_herda_ambiente_nem_cwd(self):
+        py = str(self.a.raiz / ".venv" / "bin" / "python")
+        visto = {}
+
+        def run(argv, **kw):  # noqa: ANN001, ANN202
+            visto.update(kw, argv=argv)
+            return SimpleNamespace(returncode=0, stdout="")
+        with patch.dict(os.environ, {"PYTHONPATH": "/opt/assistente",
+                                     "LD_PRELOAD": "/opt/assistente/x.so"}), \
+             patch.object(vh.subprocess, "run", side_effect=run):
+            vh.correr_real(["runuser", "-u", "assistente", "--", py, "-I", "-B", "-c", "1"],
+                           py, root=True)
+        self.assertEqual(visto["env"], vh.AMBIENTE_MINIMO)
+        self.assertEqual(visto["cwd"], "/")
+
+    def test_outro_utilizador_nao_corre_o_venv(self):
+        amb = self.ambiente()
+        amb.euid = 1000  # nem root nem o assistente
+        saida = io.StringIO()
+        with redirect_stdout(saida):
+            rc = vh.main(["pre"], amb=amb)
+        self.assertEqual(rc, 1)
+        self.assertIn("o python do venv só corre como assistente", saida.getvalue())
+        self.assertEqual(self.python_como, [])
+
+    def test_como_o_proprio_assistente_corre_direto_e_isolado(self):
+        amb = self.ambiente()
+        amb.euid = UID
+        self.assertEqual(vh.comando_python_venv(amb, "1"),
+                         [amb.python_venv, "-I", "-B", "-c", "1"])
+
+    def test_como_root_recusa_correr_a_copia_da_arvore(self):
+        copia = self.a.raiz / "deploy" / "verificar_host.py"
+        with patch.object(vh, "ESTE", copia), patch("sys.stderr", io.StringIO()) as err, \
+             redirect_stdout(io.StringIO()):
+            rc = vh.main(["pre"], amb=self.ambiente())
+        self.assertEqual(rc, 2)
+        self.assertIn("cópia root-owned", err.getvalue())
+        self.assertEqual(self.a.comandos + self.python_como, [])
+
+    def test_o_verificador_nao_importa_nem_executa_codigo_da_arvore(self):
+        arvore = ast.parse(self.FONTE.read_text(encoding="utf-8"))
+        imports = set()
+        for no in ast.walk(arvore):
+            if isinstance(no, ast.Import):
+                imports |= {a.name.split(".")[0] for a in no.names}
+            elif isinstance(no, ast.ImportFrom):
+                imports.add((no.module or "").split(".")[0])
+        # Só stdlib, e nada que importe ou execute por nome.
+        self.assertLessEqual(imports, set(sys.stdlib_module_names) | {"__future__"})
+        self.assertFalse(imports & {"importlib", "runpy", "imp", "pkgutil", "zipimport"})
+        chamadas = {no.func.id for no in ast.walk(arvore)
+                    if isinstance(no, ast.Call) and isinstance(no.func, ast.Name)}
+        self.assertFalse(chamadas & {"exec", "eval", "compile", "__import__"})
+        atributos = {f"{no.value.id}.{no.attr}" for no in ast.walk(arvore)
+                     if isinstance(no, ast.Attribute) and isinstance(no.value, ast.Name)}
+        self.assertFalse(atributos & {"sys.path", "os.system", "os.popen", "os.execv",
+                                      "os.execvp", "os.spawnv"})
+        for no in ast.walk(arvore):
+            if isinstance(no, ast.keyword) and no.arg == "shell":
+                self.fail("subprocess com shell=")
+
+    def test_o_runbook_so_manda_correr_a_copia_root_owned(self):
+        texto = self.RUNBOOK.read_text(encoding="utf-8")
+        chamadas = re.findall(r"(\S*)verificar_host\.py (?:pre|pos)", texto)
+        self.assertTrue(chamadas)
+        for prefixo in chamadas:
+            with self.subTest(prefixo=prefixo):
+                self.assertEqual(prefixo, "/root/mra-bootstrap/deploy/")
+        self.assertNotIn("/opt/assistente/deploy/verificar_host.py", texto)
+        self.assertNotRegex(texto, r"sudo python3 \S*verificar_host")
+        docstring = self.FONTE.read_text(encoding="utf-8").split('"""', 2)[1]
+        for prefixo in re.findall(r"(\S*)verificar_host\.py (?:pre|pos)", docstring):
+            with self.subTest(docstring=prefixo):
+                self.assertEqual(prefixo, "/root/mra-bootstrap/deploy/")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

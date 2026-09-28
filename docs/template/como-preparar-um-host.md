@@ -216,13 +216,13 @@ root-owned (pela mesma razão de D.3.0: root não corre código que o
 `assistente` possa reescrever):
 
 ```bash
-python3 /root/mra-bootstrap/deploy/verificar_host.py pre
+python3 -I /root/mra-bootstrap/deploy/verificar_host.py pre
 ```
 
 Esperado: `RESULTADO: PASS`. O `WARN seg01` aparece sempre enquanto o
 host e o runtime partilharem o UID; não bloqueia o preflight, mas o ensaio
 só avança com o G0 registado. Depois da rede e do control plane (C4, F.2):
-`python3 /root/mra-bootstrap/deploy/verificar_host.py pre --rede`.
+`python3 -I /root/mra-bootstrap/deploy/verificar_host.py pre --rede`.
 
 **Voltar a correr** depois de um envio novo: D.3.0 e D.3.2 do mesmo commit, e
 `preparar-host.sh instalar` — atualiza o helper e as units que o commit mudou,
@@ -284,8 +284,8 @@ Pré-requisito: C0–C8 verificados e D completo.
 1. **Snapshot «antes»** (evidência L): `sha256sum` das units instaladas e do
    helper; `ls -la /opt/assistente /opt/assistente/env`; estado do job em D1
    (C6).
-2. **Prova de rede e de rota sem credencial** — smoke G2, ou
-   `sudo python3 deploy/verificar_host.py pre --rede` (a única forma do
+2. **Prova de rede e de rota sem credencial** — smoke G2, ou, como root,
+   `python3 -I /root/mra-bootstrap/deploy/verificar_host.py pre --rede` (a única forma do
    preflight que sai para a rede: DNS, TLS verificado e o claim **sem**
    Authorization, à espera de `401` JSON).
 3. **Go:** `systemctl enable --now provisionador.timer`. O timer tem
@@ -339,7 +339,14 @@ um segredo. **Só leitura:** não escreve ficheiros nem bases (SQLite em
 show`), e **por omissão não faz nenhuma chamada remota** — a rede é opt-in
 com `--rede`. Os tokens são lidos para memória e só saem booleanos e
 contagens. Só stdlib: corre com o `python3` do sistema, como root (para ler
-o journal e os sudoers). **Não abre bases SQLite**: cada base tem um único
+o journal e os sudoers), e **só da cópia root-owned**
+`/root/mra-bootstrap/deploy/verificar_host.py` (D.3.0) — como root recusa
+correr a cópia de `/opt/assistente/deploy/`, que o `assistente` pode
+reescrever. Nenhum código que o `assistente` controla corre ou é importado
+como root: o venv inteiro é dele, por isso os checks que precisam do python
+do venv (versão, requirements importáveis) descem privilégios —
+`runuser -u assistente -- .venv/bin/python -I -B -c …`, com ambiente mínimo e
+cwd `/`; da árvore só se leem bytes. **Não abre bases SQLite**: cada base tem um único
 módulo dono do seu SQL (gate `SqlNumSitioSo` do `test_assistente.py`) e o
 preflight não é um deles — o conteúdo e a integridade do ledger e das bases
 (G5, G9) verificam-se com os snippets abaixo.

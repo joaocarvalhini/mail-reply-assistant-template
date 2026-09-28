@@ -352,11 +352,11 @@ elif [ ! -x "$PY" ]; then
   falhar "$VENV existe mas sem bin/python (venv partido). Não é apagado aqui: mv $VENV $VENV.partido e voltar a correr."
 fi
 [ "$(stat -c %U -- "$VENV")" = "$UTILIZADOR" ] || falhar "$VENV não pertence a $UTILIZADOR"
-versao_venv="$(como_app "$PY" -B -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+versao_venv="$(como_app "$PY" -I -B -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
 versao_ok "$versao_venv" "$PYTHON_MINIMO" || falhar "o python do venv é $versao_venv < $PYTHON_MINIMO"
-como_app "$PY" -m pip install --no-cache-dir --disable-pip-version-check --no-input --quiet \
+como_app "$PY" -I -m pip install --no-cache-dir --disable-pip-version-check --no-input --quiet \
   -r "$RAIZ/requirements.txt"
-como_app "$PY" -B -c 'import httpx, dotenv, anthropic, msal, sqlite3' \
+como_app "$PY" -I -B -c 'import httpx, dotenv, anthropic, msal, sqlite3' \
   || falhar "os requirements não importam no venv"
 ok "venv $versao_venv com os requirements"
 
@@ -495,12 +495,12 @@ Falta, por esta ordem (runbook E.2 e D.3.9):
 
   1. env/.host.env — o HOST_TOKEN colado no stdin, nunca em argv:
        sudo -u $UTILIZADOR sh -c 'umask 077; set -C; cat > $RAIZ/env/.host.env'
-  2. python3 $AQUI/verificar_host.py pre
+  2. python3 -I $AQUI/verificar_host.py pre
 FIM
 else
   cat <<FIM
 A seguir (runbook D.3.9):
 
-  python3 $AQUI/verificar_host.py pre
+  python3 -I $AQUI/verificar_host.py pre
 FIM
 fi
