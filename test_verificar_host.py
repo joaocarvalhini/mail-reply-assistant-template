@@ -26,15 +26,18 @@ import importlib.util
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import patch
 
 import provisionador
@@ -551,6 +554,241 @@ class Pre(unittest.TestCase):
     def test_fora_do_linux_sai_com_2(self):
         with redirect_stdout(io.StringIO()), patch("sys.stderr", io.StringIO()):
             self.assertEqual(vh.main(["pre"]), 2)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# deploy/preparar-host.sh — o bootstrap que deixa o `pre` verde
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _bash_seguro() -> Optional[str]:
+    """Um bash que corre scripts deste repositório: o /bin/bash no Linux, o
+    do Git for Windows no Windows. Nunca o `bash` do PATH no Windows — é o
+    do WSL, que corre noutra máquina e parte por razões que não são deste
+    código."""
+    if os.name != "nt":
+        return "/bin/bash" if Path("/bin/bash").exists() else None
+    git = shutil.which("git")
+    if not git:
+        return None
+    # Git\cmd\git.exe ou Git\mingw64\bin\git.exe → Git\bin\bash.exe
+    for pasta in Path(git).resolve().parents[:3]:
+        candidato = pasta / "bin" / "bash.exe"
+        if candidato.exists() and (pasta / "usr" / "bin").is_dir():
+            return str(candidato)
+    return None
+
+
+class PrepararHost(unittest.TestCase):
+    """O bootstrap corre como root num host real, e aqui não há host: o que
+    se prova é estático (paridade, ordem, allowlist, o que nunca faz) mais o
+    que é seguro correr em qualquer máquina — `bash -n` e a recusa de
+    argumentos, que acontece antes de o script olhar para o sistema."""
+
+    SCRIPT = RAIZ_REPO / "deploy" / "preparar-host.sh"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.texto = cls.SCRIPT.read_text(encoding="utf-8").replace("\r\n", "\n")
+        cls.linhas = cls.texto.splitlines()
+        # O código que corre: sem comentários nem o corpo dos heredocs (que
+        # são texto para o operador, não comandos).
+        codigo, dentro = [], False
+        for linha in cls.linhas:
+            if dentro:
+                dentro = linha.strip() != "FIM"
+                continue
+            if "<<FIM" in linha or "<<'FIM'" in linha:
+                dentro = True
+            if not linha.lstrip().startswith("#"):
+                codigo.append(linha)
+        cls.codigo = codigo
+
+    def var(self, nome: str) -> str:
+        m = re.search(rf"^{nome}=(.*)$", self.texto, re.MULTILINE)
+        self.assertIsNotNone(m, nome)
+        return m.group(1).strip("'\"")
+
+    def lista(self, nome: str) -> tuple:
+        return tuple(self.var(nome).strip("()").split())
+
+    # ── paridade com o preflight e com o provisionador ──────────────────
+
+    def test_caminhos_e_regra_iguais_aos_do_preflight(self):
+        self.assertEqual(self.var("RAIZ"), str(vh.RAIZ_PADRAO).replace("\\", "/"))
+        self.assertEqual(self.var("UTILIZADOR"), vh.UTILIZADOR)
+        self.assertEqual(self.var("HELPER"), vh.HELPER.as_posix())
+        self.assertEqual(self.var("HELPER"), provisionador.HELPER_SINCRONIZAR.as_posix())
+        self.assertEqual(self.var("REGRA_SUDOERS"), vh.SUDOERS_ESPERADO)
+        self.assertEqual(self.lista("UNIDADES"), vh.UNIDADES)
+        self.assertEqual(self.var("PYTHON_MINIMO"), "%d.%d" % vh.PYTHON_MINIMO)
+        self.assertEqual(int(self.var("SYSTEMD_MINIMO")), vh.SYSTEMD_MINIMO)
+
+    def test_a_regra_do_sudoers_e_a_do_cabecalho_do_helper(self):
+        helper = (RAIZ_REPO / "deploy" / "ativar-sincronizar.sh").read_text(encoding="utf-8")
+        self.assertIn(self.var("REGRA_SUDOERS"), helper)
+
+    def test_utilizador_e_raiz_sao_os_das_units(self):
+        for unit in self.lista("UNIDADES"):
+            if not unit.endswith(".service"):
+                continue
+            texto = (RAIZ_REPO / "deploy" / unit).read_text(encoding="utf-8")
+            with self.subTest(unit=unit):
+                self.assertIn(f"User={self.var('UTILIZADOR')}\n", texto)
+                self.assertIn(f"WorkingDirectory={self.var('RAIZ')}\n", texto)
+                self.assertIn(f"ExecStart={self.var('RAIZ')}/.venv/bin/python ", texto)
+
+    # ── o que nunca faz ─────────────────────────────────────────────────
+
+    def test_systemctl_so_pela_allowlist_de_leitura(self):
+        """Nenhuma linha invoca o systemctl diretamente além do `sc` (e do
+        `--version`); a allowlist do `sc` não tem nada que ative."""
+        diretas = [l.strip() for l in self.codigo
+                   if re.search(r"(^|[;&|{]|\$\(|\bthen|\bdo)\s*(/bin/)?systemctl\s", l)]
+        self.assertEqual(diretas, [
+            '/bin/systemctl "$@"',
+            "versao_systemd=\"$(/bin/systemctl --version | awk 'NR==1 {print $2}')\""])
+        m = re.search(r"sc\(\) \{\n  case \"\$\{1:-\}\" in\n    ([^)]*)\)", self.texto)
+        self.assertIsNotNone(m)
+        self.assertEqual(set(m.group(1).split("|")),
+                         {"daemon-reload", "is-enabled", "is-active", "show", "list-units"})
+        usados = set(re.findall(r"\bsc\s+([a-z-]+)", "\n".join(self.codigo)))
+        self.assertLessEqual(usados, set(m.group(1).split("|")))
+
+    def test_nunca_ativa_nada(self):
+        codigo = "\n".join(self.codigo)
+        for proibido in ("enable", "start", "restart", "reenable", "unmask", "--now"):
+            with self.subTest(proibido=proibido):
+                self.assertNotRegex(codigo, rf"\bsc\s+{re.escape(proibido)}\b")
+        # O GO é humano e está no fim do runbook, não aqui.
+        self.assertIn("provisionador.timer disabled — o GO é o passo F.3", self.texto)
+
+    def test_nao_le_nem_escreve_segredos(self):
+        """O env/.host.env só aparece para verificar dono e modo; o
+        HOST_TOKEN só no texto para o operador (heredoc), nunca no código."""
+        for l in self.codigo:
+            if "host.env" in l:
+                with self.subTest(linha=l.strip()):
+                    self.assertRegex(l.strip(), r"^(if verificar_secreto |ok \")")
+            with self.subTest(linha=l.strip()):
+                self.assertNotIn("HOST_TOKEN", l)
+                self.assertNotIn("AGENT_TOKEN", l)
+        self.assertIn("set -C; cat > $RAIZ/env/.host.env", self.texto)
+
+    def test_so_aceita_o_modo_como_argumento(self):
+        self.assertIn('[ "$#" -eq 1 ] || uso', self.texto)
+        self.assertIn("base|instalar) MODO=\"$1\" ;;", self.texto)
+        # A recusa vem antes de qualquer coisa que olhe para o sistema.
+        self.assertLess(self.texto.index('[ "$#" -eq 1 ] || uso'),
+                        self.texto.index('passo "0 · root e cópia root-owned"'))
+
+    def test_nao_apaga(self):
+        codigo = "\n".join(self.codigo)
+        for proibido in (r"\brm -r", r"\brm -fr", r"\buserdel\b", r"\bgroupdel\b",
+                         r"\bdeluser\b", r"\bgit clean\b", r"\btruncate\b"):
+            with self.subTest(proibido=proibido):
+                self.assertNotRegex(codigo, proibido)
+        rms = [l.strip() for l in self.codigo if re.search(r"\brm\s", l)]
+        self.assertTrue(rms)
+        for l in rms:
+            with self.subTest(linha=l):
+                self.assertIn('rm -f -- "$tmp"', l)
+
+    def test_root_nao_escreve_dentro_da_arvore(self):
+        """Dentro de /opt/assistente só escreve o `assistente` (como_app); a
+        única escrita root é criar a própria pasta, num /opt root-owned."""
+        mutaveis = re.compile(r"\b(install|mkdir|chmod|chown|mv|cp|ln|tee)\b|>")
+        for l in self.codigo:
+            if ("$RAIZ" in l or "$VENV" in l) and mutaveis.search(l.split('"', 1)[0] + l):
+                base = l.strip()
+                if base.startswith(("falhar", "ok ", "aviso", "feito", "||", "[", "for ",
+                                    "case", "arvore=", "VENV=", "PY=", "verificar_secreto",
+                                    "if ", "pasta_da_app", "-r ", "echo")):
+                    continue
+                with self.subTest(linha=base):
+                    self.assertTrue(
+                        base.startswith("como_app ")
+                        or base == 'install -d -o "$UTILIZADOR" -g "$UTILIZADOR" -m 0750 -- "$RAIZ"',
+                        base)
+
+    def test_corre_de_uma_copia_root_owned(self):
+        self.assertIn('"$RAIZ"/*)', self.texto)
+        self.assertIn('componente_root "$AQUI/preparar-host.sh" f', self.texto)
+        # As fontes das escritas privilegiadas são a cópia, nunca a árvore.
+        for l in self.codigo:
+            if "instalar_root " in l and not l.strip().startswith("instalar_root()"):
+                with self.subTest(linha=l.strip()):
+                    self.assertIn('"$AQUI/', l)
+
+    # ── ordem ───────────────────────────────────────────────────────────
+
+    def test_ordem_do_instalar(self):
+        t = self.texto
+        mesmo_commit = t.index('cmp -s -- "$AQUI/$f" "$arvore"')
+        primeira_escrita = t.index('pasta_da_app "$RAIZ/env" 700 sim')
+        venv = t.index('como_app "$PYTHON_SISTEMA" -m venv "$VENV"')
+        helper = t.index('instalar_root "$AQUI/ativar-sincronizar.sh" "$HELPER" 0755')
+        sudoers = t.index('mv -f -- "$tmp" "$SUDOERS"')
+        valida = t.index('visudo -cqf "$tmp"')
+        units = t.rindex('instalar_root "$AQUI/$u" "$destino" 0644')
+        reload = t.index("sc daemon-reload")
+        final = t.index("sc is-enabled provisionador.timer")
+        self.assertLess(t.index('if [ "$MODO" = base ]; then'), mesmo_commit)
+        self.assertLess(mesmo_commit, primeira_escrita)
+        self.assertLess(primeira_escrita, venv)
+        self.assertLess(venv, helper)       # o verify das units quer o python do venv
+        self.assertLess(helper, valida)
+        self.assertLess(valida, sudoers)    # nada entra no sudoers.d sem o visudo
+        self.assertLess(sudoers, units)
+        self.assertLess(units, reload)
+        self.assertLess(reload, final)
+
+    def test_divergencias_perigosas_param(self):
+        for frase in ("é um symlink", "não pertence a root", "é escrito por group/other",
+                      "venv partido", "não é só a regra do helper",
+                      "isto não é um host novo", "commits diferentes",
+                      "mais grupos do que o seu", "não pertence a $UTILIZADOR"):
+            with self.subTest(frase=frase):
+                self.assertIn(frase, self.texto)
+
+    # ── o que se pode correr aqui ───────────────────────────────────────
+
+    def test_sai_em_lf_mesmo_de_um_checkout_windows(self):
+        """O `git archive` do enviar.sh aplica a conversão do checkout: sem
+        eol=lf, um checkout com autocrlf=true enviava `#!/bin/bash\\r`."""
+        if not shutil.which("git"):
+            self.skipTest("sem git")
+        caminhos = ["deploy/preparar-host.sh", "deploy/ativar-sincronizar.sh",
+                    "deploy/enviar.sh", "deploy/instalar-loja.sh",
+                    *[f"deploy/{u}" for u in vh.UNIDADES]]
+
+        r = subprocess.run(["git", "check-attr", "eol", "--", *caminhos],
+                           cwd=RAIZ_REPO, capture_output=True, text=True, check=True)
+        for linha in r.stdout.splitlines():
+            with self.subTest(linha=linha):
+                self.assertTrue(linha.endswith(": eol: lf"), linha)
+
+    def test_sintaxe_bash(self):
+        bash = _bash_seguro()
+        if bash is None:
+            self.skipTest("sem bash seguro nesta máquina")
+
+        r = subprocess.run([bash, "-n"], input=self.texto, capture_output=True,
+                           text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_argumentos_invalidos_saem_com_2_antes_de_olhar_para_o_sistema(self):
+        bash = _bash_seguro()
+        if bash is None:
+            self.skipTest("sem bash seguro nesta máquina")
+
+        for argv in ([], ["tudo"], ["instalar", "--token"], ["base", "x"]):
+            with self.subTest(argv=argv):
+                r = subprocess.run([bash, str(self.SCRIPT), *argv], capture_output=True,
+                                   text=True, encoding="utf-8", timeout=60)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("uso:", r.stderr)
+                self.assertNotIn("==", r.stdout)  # nenhum passo começou
 
 
 if __name__ == "__main__":
