@@ -197,42 +197,67 @@ esses pedidos vão sempre primeiro ao Worker.
   (nem por wildcard `*.mailreplyassistant.com`): o plano de agente é só
   bearer (§3.7). Confirmar em *Zero Trust → Access → Applications*;
 - a conta em que o wrangler está autenticado tem de ser a dona da zona e das
-  duas D1 (`npx wrangler whoami`).
+  duas D1 (`npx.cmd wrangler whoami` no PowerShell).
 
 **Sequência** (a ordem importa: migrations antes do código, §«Ordem
 operacional de deploy» acima):
 
-```bash
+```powershell
+# Executar na mesma sessão PowerShell 5.1, a partir de app/. Parar perante qualquer falha.
+function Confirmar-CodigoSaida { if ($LASTEXITCODE -ne 0) { throw "Comando falhou (exit $LASTEXITCODE)." } }
+
 # 0. Conta certa e ponto de restauro da APP D1 (anotar o bookmark).
-npx wrangler whoami
-npx wrangler d1 time-travel info mail-reply-assistant-app
+npx.cmd wrangler whoami
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 time-travel info mail-reply-assistant-app
+Confirmar-CodigoSaida
 
 # 1. Migrations: listar as pendentes, aplicar, verificar.
-npx wrangler d1 migrations list mail-reply-assistant-app --remote
-npx wrangler d1 migrations apply mail-reply-assistant-app --remote
-npx wrangler d1 migrations list mail-reply-assistant-app --remote   # → «No migrations to apply»
-npx wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT name FROM d1_migrations ORDER BY id"
+npx.cmd wrangler d1 migrations list mail-reply-assistant-app --remote
+Confirmar-CodigoSaida
+# Conferir a conta, a APP D1 e a lista antes da primeira escrita remota.
+npx.cmd wrangler d1 migrations apply mail-reply-assistant-app --remote
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 migrations list mail-reply-assistant-app --remote   # → «No migrations to apply»
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT name FROM d1_migrations ORDER BY id"
+Confirmar-CodigoSaida
 #   → 0001_schema.sql … 0005_command_attempts.sql, por esta ordem e só estas
-npx wrangler d1 execute mail-reply-assistant-app --remote --command "PRAGMA table_info(commands)"
+npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "PRAGMA table_info(commands)"
+Confirmar-CodigoSaida
 #   → inclui claim_nonce, lease_expires_at, available_at e queue_seq (0005)
 
 # 2. DNS proxied de `agente` e verificação do Access — painel (ver acima).
 
 # 3. Build do dashboard e deploy do Worker (rota incluída).
-cd ui && npm ci && npm run build && cd ..
-npx wrangler deploy --dry-run        # só local: confere bindings e rotas
-npx wrangler deploy
-npx wrangler deployments list
+Push-Location ui
+try {
+  npm.cmd ci
+  Confirmar-CodigoSaida
+  npm.cmd run build
+  Confirmar-CodigoSaida
+} finally { Pop-Location }
+npx.cmd wrangler deploy --dry-run        # só local: confere bindings e rotas
+Confirmar-CodigoSaida
+npx.cmd wrangler deploy
+Confirmar-CodigoSaida
+npx.cmd wrangler deployments list
+Confirmar-CodigoSaida
 
 # 4. Smoke da rota (G2): sem credencial, 401 JSON antes de qualquer escrita.
-curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -X POST https://agente.mailreplyassistant.com/v1/provisioning/claim
+curl.exe -sS -o NUL -w '%{http_code} %{content_type}\n' -X POST https://agente.mailreplyassistant.com/v1/provisioning/claim
+Confirmar-CodigoSaida
 #   → 401 application/json. HTML ou 200 = rota errada (SPA no hostname de agente).
-curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://agente.mailreplyassistant.com/
+curl.exe -sS -o NUL -w '%{http_code} %{content_type}\n' https://agente.mailreplyassistant.com/
+Confirmar-CodigoSaida
 #   → nunca 200 HTML: fora de /v1/* o hostname não tem Worker nem assets.
 
 # 5. Registo do host no pool beta (C5). O HOST_TOKEN sai UMA vez, no fim.
-node scripts/registar-host.mjs --nome <host> --pool beta --remote
-npx wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, nome, pool, visto_em FROM hosts WHERE nome = '<host>'"
+$NomeHostM2D = 'beta-1'  # substituir pelo nome real, validado pelo script
+node scripts/registar-host.mjs --nome $NomeHostM2D --pool beta --remote
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, nome, pool, visto_em FROM hosts WHERE nome = '$NomeHostM2D'"
+Confirmar-CodigoSaida
 ```
 
 O `registar-host.mjs` recusa correr sem `idx_hosts_nome` (0002) e recusa um
@@ -252,8 +277,11 @@ ad-hoc em `provisioning_jobs`, sem endpoint admin e sem contornar o Access:
 2. **Convite** — o único passo operacional, porque `criarClaim()` não tem
    outro caller:
 
-   ```bash
-   node scripts/emitir-convite.mjs --email <email do operador> --onboarding <id> --remote
+   ```powershell
+   $EmailOperador = 'operador@exemplo.pt'  # substituir pelo email usado no Access
+   $OnboardingId = '00000000-0000-4000-8000-000000000000'  # substituir pelo id da INTAKE
+   node scripts/emitir-convite.mjs --email $EmailOperador --onboarding $OnboardingId --remote
+   Confirmar-CodigoSaida
    ```
 
    Corre o `criarClaim()` canónico e leva ao wrangler só o SQL com o hash.
@@ -261,7 +289,8 @@ ad-hoc em `provisioning_jobs`, sem endpoint admin e sem contornar o Access:
    `onb.nome_loja` ou com um nome que não dá slug; um onboarding que já deu
    loja; convites pendentes do mesmo onboarding — dois links usados davam
    duas lojas e dois jobs no pool (C6). `--substituir-pendentes` expira os
-   pendentes antes de emitir o novo. O link
+   pendentes e emite o novo num batch D1. O próprio INSERT confirma que o
+   onboarding ainda está elegível, mesmo se o preflight ficou desatualizado. O link
    `https://app.mailreplyassistant.com/claim#<token>` é impresso **uma vez**,
    depois do INSERT confirmado: abre-se logo no browser, não se copia.
 3. **Claim no browser:** abrir o link → Access (OTP para esse email) → a loja
@@ -270,8 +299,9 @@ ad-hoc em `provisioning_jobs`, sem endpoint admin e sem contornar o Access:
    o passo fecha, o Worker cria o job — `pending`, pool `beta`, sem
    `host_id`, payload `provisionar/3` sem token. Verificar (C6/C7):
 
-   ```bash
-   npx wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, store_id, estado, pool, host_id, attempts, created_at FROM provisioning_jobs WHERE pool = 'beta' AND estado IN ('pending','running')"
+   ```powershell
+   npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, store_id, estado, pool, host_id, attempts, created_at FROM provisioning_jobs WHERE pool = 'beta' AND estado IN ('pending','running')"
+   Confirmar-CodigoSaida
    #   → uma única linha: a do job de teste, pending, host_id NULL, attempts 0
    ```
 
