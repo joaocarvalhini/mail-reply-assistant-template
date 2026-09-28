@@ -169,6 +169,146 @@ O procedimento, as versões e o resultado estão em
 smoke não faz parte do `npm test` — obriga a instalar o wrangler, e a app não
 tem dependências; repete-se quando as SQL centrais do ledger mudarem.
 
+## Deploy do plano de agente (M2-D)
+
+O lado control plane do primeiro host real. Nada disto corre no `npm test`:
+são comandos para o operador, em `app/`, com o wrangler autenticado na conta
+certa. O runbook do host é
+[`docs/template/como-preparar-um-host.md`](../docs/template/como-preparar-um-host.md)
+(precondições C2–C7 e gate G2).
+
+**Rota.** O `wrangler.toml` publica
+`agente.mailreplyassistant.com/v1/*` como rota de zona path-qualified
+(`zone_name = "mailreplyassistant.com"`), ao lado do custom domain da app —
+nunca `custom_domain` para o hostname de agente (`tests/wrangler-agente.test.js`
+recusa-o). O `wrangler deploy` avisa que a rota «will attempt to serve Assets
+on a configured path»: é o aviso genérico de uma rota com path num Worker com
+Static Assets, e não se aplica — `run_worker_first` inclui `/v1/*`, por isso
+esses pedidos vão sempre primeiro ao Worker.
+
+**O que depende da conta Cloudflare** (não versionado, não inventado aqui):
+
+- o **registo DNS proxied** de `agente` na zona. Uma rota de zona não cria
+  DNS: sem registo o hostname não resolve. No painel: *DNS → Records → Add
+  record*, tipo `AAAA`, nome `agente`, conteúdo `100::`, **Proxied** (o
+  endereço é o descartável da documentação da Cloudflare para hostnames só
+  servidos por Workers — o pedido nunca chega a origem nenhuma);
+- **nenhuma aplicação Access** pode cobrir `agente.mailreplyassistant.com`
+  (nem por wildcard `*.mailreplyassistant.com`): o plano de agente é só
+  bearer (§3.7). Confirmar em *Zero Trust → Access → Applications*;
+- a conta em que o wrangler está autenticado tem de ser a dona da zona e das
+  duas D1 (`npx.cmd wrangler whoami` no PowerShell).
+
+**Sequência** (a ordem importa: migrations antes do código, §«Ordem
+operacional de deploy» acima):
+
+```powershell
+# Executar na mesma sessão PowerShell 5.1, a partir de app/. Parar perante qualquer falha.
+function Confirmar-CodigoSaida { if ($LASTEXITCODE -ne 0) { throw "Comando falhou (exit $LASTEXITCODE)." } }
+
+# 0. Conta certa e ponto de restauro da APP D1 (anotar o bookmark).
+npx.cmd wrangler whoami
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 time-travel info mail-reply-assistant-app
+Confirmar-CodigoSaida
+
+# 1. Migrations: listar as pendentes, aplicar, verificar.
+npx.cmd wrangler d1 migrations list mail-reply-assistant-app --remote
+Confirmar-CodigoSaida
+# Conferir a conta, a APP D1 e a lista antes da primeira escrita remota.
+npx.cmd wrangler d1 migrations apply mail-reply-assistant-app --remote
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 migrations list mail-reply-assistant-app --remote   # → «No migrations to apply»
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT name FROM d1_migrations ORDER BY id"
+Confirmar-CodigoSaida
+#   → 0001_schema.sql … 0005_command_attempts.sql, por esta ordem e só estas
+npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "PRAGMA table_info(commands)"
+Confirmar-CodigoSaida
+#   → inclui claim_nonce, lease_expires_at, available_at e queue_seq (0005)
+
+# 2. DNS proxied de `agente` e verificação do Access — painel (ver acima).
+
+# 3. Build do dashboard e deploy do Worker (rota incluída).
+Push-Location ui
+try {
+  npm.cmd ci
+  Confirmar-CodigoSaida
+  npm.cmd run build
+  Confirmar-CodigoSaida
+} finally { Pop-Location }
+npx.cmd wrangler deploy --dry-run        # só local: confere bindings e rotas
+Confirmar-CodigoSaida
+npx.cmd wrangler deploy
+Confirmar-CodigoSaida
+npx.cmd wrangler deployments list
+Confirmar-CodigoSaida
+
+# 4. Smoke da rota (G2): sem credencial, 401 JSON antes de qualquer escrita.
+curl.exe -sS -o NUL -w '%{http_code} %{content_type}\n' -X POST https://agente.mailreplyassistant.com/v1/provisioning/claim
+Confirmar-CodigoSaida
+#   → 401 application/json. HTML ou 200 = rota errada (SPA no hostname de agente).
+curl.exe -sS -o NUL -w '%{http_code} %{content_type}\n' https://agente.mailreplyassistant.com/
+Confirmar-CodigoSaida
+#   → nunca 200 HTML: fora de /v1/* o hostname não tem Worker nem assets.
+
+# 5. Registo do host no pool beta (C5). O HOST_TOKEN sai UMA vez, no fim.
+$NomeHostM2D = 'beta-1'  # substituir pelo nome real, validado pelo script
+node scripts/registar-host.mjs --nome $NomeHostM2D --pool beta --remote
+Confirmar-CodigoSaida
+npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, nome, pool, visto_em FROM hosts WHERE nome = '$NomeHostM2D'"
+Confirmar-CodigoSaida
+```
+
+O `registar-host.mjs` recusa correr sem `idx_hosts_nome` (0002) e recusa um
+pool onde o control plane não cria jobs (só `beta`, o `POOL_PADRAO`) sem
+`--permitir-pool-novo` — uma gralha no pool era um host registado que nunca
+recebe trabalho. Nome repetido falha no INSERT e não imprime token. Se o
+wrangler falhar DEPOIS de o INSERT chegar à base, a linha fica sem token
+conhecido: apaga-se à mão (runbook, L7) antes de repetir.
+
+**Loja e job de teste (C7).** Pelo fluxo canónico do produto — sem SQL
+ad-hoc em `provisioning_jobs`, sem endpoint admin e sem contornar o Access:
+
+1. **Onboarding de teste** na INTAKE, pelo formulário público do website
+   (`POST /api/onboarding`), com um nome de loja inequivocamente de ensaio.
+   A resposta traz o `id`; também se lê em `GET /api/admin/onboardings`
+   (`website/README.md`).
+2. **Convite** — o único passo operacional, porque `criarClaim()` não tem
+   outro caller:
+
+   ```powershell
+   $EmailOperador = 'operador@exemplo.pt'  # substituir pelo email usado no Access
+   $OnboardingId = '00000000-0000-4000-8000-000000000000'  # substituir pelo id da INTAKE
+   node scripts/emitir-convite.mjs --email $EmailOperador --onboarding $OnboardingId --remote
+   Confirmar-CodigoSaida
+   ```
+
+   Corre o `criarClaim()` canónico e leva ao wrangler só o SQL com o hash.
+   Antes de escrever, recusa (leitura apenas): um onboarding sem
+   `onb.nome_loja` ou com um nome que não dá slug; um onboarding que já deu
+   loja; convites pendentes do mesmo onboarding — dois links usados davam
+   duas lojas e dois jobs no pool (C6). `--substituir-pendentes` expira os
+   pendentes e emite o novo num batch D1. O próprio INSERT confirma que o
+   onboarding ainda está elegível, mesmo se o preflight ficou desatualizado. O link
+   `https://app.mailreplyassistant.com/claim#<token>` é impresso **uma vez**,
+   depois do INSERT confirmado: abre-se logo no browser, não se copia.
+3. **Claim no browser:** abrir o link → Access (OTP para esse email) → a loja
+   nasce com o operador como `owner`.
+4. **Wizard, passo «Loja»:** confirmar os campos críticos e submeter. Quando
+   o passo fecha, o Worker cria o job — `pending`, pool `beta`, sem
+   `host_id`, payload `provisionar/3` sem token. Verificar (C6/C7):
+
+   ```powershell
+   npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, store_id, estado, pool, host_id, attempts, created_at FROM provisioning_jobs WHERE pool = 'beta' AND estado IN ('pending','running')"
+   Confirmar-CodigoSaida
+   #   → uma única linha: a do job de teste, pending, host_id NULL, attempts 0
+   ```
+
+O `tests/m2d-control-plane.test.js` prova esta composição ponta a ponta em
+memória: os dois scripts contra D1 com SQL real, o fluxo canónico pelo
+Worker e o protocolo do host no hostname lido do `wrangler.toml`.
+
 ## O que NÃO está aqui (macros seguintes)
 
 Passos 2–6 do wizard, `provisionador.py` e `sincronizar.py` (M2), OAuth
