@@ -38,3 +38,35 @@ export function executarWrangler(argv) {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
 }
+
+// `d1 execute --json` devolve uma entrada por statement. O Wrangler pode
+// terminar com exit 0 mesmo que a resposta não prove a operação esperada;
+// nenhum caller deve inferir sucesso a partir de texto ou de stdout vazio.
+export function resultadosD1(saida, statements = 1) {
+  let documento;
+  try {
+    documento = JSON.parse(saida);
+  } catch {
+    throw new Error('Resposta do wrangler não compreendida (esperado JSON de d1 execute --json).');
+  }
+  if (!Array.isArray(documento) || documento.length !== statements) {
+    throw new Error('Resposta do wrangler não compreendida (número de statements inesperado).');
+  }
+  for (const resultado of documento) {
+    if (!resultado || typeof resultado !== 'object' || Array.isArray(resultado)
+      || Object.hasOwn(resultado, 'error') || resultado.success !== true
+      || !Array.isArray(resultado.results)) {
+      throw new Error('O wrangler não confirmou o sucesso de todas as statements.');
+    }
+  }
+  return documento.map((resultado) => resultado.results);
+}
+
+// INSERT ... RETURNING id é confirmação da linha concreta que foi gravada.
+// `meta.changes` não é usado: o Wrangler local omite-o em --json e o remoto
+// pode reportar contagens acumuladas quando recebe um batch.
+export function confirmarInsertD1(linhas, id) {
+  if (linhas.length !== 1 || linhas[0]?.id !== id) {
+    throw new Error('A D1 não confirmou exatamente uma linha inserida; verifica o estado antes de repetir.');
+  }
+}

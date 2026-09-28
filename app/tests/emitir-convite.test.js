@@ -11,8 +11,11 @@ import test from 'node:test';
 
 import { hashDeToken } from '../src/agente.js';
 import { TTL_CLAIM_DIAS, consumirClaim } from '../src/claims.js';
+import { trocarClaimPorLoja } from '../src/loja.js';
+import { criarJobDeProvisionamento } from '../src/provisioning.js';
 import {
-  BASE_APP, BASE_INTAKE, emitirConvite, linhasDe, prepararConvite, sqlLiteral,
+  BASE_APP, BASE_INTAKE, comandoD1, emitirConvite, linhasDe, prepararConvite,
+  sqlClaimsDoOnboarding, sqlLiteral,
 } from '../scripts/emitir-convite.mjs';
 import { d1IntakeMemoria, d1Memoria } from './d1-memoria.js';
 import { AGORA, criarUtilizador } from './helpers.js';
@@ -102,7 +105,7 @@ test('um INSERT que o wrangler reporta como erro (mesmo com exit 0) não devolve
         agora: AGORA,
         executar: (argv) => (argv.at(-1).startsWith('INSERT') ? saidaDeErro : executar(argv)),
       }),
-      /não compreendida|sem sucesso/,
+      /não compreendida|não confirmou/,
     );
   }
   assert.equal(contarClaims(app), 0);
@@ -146,7 +149,7 @@ test('preflight: um onboarding que já deu loja não recebe segundo convite', as
 });
 
 test('convite pendente bloqueia; --substituir-pendentes expira o anterior e emite um novo', async () => {
-  const { app, executar } = await montar();
+  const { app, executar, argvVistos } = await montar();
   const antigo = await emitirConvite({ email: EMAIL, onboardingId: ONBOARDING_ID, executar, agora: AGORA });
   await assert.rejects(
     emitirConvite({ email: EMAIL, onboardingId: ONBOARDING_ID, executar, agora: AGORA }),
@@ -154,14 +157,36 @@ test('convite pendente bloqueia; --substituir-pendentes expira o anterior e emit
   );
   assert.equal(contarClaims(app), 1);
 
+  const antes = argvVistos.length;
   const novo = await emitirConvite({
     email: EMAIL, onboardingId: ONBOARDING_ID, substituirPendentes: true, executar, agora: AGORA,
   });
+  assert.equal(argvVistos.length, antes + 3); // INTAKE, preflight, um batch de escrita
+  assert.match(argvVistos.at(-1).at(-1), /^UPDATE claims .* RETURNING id; INSERT INTO claims .* RETURNING id$/);
   assert.equal(novo.substituidos, 1);
   const identidade = { id: 'user-ensaio', email: EMAIL };
   // O link antigo morreu (expirado = inexistente); o novo funciona.
   await assert.rejects(consumirClaim(app, antigo.token, { identidade, agora: AGORA }), /inválido ou expirado/);
   assert.equal((await consumirClaim(app, novo.token, { identidade, agora: AGORA })).estado, 'consumido');
+});
+
+test('--substituir-pendentes faz rollback da expiração se o INSERT do batch falhar', async () => {
+  const { app, executar } = await montar();
+  const antigo = await emitirConvite({ email: EMAIL, onboardingId: ONBOARDING_ID, executar, agora: AGORA });
+  const expiraAntes = app.sqlite.prepare('SELECT expira_em FROM claims WHERE id = ?').get(antigo.id).expira_em;
+  await assert.rejects(emitirConvite({
+    email: EMAIL, onboardingId: ONBOARDING_ID, substituirPendentes: true, agora: AGORA,
+    executar: (argv) => {
+      if (!argv.at(-1).startsWith('UPDATE claims')) return executar(argv);
+      const comErro = [...argv];
+      comErro[comErro.length - 1] = comErro.at(-1).replace('; INSERT INTO claims', '; INSERT INTO tabela_inexistente');
+      return executar(comErro);
+    },
+  }));
+  assert.equal(app.sqlite.prepare('SELECT expira_em FROM claims WHERE id = ?').get(antigo.id).expira_em, expiraAntes);
+  assert.equal(contarClaims(app), 1);
+  const identidade = { id: 'user-ensaio', email: EMAIL };
+  assert.equal((await consumirClaim(app, antigo.token, { identidade, agora: AGORA })).estado, 'consumido');
 });
 
 test('email e onboarding fora do alfabeto são recusados antes de qualquer wrangler', async () => {
@@ -188,14 +213,83 @@ test('sqlLiteral só aceita o alfabeto seguro e o número certo de parâmetros',
 test('a resposta do wrangler que não se consegue ler falha fechado', () => {
   assert.deepEqual(linhasDe('[{"results":[{"n":1}],"success":true}]'), [{ n: 1 }]);
   assert.throws(() => linhasDe('┌────┐ tabela'), /não compreendida/);
-  assert.throws(() => linhasDe('{}'), /sem results/);
-  assert.throws(() => linhasDe('[]'), /sem results/);
-  assert.throws(() => linhasDe('{"error":{"text":"internal error"}}'), /sem results/);
-  assert.throws(() => linhasDe('[{"results":[],"success":false}]'), /sem sucesso/);
+  assert.throws(() => linhasDe('{}'), /não compreendida/);
+  assert.throws(() => linhasDe('[]'), /não compreendida/);
+  assert.throws(() => linhasDe('{"error":{"text":"internal error"}}'), /não compreendida/);
+  assert.throws(() => linhasDe('[{"results":[],"success":false}]'), /não confirmou/);
 });
 
 test('prepararConvite é puro: não fala com base nenhuma', async () => {
   const convite = await prepararConvite({ email: EMAIL, onboardingId: ONBOARDING_ID, agora: AGORA });
-  assert.match(convite.sql, /^INSERT INTO claims \(id, token_hash, email_convidado, onboarding_id, estado, criado_em, expira_em\) VALUES/);
+  assert.match(convite.sql, /^INSERT INTO claims \(id, token_hash, email_convidado, onboarding_id, estado, criado_em, expira_em\) SELECT/);
+  assert.match(convite.sql, /WHERE NOT EXISTS .* RETURNING id$/);
   assert.ok(!convite.sql.includes(convite.token));
+});
+
+test('dois preflights iguais: o segundo INSERT não emite link nem cria segunda loja/job', async () => {
+  const { app, executar } = await montar();
+  const convites = await Promise.all([0, 1].map(() => prepararConvite({
+    email: EMAIL, onboardingId: ONBOARDING_ID, agora: AGORA,
+  })));
+  const consulta = sqlClaimsDoOnboarding(ONBOARDING_ID, AGORA);
+  const snapshots = [app.sqlite.prepare(consulta).get(), app.sqlite.prepare(consulta).get()]
+    .map((linha) => ({ ...linha }));
+  assert.deepEqual(snapshots, [{ usados: 0, pendentes: 0 }, { usados: 0, pendentes: 0 }]);
+
+  const [primeiro, segundo] = convites;
+  assert.deepEqual(linhasDe(executar(comandoD1(BASE_APP, primeiro.sql))), [{ id: primeiro.id }]);
+  assert.deepEqual(linhasDe(executar(comandoD1(BASE_APP, segundo.sql))), []);
+  assert.equal(contarClaims(app), 1);
+
+  // O operador B ainda recebe o snapshot antigo; a guarda do INSERT, e não
+  // esse preflight, decide. A versão anterior devolvia aqui um segundo link.
+  const preflightAntigo = JSON.stringify([{ results: [snapshots[1]], success: true }]);
+  await assert.rejects(emitirConvite({
+    email: EMAIL, onboardingId: ONBOARDING_ID, agora: AGORA,
+    executar: (argv) => argv[2] === BASE_APP && argv.at(-1).startsWith('SELECT COALESCE')
+      ? preflightAntigo : executar(argv),
+  }), /não confirmou exatamente uma linha inserida/);
+  assert.equal(contarClaims(app), 1);
+
+  const identidade = { id: 'user-ensaio', email: EMAIL };
+  const resultadoClaim = await consumirClaim(app, primeiro.token, { identidade, agora: AGORA });
+  const troca = await trocarClaimPorLoja(app, {
+    resultadoClaim, identidade, nome: 'Loja de Ensaio M2-D', agora: AGORA,
+  });
+  await criarJobDeProvisionamento(app, {
+    loja: troca.loja, desiredRevision: 1, ator: identidade.id, agora: AGORA,
+  });
+  assert.equal(app.sqlite.prepare('SELECT COUNT(*) AS n FROM stores').get().n, 1);
+  assert.deepEqual(app.sqlite.prepare('SELECT pool, estado FROM provisioning_jobs').all().map((linha) => ({ ...linha })), [
+    { pool: 'beta', estado: 'pending' },
+  ]);
+});
+
+test('--substituir-pendentes perde para consumo entre preflight e batch', async () => {
+  const { app, executar } = await montar();
+  const antigo = await emitirConvite({ email: EMAIL, onboardingId: ONBOARDING_ID, executar, agora: AGORA });
+  const snapshot = { ...app.sqlite.prepare(sqlClaimsDoOnboarding(ONBOARDING_ID, AGORA)).get() };
+  assert.deepEqual(snapshot, { usados: 0, pendentes: 1 });
+  const identidade = { id: 'user-ensaio', email: EMAIL };
+  await consumirClaim(app, antigo.token, { identidade, agora: AGORA });
+
+  const preflightAntigo = JSON.stringify([{ results: [snapshot], success: true }]);
+  await assert.rejects(emitirConvite({
+    email: EMAIL, onboardingId: ONBOARDING_ID, substituirPendentes: true, agora: AGORA,
+    executar: (argv) => argv[2] === BASE_APP && argv.at(-1).startsWith('SELECT COALESCE')
+      ? preflightAntigo : executar(argv),
+  }), /não confirmou exatamente uma linha inserida/);
+  assert.equal(contarClaims(app), 1);
+  assert.equal(app.sqlite.prepare("SELECT estado FROM claims WHERE id = ?").get(antigo.id).estado, 'consumido');
+});
+
+test('claim já consumido bloqueia o próprio INSERT, mesmo com preflight antigo', async () => {
+  const { app, executar } = await montar();
+  const antigo = await emitirConvite({ email: EMAIL, onboardingId: ONBOARDING_ID, executar, agora: AGORA });
+  const novo = await prepararConvite({ email: EMAIL, onboardingId: ONBOARDING_ID, agora: AGORA });
+  await consumirClaim(app, antigo.token, {
+    identidade: { id: 'user-ensaio', email: EMAIL }, agora: AGORA,
+  });
+  assert.deepEqual(linhasDe(executar(comandoD1(BASE_APP, novo.sql))), []);
+  assert.equal(contarClaims(app), 1);
 });

@@ -17,9 +17,9 @@
 //
 // Regras de segurança cumpridas por construção:
 //
-//   - o INSERT é o de `criarClaim()` (src/claims.js), capturado e não
-//     reescrito: token de 256 bits CSPRNG, só o hash na base, TTL de 14 dias
-//     — a mesma função que os testes do fluxo usam;
+//   - os valores do INSERT são os de `criarClaim()` (src/claims.js), capturados
+//     e colocados num INSERT guardado: token de 256 bits CSPRNG, só o hash na
+//     base, TTL de 14 dias — a mesma função que os testes do fluxo usam;
 //   - o token nunca aparece em argv, ficheiros, logs ou histórico de shell:
 //     o SQL que vai para o wrangler só leva o hash;
 //   - o link com o token é impresso UMA vez, no stdout, e só DEPOIS de o
@@ -37,14 +37,14 @@
 //     expira-os (expira_em = agora) ANTES do INSERT do novo — se o INSERT
 //     falhar depois, fica-se sem link nenhum, nunca com dois.
 //
-// Os preflights não são uma transação com o INSERT: são para o operador, que
-// é o único a emitir convites, não uma guarda contra concorrência.
+// Os preflights são só para mensagens úteis ao operador. A guarda que decide
+// a emissão vive no INSERT; a substituição expira e insere num único batch D1.
 
 import { pathToFileURL } from 'node:url';
 
 import { criarClaim } from '../src/claims.js';
 import { confirmarSlug } from '../src/loja.js';
-import { executarWrangler } from './wrangler.mjs';
+import { confirmarInsertD1, executarWrangler, resultadosD1 } from './wrangler.mjs';
 
 export const BASE_APP = 'mail-reply-assistant-app';
 export const BASE_INTAKE = 'mail-reply-assistant-intake';
@@ -76,6 +76,21 @@ export function sqlLiteral(sql, args) {
   }
   const montado = partes.reduce((acc, parte, i) => acc + literal(args[i - 1]) + parte);
   return montado.replace(/\s+/g, ' ').trim();
+}
+
+// O INSERT continua a usar os valores produzidos por criarClaim(). A única
+// alteração é a guarda, dentro da MESMA statement que escreve a linha: dois
+// operadores podem ler o mesmo preflight, mas só um INSERT vê o onboarding livre.
+export function sqlClaimGuardado(sqlCanonico, onboardingId, agora) {
+  const forma = /^INSERT INTO claims \((id, token_hash, email_convidado, onboarding_id, estado, criado_em, expira_em)\) VALUES \((.+)\)$/;
+  const partes = forma.exec(sqlCanonico);
+  if (!partes) throw new Error('criarClaim() mudou: INSERT canónico não reconhecido.');
+  const id = literal(validarOnboardingId(onboardingId));
+  const instante = literal(agora.toISOString());
+  return `INSERT INTO claims (${partes[1]}) SELECT ${partes[2]} `
+    + 'WHERE NOT EXISTS (SELECT 1 FROM claims WHERE onboarding_id = '
+    + `${id} AND (estado = 'consumido' OR store_id IS NOT NULL `
+    + `OR (estado = 'pendente' AND expira_em > ${instante}))) RETURNING id`;
 }
 
 // Uma D1 que só grava o que lhe pedem para escrever. Serve para correr a
@@ -127,7 +142,7 @@ export async function prepararConvite({ email, onboardingId, agora = new Date() 
     email: emailConvidado,
     onboardingId,
     expiraEm,
-    sql: sqlLiteral(sql, args),
+    sql: sqlClaimGuardado(sqlLiteral(sql, args), onboardingId, agora),
     link: `${URL_APP}/claim#${token}`,
   };
 }
@@ -142,18 +157,7 @@ export function comandoD1(base, sql, { remote = true } = {}) {
 // não se consegue ler não passa, e uma escrita sem sucesso lido não imprime
 // link nenhum.
 export function linhasDe(saida) {
-  let documento;
-  try {
-    documento = JSON.parse(saida);
-  } catch {
-    throw new Error('Resposta do wrangler não compreendida (esperado JSON de d1 execute --json).');
-  }
-  const primeiro = Array.isArray(documento) ? documento[0] : null;
-  if (!Array.isArray(primeiro?.results)) {
-    throw new Error('Resposta do wrangler não compreendida (sem results).');
-  }
-  if (primeiro.success === false) throw new Error('O wrangler reportou a statement sem sucesso.');
-  return primeiro.results;
+  return resultadosD1(saida)[0];
 }
 
 export function sqlOnboarding(onboardingId) {
@@ -174,9 +178,13 @@ export function sqlClaimsDoOnboarding(onboardingId, agora) {
 // expirado como inexistente. Não há estado «revogado» no schema — a
 // expiração é o mecanismo que já existe.
 export function sqlExpirarPendentes(onboardingId, agora) {
-  return `UPDATE claims SET expira_em = ${literal(agora.toISOString())} `
-    + `WHERE onboarding_id = ${literal(validarOnboardingId(onboardingId))} `
-    + "AND estado = 'pendente' AND store_id IS NULL";
+  const id = literal(validarOnboardingId(onboardingId));
+  const instante = literal(agora.toISOString());
+  return `UPDATE claims SET expira_em = ${instante} `
+    + `WHERE onboarding_id = ${id} AND estado = 'pendente' AND store_id IS NULL `
+    + `AND expira_em > ${instante} AND NOT EXISTS (`
+    + `SELECT 1 FROM claims AS usado WHERE usado.onboarding_id = ${id} `
+    + "AND (usado.estado = 'consumido' OR usado.store_id IS NOT NULL)) RETURNING id";
 }
 
 function lojaDoOnboarding(executar, onboardingId, { remote }) {
@@ -220,12 +228,18 @@ export async function emitirConvite({
       + 'lojas; para invalidar o(s) anterior(es) e emitir um novo, repete com --substituir-pendentes.',
     );
   }
-  if (pendentes > 0) {
-    linhasDe(executar(comandoD1(BASE_APP, sqlExpirarPendentes(onboardingId, agora), { remote })));
-  }
-
-  linhasDe(executar(comandoD1(BASE_APP, convite.sql, { remote })));
-  return { ...convite, loja, substituidos: pendentes };
+  // O Wrangler envia as duas statements de um --command ao endpoint D1 como
+  // um batch transacional. A guarda do INSERT é ainda a proteção decisiva se
+  // o preflight ficou desatualizado antes deste comando.
+  const sql = substituirPendentes
+    ? `${sqlExpirarPendentes(onboardingId, agora)}; ${convite.sql}`
+    : convite.sql;
+  const resultados = resultadosD1(
+    executar(comandoD1(BASE_APP, sql, { remote })), substituirPendentes ? 2 : 1,
+  );
+  const inseridos = resultados.at(-1);
+  confirmarInsertD1(inseridos, convite.id);
+  return { ...convite, loja, substituidos: substituirPendentes ? resultados[0].length : 0 };
 }
 
 function lerArgumentos(argv) {

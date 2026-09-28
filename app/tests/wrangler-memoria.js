@@ -18,9 +18,22 @@ export function wranglerMemoria(bases) {
     const indice = argv.indexOf('--command');
     if (indice === -1) throw new Error('sem --command');
     const sql = argv[indice + 1];
-    const statement = db.sqlite.prepare(sql);
-    const results = /^\s*(SELECT|PRAGMA)\b/i.test(sql) ? statement.all() : (statement.run(), []);
-    return JSON.stringify([{ results, success: true, meta: {} }]);
+    const statements = sql.split(';').map((parte) => parte.trim()).filter(Boolean);
+    if (!argv.includes('--json') || statements.length === 0) throw new Error('esperado --json e SQL');
+    db.sqlite.exec('BEGIN');
+    try {
+      const respostas = statements.map((parte) => {
+        const statement = db.sqlite.prepare(parte);
+        const devolveLinhas = /^\s*(SELECT|PRAGMA)\b/i.test(parte) || /\bRETURNING\b/i.test(parte);
+        const results = devolveLinhas ? statement.all() : (statement.run(), []);
+        return { results, success: true, meta: { changes: /^\s*(SELECT|PRAGMA)\b/i.test(parte) ? 0 : results.length } };
+      });
+      db.sqlite.exec('COMMIT');
+      return JSON.stringify(respostas);
+    } catch (erro) {
+      db.sqlite.exec('ROLLBACK');
+      throw erro;
+    }
   }
   return { executar, argvVistos };
 }
