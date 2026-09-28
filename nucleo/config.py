@@ -341,29 +341,40 @@ def _confirmar_dono(pasta: Path, raiz: Path, criar: bool = True) -> None:
       seria roubar ownership (HIGH 2 da revisão 4 do M2-C). Estados
       ambíguos exigem intervenção humana explícita.
 
-    A representação canónica é única e a comparação é igualdade exata de
-    bytes: o caminho relativo tal como foi dado (LOJA_DIR), separadores
-    normalizados para `/`, UTF-8, uma nova linha no fim ao escrever,
-    whitespace das pontas ignorado ao ler. Sem startswith, prefixos,
-    substrings ou basenames como prova de posse.
+    A representação canónica é única — o caminho relativo tal como foi dado
+    (LOJA_DIR), separadores normalizados para `/`, UTF-8, exatamente um `\\n`
+    no fim — e são esses MESMOS bytes que se escrevem e que se comparam com
+    os bytes lidos, sem transformação nenhuma. Sem strip, startswith,
+    prefixos, substrings, basenames nem normalização de whitespace, newlines
+    ou CR: ` lojas/x\\n` e `lojas/x\\t\\n` não são `lojas/x\\n`, e aceitá-los
+    deixava outra LOJA_DIR reclamar a pasta (HIGH da revisão 5 do M2-C).
+
+    Uma única exceção histórica, também byte a byte: `dono + \\r\\n`, que é
+    o que o writer antigo (`write_text(dono + "\\n")`, em modo texto)
+    produzia em Windows. É aceite tal como está — nunca reescrita nem
+    convertida em LF — e só se escreve LF. Qualquer outra sequência de bytes
+    é recusada. Decisão humana de João Carvalho, 2026-09-28 (M2-C fix pass 5).
     """
     marca = pasta / "loja.txt"
     dono = str(raiz).replace("\\", "/")
-    esperado = dono.encode("utf-8")
+    esperado = dono.encode("utf-8") + b"\n"
+    esperado_crlf_legado = dono.encode("utf-8") + b"\r\n"
     if not marca.is_file():
         if criar:
-            escrever_atomico(marca, esperado + b"\n")
+            escrever_atomico(marca, esperado)
         # Sem marca e sem licença para escrever não há nada a confirmar: a
         # pasta ainda não é de ninguém.
         return
-    anterior = marca.read_bytes().strip()
-    if anterior == esperado:
+    anterior = marca.read_bytes()
+    if anterior == esperado or anterior == esperado_crlf_legado:
         if criar:
             sincronizar_ficheiro(marca)
         return
+    # Os bytes em repr, não descodificados: a divergência pode ser só um
+    # espaço ou um \r, e a mensagem tem de a mostrar a quem a vai resolver.
     sys.exit(
-        f"A pasta de estado {pasta} é da loja "
-        f"{anterior.decode('utf-8', errors='replace')}, não da {dono}.\n"
+        f"A pasta de estado {pasta} tem a marca de dono {anterior!r}, que não "
+        f"é exatamente {esperado!r} (a da {dono}).\n"
         "Duas lojas com o mesmo nome de pasta partilhariam o cursor, e uma "
         "delas passaria a saltar emails sem aviso.\n"
         "Dê nomes de pasta diferentes às duas lojas, ou defina DB_FILE "

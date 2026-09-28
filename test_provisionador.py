@@ -1439,6 +1439,130 @@ class MarcaDeDono(BaseHost):
                 provisionador._passo_bases("loja-x")
 
 
+class MarcaDeDonoByteExata(BaseHost):
+    """HIGH (rev 5) — a marca PRESENTE só é válida se os bytes lidos forem
+    EXATAMENTE um de dois: o canónico (`lojas/loja-x\\n`, o único que se
+    escreve) ou o legado CRLF (`lojas/loja-x\\r\\n`, o que o write_text antigo
+    produzia em Windows — decisão humana de 2026-09-28). Nenhum strip,
+    nenhuma normalização: qualquer outra sequência é fail-closed, e nenhuma
+    marca existente é reescrita."""
+
+    MARCA = Path("estado/loja-x/loja.txt")
+    CANONICA = b"lojas/loja-x\n"
+    LEGADO_CRLF = b"lojas/loja-x\r\n"
+    DIVERGENTES = (
+        b" lojas/loja-x\n",      # espaço à cabeça (reprodução do reviewer)
+        b"lojas/loja-x \n",      # espaço no fim
+        b"lojas/loja-x\n ",      # espaço depois da nova linha
+        b"lojas/loja-x\n\n",     # nova linha a mais
+        b"\nlojas/loja-x\n",     # nova linha à cabeça
+        b"lojas/loja-x",         # nova linha em falta
+        b"\tlojas/loja-x\n",     # TAB à cabeça
+        b"lojas/loja-x\t\n",     # TAB no fim
+        b"lojas/loja-x\r",       # CR sozinho
+        b"lojas/loja-x\n\r",     # LF CR (ordem trocada)
+        b" lojas/loja-x\r\n",    # legado CRLF com espaço à cabeça
+        b"lojas/loja-x \r\n",    # legado CRLF com espaço no fim
+        b"lojas/loja-x\r\n\r\n", # legado CRLF com linha a mais
+        b"lojas/loja-x\r\r\n",   # CR a mais antes do CRLF
+    )
+
+    def test_lf_e_legado_crlf_sao_aceites_e_ficam_intocados(self) -> None:
+        """Os dois formatos permitidos passam em criar=True, criar=False e
+        pelo provisionador, sem escrita: o CRLF legado NÃO é convertido em
+        LF, fica byte a byte como estava."""
+        Path("estado/loja-x").mkdir(parents=True)
+        raiz = Path("lojas/loja-x")
+        for aceite in (self.CANONICA, self.LEGADO_CRLF):
+            with self.subTest(aceite=aceite):
+                self.MARCA.write_bytes(aceite)
+                with mock.patch.object(nucleo_config,
+                                       "escrever_atomico") as escrita:
+                    self.assertEqual(
+                        nucleo_config.pasta_de_estado(raiz, criar=True),
+                        nucleo_config.ESTADO / "loja-x")
+                    self.assertEqual(
+                        nucleo_config.pasta_de_estado(raiz, criar=False),
+                        nucleo_config.ESTADO / "loja-x")
+                    provisionador._passo_estado_dir("loja-x")
+                escrita.assert_not_called()
+                self.assertEqual(self.MARCA.read_bytes(), aceite)
+
+    def test_legado_crlf_de_outro_dono_nao_e_aceite(self) -> None:
+        """A exceção CRLF é do NOSSO dono: o CRLF de outro caminho com a
+        mesma pasta de estado continua fail-closed e intocado."""
+        Path("estado/loja-x").mkdir(parents=True)
+        alheio = b"lojas/loja-x/loja-x\r\n"
+        self.MARCA.write_bytes(alheio)
+        for criar in (True, False):
+            with self.subTest(criar=criar):
+                with self.assertRaises(SystemExit):
+                    nucleo_config.pasta_de_estado(Path("lojas/loja-x"),
+                                                  criar=criar)
+                self.assertEqual(self.MARCA.read_bytes(), alheio)
+
+    def test_bytes_divergentes_sao_fail_closed_e_intocados(self) -> None:
+        raiz = Path("lojas/loja-x")
+        Path("estado/loja-x").mkdir(parents=True)
+        for divergente in self.DIVERGENTES:
+            with self.subTest(divergente=divergente):
+                self.MARCA.write_bytes(divergente)
+                with mock.patch.object(nucleo_config,
+                                       "escrever_atomico") as escrita:
+                    with self.assertRaises(SystemExit):
+                        nucleo_config.pasta_de_estado(raiz, criar=True)
+                    with self.assertRaises(SystemExit):
+                        nucleo_config.pasta_de_estado(raiz, criar=False)
+                    with self.assertRaises(provisionador.FalhaDeterministica):
+                        provisionador._passo_estado_dir("loja-x")
+                escrita.assert_not_called()
+                self.assertEqual(self.MARCA.read_bytes(), divergente)
+
+    def test_reproducao_do_reviewer_outra_loja_dir_nao_rouba(self) -> None:
+        """` lojas/loja-x` publica primeiro (bytes ` lojas/loja-x\\n`) e tem a
+        mesma pasta de estado que `lojas/loja-x`. Com o strip antigo os dois
+        donos ficavam iguais e o segundo era aceite; agora é fail-closed em
+        criar=True e criar=False, e o simétrico também."""
+        primeiro = Path(" lojas/loja-x")
+        segundo = Path("lojas/loja-x")
+        self.assertEqual(primeiro.name, segundo.name)  # mesma pasta de estado
+        nucleo_config.pasta_de_estado(primeiro, criar=True)
+        antes = self.MARCA.read_bytes()
+        self.assertEqual(antes, b" lojas/loja-x\n")
+        for criar in (True, False):
+            with self.subTest(criar=criar):
+                with self.assertRaises(SystemExit):
+                    nucleo_config.pasta_de_estado(segundo, criar=criar)
+                self.assertEqual(self.MARCA.read_bytes(), antes)
+        # O mesmo com o dono alheio no formato legado CRLF.
+        self.MARCA.write_bytes(b" lojas/loja-x\r\n")
+        for criar in (True, False):
+            with self.subTest(legado=criar):
+                with self.assertRaises(SystemExit):
+                    nucleo_config.pasta_de_estado(segundo, criar=criar)
+                self.assertEqual(self.MARCA.read_bytes(), b" lojas/loja-x\r\n")
+        # O simétrico: nem o LF nem o CRLF de `lojas/loja-x` são aceites
+        # pelo outro.
+        for marca in (self.CANONICA, self.LEGADO_CRLF):
+            self.MARCA.write_bytes(marca)
+            for criar in (True, False):
+                with self.subTest(simetrico=marca, criar=criar):
+                    with self.assertRaises(SystemExit):
+                        nucleo_config.pasta_de_estado(primeiro, criar=criar)
+                    self.assertEqual(self.MARCA.read_bytes(), marca)
+
+    def test_marca_ausente_com_criar_publica_os_bytes_canonicos(self) -> None:
+        nucleo_config.pasta_de_estado(Path("lojas/loja-x"), criar=True)
+        self.assertEqual(self.MARCA.read_bytes(), self.CANONICA)
+
+    def test_marca_ausente_sem_criar_nao_escreve(self) -> None:
+        Path("estado/loja-x").mkdir(parents=True)
+        with mock.patch.object(nucleo_config, "escrever_atomico") as escrita:
+            nucleo_config.pasta_de_estado(Path("lojas/loja-x"), criar=False)
+        escrita.assert_not_called()
+        self.assertFalse(self.MARCA.exists())
+
+
 class Runner(BaseHost):
     """J.3/J.5.2–6 — o runner de duas fases, restart e reentrega."""
 
