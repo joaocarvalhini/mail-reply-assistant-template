@@ -62,8 +62,8 @@ SHA-256; o valor em claro vive no host.
 |---|---|---|
 | `POST /v1/estado` | agente | corpo `situacao/1` (o formato que `situacao.py --json` já produz) + métricas agregadas + projeções. A loja é a do token. **M2-E Pass 1 liga só o `situacao/1`** (abaixo); métricas e projeções ainda não têm formato e são recusadas. |
 | `POST /v1/utilizacao` | agente | reporte `utilizacao/1` (abaixo). Responde às leases pendentes com SETTLE + RELEASE. |
-| `GET /v1/comandos` | agente | comandos `pending` da loja do token, não expirados. Marca `running` com prazo. |
-| `POST /v1/comandos/<id>/resultado` | agente | resultado do comando; idempotente — reentrega do mesmo resultado não reexecuta (o execution ledger é do runtime, §5). |
+| `GET /v1/comandos` | agente | a tentativa em voo da loja do token (FIFO, no máximo uma): reclama a cabeça `pending` → `running` com `claim_nonce` e lease, ou reentrega a mesma tentativa enquanto a lease vive. `204` sem nada a entregar. Ver §«Comandos de loja». |
+| `POST /v1/comandos/<id>/resultado` | agente | resultado da tentativa viva (`claim_nonce` obrigatório no corpo); idempotente por tentativa — a reentrega do mesmo resultado com o mesmo nonce confirma sem escrever; nonce stale ou resultado divergente é `409`; outra loja é `404`. Ver §«Comandos de loja». |
 | `GET /v1/credenciais` | agente | `{ "microsoft": { "access_token", "expires_at" }?, "shopify": {...}? }`, `Cache-Control: no-store`. Só material de curta duração, só da loja do token. Cada entrega entra no audit_log — nunca valores. |
 | `GET /v1/lease` | agente | lease em vigor da loja do token: `{ lease_seq, montante_micros, moeda_comercial, expira_em }`, ou `204` se não houver crédito disponível. |
 | `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — **ausente ou `{}`**; `null`, array, escalar ou qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
@@ -95,11 +95,84 @@ host não reportou — mesmo com revisão desired gravada, provisioning job
 concluído ou comandos pendentes. `online` é `ultima_sincronizacao` (relógio
 do control plane) há menos de 15 minutos.
 
-Nota de gate (M2-E): para os comandos de loja, a identidade da tentativa
-(`command_id`, `claim_nonce`) e a forma como o `claim_nonce` chega ao host
-estão por definir — os endpoints de comandos acima não têm resposta de claim
-que entregue o nonce. É decisão de desenho de M2-E, bloqueado até M2-A/B
-estarem congelados; não se inventa aqui uma API nem um nonce novo (ver §5).
+**Comandos de loja (M2-E).** Decisão «M2-E command delivery semantics»,
+aprovada por João Carvalho em 2026-09-28, âmbito comandos de loja / plano de
+agente — fecha o gate M2-E dos comandos (BETA-ARCHITECTURE §5, onde estão as
+razões). O provisioning mantém a sua semântica sem alteração.
+
+`command_id` é o efeito lógico, para sempre; `claim_nonce` é a tentativa de
+entrega — UUID (`crypto.randomUUID()`, o mesmo formato do provisioning).
+Constantes: lease **15 min**, **3 tentativas**, recuo **5** e depois **15**
+min contado a partir do fim da lease perdida; `resultado` até **4 KB**
+serializado; `erro` até **500** caracteres depois da redação.
+
+`GET /v1/comandos` — sem corpo e sem query string (query presente → `400`).
+Resposta `200` com `Cache-Control: no-store`:
+
+```json
+{ "comandos": [ { "id": "...", "tipo": "...", "payload": { },
+                  "claim_nonce": "<uuid>", "lease_expira_em": "<ISO>",
+                  "tentativa": 1 } ] }
+```
+
+No máximo um elemento na beta: FIFO, **um comando em voo por loja** — a
+cabeça é o comando mais antigo em `pending`/`running`, e uma cabeça em recuo
+bloqueia os seguintes. `204` (também `no-store`) quando não há nada a entregar,
+incluindo a cabeça em recuo. Reclamar a cabeça é UMA escrita condicional
+(`pending → running`, UUID novo, `attempts + 1`, `started_at`,
+`lease_expires_at = agora + 15 min`): dois `GET` concorrentes nunca criam duas
+tentativas. Com a lease viva, o `GET` reentrega a MESMA tentativa (mesmo
+nonce, mesma `lease_expira_em`) e **não prolonga a lease** — uma resposta
+perdida não cria tentativas órfãs. A lease perdida é tratada pelo sweep, à
+entrada dos dois endpoints: `attempts ≥ 3` → `failed` («tentativas esgotadas
+sem resultado»); TTL `expires_at` atingido → `expired`; senão → `pending`,
+nonce limpo, `available_at` com o recuo. Só então um `GET` pode criar uma
+tentativa nova, com nonce novo. `expires_at` é SÓ o TTL do comando — a lease
+tem coluna própria. Terminais nunca voltam a `pending` nem são entregues.
+
+`POST /v1/comandos/<id>/resultado` — corpo fechado:
+
+```json
+{ "claim_nonce": "<uuid>", "estado": "succeeded" | "failed",
+  "resultado": { }, "erro": "..." }
+```
+
+`resultado` e `erro` são opcionais; `erro` só com `failed`. Antes de
+persistir, o `resultado` passa pela redação por nome de chave
+(`segredos.redigir`) e pela redação pela FORMA de credencial em todo o texto;
+o `erro` é redigido pela forma e SÓ depois truncado. A comparação de
+idempotência é feita sobre os valores já redigidos, em forma canónica (a ordem
+das chaves não conta).
+
+| Resposta | Quando |
+|---|---|
+| `200 { ok: true, estado }` | a tentativa viva (`id` + loja do token + `running` + `claim_nonce`) foi fechada |
+| `200 { ok: true, idempotente: true, estado }` | comando terminal fechado pelo MESMO nonce, com o MESMO resultado — nada é escrito |
+| `400` | corpo não-objeto, chave fora do contrato, `claim_nonce` que não seja UUID canónico, `estado` desconhecido, `erro` sem `failed` ou não texto, `resultado` não-objeto ou acima de 4 KB, id mal codificado |
+| `404` | comando inexistente ou de outra loja — indistinguíveis |
+| `409` | nonce stale; comando `pending`; comando fora de `running` com nonce diferente; tentativa invalidada pelo sweep; terminal com resultado divergente |
+| `413` | corpo acima de 16 KB |
+
+Uma falha transitória não se reporta: o host não faz POST, a lease expira e o
+retry é do sweep. `failed` é definitivo; repetir é um comando novo.
+
+Audit: o fecho grava `comando.resultado` no MESMO batch da transição (guarda
+da transição + `NOT EXISTS`); o sweep grava `comando.falhado` (esgotamento) e
+`comando.expirado` (TTL) na mesma unidade da transição, sem duplicados em
+sweeps concorrentes. O audit leva só `{ estado, tentativa }` ou o motivo do
+sweep — nunca `AGENT_TOKEN`, `HOST_TOKEN`, `claim_nonce`, payload, resultado
+nem erro.
+
+**Invariante replay-safe.** O transporte não promete exactly-once para
+efeitos arbitrários — entre «o efeito externo aconteceu» e «a prova local foi
+persistida» há uma janela inevitável. Só podem ser executados por este
+mecanismo comandos com executor replay-safe: idempotente/convergente por
+natureza (ex.: «garantir PAUSADO=true») ou protegido por uma guarda de
+idempotência específica. Do lado do host (M2-E Pass 2): um efeito provado por
+`command_id` nunca é reexecutado por causa de um nonce novo — fecha a
+tentativa atual com o resultado persistido; `2xx` → ack; `404`/`409` → a
+tentativa fica stale localmente, nunca é reexecutada, e espera-se pela
+entrega seguinte.
 
 Corpos do plano de agente têm limite de 16 KB **em bytes, aplicado durante a
 leitura do stream** — um corpo chunked sem `Content-Length` não contorna o

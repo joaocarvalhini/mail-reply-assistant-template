@@ -257,6 +257,50 @@ test('store_runtime_state: uma linha por loja, vocabulários fechados, loja tem 
   await assert.rejects(inserir('loja-a', { dryRun: 2 }));
 });
 
+// ── 0005 — tentativas de entrega de comandos (M2-E command gate) ─────────
+
+const M0005 = ficheiroMigracao('0005_command_attempts.sql');
+
+function baseAte0004() {
+  const sqlite = baseApenas0001();
+  for (const m of [M0002, M0003, M0004]) aplicarFicheiroEstrito(sqlite, m);
+  return sqlite;
+}
+
+test('a 0005 acrescenta claim_nonce, lease_expires_at e available_at a commands no upgrade estrito', () => {
+  const sqlite = baseAte0004();
+  aplicarFicheiroEstrito(sqlite, M0005);
+  for (const coluna of ['claim_nonce', 'lease_expires_at', 'available_at']) {
+    assert.ok(temColuna(sqlite, 'commands', coluna), `falta ${coluna}`);
+  }
+  assert.ok(temIndice(sqlite, 'idx_commands_fila'));
+  // expires_at continua lá, com o seu único significado (TTL do comando).
+  assert.ok(temColuna(sqlite, 'commands', 'expires_at'));
+});
+
+test('a 0005 preserva comandos existentes: as colunas novas nascem NULL', () => {
+  const sqlite = baseAte0004();
+  sqlite.prepare("INSERT INTO stores (id, slug, nome, criado_em) VALUES ('loja-a', 'loja-a', 'A', ?)")
+    .run(AGORA.toISOString());
+  sqlite.prepare(
+    `INSERT INTO commands (id, store_id, type, state, created_at, expires_at)
+     VALUES ('cmd-1', 'loja-a', 'teste', 'pending', ?, ?)`,
+  ).run(AGORA.toISOString(), AGORA.toISOString());
+  aplicarFicheiroEstrito(sqlite, M0005);
+  const linha = sqlite.prepare('SELECT * FROM commands WHERE id = ?').get('cmd-1');
+  assert.equal(linha.state, 'pending');
+  assert.equal(linha.claim_nonce, null);
+  assert.equal(linha.lease_expires_at, null);
+  assert.equal(linha.available_at, null);
+});
+
+test('a 0005 NÃO é idempotente sob execução SQL estrita — «duplicate column» na re-aplicação', () => {
+  const sqlite = baseAte0004();
+  aplicarFicheiroEstrito(sqlite, M0005);
+  // Como a 0003: segura porque o wrangler não re-aplica migrations registadas.
+  assert.throws(() => aplicarFicheiroEstrito(sqlite, M0005), /duplicate column name/i);
+});
+
 test('a re-aplicação tolerada da suite mantém o schema (só o runner de testes tolera o duplicado)', () => {
   const { sqlite } = d1Memoria();
   assert.ok(temColuna(sqlite, 'provisioning_jobs', 'claim_nonce'));

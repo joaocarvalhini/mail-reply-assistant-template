@@ -11,10 +11,11 @@
 //             corpo do pedido.
 //
 // M2-B liga as três rotas de provisioning (claim, passo, resultado). M2-E
-// (Pass 1) liga `POST /v1/estado`. As restantes rotas de loja continuam a
+// liga `POST /v1/estado` e o transporte de comandos de loja (`GET
+// /v1/comandos`, `POST /v1/comandos/<id>/resultado` — decisão «M2-E command
+// delivery semantics», 2026-09-28). As restantes rotas de loja continuam a
 // responder 501 — depois de autenticar, nunca antes: um token inválido não
-// aprende sequer se a rota existe. As de comandos esperam pela decisão do
-// gate M2-E (entrega do claim_nonce aos comandos, CONTRATO-API.md).
+// aprende sequer se a rota existe.
 //
 // Caminhos fora da tabela respondem 404 SEM autenticação: a tabela de
 // caminhos é pública (está no CONTRATO-API), e não autenticar primeiro evita
@@ -25,6 +26,7 @@ import { erro, json, decodificarId, lerCorpoLimitado, ErroHttp } from './http.js
 import { autenticarAgente, autenticarHost, hashDeToken } from './agente.js';
 import { reclamarJob, registarPasso, registarResultado } from './provisioning.js';
 import { registarEstado } from './estado.js';
+import { entregarComando, registarResultadoComando } from './comandos.js';
 
 // Corpos do plano de agente são pequenos: um passo, um resultado, um claim
 // vazio. 16 KB é folga larga. O limite é aplicado em BYTES durante a leitura
@@ -128,13 +130,44 @@ async function estadoDaLoja(request, env, autenticacao, _params, agora) {
   }));
 }
 
+// GET /v1/comandos — a tentativa em voo da loja do token (no máximo uma, FIFO).
+// Sem corpo e sem query: a loja e a fila decidem-se só no servidor. Nada a
+// entregar — incluindo a cabeça da fila em recuo — é 204.
+async function comandosDaLoja(request, env, autenticacao, _params, agora) {
+  if (new URL(request.url).search) {
+    throw new ErroHttp(400, 'GET /v1/comandos não aceita parâmetros — a loja é a da credencial.');
+  }
+  if (await lerJsonOpcional(request) !== CORPO_AUSENTE) {
+    throw new ErroHttp(400, 'GET /v1/comandos não tem corpo.');
+  }
+  const tentativa = await entregarComando(env.APP_DB, { storeId: autenticacao.storeId, agora });
+  if (!tentativa) {
+    return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+  }
+  return json({ comandos: [tentativa] });
+}
+
+// POST /v1/comandos/<id>/resultado — fecha a tentativa viva. Idempotente por
+// tentativa (command_id + claim_nonce); nonce morto ou resultado divergente
+// é 409; id de outra loja é 404.
+async function resultadoDeComando(request, env, autenticacao, [commandId], agora) {
+  const corpo = await lerJsonOpcional(request);
+  if (corpo === CORPO_AUSENTE) throw new ErroHttp(400, 'Resultado em falta.');
+  return json(await registarResultadoComando(env.APP_DB, {
+    storeId: autenticacao.storeId,
+    commandId: decodificarId(commandId),
+    corpo,
+    agora,
+  }));
+}
+
 // A tabela fechada de rotas. Um caminho novo entra aqui com o bloco que o
 // implementa — nunca "à prova" antes disso.
 const ROTAS = [
   { padrao: /^\/v1\/estado$/, metodo: 'POST', ambito: 'agente', handler: estadoDaLoja },
   { padrao: /^\/v1\/utilizacao$/, metodo: 'POST', ambito: 'agente' },
-  { padrao: /^\/v1\/comandos$/, metodo: 'GET', ambito: 'agente' },
-  { padrao: /^\/v1\/comandos\/([^/]+)\/resultado$/, metodo: 'POST', ambito: 'agente' },
+  { padrao: /^\/v1\/comandos$/, metodo: 'GET', ambito: 'agente', handler: comandosDaLoja },
+  { padrao: /^\/v1\/comandos\/([^/]+)\/resultado$/, metodo: 'POST', ambito: 'agente', handler: resultadoDeComando },
   { padrao: /^\/v1\/credenciais$/, metodo: 'GET', ambito: 'agente' },
   { padrao: /^\/v1\/lease$/, metodo: 'GET', ambito: 'agente' },
   { padrao: /^\/v1\/provisioning\/claim$/, metodo: 'POST', ambito: 'host', handler: claimDeProvisionamento },

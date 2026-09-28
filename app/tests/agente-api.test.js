@@ -83,10 +83,14 @@ test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 as ainda
   const { pedir, agentToken } = await montar();
   // /v1/estado está ligada (M2-E Pass 1): autenticada e sem corpo, 400.
   assert.equal((await pedir(AGENTE, '/v1/estado', { metodo: 'POST', bearer: agentToken })).estado, 400);
+  // Comandos ligados (M2-E): fila vazia é 204; resultado sem corpo é 400.
+  assert.equal((await pedir(AGENTE, '/v1/comandos', { bearer: agentToken })).estado, 204);
+  assert.equal(
+    (await pedir(AGENTE, '/v1/comandos/cmd-1/resultado', { metodo: 'POST', bearer: agentToken })).estado,
+    400,
+  );
   for (const [metodo, caminho] of [
     ['POST', '/v1/utilizacao'],
-    ['GET', '/v1/comandos'],
-    ['POST', '/v1/comandos/cmd-1/resultado'],
     ['GET', '/v1/credenciais'],
     ['GET', '/v1/lease'],
   ]) {

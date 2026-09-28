@@ -1316,12 +1316,52 @@ mesmo command_id + claim_nonce NOVO
   `<` → `STALE` (recusa), `==` → `ALREADY_APPLIED` (no-op bem sucedido, reporta o
   estado efetivo), `>` → aplica.
 
-**Gate M2-E (aberto).** A identidade da tentativa `(command_id, claim_nonce)`
-está congelada, mas a ENTREGA do `claim_nonce` aos comandos de loja não está
-definida nos contratos de M2-A/B: `GET /v1/comandos` marca `running` sem uma
-resposta de claim que carregue o nonce (7.2 só o entrega para provisioning
-jobs). É decisão de desenho de M2-E — não se inventa aqui uma API nem um
-nonce novo. M2-E continua bloqueado até M2-A/B estarem congelados.
+**Decisão «M2-E command delivery semantics» (gate M2-E dos comandos
+FECHADO).** Aprovada por João Carvalho em 2026-09-28. Âmbito: comandos de
+loja, no plano de agente (`GET /v1/comandos`, `POST
+/v1/comandos/<id>/resultado`). Não altera o provisioning (7.2), que mantém a
+semântica acima integralmente. Forma do fio: CONTRATO-API §«Comandos de loja».
+
+- **`command_id` ≠ `claim_nonce`.** O `command_id` é a identidade permanente
+  do efeito lógico. O `claim_nonce` é a identidade de uma TENTATIVA de
+  entrega: um UUID, no mesmo formato do `claim_nonce` do provisioning
+  (`crypto.randomUUID()`) — não há segundo formato de nonce.
+- **O nonce nasce só na transição `pending → running`.** Durante a lease, o
+  `GET` reentrega a MESMA tentativa — mesmo `command_id`, mesmo
+  `claim_nonce`, mesma `lease_expira_em` — e o polling não prolonga a lease.
+  Um nonce novo só nasce quando a tentativa anterior perdeu a lease, o sweep
+  fez a transição e o comando volta a ser reclamado.
+- **Idempotência local, por `command_id`.** Um efeito já PROVADO como
+  executado nunca volta a ser executado só porque apareceu um nonce novo: o
+  host fecha a tentativa atual com o resultado persistido. **Exceção
+  explícita, só para comandos de loja**, à regra desta secção «mesmo
+  `command_id` + `claim_nonce` NOVO → recomeçar do passo 1, NÃO reutilizar o
+  resultado da tentativa anterior»: essa regra existe porque uma tentativa de
+  provisioning traz material próprio (o token cunhado no claim); uma entrega
+  de comando não traz nada que seja da tentativa.
+- **Idempotência no control plane, por tentativa viva.** Só `(command_id,
+  claim_nonce)` da tentativa viva fecha o comando. A reentrega do mesmo
+  resultado com o mesmo nonce é confirmada sem escrever; um resultado de um
+  nonce stale é `409` e não altera estado nenhum.
+- **FIFO, um comando em voo por loja.** O comando mais antigo bloqueia os
+  seguintes, também durante o recuo — um comando mais novo nunca ultrapassa
+  um mais antigo.
+- **Lease de 15 minutos, 3 tentativas, recuo de 5 e depois 15 minutos**,
+  contado a partir do fim da lease perdida. Esgotadas as tentativas → `failed`
+  (visível); TTL (`expires_at`, que é só o TTL do comando e nunca a lease)
+  atingido → `expired`. Terminais nunca voltam a `pending`.
+- **Invariante replay-safe.** O transporte NÃO promete exactly-once para
+  efeitos arbitrários: há uma janela inevitável entre «o efeito externo
+  aconteceu» e «a prova local de conclusão foi persistida». Por isso só podem
+  ser executados por este mecanismo comandos cujo executor seja replay-safe —
+  idempotente/convergente por natureza (ex.: «garantir PAUSADO=true») ou
+  protegido por uma guarda de idempotência específica (ex.: a
+  `desired_revision` de 3.10). A semântica de cada comando é das macros que o
+  criam (`pausar`/`retomar` são M2-F).
+
+O ledger local do host para comandos (por loja, keyed por `command_id` para o
+efeito e por `(command_id, claim_nonce)` para a tentativa) é M2-E Pass 2,
+depois do freeze de M2-C.
 
 ---
 

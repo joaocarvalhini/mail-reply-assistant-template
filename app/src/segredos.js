@@ -43,3 +43,26 @@ export function redigir(valor) {
   }
   return valor;
 }
+
+// Redação pela FORMA, para texto livre vindo de um agente (erro de um
+// provisioning job, erro/resultado de um comando de loja). Extraída de
+// src/provisioning.js sem mudança de comportamento (M2-E).
+//
+// Um AGENT_TOKEN/HOST_TOKEN em claro tem sempre esta forma (base64url sem
+// padding, 32 bytes → 43 caracteres). O control plane NUNCA conhece o valor
+// em claro — só o hash — por isso não pode redigir «a credencial conhecida»;
+// redige pela FORMA: QUALQUER sequência de 43+ caracteres do alfabeto
+// base64url é tratada como credencial e substituída antes de persistir. Sem
+// fronteiras de palavra: um token colado a outro texto (`Bearer<token>`,
+// `x<token>`, `<token>x`, dois tokens colados) é um segredo na mesma, e a
+// versão com fronteiras deixava esses casos passar (falso negativo provado
+// em review). É o mínimo seguro para a propriedade «plaintext nunca em
+// D1/dashboard» mesmo quando o host inclui o seu próprio token numa mensagem
+// de erro — acidente ou não. Falsos positivos conservadores (uma string
+// legítima comprida redigida, ou o texto colado ao token ir atrás) são
+// aceitáveis num campo de erro; falso negativo não é.
+const SEGREDO_EM_TEXTO = /[A-Za-z0-9_-]{43,}/g;
+
+export function redigirFormaDeCredencial(texto) {
+  return texto.replace(SEGREDO_EM_TEXTO, REDIGIDO);
+}

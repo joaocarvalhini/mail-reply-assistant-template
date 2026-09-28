@@ -1639,9 +1639,16 @@ test('contrato: 404/409 encerram a tentativa; claim perdido e gate M2-E document
   assert.ok(contrato.includes('Risco aceite — resposta de claim perdida'), 'claim perdido não documentado');
   // Limites da redação: o control plane não recupera codificações arbitrárias.
   assert.ok(contrato.includes('Limites da redação'), 'limites da redação não documentados');
-  // Gate M2-E: a entrega do claim_nonce aos comandos é decisão aberta de M2-E.
-  assert.ok(arquitetura.includes('Gate M2-E (aberto)'), 'gate M2-E não registado');
-  assert.ok(contrato.includes('Nota de gate (M2-E)'), 'gate M2-E não registado no contrato');
+  // Gate M2-E dos comandos: fechado pela decisão humana de 2026-09-28, com a
+  // exceção à regra «nonce novo → recomeçar do passo 1» limitada a comandos
+  // de loja — o provisioning mantém a semântica acima.
+  for (const [nome, doc] of [['CONTRATO-API', contrato], ['BETA-ARCHITECTURE', arquitetura]]) {
+    assert.ok(doc.includes('M2-E command delivery semantics'), `${nome}: decisão M2-E não registada`);
+    assert.ok(doc.includes('2026-09-28') && doc.includes('João Carvalho'), `${nome}: aprovação sem registo`);
+    assert.ok(doc.includes('replay-safe'), `${nome}: invariante replay-safe ausente`);
+  }
+  assert.ok(arquitetura.includes('só para comandos de loja'), 'exceção ao provisioning sem âmbito');
+  assert.ok(!arquitetura.includes('Gate M2-E (aberto)'), 'gate M2-E ainda marcado como aberto');
   // Wrangler fail-closed: route singular e wrangler.json/jsonc.
   assert.ok(contrato.includes('wrangler.json'), 'guard wrangler.json/jsonc não documentado');
 });

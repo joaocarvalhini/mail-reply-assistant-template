@@ -1,0 +1,533 @@
+// M2-E — transporte de comandos de loja, ponta a ponta pelo Worker
+// (BETA-ARCHITECTURE.md §5, decisão «M2-E command delivery semantics»,
+// 2026-09-28; CONTRATO-API.md §«Comandos de loja»):
+//
+//   - command_id é o efeito; claim_nonce (UUID) é a tentativa;
+//   - durante a lease o GET reentrega a MESMA tentativa e não a prolonga;
+//   - nonce novo só depois de a lease se perder, o sweep a reenfileirar e o
+//     recuo passar;
+//   - só a tentativa viva fecha o comando; replay idempotente por tentativa;
+//   - FIFO, um em voo por loja, cabeça em recuo bloqueia a fila;
+//   - a loja é a do AGENT_TOKEN: outra loja é 404/204, nunca dados.
+//
+// Os comandos são inseridos diretamente: a criação é de M2-F.
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { criarWorker } from '../src/worker.js';
+import { varrerComandos } from '../src/comandos.js';
+import { d1Memoria } from './d1-memoria.js';
+import { AGORA, criarAgentToken, criarHost, criarLoja } from './helpers.js';
+
+const AGENTE = 'agente.exemplo';
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const minutos = (n) => new Date(AGORA.getTime() + n * 60_000);
+
+async function montar() {
+  const env = { APP_DB: d1Memoria(), AGENTE_HOSTNAME: AGENTE };
+  const db = env.APP_DB;
+  await criarLoja(db, { id: 'loja-a', slug: 'loja-a', nome: 'Loja A' });
+  await criarLoja(db, { id: 'loja-b', slug: 'loja-b', nome: 'Loja B' });
+  const tokenA = await criarAgentToken(db, { storeId: 'loja-a' });
+  const tokenB = await criarAgentToken(db, { storeId: 'loja-b' });
+  const hostToken = await criarHost(db, { id: 'host-1', pool: 'beta' });
+
+  async function pedir(caminho, { metodo = 'GET', bearer = tokenA, corpo, texto, agora = AGORA } = {}) {
+    const headers = {};
+    if (bearer) headers.Authorization = `Bearer ${bearer}`;
+    let body = texto;
+    if (corpo !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(corpo);
+    }
+    const worker = criarWorker({ relogio: () => agora });
+    const resposta = await worker.fetch(
+      new Request(`https://${AGENTE}${caminho}`, { method: metodo, headers, body }), env,
+    );
+    const bruto = await resposta.text();
+    return {
+      estado: resposta.status,
+      cache: resposta.headers.get('Cache-Control'),
+      texto: bruto,
+      json: bruto ? JSON.parse(bruto) : null,
+    };
+  }
+
+  const buscar = (opcoes = {}) => pedir('/v1/comandos', opcoes);
+  const responder = (id, corpo, opcoes = {}) =>
+    pedir(`/v1/comandos/${id}/resultado`, { metodo: 'POST', corpo, ...opcoes });
+  const comando = async (id) => ({
+    ...(await db.prepare('SELECT * FROM commands WHERE id = ?').bind(id).first()),
+  });
+  const audits = async (acao) => (await db.prepare(
+    'SELECT * FROM audit_log WHERE acao = ? ORDER BY em',
+  ).bind(acao).all()).results;
+
+  // Um comando `pending`, como M2-F o criará. `criado` em minutos relativos
+  // a AGORA (a ordem da fila); `ttl` = expires_at, em minutos a partir de AGORA.
+  async function inserir({
+    id, storeId = 'loja-a', tipo = 'teste', payload = { alvo: 'x' }, criado = 0, ttl = 24 * 60,
+  }) {
+    await db.prepare(
+      `INSERT INTO commands (id, store_id, type, payload, state, created_at, expires_at)
+       VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
+    ).bind(id, storeId, tipo, JSON.stringify(payload), minutos(criado).toISOString(),
+      minutos(ttl).toISOString()).run();
+  }
+
+  return { env, db, pedir, buscar, responder, comando, audits, inserir, tokenA, tokenB, hostToken };
+}
+
+// A tentativa entregue num 200 (exatamente uma).
+function unica(r) {
+  assert.equal(r.estado, 200, r.texto);
+  assert.equal(r.cache, 'no-store');
+  assert.equal(r.json.comandos.length, 1);
+  return r.json.comandos[0];
+}
+
+const ok = (nonce, extra = {}) => ({ claim_nonce: nonce, estado: 'succeeded', ...extra });
+
+// ── A. entrega → resultado normal ─────────────────────────────────────────
+
+test('A: entrega → resultado — tentativa 1 com UUID, lease de 15 min, fecho com audit', async () => {
+  const { buscar, responder, comando, audits, inserir } = await montar();
+  await inserir({ id: 'cmd-1', tipo: 'teste', payload: { alvo: 'x' } });
+
+  const t = unica(await buscar());
+  assert.deepEqual(Object.keys(t).sort(),
+    ['claim_nonce', 'id', 'lease_expira_em', 'payload', 'tentativa', 'tipo']);
+  assert.equal(t.id, 'cmd-1');
+  assert.equal(t.tipo, 'teste');
+  assert.deepEqual(t.payload, { alvo: 'x' });
+  assert.equal(t.tentativa, 1);
+  assert.match(t.claim_nonce, UUID_V4);
+  assert.equal(t.lease_expira_em, minutos(15).toISOString());
+
+  const r = await responder('cmd-1', ok(t.claim_nonce, { resultado: { aplicado: true } }),
+    { agora: minutos(1) });
+  assert.equal(r.estado, 200);
+  assert.deepEqual(r.json, { ok: true, estado: 'succeeded' });
+
+  const linha = await comando('cmd-1');
+  assert.equal(linha.state, 'succeeded');
+  assert.equal(linha.claim_nonce, t.claim_nonce); // fica gravado no terminal
+  assert.equal(linha.result, '{"aplicado":true}');
+  assert.equal(linha.finished_at, minutos(1).toISOString());
+  assert.equal(linha.expires_at, minutos(24 * 60).toISOString()); // TTL intocado
+
+  const [audit] = await audits('comando.resultado');
+  assert.equal(audit.store_id, 'loja-a');
+  assert.equal(audit.alvo, 'cmd-1');
+  assert.deepEqual(JSON.parse(audit.depois), { estado: 'succeeded', tentativa: 1 });
+  // J (parcial): terminal nunca volta a ser entregue.
+  const depois = await buscar({ agora: minutos(2) });
+  assert.equal(depois.estado, 204);
+  assert.equal(depois.cache, 'no-store');
+});
+
+// ── B/C. crash antes do efeito · polling repetido → a MESMA tentativa ─────
+
+test('B/C: durante a lease o GET reentrega a MESMA tentativa e não prolonga a lease', async () => {
+  const { buscar, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const primeira = unica(await buscar());
+  // O host morreu antes do efeito (ou perdeu a resposta): volta a perguntar.
+  for (const m of [0, 1, 7, 14]) {
+    assert.deepEqual(unica(await buscar({ agora: minutos(m) })), primeira, `minuto ${m}`);
+  }
+  const linha = await comando('cmd-1');
+  assert.equal(linha.attempts, 1);
+  assert.equal(linha.lease_expires_at, minutos(15).toISOString());
+});
+
+// ── D. efeito persistido no host, POST perdido → reenvio seguro ───────────
+
+test('D: POST perdido — com a lease viva, o host reenvia com o MESMO nonce e fecha', async () => {
+  const { buscar, responder, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const t = unica(await buscar());
+  // O POST do resultado nunca chegou. Próximo tick: mesma tentativa…
+  const outra = unica(await buscar({ agora: minutos(3) }));
+  assert.equal(outra.claim_nonce, t.claim_nonce);
+  // …e o resultado persistido no host é enviado com esse nonce.
+  const r = await responder('cmd-1', ok(t.claim_nonce, { resultado: { n: 1 } }), { agora: minutos(3) });
+  assert.deepEqual(r.json, { ok: true, estado: 'succeeded' });
+  assert.equal((await comando('cmd-1')).state, 'succeeded');
+});
+
+test('D: POST perdido e lease perdida — a tentativa nova fecha com o resultado persistido', async () => {
+  const { buscar, responder, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const n1 = unica(await buscar()).claim_nonce;
+  const n2 = unica(await buscar({ agora: minutos(21) })).claim_nonce; // lease 15 + recuo 5
+  assert.notEqual(n2, n1);
+  // O host tem o efeito provado no ledger por command_id: não reexecuta,
+  // fecha a tentativa ATUAL com o resultado persistido.
+  const r = await responder('cmd-1', ok(n2, { resultado: { n: 1 } }), { agora: minutos(22) });
+  assert.deepEqual(r.json, { ok: true, estado: 'succeeded' });
+  const linha = await comando('cmd-1');
+  assert.equal(linha.claim_nonce, n2);
+  assert.equal(linha.attempts, 2);
+});
+
+// ── E. POST chegou, 2xx perdido → idempotente ─────────────────────────────
+
+test('E: reentrega do mesmo resultado com o mesmo nonce é 200 idempotente, sem novo audit', async () => {
+  const { buscar, responder, audits, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const { claim_nonce: nonce } = unica(await buscar());
+  const corpo = { claim_nonce: nonce, estado: 'failed', erro: 'recusado', resultado: { b: 2, a: 1 } };
+  assert.deepEqual((await responder('cmd-1', corpo)).json, { ok: true, estado: 'failed' });
+  // Mesmo resultado, chaves por outra ordem: continua o MESMO resultado.
+  const replay = await responder('cmd-1', { ...corpo, resultado: { a: 1, b: 2 } }, { agora: minutos(20) });
+  assert.equal(replay.estado, 200);
+  assert.deepEqual(replay.json, { ok: true, idempotente: true, estado: 'failed' });
+  assert.equal((await audits('comando.resultado')).length, 1);
+});
+
+test('mesmo nonce com resultado divergente num terminal é 409 e nada muda', async () => {
+  const { buscar, responder, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const { claim_nonce: nonce } = unica(await buscar());
+  await responder('cmd-1', ok(nonce, { resultado: { v: 1 } }));
+  for (const divergente of [
+    ok(nonce, { resultado: { v: 2 } }),
+    ok(nonce),
+    { claim_nonce: nonce, estado: 'failed' },
+  ]) {
+    assert.equal((await responder('cmd-1', divergente)).estado, 409, JSON.stringify(divergente));
+  }
+  const linha = await comando('cmd-1');
+  assert.equal(linha.state, 'succeeded');
+  assert.equal(linha.result, '{"v":1}');
+});
+
+// ── F. lease expira → recuo → nonce novo só na tentativa nova ─────────────
+
+test('F: lease perdida → pending com recuo 5 min → só depois nasce o nonce novo', async () => {
+  const { buscar, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const n1 = unica(await buscar()).claim_nonce;
+
+  // Lease expirada (fim em +15): o sweep reenfileira com recuo contado a
+  // partir do FIM DA LEASE, não de quando o sweep correu, e limpa o nonce.
+  const emRecuo = await buscar({ agora: minutos(16) });
+  assert.equal(emRecuo.estado, 204);
+  let linha = await comando('cmd-1');
+  assert.equal(linha.state, 'pending');
+  assert.equal(linha.claim_nonce, null);
+  assert.equal(linha.lease_expires_at, null);
+  assert.equal(linha.last_error, 'lease expirou sem resultado');
+  assert.equal(linha.available_at, minutos(20).toISOString());
+  assert.equal((await buscar({ agora: minutos(19) })).estado, 204);
+
+  const t2 = unica(await buscar({ agora: minutos(21) }));
+  assert.match(t2.claim_nonce, UUID_V4);
+  assert.notEqual(t2.claim_nonce, n1);
+  assert.equal(t2.tentativa, 2);
+  assert.equal(t2.lease_expira_em, minutos(36).toISOString());
+  linha = await comando('cmd-1');
+  assert.equal(linha.last_error, null);
+
+  // Segunda lease perdida (fim em +36): recuo de 15 min, mesmo que o sweep só
+  // corra muito depois.
+  assert.equal((await buscar({ agora: minutos(45) })).estado, 204);
+  assert.equal((await comando('cmd-1')).available_at, minutos(51).toISOString());
+  assert.equal((await buscar({ agora: minutos(50) })).estado, 204);
+  assert.equal(unica(await buscar({ agora: minutos(51) })).tentativa, 3);
+});
+
+// ── G. N1 atrasado quando N2 já existe → 409 ──────────────────────────────
+
+test('G: resultado atrasado do nonce N1 com N2 vivo é 409 e não altera nada', async () => {
+  const { buscar, responder, comando, audits, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const n1 = unica(await buscar()).claim_nonce;
+  const n2 = unica(await buscar({ agora: minutos(21) })).claim_nonce;
+  const antes = await comando('cmd-1');
+
+  const atrasado = await responder('cmd-1', ok(n1, { resultado: { x: 1 } }), { agora: minutos(22) });
+  assert.equal(atrasado.estado, 409);
+  assert.deepEqual(await comando('cmd-1'), antes);
+  assert.equal((await audits('comando.resultado')).length, 0);
+
+  // A tentativa viva continua a poder fechar.
+  assert.equal((await responder('cmd-1', ok(n2), { agora: minutos(23) })).estado, 200);
+});
+
+test('nonce de uma tentativa morta durante o recuo, ou de um comando nunca entregue, é 409', async () => {
+  const { buscar, responder, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  await inserir({ id: 'cmd-2', criado: 1 });
+  const n1 = unica(await buscar()).claim_nonce;
+  // Lease perdida: o sweep limpa o nonce ANTES da guarda — o POST não fecha.
+  assert.equal((await responder('cmd-1', ok(n1), { agora: minutos(16) })).estado, 409);
+  assert.equal((await comando('cmd-1')).state, 'pending');
+  // cmd-2 está pending e nunca foi entregue: nenhum nonce o fecha.
+  assert.equal((await responder('cmd-2', ok(crypto.randomUUID()))).estado, 409);
+});
+
+// ── H. dois GET concorrentes → uma única tentativa ────────────────────────
+
+test('H: dois GET concorrentes da mesma loja recebem a MESMA tentativa (attempts = 1)', async () => {
+  const { buscar, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  // As duas execuções entrelaçam-se nos awaits: ambas veem a cabeça pending
+  // antes de qualquer UPDATE; só uma transição pending -> running grava.
+  const [a, b, c] = await Promise.all([buscar(), buscar(), buscar()]);
+  const nonces = new Set([a, b, c].map((r) => unica(r).claim_nonce));
+  assert.equal(nonces.size, 1);
+  const linha = await comando('cmd-1');
+  assert.equal(linha.attempts, 1);
+  assert.equal(linha.claim_nonce, [...nonces][0]);
+});
+
+// ── I. isolamento por AGENT_TOKEN ─────────────────────────────────────────
+
+test('I: o token da loja B não vê nem fecha comandos da loja A — 404 indistinguível', async () => {
+  const { buscar, responder, comando, inserir, tokenB } = await montar();
+  await inserir({ id: 'cmd-a' });
+  const nonceA = unica(await buscar()).claim_nonce;
+
+  assert.equal((await buscar({ bearer: tokenB })).estado, 204);
+  const alheio = await responder('cmd-a', ok(nonceA), { bearer: tokenB });
+  const inexistente = await responder('cmd-nenhum', ok(nonceA), { bearer: tokenB });
+  assert.equal(alheio.estado, 404);
+  assert.deepEqual(alheio.json, inexistente.json);
+  assert.equal((await comando('cmd-a')).state, 'running');
+});
+
+test('a fila de uma loja não bloqueia nem é bloqueada pela de outra', async () => {
+  const { buscar, inserir, tokenB } = await montar();
+  await inserir({ id: 'cmd-a' });
+  await inserir({ id: 'cmd-b', storeId: 'loja-b', criado: 1 });
+  assert.equal(unica(await buscar()).id, 'cmd-a');
+  assert.equal(unica(await buscar({ bearer: tokenB })).id, 'cmd-b');
+});
+
+test('HOST_TOKEN é 403; token inválido, revogado ou em falta é 401', async () => {
+  const { env, pedir, hostToken, inserir, comando } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const revogado = await criarAgentToken(env.APP_DB, { storeId: 'loja-a', revogado: true });
+  for (const caminho of ['/v1/comandos', '/v1/comandos/cmd-1/resultado']) {
+    const metodo = caminho.endsWith('resultado') ? 'POST' : 'GET';
+    assert.equal((await pedir(caminho, { metodo, bearer: hostToken })).estado, 403, caminho);
+    for (const bearer of [revogado, 'inventado', null]) {
+      assert.equal((await pedir(caminho, { metodo, bearer })).estado, 401, caminho);
+    }
+  }
+  assert.equal((await comando('cmd-1')).state, 'pending');
+});
+
+// ── J. terminal nunca volta a ser entregue ────────────────────────────────
+
+test('J: terminais (succeeded, failed, expired) nunca voltam a ser entregues', async () => {
+  const { db, buscar, inserir } = await montar();
+  for (const [i, estado] of ['succeeded', 'failed', 'expired'].entries()) {
+    await inserir({ id: `cmd-${estado}`, criado: i });
+    await db.prepare('UPDATE commands SET state = ? WHERE id = ?').bind(estado, `cmd-${estado}`).run();
+  }
+  assert.equal((await buscar()).estado, 204);
+  await inserir({ id: 'cmd-vivo', criado: 10 });
+  assert.equal(unica(await buscar()).id, 'cmd-vivo');
+});
+
+// ── FIFO ──────────────────────────────────────────────────────────────────
+
+test('FIFO estrita: um comando em voo, no máximo um devolvido, pela ordem de criação', async () => {
+  const { buscar, responder, inserir } = await montar();
+  await inserir({ id: 'cmd-3', criado: 2 });
+  await inserir({ id: 'cmd-1', criado: 0 });
+  await inserir({ id: 'cmd-2', criado: 1 });
+
+  const ordem = [];
+  for (let m = 0; m < 3; m++) {
+    const t = unica(await buscar({ agora: minutos(m) }));
+    // Enquanto está em voo, é sempre o mesmo que volta.
+    assert.equal(unica(await buscar({ agora: minutos(m) })).id, t.id);
+    ordem.push(t.id);
+    await responder(t.id, ok(t.claim_nonce), { agora: minutos(m) });
+  }
+  assert.deepEqual(ordem, ['cmd-1', 'cmd-2', 'cmd-3']);
+  assert.equal((await buscar({ agora: minutos(3) })).estado, 204);
+});
+
+test('FIFO: com o mesmo created_at desempata a ordem de inserção', async () => {
+  const { buscar, inserir } = await montar();
+  await inserir({ id: 'z-primeiro' });
+  await inserir({ id: 'a-segundo' });
+  assert.equal(unica(await buscar()).id, 'z-primeiro');
+});
+
+test('uma cabeça em recuo bloqueia os comandos seguintes', async () => {
+  const { buscar, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1', criado: 0 });
+  await inserir({ id: 'cmd-2', criado: 1 });
+  unica(await buscar());
+  // cmd-1 perde a lease e fica em recuo; cmd-2 está disponível mas é mais novo.
+  assert.equal((await buscar({ agora: minutos(16) })).estado, 204);
+  assert.equal((await comando('cmd-2')).state, 'pending');
+  assert.equal((await comando('cmd-2')).attempts, 0);
+  assert.equal(unica(await buscar({ agora: minutos(21) })).id, 'cmd-1');
+});
+
+// ── Esgotamento, TTL e audit do sweep ─────────────────────────────────────
+
+test('3 leases perdidas → failed terminal, audit comando.falhado uma só vez', async () => {
+  const { db, buscar, comando, audits, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  await inserir({ id: 'cmd-2', criado: 1 });
+  unica(await buscar());                         // tentativa 1, lease até +15
+  unica(await buscar({ agora: minutos(21) }));   // tentativa 2, lease até +36
+  unica(await buscar({ agora: minutos(51) }));   // tentativa 3, lease até +66
+  // A 3.ª lease perdida esgota: failed, sem recuo, sem nonce.
+  const seguinte = unica(await buscar({ agora: minutos(67) }));
+  assert.equal(seguinte.id, 'cmd-2'); // a fila avança
+  const linha = await comando('cmd-1');
+  assert.equal(linha.state, 'failed');
+  assert.equal(linha.last_error, 'tentativas esgotadas sem resultado');
+  assert.equal(linha.claim_nonce, null);
+  assert.equal(linha.attempts, 3);
+
+  // Sweeps repetidos não duplicam o audit.
+  await varrerComandos(db, minutos(69));
+  await varrerComandos(db, minutos(70));
+  const falhados = await audits('comando.falhado');
+  assert.equal(falhados.length, 1);
+  assert.equal(falhados[0].alvo, 'cmd-1');
+  assert.equal(falhados[0].ator, 'sweep');
+});
+
+test('TTL: pending ou running com o TTL atingido → expired, audit uma só vez, nunca entregue', async () => {
+  const { db, buscar, comando, audits, inserir } = await montar();
+  await inserir({ id: 'cmd-pendente', ttl: 10 });
+  await inserir({ id: 'cmd-em-voo', storeId: 'loja-b', ttl: 10 });
+  // cmd-em-voo é entregue (TTL ainda não atingido) e perde a lease depois do TTL.
+  await db.prepare(
+    `UPDATE commands SET state = 'running', attempts = 1, claim_nonce = ?, lease_expires_at = ?
+     WHERE id = 'cmd-em-voo'`,
+  ).bind(crypto.randomUUID(), minutos(15).toISOString()).run();
+
+  assert.equal((await buscar({ agora: minutos(11) })).estado, 204);
+  assert.equal((await comando('cmd-pendente')).state, 'expired');
+  assert.equal((await comando('cmd-em-voo')).state, 'running'); // lease ainda viva
+
+  await varrerComandos(db, minutos(16));
+  const emVoo = await comando('cmd-em-voo');
+  assert.equal(emVoo.state, 'expired');
+  assert.equal(emVoo.claim_nonce, null);
+  await varrerComandos(db, minutos(17));
+  assert.deepEqual((await audits('comando.expirado')).map((a) => a.alvo).sort(),
+    ['cmd-em-voo', 'cmd-pendente']);
+});
+
+// ── Forma do pedido ───────────────────────────────────────────────────────
+
+test('GET com query string é 400; o GET não aceita parâmetros que escolham a loja', async () => {
+  const { pedir, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  for (const q of ['?store_id=loja-b', '?x=1', '?loja=loja-a']) {
+    assert.equal((await pedir(`/v1/comandos${q}`)).estado, 400, q);
+  }
+  assert.equal((await comando('cmd-1')).state, 'pending');
+});
+
+test('corpo do resultado fora do contrato é 400', async () => {
+  const { buscar, responder, pedir, comando, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const { claim_nonce: nonce } = unica(await buscar());
+  const invalidos = {
+    'chave extra': ok(nonce, { store_id: 'loja-a' }),
+    'nonce em falta': { estado: 'succeeded' },
+    'nonce hex ad hoc': ok('0123456789abcdef0123456789abcdef'),
+    'nonce em maiúsculas': ok(nonce.toUpperCase()),
+    'nonce com espaços': ok(` ${nonce}`),
+    'estado desconhecido': { claim_nonce: nonce, estado: 'ok' },
+    'erro com succeeded': ok(nonce, { erro: 'x' }),
+    'erro não texto': { claim_nonce: nonce, estado: 'failed', erro: 42 },
+    'resultado array': ok(nonce, { resultado: [1] }),
+    'resultado null': ok(nonce, { resultado: null }),
+    'resultado texto': ok(nonce, { resultado: 'feito' }),
+    'resultado > 4 KB': ok(nonce, { resultado: { texto: 'x'.repeat(4096) } }),
+  };
+  for (const [caso, corpo] of Object.entries(invalidos)) {
+    assert.equal((await responder('cmd-1', corpo)).estado, 400, caso);
+  }
+  for (const corpo of [null, [], 'succeeded']) {
+    assert.equal((await responder('cmd-1', corpo)).estado, 400, JSON.stringify(corpo));
+  }
+  assert.equal((await pedir('/v1/comandos/cmd-1/resultado', { metodo: 'POST', texto: '{"x":' })).estado, 400);
+  assert.equal((await pedir('/v1/comandos/cmd-1/resultado', { metodo: 'POST' })).estado, 400);
+  assert.equal((await pedir('/v1/comandos/%E0%A4%A/resultado', { metodo: 'POST', corpo: ok(nonce) })).estado, 400);
+  assert.equal((await comando('cmd-1')).state, 'running');
+});
+
+test('um resultado de 4 KB exatos é aceite; um corpo acima de 16 KB é 413', async () => {
+  const { buscar, responder, inserir } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const { claim_nonce: nonce } = unica(await buscar());
+  const enorme = await responder('cmd-1', ok(nonce, { resultado: { t: 'x'.repeat(17 * 1024) } }));
+  assert.equal(enorme.estado, 413);
+  const exato = { t: 'x'.repeat(4096 - '{"t":""}'.length) };
+  assert.equal(JSON.stringify(exato).length, 4096);
+  assert.equal((await responder('cmd-1', ok(nonce, { resultado: exato }))).estado, 200);
+});
+
+// ── Redação e audit ───────────────────────────────────────────────────────
+
+test('resultado e erro são redigidos antes de persistir; o audit não leva nonce, token nem resultado', async () => {
+  const { db, buscar, responder, comando, audits, inserir, tokenA } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const { claim_nonce: nonce } = unica(await buscar());
+  const pareceToken = 'Q'.repeat(43);
+  // Enchimento com espaços: não tem a forma de credencial, só testa o corte.
+  const erroBruto = `falhou com ${pareceToken} ${'ab '.repeat(300)}`;
+  const r = await responder('cmd-1', {
+    claim_nonce: nonce,
+    estado: 'failed',
+    erro: erroBruto,
+    resultado: { detalhe: `Bearer${pareceToken}`, access_token: 'curto', aninhado: { lista: [pareceToken] } },
+  });
+  assert.equal(r.estado, 200);
+
+  const linha = await comando('cmd-1');
+  assert.ok(linha.last_error.startsWith('falhou com [redigido] '));
+  assert.equal(linha.last_error.length, 500);
+  assert.deepEqual(JSON.parse(linha.result), {
+    access_token: '[redigido]',
+    aninhado: { lista: ['[redigido]'] },
+    detalhe: '[redigido]',
+  });
+
+  const { results: todos } = await db.prepare('SELECT * FROM audit_log').all();
+  const textoAudit = JSON.stringify(todos);
+  for (const proibido of [nonce, tokenA, pareceToken, 'detalhe', 'falhou com']) {
+    assert.ok(!textoAudit.includes(proibido), `audit com ${proibido.slice(0, 10)}…`);
+  }
+  assert.deepEqual(JSON.parse((await audits('comando.resultado'))[0].depois),
+    { estado: 'failed', tentativa: 1 });
+
+  // A reentrega do MESMO erro bruto continua idempotente (compara o redigido).
+  const replay = await responder('cmd-1', {
+    claim_nonce: nonce, estado: 'failed', erro: erroBruto,
+    resultado: { detalhe: `Bearer${pareceToken}`, access_token: 'curto', aninhado: { lista: [pareceToken] } },
+  });
+  assert.deepEqual(replay.json, { ok: true, idempotente: true, estado: 'failed' });
+});
+
+test('as respostas nunca ecoam o token nem o resultado enviado', async () => {
+  const { buscar, responder, inserir, tokenA } = await montar();
+  await inserir({ id: 'cmd-1' });
+  const { claim_nonce: nonce } = unica(await buscar());
+  for (const r of [
+    await responder('cmd-1', ok(nonce, { resultado: { segredo_x: 'valor-unico-123' } })),
+    await responder('cmd-1', ok(nonce, { resultado: { segredo_x: 'outro-valor-456' } })),
+    await responder('cmd-1', ok(nonce, { extra: 'valor-extra-789' })),
+  ]) {
+    for (const proibido of [tokenA, 'valor-unico-123', 'outro-valor-456', 'valor-extra-789']) {
+      assert.ok(!r.texto.includes(proibido));
+    }
+  }
+});

@@ -52,7 +52,7 @@
 import { ErroHttp } from './http.js';
 import { gerarTokenOpaco, hashDeToken } from './agente.js';
 import { registoStatement } from './audit.js';
-import { REDIGIDO } from './segredos.js';
+import { redigirFormaDeCredencial } from './segredos.js';
 
 export const TIPO_PROVISIONAR = 'provisionar';
 // provisionar/2: o agent token deixou de viajar em claro dentro do payload.
@@ -193,20 +193,9 @@ export const PASSO_VALIDO = /^[a-z0-9][a-z0-9_-]{0,59}$/;
 // rede de segurança do lado de cá.
 const LIMITE_ERRO = 500;
 
-// Um AGENT_TOKEN/HOST_TOKEN em claro tem sempre esta forma (base64url sem
-// padding, 32 bytes → 43 caracteres). O control plane NUNCA conhece o valor
-// em claro — só o hash — por isso não pode redigir «a credencial conhecida»;
-// redige pela FORMA: QUALQUER sequência de 43+ caracteres do alfabeto
-// base64url é tratada como credencial e substituída antes de persistir. Sem
-// fronteiras de palavra: um token colado a outro texto (`Bearer<token>`,
-// `x<token>`, `<token>x`, dois tokens colados) é um segredo na mesma, e a
-// versão com fronteiras deixava esses casos passar (falso negativo provado
-// em review). É o mínimo seguro para a propriedade «plaintext nunca em
-// D1/dashboard» mesmo quando o host inclui o seu próprio token numa mensagem
-// de erro — acidente ou não. Falsos positivos conservadores (uma string
-// legítima comprida redigida, ou o texto colado ao token ir atrás) são
-// aceitáveis num campo de erro; falso negativo não é.
-const SEGREDO_EM_TEXTO = /[A-Za-z0-9_-]{43,}/g;
+// A redação pela FORMA de uma credencial (43+ caracteres base64url, sem
+// fronteiras de palavra) vive em src/segredos.js — partilhada com os
+// resultados de comandos de loja (M2-E); o comportamento é o mesmo.
 
 // O recuo de cada tentativa, em formato de modificador SQLite — construído a
 // partir da constante, para não haver valores espalhados.
@@ -574,7 +563,7 @@ export async function registarResultado(db, {
   // já limpo, por isso a reentrega do mesmo erro bruto continua idempotente.
   const erroLimpo = erro == null
     ? null
-    : String(erro).replace(SEGREDO_EM_TEXTO, REDIGIDO).slice(0, LIMITE_ERRO);
+    : redigirFormaDeCredencial(String(erro)).slice(0, LIMITE_ERRO);
   await varrerJobsExpirados(db, agora);
   const iso = agora.toISOString();
 
