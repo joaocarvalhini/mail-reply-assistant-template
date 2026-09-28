@@ -211,6 +211,60 @@ ler_comuns() {  # <enviar.sh>
   [ "$n" -gt 0 ] || falhar "não consegui ler a lista COMUNS de $1"
 }
 
+# As caches de bytecode do Python (__pycache__/*.pyc) são derivadas e
+# descartáveis — e perigosas numa prova de payload: um __pycache__/x.pyc com
+# o mtime e o tamanho do x.py no cabeçalho é carregado EM VEZ do x.py, mesmo
+# com -B (que só impede escrever). Não se comparam com nada (não vêm no
+# `git archive`); apagam-se, antes da prova, e a prova exige que não reste
+# nenhuma. Outros processos Python voltam a criá-las depois (o enviar.sh, o
+# sincronizar@ e a Fase 2; o provisionador.service não, corre com
+# PYTHONDONTWRITEBYTECODE=1), e o bootstrap seguinte volta a apagá-las — o
+# rerun converge. Se um desses processos criar uma cache entre a limpeza e a
+# prova, a prova pára (fechada, nunca um PASS falso) e volta-se a correr.
+#
+# Só nas pastas da COMUNS e no __pycache__ da raiz (dos .py soltos); nunca em
+# env/, estado/, lojas/<loja> nem .venv/. Cada __pycache__ tem de ser uma
+# pasta verdadeira só com ficheiros .pyc regulares — um symlink, uma
+# subpasta ou outro ficheiro não é uma cache do Python, e pára sem seguir
+# nada nem apagar nada. O apagar corre como $UTILIZADOR (a árvore é dele):
+# se alguém trocar uma pasta depois da verificação, o pior que acontece é o
+# $UTILIZADOR apagar o que já podia apagar. Bytecode fora de um __pycache__
+# (um x.pyc legado, importável sem fonte) não é cache: não se apaga, e a
+# prova recusa-o.
+limpar_bytecode() {  # <raiz> <lista COMUNS, uma por linha>
+  local raiz="$1" e p n=0
+  local -a comuns caches=()
+  [ -n "$2" ] || falhar "interno: lista COMUNS vazia"
+  mapfile -t comuns <<< "$2"
+
+  for e in "${comuns[@]}"; do
+    [ ! -L "$raiz/$e" ] || falhar "$raiz/$e é um symlink"
+    [ -d "$raiz/$e" ] || continue
+    while IFS= read -r -d '' p; do
+      caches+=("$p")
+    done < <(find "$raiz/$e" -name __pycache__ -print0)
+  done
+  if [ -e "$raiz/__pycache__" ] || [ -L "$raiz/__pycache__" ]; then
+    caches+=("$raiz/__pycache__")
+  fi
+
+  # Tudo verificado antes de apagar o que quer que seja.
+  for p in "${caches[@]}"; do
+    [ ! -L "$p" ] \
+      || falhar "$p é um symlink apresentado como __pycache__: não é seguido nem apagado. Rever à mão."
+    [ -d "$p" ] || falhar "$p não é uma pasta de cache do Python. Rever à mão."
+    [ -z "$(find "$p" -mindepth 1 ! \( -type f -name '*.pyc' \) -print -quit)" ] \
+      || falhar "$p tem mais do que ficheiros .pyc (symlink, subpasta ou outro ficheiro): não é uma cache do Python. Rever à mão."
+  done
+  for p in "${caches[@]}"; do
+    { como_app find "$p" -mindepth 1 -maxdepth 1 -type f -name '*.pyc' -delete \
+        && como_app rmdir -- "$p"; } \
+      || falhar "não consegui apagar a cache $p como $UTILIZADOR"
+    n=$((n + 1))
+  done
+  ok "caches de bytecode do payload apagadas como $UTILIZADOR ($n pasta(s) __pycache__)"
+}
+
 # A prova de consistência do runtime: a árvore da aplicação tem, byte a byte,
 # o payload da referência root-owned — o `git archive` da COMUNS do mesmo
 # commit (enviar-referencia.sh). Tudo o que o enviar.sh instala e os
@@ -219,10 +273,12 @@ ler_comuns() {  # <enviar.sh>
 #
 # Pára se na árvore faltar um ficheiro, se um diferir, se houver um symlink
 # onde se espera um ficheiro, ou se houver a mais algo que o runtime pode
-# carregar: um ficheiro dentro de uma entrada da lista (exceto os
-# __pycache__ do próprio Python), um .py/.pyc/.so solto na raiz, ou uma
-# pasta na raiz que o envio não conhece. Não compara nem olha para o que é
-# mutável: env/, estado/, lojas/<loja>, .venv/.
+# carregar: um ficheiro dentro de uma entrada da lista, um .py/.pyc/.so solto
+# na raiz, uma pasta na raiz que o envio não conhece — e qualquer bytecode
+# (__pycache__, .pyc, .pyo) que a referência não tenha: corre depois do
+# limpar_bytecode, e o que ainda aparecer não é uma cache que se possa
+# ignorar. Não compara nem olha para o que é mutável: env/, estado/,
+# lojas/<loja>, .venv/.
 #
 # O que isto prova é o estado no momento em que corre: o `assistente` pode
 # mudar a árvore depois, o que só afeta código que corre como ele. As
@@ -230,7 +286,7 @@ ler_comuns() {  # <enviar.sh>
 comparar_payload() {  # <referência> <raiz> <lista COMUNS, uma por linha>
   local ref="$1" raiz="$2" e f rel nome n=0
   local -a comuns
-  local -A topo=([lojas]=1 [estado]=1 [env]=1 [.venv]=1 [__pycache__]=1)
+  local -A topo=([lojas]=1 [estado]=1 [env]=1 [.venv]=1)
   [ -n "$3" ] || falhar "interno: lista COMUNS vazia"
   mapfile -t comuns <<< "$3"
 
@@ -262,16 +318,21 @@ comparar_payload() {  # <referência> <raiz> <lista COMUNS, uma por linha>
   done < <(find "$ref" -type f -print0)
   [ "$n" -gt 0 ] || falhar "a referência $ref está vazia"
 
-  # 2. Dentro das entradas da lista, nada a mais que o runtime possa carregar.
+  # 2. Dentro das entradas da lista, nada a mais que o runtime possa carregar
+  #    — __pycache__ incluídos: nenhuma cache fica de fora da prova.
   for e in "${comuns[@]}"; do
     [ -d "$ref/$e" ] || continue
     [ ! -L "$raiz/$e" ] || falhar "$raiz/$e é um symlink"
     while IFS= read -r -d '' f; do
       rel="${f#"$raiz"/}"
       [ ! -L "$f" ] && [ -f "$f" ] || falhar "$f é um symlink ou não é um ficheiro regular"
-      [ -f "$ref/$rel" ] \
-        || falhar "$f não faz parte do envio deste commit (resto de um envio anterior?) e pode mudar o runtime. Rever e retirar à mão."
-    done < <(find "$raiz/$e" -name __pycache__ -type d -prune -o ! -type d -print0)
+      [ -f "$ref/$rel" ] && continue
+      case "$rel" in
+        */__pycache__/*|*.pyc|*.pyo)
+          falhar "$f é bytecode Python que a referência não tem e que o runtime pode carregar em vez do código provado. Rever à mão." ;;
+      esac
+      falhar "$f não faz parte do envio deste commit (resto de um envio anterior?) e pode mudar o runtime. Rever e retirar à mão."
+    done < <(find "$raiz/$e" ! -type d -print0)
   done
 
   # 3. Na raiz: nenhum symlink, nenhum módulo solto, nenhuma pasta estranha.
@@ -281,11 +342,13 @@ comparar_payload() {  # <referência> <raiz> <lista COMUNS, uma por linha>
       falhar "$f é um symlink na raiz da aplicação. Rever à mão."
     elif [ -d "$f" ]; then
       case "$nome" in .*) continue ;; esac
+      [ "$nome" != __pycache__ ] \
+        || falhar "$f: bytecode Python que a referência não tem e que o runtime pode carregar em vez do código provado. Rever à mão."
       [ -n "${topo[$nome]:-}" ] \
         || falhar "$f é uma pasta que o envio não conhece e o runtime pode importar. Rever à mão."
     else
       case "$nome" in
-        *.py|*.pyc|*.so)
+        *.py|*.pyc|*.pyo|*.so)
           [ -f "$ref/$nome" ] \
             || falhar "$f não faz parte do envio deste commit e pode ser importado pelo runtime. Rever à mão." ;;
       esac
@@ -438,6 +501,7 @@ REFERENCIA="$(dirname -- "$AQUI")"
 [ -z "$(find "$REFERENCIA" \( ! -user root -o -perm /022 \) -print -quit)" ] \
   || falhar "a referência $REFERENCIA tem entradas que não são de root ou são escritas por group/other"
 comuns="$(ler_comuns "$AQUI/enviar.sh")"
+limpar_bytecode "$RAIZ" "$comuns"
 comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"
 # O helper, o sudoers e as units que se seguem saem de $AQUI (a referência),
 # nunca de $RAIZ: o que a comparação provou vale para AGORA, e o $UTILIZADOR

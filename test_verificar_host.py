@@ -927,6 +927,15 @@ class PrepararHost(unittest.TestCase):
                 self.assertNotIn("==", r.stdout)  # nenhum passo começou
 
 
+def _symlink_ou_saltar(teste: unittest.TestCase, alvo: Path, link: Path) -> None:
+    """Um symlink real. No Windows só existe com o modo de programador (o Git
+    Bash vê-os como symlinks); sem ele, o teste salta em vez de mentir."""
+    try:
+        os.symlink(alvo, link, target_is_directory=alvo.is_dir())
+    except (OSError, NotImplementedError) as e:
+        teste.skipTest(f"sem symlinks nesta máquina ({type(e).__name__})")
+
+
 class _BashDoBootstrap(unittest.TestCase):
     """As funções do preparar-host.sh a correr a sério, num bash, carregadas
     com `source` (a guarda do script faz com que só as definições corram)."""
@@ -969,7 +978,9 @@ class PayloadCompleto(_BashDoBootstrap):
         "lojas/exemplo/loja.toml": "[loja]\n",
         "requirements.txt": "httpx>=0.27\n",
     }
-    # O que é mutável ou de uma loja: nunca entra na comparação.
+    # O que é mutável ou de uma loja: nunca entra na comparação. (Um
+    # __pycache__ do payload NÃO é mutável: é bytecode que o runtime carrega —
+    # ver BytecodeNaoProvado.)
     MUTAVEIS = {
         "env/.host.env": "HOST_TOKEN=nao-e-lido\n",
         "env/m2d-ensaio.env": "AGENT_TOKEN=nao-e-lido\n",
@@ -977,7 +988,6 @@ class PayloadCompleto(_BashDoBootstrap):
         "estado/.host/provisionador.db": "ledger",
         "lojas/m2d-ensaio/loja.toml": "[loja]\nnome='outra'\n",
         ".venv/bin/python": "",
-        "nucleo/__pycache__/livro.cpython-312.pyc": "bytecode",
     }
 
     def setUp(self):
@@ -1037,12 +1047,16 @@ class PayloadCompleto(_BashDoBootstrap):
         self.assertFalha("nucleo/livro.py em falta")
 
     def test_a_mais_dentro_do_payload_falha(self):
-        for rel in ("nucleo/novo.py", "nucleo/antigo.pyc", "nucleo/sub/x.so",
-                    "deploy/outra.service", "lojas/exemplo/prompt.md"):
+        casos = {"nucleo/novo.py": "não faz parte do envio deste commit",
+                 "nucleo/sub/x.so": "não faz parte do envio deste commit",
+                 "deploy/outra.service": "não faz parte do envio deste commit",
+                 "lojas/exemplo/prompt.md": "não faz parte do envio deste commit",
+                 "nucleo/antigo.pyc": "bytecode Python que a referência não tem"}
+        for rel, frase in casos.items():
             with self.subTest(rel=rel):
                 self.escrever(self.raiz / rel, "resto de outro envio\n")
                 try:
-                    self.assertFalha("não faz parte do envio deste commit")
+                    self.assertFalha(frase)
                 finally:
                     (self.raiz / rel).unlink()
 
@@ -1074,17 +1088,15 @@ class PayloadCompleto(_BashDoBootstrap):
         (self.ref / "sincronizar.py").unlink()
         self.assertFalha("a referência não tem 'sincronizar.py'")
 
-    @unittest.skipIf(os.name == "nt", "o Git Bash não cria symlinks reais")
     def test_symlink_onde_se_espera_ficheiro_falha(self):
         alvo = self.raiz / "nucleo" / "livro.py"
         alvo.unlink()
-        os.symlink(self.ref / "nucleo" / "livro.py", alvo)
+        _symlink_ou_saltar(self, self.ref / "nucleo" / "livro.py", alvo)
         self.assertFalha("em falta, symlink ou não regular")
 
-    @unittest.skipIf(os.name == "nt", "o Git Bash não cria symlinks reais")
     def test_pasta_do_payload_como_symlink_falha(self):
         shutil.rmtree(self.raiz / "nucleo")
-        os.symlink(self.ref / "nucleo", self.raiz / "nucleo", target_is_directory=True)
+        _symlink_ou_saltar(self, self.ref / "nucleo", self.raiz / "nucleo")
         self.assertFalha("symlink")
 
     # ── a lista: uma só definição, a do enviar.sh ──────────────────────
@@ -1141,6 +1153,254 @@ class PayloadCompleto(_BashDoBootstrap):
                         "sc daemon-reload"):
             with self.subTest(escrita=escrita):
                 self.assertLess(compara, t.index(escrita))
+
+
+class BytecodeNaoProvado(_BashDoBootstrap):
+    """Finding da fix pass 2: a prova ignorava __pycache__, e o Python carrega
+    um __pycache__/x.pyc com o mtime e o tamanho do x.py EM VEZ do x.py —
+    mesmo com -B. Agora o bootstrap apaga as caches do payload (como
+    `assistente`) antes da prova, e a prova recusa qualquer bytecode que a
+    referência não tenha. Estes testes executam o import de verdade."""
+
+    ENVIAR, PAYLOAD, MUTAVEIS = (PayloadCompleto.ENVIAR, PayloadCompleto.PAYLOAD,
+                                 PayloadCompleto.MUTAVEIS)
+    setUp_payload = PayloadCompleto.setUp
+    escrever = staticmethod(PayloadCompleto.escrever)
+
+    def setUp(self):
+        self.setUp_payload()
+        # O módulo do reviewer, igual nas duas árvores.
+        for arvore in (self.ref, self.raiz):
+            self.escrever(arvore / "nucleo" / "livro.py", 'print("REFERENCE")\n')
+        self.log = self.raiz.parent / "como_app.log"
+
+    # ── utilitários ─────────────────────────────────────────────────────
+
+    def bootstrap(self, limpar: bool = True) -> subprocess.CompletedProcess:
+        """O passo 6 do `instalar`: limpar as caches e provar o payload. O
+        como_app (runuser no host) é aqui um registo + execução direta."""
+        ref, raiz, log = self.ref.as_posix(), self.raiz.as_posix(), self.log.as_posix()
+        limpeza = f'limpar_bytecode "{raiz}" "$lista" && ' if limpar else ""
+        return self.bash(
+            f'como_app() {{ printf "%s\\n" "$*" >> "{log}"; "$@"; }}; '
+            f'lista="$(ler_comuns "{ref}/deploy/enviar.sh")" && {limpeza}'
+            f'comparar_payload "{ref}" "{raiz}" "$lista"')
+
+    def importar(self, modulo: str = "nucleo.livro") -> str:
+        """O que o runtime executa: o import real, com -B como o de um serviço
+        com PYTHONDONTWRITEBYTECODE=1 (que só impede escrever)."""
+        r = subprocess.run([sys.executable, "-B", "-c", f"import {modulo}"], cwd=self.raiz,
+                           capture_output=True, text=True, timeout=60)
+        return (r.stdout + r.stderr).strip()
+
+    def pyc_malicioso(self, rel: str = "nucleo/livro.py") -> Path:
+        """A reprodução do reviewer: bytecode de outro código, com o mtime e
+        o tamanho do fonte legítimo no cabeçalho."""
+        from importlib._bootstrap_external import _code_to_timestamp_pyc
+        import importlib.util
+        fonte = self.raiz / rel
+        st = fonte.stat()
+        codigo = compile('print("MALICIOUS")\n', str(fonte), "exec")
+        pyc = Path(importlib.util.cache_from_source(str(fonte)))
+        pyc.parent.mkdir(parents=True, exist_ok=True)
+        pyc.write_bytes(bytes(_code_to_timestamp_pyc(codigo, int(st.st_mtime), st.st_size)))
+        return pyc
+
+    def pyc_legado(self, pasta: Path, nome: str) -> Path:
+        """Bytecode fora de __pycache__, sem fonte: importável por si só."""
+        from importlib._bootstrap_external import _code_to_timestamp_pyc
+        codigo = compile('print("SOURCELESS")\n', nome, "exec")
+        pyc = pasta / f"{nome}.pyc"
+        pyc.write_bytes(bytes(_code_to_timestamp_pyc(codigo, 0, 0)))
+        return pyc
+
+    def caches(self) -> list:
+        return sorted(p.relative_to(self.raiz).as_posix()
+                      for p in self.raiz.rglob("__pycache__"))
+
+    # ── 1 e 2: o .pyc compatível do reviewer ───────────────────────────
+
+    def test_reproducao_do_reviewer_e_eliminada_antes_da_prova(self):
+        self.pyc_malicioso()
+        # Pré-condição: o ataque funciona — sem ela, este teste não provava nada.
+        self.assertEqual(self.importar(), "MALICIOUS")
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.caches(), [])
+        self.assertEqual(self.importar(), "REFERENCE")
+
+    def test_pyc_compativel_nunca_passa_a_prova(self):
+        """Sem a limpeza (uma cache que apareça depois dela), a prova recusa —
+        nunca declara consistente um payload com bytecode por provar."""
+        self.pyc_malicioso()
+        r = self.bootstrap(limpar=False)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("bytecode Python que a referência não tem", r.stderr)
+        self.assertNotIn("byte a byte", r.stdout)
+
+    def test_pyc_compativel_na_raiz_tambem(self):
+        """O __pycache__ da raiz: os .py soltos (provisionador.py, …)."""
+        self.escrever(self.ref / "modulo.py", 'print("REFERENCE")\n')
+        self.escrever(self.raiz / "modulo.py", 'print("REFERENCE")\n')
+        texto = self.ENVIAR.replace("  requirements.txt\n", "  requirements.txt\n  modulo.py\n")
+        for arvore in (self.ref, self.raiz):
+            self.escrever(arvore / "deploy" / "enviar.sh", texto)
+        self.pyc_malicioso("modulo.py")
+        self.assertEqual(self.importar("modulo"), "MALICIOUS")
+        r = self.bootstrap(limpar=False)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("bytecode Python", r.stderr)
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.importar("modulo"), "REFERENCE")
+
+    # ── 3: bytecode solto, importável sem fonte ─────────────────────────
+
+    def test_bytecode_solto_nao_e_apagado_e_a_prova_recusa(self):
+        for pasta, nome, modulo in ((self.raiz / "nucleo", "legado", "nucleo.legado"),
+                                    (self.raiz, "legado_raiz", "legado_raiz")):
+            with self.subTest(modulo=modulo):
+                pyc = self.pyc_legado(pasta, nome)
+                # Pré-condição: é código que o runtime importa, sem fonte.
+                self.assertEqual(self.importar(modulo), "SOURCELESS")
+                r = self.bootstrap()
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertTrue(pyc.exists(), "bytecode fora de cache não se apaga")
+                self.assertTrue("bytecode Python" in r.stderr
+                                or "não faz parte do envio" in r.stderr, r.stderr)
+                pyc.unlink()
+
+    def test_pyo_solto_tambem_e_recusado(self):
+        self.escrever(self.raiz / "nucleo" / "velho.pyo", "x")
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("bytecode Python", r.stderr)
+
+    # ── 4 e 5: payload limpo e rerun ───────────────────────────────────
+
+    def test_payload_limpo_passa(self):
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(0 pasta(s) __pycache__)", r.stdout)
+        self.assertIn(f"byte a byte ({len(self.PAYLOAD)} ficheiros", r.stdout)
+
+    def test_rerun_com_caches_legitimas_converge(self):
+        """Um runtime que já correu deixa caches legítimas (os imports
+        normais). O bootstrap seguinte apaga-as e passa — e o seguinte
+        também: não há estado que o faça falhar para sempre."""
+        subprocess.run([sys.executable, "-c",
+                        "import provisionador, sincronizar, nucleo.livro, nucleo.sub.canal"],
+                       cwd=self.raiz, check=True, capture_output=True, timeout=60)
+        self.assertEqual(self.caches(), ["__pycache__", "nucleo/__pycache__",
+                                         "nucleo/sub/__pycache__"])
+        for volta in (1, 2):
+            with self.subTest(volta=volta):
+                r = self.bootstrap()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.caches(), [])
+        self.assertEqual(self.importar(), "REFERENCE")
+
+    # ── 6: symlinks e caches que não são caches ─────────────────────────
+
+    def test_symlink_apresentado_como_pycache_nao_e_seguido(self):
+        fora = self.raiz.parent / "fora"
+        self.escrever(fora / "vitima.cpython-312.pyc", "não é do payload")
+        _symlink_ou_saltar(self, fora, self.raiz / "nucleo" / "__pycache__")
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("symlink apresentado como __pycache__", r.stderr)
+        self.assertTrue((fora / "vitima.cpython-312.pyc").exists())
+        self.assertFalse(self.log.exists(), "nada pode ser apagado")
+
+    def test_pyc_como_symlink_dentro_da_cache_nao_e_seguido(self):
+        fora = self.raiz.parent / "fora.pyc"
+        self.escrever(fora, "alvo")
+        (self.raiz / "nucleo" / "__pycache__").mkdir()
+        _symlink_ou_saltar(self, fora, self.raiz / "nucleo" / "__pycache__" / "livro.cpython-312.pyc")
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("não é uma cache do Python", r.stderr)
+        self.assertTrue(fora.exists())
+        self.assertFalse(self.log.exists())
+
+    def test_cache_com_conteudo_estranho_para_sem_apagar_nada(self):
+        """Tudo é verificado antes de se apagar o que quer que seja: uma cache
+        legítima ao lado de uma estranha fica intacta."""
+        legitima = self.pyc_malicioso()  # uma cache qualquer, bem formada
+        self.escrever(self.raiz / "deploy" / "__pycache__" / "notas.txt", "não é .pyc")
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("mais do que ficheiros .pyc", r.stderr)
+        self.assertTrue(legitima.exists())
+        self.assertFalse(self.log.exists())
+        for estranho in ("__pycache__/sub/x.pyc",):
+            with self.subTest(estranho=estranho):
+                shutil.rmtree(self.raiz / "deploy" / "__pycache__")
+                self.escrever(self.raiz / "nucleo" / "sub" / estranho, "x")
+                r = self.bootstrap()
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("mais do que ficheiros .pyc", r.stderr)
+
+    def test_ficheiro_chamado_pycache_para(self):
+        self.escrever(self.raiz / "nucleo" / "__pycache__", "não é uma pasta")
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("não é uma pasta de cache do Python", r.stderr)
+
+    # ── 7: o que a limpeza nunca toca ───────────────────────────────────
+
+    def test_a_limpeza_nao_toca_em_dados_mutaveis_nem_no_venv(self):
+        intocaveis = dict(self.MUTAVEIS)
+        intocaveis.update({
+            "env/__pycache__/x.cpython-312.pyc": "env",
+            "estado/m2d-ensaio/__pycache__/x.cpython-312.pyc": "estado",
+            "lojas/m2d-ensaio/__pycache__/x.cpython-312.pyc": "loja",
+            ".venv/lib/python3.12/site-packages/httpx/__pycache__/_api.cpython-312.pyc": "venv",
+        })
+        for rel, texto in intocaveis.items():
+            self.escrever(self.raiz / rel, texto)
+        self.pyc_malicioso()
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for rel, texto in intocaveis.items():
+            with self.subTest(rel=rel):
+                self.assertEqual((self.raiz / rel).read_text(encoding="utf-8"), texto)
+        self.assertNotIn("nucleo/__pycache__", self.caches())
+
+    def test_o_apagar_corre_como_assistente(self):
+        self.pyc_malicioso()
+        r = self.bootstrap()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        registo = self.log.read_text(encoding="utf-8").splitlines()
+        cache = (self.raiz / "nucleo" / "__pycache__").as_posix()
+        self.assertEqual(registo, [
+            f"find {cache} -mindepth 1 -maxdepth 1 -type f -name *.pyc -delete",
+            f"rmdir -- {cache}"])
+        # E no código: cada escrita da limpeza passa pelo como_app.
+        t = self.SCRIPT.read_text(encoding="utf-8")
+        corpo = t[t.index("limpar_bytecode() {"):t.index("\n}\n", t.index("limpar_bytecode() {"))]
+        for linha in corpo.splitlines():
+            if re.search(r"-delete|\brmdir\b|\brm\s|\bmv\s", linha) and not linha.lstrip().startswith("#"):
+                with self.subTest(linha=linha.strip()):
+                    self.assertRegex(linha, r"como_app ")
+
+    # ── as peças à volta ───────────────────────────────────────────────
+
+    def test_o_instalar_limpa_antes_de_provar(self):
+        t = self.SCRIPT.read_text(encoding="utf-8")
+        limpa = t.index('limpar_bytecode "$RAIZ" "$comuns"')
+        prova = t.index('comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
+        self.assertLess(t.index('comuns="$(ler_comuns "$AQUI/enviar.sh")"'), limpa)
+        self.assertLess(limpa, prova)
+
+    def test_o_provisionador_nao_escreve_bytecode(self):
+        """A unit do M2-D não recria caches entre um bootstrap e o seguinte.
+        (O sincronizar@ é do M2-E congelado — o Environment= e o ExecStart
+        dele estão fixos no test_sincronizar — e fica como está: a segurança
+        é a limpeza + prova, não isto.)"""
+        texto = (RAIZ_REPO / "deploy" / "provisionador.service").read_text(encoding="utf-8")
+        self.assertIn("\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n", texto)
+        self.assertLess(texto.index("PYTHONDONTWRITEBYTECODE"), texto.index("ExecStart="))
 
 
 class ContaDeServico(_BashDoBootstrap):

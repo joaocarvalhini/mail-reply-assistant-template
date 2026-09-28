@@ -216,7 +216,7 @@ Por esta ordem, cada passo com a sua verificação:
 
 | # | O quê | Como |
 |---|---|---|
-| 1 | A árvore é o payload da referência | `comparar_payload`: cada ficheiro da referência (a `COMUNS` inteira — os `.py` da raiz como `provisionador.py` e `sincronizar.py`, os pacotes `nucleo/`, `admissao/`, `descoberta/`…, `deploy/`, `requirements.txt`, `lojas/exemplo`) existe em `/opt/assistente`, é regular e igual byte a byte. Pára com um ficheiro em falta, diferente ou symlink; com algo a mais que o runtime possa carregar (um ficheiro dentro de uma entrada da lista, exceto `__pycache__/`; um `.py`/`.pyc`/`.so` solto na raiz; uma pasta na raiz que o envio não conhece); ou com uma referência que não é a `COMUNS` atual. Nunca olha para `env/`, `estado/`, `lojas/<loja>` nem `.venv/`. Uma mistura de versões não é corrigida: refazer D.3.0 e D.3.2 do mesmo checkout (e retirar à mão o que sobrar de envios anteriores — o `tar -x` do `enviar.sh` nunca apaga) |
+| 1 | A árvore é o payload da referência | `comparar_payload`: cada ficheiro da referência (a `COMUNS` inteira — os `.py` da raiz como `provisionador.py` e `sincronizar.py`, os pacotes `nucleo/`, `admissao/`, `descoberta/`…, `deploy/`, `requirements.txt`, `lojas/exemplo`) existe em `/opt/assistente`, é regular e igual byte a byte. Antes da prova, `limpar_bytecode` apaga, **como `assistente`**, as caches `__pycache__/` do payload (só nas pastas da `COMUNS` e na raiz; cada uma tem de ser uma pasta verdadeira só com `.pyc` regulares — um symlink ou outro conteúdo pára sem seguir nem apagar nada). Pára com um ficheiro em falta, diferente ou symlink; com algo a mais que o runtime possa carregar (um ficheiro dentro de uma entrada da lista; qualquer bytecode — `__pycache__`, `.pyc`, `.pyo` — que a referência não tenha, incluindo `.pyc` soltos, que não se apagam; um `.py`/`.so` solto na raiz; uma pasta na raiz que o envio não conhece); ou com uma referência que não é a `COMUNS` atual. Nunca olha para `env/`, `estado/`, `lojas/<loja>` nem `.venv/`. Uma mistura de versões não é corrigida: refazer D.3.0 e D.3.2 do mesmo checkout (e retirar à mão o que sobrar de envios anteriores — o `tar -x` do `enviar.sh` nunca apaga) |
 | 2 | `env/` 700, `estado/` 750, `estado/.host/` 700 | Criados como `assistente` (`runuser`); os modos de `env/` e `estado/.host/` convergem |
 | 3 | `.host.env` e ledger, se existirem | Só verificados: regulares, dono `assistente`, 600. Nunca lidos, criados nem corrigidos |
 | 4 | venv + requirements | `python3 -m venv` e `pip install --no-cache-dir -r requirements.txt` como `assistente`; um venv partido não é apagado |
@@ -231,6 +231,16 @@ ele (não é escalada para root, mas deixa de se poder afirmar «o mesmo
 commit»). A proteção do root não depende disso: as escritas privilegiadas dos
 passos 5–7 saem sempre da referência, nunca da árvore, e os passos 2 e 4
 correm como `assistente`.
+
+Porque as caches se apagam em vez de se ignorarem: o Python carrega um
+`__pycache__/x.pyc` com o mtime e o tamanho do `x.py` no cabeçalho **em vez**
+do `x.py`, mesmo com `-B` (que só impede escrever) — um `.py` provado ao lado
+de uma cache por provar não prova nada. Depois do bootstrap voltam a aparecer
+caches legítimas (o `enviar.sh`, o `sincronizar@`, a Fase 2; o
+`provisionador.service` corre com `PYTHONDONTWRITEBYTECODE=1` e não as cria), e
+o bootstrap seguinte apaga-as outra vez: o rerun converge. Se uma aparecer
+entre a limpeza e a prova (um `sincronizar@` a arrancar nesse segundo), a
+prova pára — nunca um PASS falso — e volta-se a correr.
 
 O systemctl do script passa por uma allowlist sem `enable`/`start`/`restart`,
 e nenhuma unit `assistente*@` é instalada: isso é a Fase 2 (`deploy/instalar-loja.sh`),
