@@ -1,0 +1,1160 @@
+#!/usr/bin/env python3
+"""Testes do sincronizador (M2-E Pass 2) e do seu ledger de comandos
+(`nucleo/livro_comandos.py`).
+
+Sem dependências novas: unittest, TemporaryDirectory e dublês injetados, como
+o test_provisionador. Nenhum teste toca em rede, systemd ou servidores reais.
+
+Os executores usados aqui são DUBLÊS DE TESTE registados só dentro de cada
+teste (`teste_convergente`): o canal e o ledger precisam de um efeito para
+provar crash/replay/idempotência, e neste passe não existe nenhum executor de
+negócio (pausar/retomar são M2-F).
+
+    python -m unittest test_sincronizar -v
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import httpx
+
+import sincronizar
+from nucleo import agente_http, livro_comandos
+
+REPO = Path(__file__).resolve().parent
+
+AGENT_TOKEN_FALSO = "c" * 43
+HOST_TOKEN_FALSO = "h" * 43
+URL = "https://agente.exemplo.com"
+CMD = "cmd-1"
+NONCE_1 = "22222222-2222-4222-8222-222222222222"
+NONCE_2 = "33333333-3333-4333-8333-333333333333"
+LEASE = "2026-09-28T12:15:00.000Z"
+LEASE_2 = "2026-09-28T12:40:00.000Z"
+TIPO_TESTE = "teste_convergente"
+MARCA_PAYLOAD = "MARCA-DO-PAYLOAD-QUE-NAO-SAI"
+CAMINHO_RESULTADO = f"/v1/comandos/{CMD}/resultado"
+
+
+def entrega(command_id: str = CMD, tipo: str = TIPO_TESTE,
+            payload: object = None, nonce: str = NONCE_1, numero: int = 1,
+            lease: str = LEASE) -> dict:
+    return {"id": command_id, "tipo": tipo,
+            "payload": {"alvo": MARCA_PAYLOAD} if payload is None else payload,
+            "claim_nonce": nonce, "lease_expira_em": lease,
+            "tentativa": numero}
+
+
+def resposta_de(*itens: dict) -> httpx.Response:
+    return httpx.Response(200, json={"comandos": list(itens)})
+
+
+class CanalFalso:
+    """O dublê do canal partilhado: regista pedidos e devolve o que estiver
+    programado por (método, caminho); sem programa, o contrato feliz —
+    estado 200, comandos 204, resultado 200. Exceções programadas levantam."""
+
+    def __init__(self) -> None:
+        self.pedidos: list[tuple[str, str, object]] = []
+        self._filas: dict[tuple[str, str], list] = {}
+        self.fechado = False
+
+    def programar(self, metodo: str, caminho: str, *respostas: object) -> None:
+        self._filas.setdefault((metodo, caminho), []).extend(respostas)
+
+    def _responder(self, metodo: str, caminho: str,
+                   omissao: httpx.Response) -> httpx.Response:
+        fila = self._filas.get((metodo, caminho))
+        if fila:
+            item = fila.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+        return omissao
+
+    def post(self, caminho: str, corpo: dict) -> httpx.Response:
+        self.pedidos.append(("POST", caminho, json.loads(json.dumps(corpo))))
+        if caminho == "/v1/estado":
+            return self._responder("POST", caminho, httpx.Response(
+                200, json={"projecao": "atualizada"}))
+        return self._responder("POST", caminho, httpx.Response(
+            200, json={"ok": True, "estado": corpo.get("estado")}))
+
+    def get(self, caminho: str) -> httpx.Response:
+        self.pedidos.append(("GET", caminho, None))
+        return self._responder("GET", caminho, httpx.Response(204))
+
+    def fechar(self) -> None:
+        self.fechado = True
+
+    def de(self, metodo: str, caminho: str) -> list:
+        return [c for m, p, c in self.pedidos if (m, p) == (metodo, caminho)]
+
+    def resultados(self) -> list[dict]:
+        return [c for m, p, c in self.pedidos
+                if m == "POST" and p.endswith("/resultado")]
+
+
+class ExecutorDeTeste:
+    """Um DUBLÊ replay-safe (convergente): conta as execuções e devolve um
+    resultado fixo. Pode ser programado para falhar."""
+
+    def __init__(self, resultado: object = None) -> None:
+        self.chamadas: list[dict] = []
+        self.resultado = {"aplicado": True} if resultado is None else resultado
+        self.falhas: list[BaseException] = []
+
+    def __call__(self, payload: dict) -> object:
+        self.chamadas.append(payload)
+        if self.falhas:
+            raise self.falhas.pop(0)
+        return self.resultado
+
+
+def preparar_loja(raiz: Path, *, env_extra: str = "",
+                  token: str = AGENT_TOKEN_FALSO, url: str = URL) -> None:
+    """O que uma loja provisionada (Fase 1) tem no disco: a pasta da loja
+    (sem loja.toml — o gerador retém-no), a pasta de estado com a marca de
+    dono, e o env da loja com as chaves que o provisionador escreve."""
+    (raiz / "lojas" / "loja-x").mkdir(parents=True)
+    (raiz / "estado" / "loja-x").mkdir(parents=True)
+    (raiz / "estado" / "loja-x" / "loja.txt").write_bytes(b"lojas/loja-x\n")
+    (raiz / "env").mkdir()
+    (raiz / "env" / "loja-x.env").write_text(
+        "LOJA_DIR=lojas/loja-x\nREGIME=ensaio\nDRY_RUN=true\n"
+        f"AGENT_TOKEN={token}\nAGENTE_URL={url}\n{env_extra}",
+        encoding="utf-8")
+
+
+class BaseLoja(unittest.TestCase):
+    """cwd numa TemporaryDirectory com uma loja provisionada; o ambiente do
+    processo como o systemd o dá (LOJA_DIR + ENV_FILE); o log substituído por
+    um Mock; o canal por um CanalFalso; EXECUTORES vazio (como em produção)
+    salvo o que cada teste registar."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        anterior = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, anterior)
+        preparar_loja(Path(self.tmp.name))
+        ambiente = mock.patch.dict(os.environ, {
+            "LOJA_DIR": "lojas/loja-x", "ENV_FILE": "env/loja-x.env"})
+        ambiente.start()
+        self.addCleanup(ambiente.stop)
+        os.environ.pop("HOST_TOKEN", None)
+        self.addCleanup(mock.patch.stopall)
+        self.logs = mock.patch.object(sincronizar, "log", autospec=True).start()
+        self.canal = CanalFalso()
+        self.fabrica = mock.patch.object(
+            sincronizar, "_abrir_canal", return_value=self.canal).start()
+        mock.patch.dict(sincronizar.EXECUTORES, clear=True).start()
+
+    # ── utilitários ──────────────────────────────────────────────────────
+
+    def registar_executor(self, executor: ExecutorDeTeste | None = None
+                          ) -> ExecutorDeTeste:
+        executor = executor or ExecutorDeTeste()
+        sincronizar.EXECUTORES[TIPO_TESTE] = executor
+        return executor
+
+    def programar_entrega(self, *itens: dict) -> None:
+        self.canal.programar("GET", "/v1/comandos", resposta_de(*itens))
+
+    def main(self) -> int:
+        return sincronizar.main([])
+
+    def eventos(self) -> list[str]:
+        return [c.args[0] for c in self.logs.call_args_list]
+
+    def texto_de_logs(self) -> str:
+        return " ".join(str(c) for c in self.logs.call_args_list)
+
+    def ledger(self) -> sqlite3.Connection:
+        con = livro_comandos.abrir(Path("estado/loja-x/comandos.db"))
+        self.addCleanup(con.close)
+        return con
+
+    def dump_do_ledger(self) -> str:
+        caminho = Path("estado/loja-x/comandos.db")
+        if not caminho.is_file():
+            return ""
+        con = sqlite3.connect(caminho)
+        try:
+            return "\n".join(
+                repr(linha) for tabela in ("meta", "efeitos", "tentativas")
+                for linha in con.execute(f"SELECT * FROM {tabela}"))
+        finally:
+            con.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A — configuração
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class Config(BaseLoja):
+
+    def test_config_valida_normaliza_a_origin_e_nao_mostra_o_token(self) -> None:
+        Path("env/loja-x.env").write_text(
+            "LOJA_DIR=lojas/loja-x\n"
+            f"AGENT_TOKEN={AGENT_TOKEN_FALSO}\nAGENTE_URL={URL}/\n",
+            encoding="utf-8")
+        cfg, causa = sincronizar.carregar_config_loja()
+        self.assertEqual(causa, "")
+        assert cfg is not None
+        self.assertEqual((cfg.slug, cfg.base_url), ("loja-x", URL))
+        self.assertEqual(cfg.agent_token, AGENT_TOKEN_FALSO)
+        self.assertEqual(cfg.pasta_estado, Path("estado/loja-x"))
+        self.assertNotIn(AGENT_TOKEN_FALSO, repr(cfg))
+
+    def _com_env(self, conteudo: str) -> tuple:
+        Path("env/loja-x.env").write_text(conteudo, encoding="utf-8")
+        return sincronizar.carregar_config_loja()
+
+    def test_agente_url_invalida_fail_closed_sem_requests(self) -> None:
+        for mau in ("http://agente.exemplo.com", "https://agente.exemplo.com/v1",
+                    "https://u:p@agente.exemplo.com", "https://agente.exemplo.com?x=1",
+                    "agente.exemplo.com", "https://agente.exemplo.com:99999"):
+            with self.subTest(url=mau):
+                cfg, causa = self._com_env(
+                    f"AGENT_TOKEN={AGENT_TOKEN_FALSO}\nAGENTE_URL={mau}\n")
+                self.assertIsNone(cfg)
+                self.assertEqual(causa, "AGENTE_URL fora da forma")
+                self.assertEqual(self.main(), 2)
+        self.fabrica.assert_not_called()
+        self.assertEqual(self.canal.pedidos, [])
+        self.assertIn("sincronizar.config_invalida", self.eventos())
+
+    def test_agente_url_em_falta(self) -> None:
+        cfg, causa = self._com_env(f"AGENT_TOKEN={AGENT_TOKEN_FALSO}\n")
+        self.assertIsNone(cfg)
+        self.assertEqual(causa, "AGENTE_URL em falta")
+
+    def test_agent_token_obrigatorio_e_na_forma_sem_mostrar_valor(self) -> None:
+        cfg, causa = self._com_env(f"AGENTE_URL={URL}\n")
+        self.assertEqual((cfg, causa), (None, "AGENT_TOKEN em falta"))
+        for mau in ("curto", AGENT_TOKEN_FALSO + "x", "c" * 42 + "!"):
+            with self.subTest(tamanho=len(mau)):
+                cfg, causa = self._com_env(
+                    f"AGENT_TOKEN={mau}\nAGENTE_URL={URL}\n")
+                self.assertEqual((cfg, causa), (None, "AGENT_TOKEN fora da forma"))
+                self.assertNotIn(mau, causa)
+        self.assertEqual(self.main(), 2)
+        self.fabrica.assert_not_called()
+
+    def test_host_token_nao_e_necessario(self) -> None:
+        """O env do host nem existe neste cwd: a loja sincroniza só com o
+        env dela."""
+        self.assertFalse(Path("env/.host.env").exists())
+        cfg, causa = sincronizar.carregar_config_loja()
+        self.assertEqual(causa, "")
+        self.assertEqual(self.main(), 0)
+
+    def test_host_token_no_env_da_loja_e_fail_closed(self) -> None:
+        cfg, causa = self._com_env(
+            f"AGENT_TOKEN={AGENT_TOKEN_FALSO}\nAGENTE_URL={URL}\n"
+            f"HOST_TOKEN={HOST_TOKEN_FALSO}\n")
+        self.assertIsNone(cfg)
+        self.assertIn("HOST_TOKEN", causa)
+        self.assertNotIn(HOST_TOKEN_FALSO, causa)
+        self.assertEqual(self.main(), 2)
+        self.fabrica.assert_not_called()
+
+    def test_host_token_no_ambiente_do_processo_e_fail_closed(self) -> None:
+        with mock.patch.dict(os.environ, {"HOST_TOKEN": HOST_TOKEN_FALSO}):
+            self.assertEqual(self.main(), 2)
+        self.fabrica.assert_not_called()
+        self.assertNotIn(HOST_TOKEN_FALSO, self.texto_de_logs())
+
+    def test_env_de_outra_loja_ou_loja_dir_divergente_fail_closed(self) -> None:
+        with mock.patch.dict(os.environ, {"ENV_FILE": "env/loja-y.env"}):
+            Path("env/loja-y.env").write_text(
+                f"AGENT_TOKEN={AGENT_TOKEN_FALSO}\nAGENTE_URL={URL}\n",
+                encoding="utf-8")
+            self.assertEqual(sincronizar.carregar_config_loja(),
+                             (None, "ENV_FILE não é o env desta loja"))
+        cfg, causa = self._com_env(
+            f"LOJA_DIR=lojas/outra\nAGENT_TOKEN={AGENT_TOKEN_FALSO}\n"
+            f"AGENTE_URL={URL}\n")
+        self.assertEqual(causa, "LOJA_DIR do env da loja diverge do do processo")
+
+    def test_loja_nao_provisionada_ou_marca_de_outro_dono(self) -> None:
+        Path("estado/loja-x/loja.txt").write_bytes(b"outra/loja-x\n")
+        cfg, causa = sincronizar.carregar_config_loja()
+        self.assertEqual(causa, "a marca de dono da pasta de estado não é desta loja")
+        Path("estado/loja-x/loja.txt").unlink()
+        Path("estado/loja-x").rmdir()
+        cfg, causa = sincronizar.carregar_config_loja()
+        self.assertIn("não está provisionada", causa)
+
+    def test_o_canal_real_leva_o_agent_token_e_nunca_o_host_token(self) -> None:
+        """O fio real: o bearer é o AGENT_TOKEN, só para a AGENTE_URL."""
+        cfg, _ = sincronizar.carregar_config_loja()
+        assert cfg is not None
+        vistos: list[httpx.Request] = []
+
+        def tratar(pedido: httpx.Request) -> httpx.Response:
+            vistos.append(pedido)
+            return httpx.Response(204)
+
+        real = httpx.Client
+
+        def fabrica(**kw: object) -> httpx.Client:
+            kw["transport"] = httpx.MockTransport(tratar)
+            return real(**kw)
+
+        with mock.patch.object(agente_http.httpx, "Client", fabrica):
+            canal = agente_http.CanalAgente(cfg.base_url, cfg.agent_token)
+        try:
+            canal.get("/v1/comandos")
+        finally:
+            canal.fechar()
+        self.assertEqual(str(vistos[0].url), f"{URL}/v1/comandos")
+        self.assertEqual(vistos[0].headers["authorization"],
+                         f"Bearer {AGENT_TOKEN_FALSO}")
+        self.assertNotIn(HOST_TOKEN_FALSO, str(vistos[0].headers))
+
+
+class EnvDaLojaVindoDoProvisionador(unittest.TestCase):
+    """A ponta do M2-C que o M2-E consome: o env que a captura do claim
+    escreve é, por si só, uma configuração válida do sincronizador — numa
+    escrita atómica única, com AGENTE_URL e sem HOST_TOKEN."""
+
+    def test_a_captura_escreve_token_e_agente_url_numa_so_escrita(self) -> None:
+        import provisionador
+
+        with TemporaryDirectory() as d:
+            anterior = os.getcwd()
+            os.chdir(d)
+            try:
+                escritas: list[bytes] = []
+                real = provisionador._escrever_atomico
+
+                def espiar(alvo: Path, conteudo: bytes) -> None:
+                    escritas.append(conteudo)
+                    real(alvo, conteudo)
+
+                with mock.patch.object(provisionador, "_escrever_atomico", espiar):
+                    provisionador.capturar_token("loja-x", AGENT_TOKEN_FALSO, URL)
+                self.assertEqual(len(escritas), 1)
+                texto = escritas[0].decode("utf-8")
+                self.assertIn(f"AGENT_TOKEN={AGENT_TOKEN_FALSO}\n", texto)
+                self.assertIn(f"AGENTE_URL={URL}\n", texto)
+                self.assertNotIn("HOST_TOKEN", texto)
+                Path("lojas/loja-x").mkdir(parents=True)
+                Path("estado/loja-x").mkdir(parents=True)
+                with mock.patch.dict(os.environ, {
+                        "LOJA_DIR": "lojas/loja-x",
+                        "ENV_FILE": "env/loja-x.env"}):
+                    os.environ.pop("HOST_TOKEN", None)
+                    cfg, causa = sincronizar.carregar_config_loja()
+                self.assertEqual(causa, "")
+                assert cfg is not None
+                self.assertEqual(cfg.base_url, URL)
+            finally:
+                os.chdir(anterior)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# B — estado real (POST /v1/estado)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _chaves_topo_do_contrato() -> set[str]:
+    """As chaves de topo do situacao/1, lidas do próprio app/src/estado.js —
+    lidas e não repetidas aqui, para não haver uma segunda cópia."""
+    fonte = (REPO / "app" / "src" / "estado.js").read_text(encoding="utf-8")
+    bloco = fonte.partition("export const CHAVES_TOPO = new Set([")[2]
+    bloco = bloco.partition("]);")[0]
+    return set(re.findall(r"'([a-z_]+)'", bloco))
+
+
+class Estado(BaseLoja):
+
+    def test_post_situacao_1_real_de_uma_loja_na_fase_1(self) -> None:
+        """Sem loja.toml (Fase 1) e sem base: o documento é o situacao/1 que
+        o situacao.py produz — «sem-dados», parada — e não uma invenção."""
+        self.assertEqual(self.main(), 0)
+        (corpo,) = self.canal.de("POST", "/v1/estado")
+        self.assertEqual(corpo["contrato"], "situacao/1")
+        self.assertEqual(corpo["loja"], "loja-x")
+        self.assertLessEqual(set(corpo), _chaves_topo_do_contrato())
+        self.assertEqual(corpo["configuracao"]["regime"], "ensaio")
+        self.assertIs(corpo["configuracao"]["dry_run"], True)
+        self.assertEqual((corpo["estado"], corpo["viva"], corpo["saude"]),
+                         ("sem-dados", False, "parada"))
+        self.assertRegex(corpo["em"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        # O estado vai antes dos comandos.
+        self.assertEqual([m for m, _, _ in self.canal.pedidos], ["POST", "GET"])
+        self.assertNotIn(AGENT_TOKEN_FALSO, json.dumps(corpo))
+
+    def test_com_a_base_criada_pelo_provisioning_reporta_nunca_correu(self) -> None:
+        from nucleo import registo
+        registo.abrir_db(Path("estado/loja-x/assistente.db")).close()
+        self.assertEqual(self.main(), 0)
+        (corpo,) = self.canal.de("POST", "/v1/estado")
+        self.assertEqual(corpo["estado"], "nunca-correu")
+        self.assertEqual(corpo["saude"], "parada")
+        self.assertIn("batimento", corpo)
+
+    def test_loja_opcional_e_so_para_quem_observa(self) -> None:
+        """A extensão do carregar_config que o estado da Fase 1 precisa não
+        muda nada a quem decide: sem loja.toml a passagem continua a não
+        arrancar, e loja_opcional sem so_leitura é recusado."""
+        from nucleo.config import SO_A_BASE, carregar_config
+        with self.assertRaises(SystemExit):
+            carregar_config(None, SO_A_BASE, so_leitura=True)
+        with self.assertRaises(ValueError):
+            carregar_config(None, SO_A_BASE, loja_opcional=True)
+        cfg = carregar_config(None, SO_A_BASE, so_leitura=True,
+                              loja_opcional=True)
+        self.assertEqual((cfg.raiz, cfg.identificador), (Path("lojas/loja-x"), "loja-x"))
+        # Observar não criou nada na pasta de estado.
+        self.assertEqual(sorted(p.name for p in Path("estado/loja-x").iterdir()),
+                         ["loja.txt"])
+
+    def test_respostas_2xx_projecao_atualizada_ou_obsoleta(self) -> None:
+        for projecao in ("atualizada", "obsoleta"):
+            with self.subTest(projecao=projecao):
+                self.canal.programar("POST", "/v1/estado", httpx.Response(
+                    200, json={"projecao": projecao}))
+                self.assertEqual(self.main(), 0)
+        self.assertIn("sincronizar.estado", self.eventos())
+
+    def test_401_403_no_estado_fail_closed_sem_pedir_comandos(self) -> None:
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.canal.pedidos.clear()
+                self.canal.programar("POST", "/v1/estado", httpx.Response(status))
+                self.assertEqual(self.main(), 2)
+                self.assertEqual(self.canal.de("GET", "/v1/comandos"), [])
+        self.assertIn("sincronizar.autenticacao", self.eventos())
+        self.assertFalse(Path("estado/loja-x/comandos.db").exists())
+
+    def test_400_no_estado_e_config_mas_os_comandos_continuam(self) -> None:
+        self.canal.programar("POST", "/v1/estado", httpx.Response(400))
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(len(self.canal.de("GET", "/v1/comandos")), 1)
+
+    def test_transporte_no_estado_e_exit_1_e_os_comandos_continuam(self) -> None:
+        self.canal.programar("POST", "/v1/estado",
+                             agente_http.ErroTransporte("rede em baixo"))
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(len(self.canal.de("GET", "/v1/comandos")), 1)
+
+    def test_estado_local_indisponivel_nao_inventa_documento(self) -> None:
+        with mock.patch.object(sincronizar, "documento_de_estado",
+                               side_effect=sincronizar.EstadoIndisponivel("x")):
+            self.assertEqual(self.main(), 1)
+        self.assertEqual(self.canal.de("POST", "/v1/estado"), [])
+        self.assertIn("sincronizar.estado_indisponivel", self.eventos())
+
+    def test_documento_de_outra_loja_nao_e_enviado(self) -> None:
+        cfg, _ = sincronizar.carregar_config_loja()
+        assert cfg is not None
+        import situacao
+        real = situacao.situacao
+
+        def outra(c, dias=30):  # noqa: ANN001, ANN202
+            doc = real(c, dias)
+            doc["loja"] = "outra-loja"
+            return doc
+
+        with mock.patch.object(situacao, "situacao", outra):
+            with self.assertRaises(sincronizar.EstadoIndisponivel):
+                sincronizar.documento_de_estado(cfg)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# C — o poll de comandos
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class Poll(BaseLoja):
+
+    def test_204_e_nada_a_fazer(self) -> None:
+        self.assertEqual(self.main(), 0)
+        self.assertIn("sincronizar.sem_comandos", self.eventos())
+        self.assertEqual(self.canal.resultados(), [])
+        con = self.ledger()
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM efeitos").fetchone(), (0,))
+
+    def test_comando_valido_executa_prova_e_confirma(self) -> None:
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(executor.chamadas, [{"alvo": MARCA_PAYLOAD}])
+        self.assertEqual(self.canal.de("POST", CAMINHO_RESULTADO), [{
+            "claim_nonce": NONCE_1, "estado": "succeeded",
+            "resultado": {"aplicado": True}}])
+        con = self.ledger()
+        efeito = livro_comandos.obter_efeito(con, CMD)
+        assert efeito is not None
+        self.assertEqual((efeito.tipo, efeito.desfecho), (TIPO_TESTE, "succeeded"))
+        t = livro_comandos.obter_tentativa(con, CMD, NONCE_1)
+        assert t is not None
+        self.assertEqual((t.estado, t.numero, t.lease_expira_em),
+                         ("confirmada", 1, LEASE))
+        self.assertIn("sincronizar.confirmado", self.eventos())
+
+    def test_o_command_id_e_percent_encoded_no_path(self) -> None:
+        self.registar_executor()
+        self.programar_entrega(entrega(command_id="cmd:1"))
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(len(self.canal.de("POST", "/v1/comandos/cmd%3A1/resultado")), 1)
+
+    def test_respostas_malformadas_nao_tocam_em_nada(self) -> None:
+        """Classe A: identidade não confiável → zero ledger, zero execução,
+        zero POST de resultado. A lease expira e o sweep governa."""
+        executor = self.registar_executor()
+        base = entrega()
+        maus = {
+            "nao_json": httpx.Response(200, content=b"<html>"),
+            "bytes_invalidos": httpx.Response(200, content=b"\xff\xfe"),
+            "envelope_extra": httpx.Response(200, json={"comandos": [base], "x": 1}),
+            "lista_vazia": httpx.Response(200, json={"comandos": []}),
+            "dois_comandos": resposta_de(base, entrega(command_id="cmd-2")),
+            "chave_extra": resposta_de({**base, "store_id": "loja-b"}),
+            "chave_em_falta": resposta_de({k: v for k, v in base.items() if k != "tentativa"}),
+            "id_com_barra": resposta_de(entrega(command_id="../x")),
+            "id_vazio": resposta_de(entrega(command_id="")),
+            "tipo_nao_texto": resposta_de({**base, "tipo": 7}),
+            "tipo_fora_da_forma": resposta_de(entrega(tipo="Pausar!")),
+            "nonce_maiusculas": resposta_de(entrega(
+                nonce="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".upper())),
+            "nonce_nao_v4": resposta_de(entrega(
+                nonce="aaaaaaaa-aaaa-1aaa-8aaa-aaaaaaaaaaaa")),
+            "nonce_nao_uuid": resposta_de(entrega(nonce="x" * 36)),
+            "lease_invalida": resposta_de(entrega(lease="amanha")),
+            "tentativa_bool": resposta_de({**base, "tentativa": True}),
+            "tentativa_zero": resposta_de(entrega(numero=0)),
+        }
+        for nome, resposta in maus.items():
+            with self.subTest(caso=nome):
+                self.canal.programar("GET", "/v1/comandos", resposta)
+                self.assertEqual(self.main(), 1)
+        self.assertEqual(executor.chamadas, [])
+        self.assertEqual(self.canal.resultados(), [])
+        con = self.ledger()
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM efeitos").fetchone(), (0,))
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM tentativas").fetchone(), (0,))
+        self.assertIn("sincronizar.entrega_invalida", self.eventos())
+
+    def test_tipo_nao_suportado_fecha_failed_sem_side_effect(self) -> None:
+        """Nenhum executor registado (o estado real deste passe): fail
+        closed — nada corre, o desfecho failed é provado e reportado, e a
+        fila da loja não fica presa."""
+        self.programar_entrega(entrega(tipo="pausar"))
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.canal.de("POST", CAMINHO_RESULTADO), [{
+            "claim_nonce": NONCE_1, "estado": "failed",
+            "erro": sincronizar.ERRO_SEM_EXECUTOR}])
+        efeito = livro_comandos.obter_efeito(self.ledger(), CMD)
+        assert efeito is not None
+        self.assertEqual(efeito.desfecho, "failed")
+        self.assertIn("sincronizar.sem_executor", self.eventos())
+
+    def test_executores_estao_vazios_neste_passe(self) -> None:
+        """Sem o patch do harness: o registo real não tem nenhum executor
+        (pausar/retomar são M2-F)."""
+        mock.patch.stopall()
+        self.assertEqual(dict(sincronizar.EXECUTORES), {})
+
+    def test_payload_nao_objeto_com_identidade_valida_fecha_failed(self) -> None:
+        executor = self.registar_executor()
+        self.programar_entrega(entrega(payload=["nao", "objeto"]))
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(executor.chamadas, [])
+        (corpo,) = self.canal.resultados()
+        self.assertEqual((corpo["estado"], corpo["erro"]),
+                         ("failed", sincronizar.ERRO_PAYLOAD))
+
+    def test_get_401_403_e_config_e_5xx_transporte(self) -> None:
+        for status, saida in ((401, 2), (403, 2), (400, 2), (500, 1), (503, 1)):
+            with self.subTest(status=status):
+                self.canal.programar("GET", "/v1/comandos", httpx.Response(status))
+                self.assertEqual(self.main(), saida)
+        self.canal.programar("GET", "/v1/comandos",
+                             agente_http.ErroTransporte("timeout"))
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(self.canal.resultados(), [])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# D — ledger, crash, replay e idempotência
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class Replay(BaseLoja):
+
+    def tentativa(self, nonce: str = NONCE_1) -> livro_comandos.Tentativa:
+        t = livro_comandos.obter_tentativa(self.ledger(), CMD, nonce)
+        assert t is not None
+        return t
+
+    def test_mesma_entrega_outra_vez_nao_reexecuta(self) -> None:
+        executor = self.registar_executor()
+        cfg, _ = sincronizar.carregar_config_loja()
+        assert cfg is not None
+        con = self.ledger()
+        e = sincronizar.validar_entrega({"comandos": [entrega()]})
+        self.canal.programar("POST", CAMINHO_RESULTADO, httpx.Response(503))
+        self.assertEqual(sincronizar.processar(con, self.canal, e), "transporte")
+        self.assertEqual(sincronizar.processar(con, self.canal, e), "ok")
+        self.assertEqual(len(executor.chamadas), 1)
+        primeiro, segundo = self.canal.resultados()
+        self.assertEqual(primeiro, segundo)  # o MESMO desfecho, byte a byte
+        self.assertIn("sincronizar.ja_provado", self.eventos())
+
+    def test_nonce_novo_com_efeito_provado_nao_reexecuta(self) -> None:
+        """A exceção explícita dos comandos de loja: um efeito provado por
+        command_id responde à entrega nova com o desfecho persistido."""
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        self.canal.programar("POST", CAMINHO_RESULTADO, httpx.Response(409))
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.tentativa(NONCE_1).estado, "stale")
+        self.programar_entrega(entrega(nonce=NONCE_2, numero=2, lease=LEASE_2))
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(len(executor.chamadas), 1)
+        primeiro, segundo = self.canal.resultados()
+        self.assertEqual(primeiro["claim_nonce"], NONCE_1)
+        self.assertEqual(segundo["claim_nonce"], NONCE_2)
+        self.assertEqual({k: v for k, v in primeiro.items() if k != "claim_nonce"},
+                         {k: v for k, v in segundo.items() if k != "claim_nonce"})
+        self.assertEqual(self.tentativa(NONCE_2).estado, "confirmada")
+
+    def test_post_falha_depois_da_prova_e_o_rerun_so_reenvia(self) -> None:
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        self.canal.programar("POST", CAMINHO_RESULTADO,
+                             agente_http.ErroTransporte("rede em baixo"))
+        self.assertEqual(self.main(), 1)
+        efeito = livro_comandos.obter_efeito(self.ledger(), CMD)
+        assert efeito is not None
+        self.assertEqual(efeito.desfecho, "succeeded")  # prova ANTES do POST
+        self.assertEqual(self.tentativa().estado, "recebida")
+        # Run seguinte: só o acknowledgement — e o GET não é a origem dele.
+        self.canal.pedidos.clear()
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(len(executor.chamadas), 1)
+        self.assertEqual([(m, p) for m, p, _ in self.canal.pedidos], [
+            ("POST", "/v1/estado"), ("POST", CAMINHO_RESULTADO),
+            ("GET", "/v1/comandos")])
+        self.assertEqual(self.tentativa().estado, "confirmada")
+
+    def test_crash_entre_a_prova_e_o_post_reenvia_sem_reexecutar(self) -> None:
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        with mock.patch.object(sincronizar, "enviar_resultado",
+                               side_effect=KeyboardInterrupt("kill -9 simulado")):
+            with self.assertRaises(KeyboardInterrupt):
+                self.main()
+        self.assertEqual(self.canal.resultados(), [])
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(len(executor.chamadas), 1)
+        self.assertEqual(len(self.canal.resultados()), 1)
+        self.assertEqual(self.tentativa().estado, "confirmada")
+
+    def test_crash_antes_do_efeito_retoma_a_mesma_entrega(self) -> None:
+        """A entrega ficou registada, o processo morreu antes do executor:
+        nada foi decidido nem enviado; o GET reentrega a MESMA tentativa e o
+        efeito (replay-safe) corre então — uma vez."""
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        with mock.patch.object(sincronizar, "_executar",
+                               side_effect=KeyboardInterrupt("crash")):
+            with self.assertRaises(KeyboardInterrupt):
+                self.main()
+        efeito = livro_comandos.obter_efeito(self.ledger(), CMD)
+        assert efeito is not None
+        self.assertIsNone(efeito.desfecho)
+        self.assertEqual(self.tentativa().estado, "recebida")
+        self.assertEqual(self.canal.resultados(), [])
+        # O resume-first não envia o que não está decidido.
+        self.assertEqual(livro_comandos.por_confirmar(self.ledger(), 5), [])
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(len(executor.chamadas), 1)
+        self.assertEqual(self.tentativa().estado, "confirmada")
+
+    def test_2xx_404_409_fecham_a_entrega_sem_reexecutar(self) -> None:
+        for status, estado in ((200, "confirmada"), (404, "stale"), (409, "stale")):
+            with self.subTest(status=status):
+                command_id = f"cmd-{status}"
+                executor = self.registar_executor(ExecutorDeTeste())
+                self.programar_entrega(entrega(command_id=command_id))
+                self.canal.programar("POST", f"/v1/comandos/{command_id}/resultado",
+                                     httpx.Response(status))
+                self.assertEqual(self.main(), 0)
+                t = livro_comandos.obter_tentativa(self.ledger(), command_id, NONCE_1)
+                assert t is not None
+                self.assertEqual(t.estado, estado)
+                # Um run seguinte sem entrega nova não reenvia nem reexecuta.
+                antes = len(self.canal.resultados())
+                self.assertEqual(self.main(), 0)
+                self.assertEqual(len(self.canal.resultados()), antes)
+                self.assertEqual(len(executor.chamadas), 1)
+
+    def test_5xx_e_rede_mantem_o_ack_pendente_ate_confirmar(self) -> None:
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        self.canal.programar("POST", CAMINHO_RESULTADO, httpx.Response(503),
+                             httpx.Response(429),
+                             agente_http.ErroTransporte("timeout"))
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(self.tentativa().estado, "recebida")
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.tentativa().estado, "confirmada")
+        self.assertEqual(len(executor.chamadas), 1)
+        self.assertEqual(len(self.canal.resultados()), 4)
+        # Enquanto o ack esteve pendente não se pediu trabalho novo.
+        self.assertEqual(len(self.canal.de("GET", "/v1/comandos")), 2)
+
+    def test_401_403_no_resultado_fail_closed_e_o_ack_fica_pendente(self) -> None:
+        self.registar_executor()
+        self.programar_entrega(entrega())
+        self.canal.programar("POST", CAMINHO_RESULTADO, httpx.Response(401))
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(self.tentativa().estado, "recebida")
+        self.canal.programar("POST", CAMINHO_RESULTADO, httpx.Response(403))
+        self.assertEqual(self.main(), 2)
+        self.assertEqual(len(self.canal.de("GET", "/v1/comandos")), 1)
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.tentativa().estado, "confirmada")
+
+    def test_falha_transitoria_nao_decide_nem_reporta_e_o_rerun_converge(self) -> None:
+        executor = self.registar_executor()
+        executor.falhas.append(sincronizar.FalhaTransitoria("disco ocupado"))
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(self.canal.resultados(), [])
+        efeito = livro_comandos.obter_efeito(self.ledger(), CMD)
+        assert efeito is not None
+        self.assertIsNone(efeito.desfecho)
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(len(executor.chamadas), 2)  # replay-safe, por contrato
+        self.assertEqual(self.canal.resultados()[0]["estado"], "succeeded")
+
+    def test_falha_deterministica_decide_failed_com_erro_redigido(self) -> None:
+        executor = self.registar_executor()
+        executor.falhas.append(sincronizar.FalhaDeterministica(
+            f"recusado {AGENT_TOKEN_FALSO} " + "x" * 600))
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 0)
+        (corpo,) = self.canal.resultados()
+        self.assertEqual(corpo["estado"], "failed")
+        self.assertNotIn(AGENT_TOKEN_FALSO, corpo["erro"])
+        self.assertIn("[redigido]", corpo["erro"])
+        self.assertLessEqual(len(corpo["erro"]), sincronizar.LIMITE_ERRO)
+
+    def test_bug_do_executor_nao_decide_nada(self) -> None:
+        executor = self.registar_executor()
+        executor.falhas.append(KeyError("bug"))
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(self.canal.resultados(), [])
+        self.assertIn("sincronizar.executor_falhou", self.eventos())
+
+    def test_resultado_redigido_e_limitado(self) -> None:
+        self.registar_executor(ExecutorDeTeste({"nota": f"t={AGENT_TOKEN_FALSO}"}))
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 0)
+        (corpo,) = self.canal.resultados()
+        self.assertEqual(corpo["resultado"], {"nota": "t=[redigido]"})
+        # Texto grande que NÃO tem a forma de um token (senão era redigido).
+        self.registar_executor(ExecutorDeTeste({"grande": "y " * 3000}))
+        self.programar_entrega(entrega(command_id="cmd-2"))
+        self.assertEqual(self.main(), 0)
+        corpo = self.canal.resultados()[-1]
+        self.assertEqual(corpo, {"claim_nonce": NONCE_1, "estado": "succeeded"})
+        self.assertIn("sincronizar.resultado_descartado", self.eventos())
+
+    def test_mesmo_command_id_com_payload_ou_tipo_diferente_fail_closed(self) -> None:
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 0)
+        antes = len(self.canal.resultados())
+        for mudado in (entrega(payload={"alvo": "outro"}, nonce=NONCE_2),
+                       entrega(tipo="outro_tipo", nonce=NONCE_2)):
+            with self.subTest(mudado=mudado["tipo"]):
+                self.programar_entrega(mudado)
+                self.assertEqual(self.main(), 1)
+        self.assertEqual(len(executor.chamadas), 1)
+        self.assertEqual(len(self.canal.resultados()), antes)
+        self.assertIsNone(livro_comandos.obter_tentativa(self.ledger(), CMD, NONCE_2))
+        self.assertIn("sincronizar.identidade_divergente", self.eventos())
+
+    def test_mesma_tentativa_com_outro_numero_ou_lease_fail_closed(self) -> None:
+        self.registar_executor()
+        self.programar_entrega(entrega())
+        self.canal.programar("POST", CAMINHO_RESULTADO, httpx.Response(503))
+        self.assertEqual(self.main(), 1)
+        self.canal.programar("POST", CAMINHO_RESULTADO, httpx.Response(503))
+        self.programar_entrega(entrega(numero=2))
+        self.assertEqual(self.main(), 1)  # o reenvio falhou: nem há GET
+        con = self.ledger()
+        for mudada in (entrega(numero=2), entrega(lease=LEASE_2)):
+            with self.subTest(numero=mudada["tentativa"]):
+                e = sincronizar.validar_entrega({"comandos": [mudada]})
+                self.assertEqual(sincronizar.processar(con, self.canal, e), "local")
+
+    def test_ordem_executor_prova_post(self) -> None:
+        ordem: list[str] = []
+        executor = self.registar_executor()
+        executor_real = executor.__call__
+
+        def espiar_executor(payload: dict) -> object:
+            ordem.append("efeito")
+            return executor_real(payload)
+
+        sincronizar.EXECUTORES[TIPO_TESTE] = espiar_executor
+        registar_real = livro_comandos.registar_desfecho
+
+        def espiar_registo(*a: object, **k: object) -> object:
+            ordem.append("prova")
+            return registar_real(*a, **k)
+
+        post_real = self.canal.post
+
+        def espiar_post(caminho: str, corpo: dict) -> httpx.Response:
+            if caminho.endswith("/resultado"):
+                ordem.append("post")
+            return post_real(caminho, corpo)
+
+        self.programar_entrega(entrega())
+        with mock.patch.object(livro_comandos, "registar_desfecho", espiar_registo), \
+                mock.patch.object(self.canal, "post", espiar_post):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(ordem, ["efeito", "prova", "post"])
+
+
+class LedgerCorrompido(BaseLoja):
+    """Corrupção, schema desconhecido ou versão mais nova: FAIL CLOSED — o
+    estado real continua a ser reportado, mas nenhum GET de comandos e
+    nenhum efeito."""
+
+    def _correr_com_base(self, preparar) -> None:  # noqa: ANN001
+        executor = self.registar_executor()
+        preparar(Path("estado/loja-x/comandos.db"))
+        self.programar_entrega(entrega())
+        self.assertEqual(self.main(), 1)
+        self.assertEqual(self.canal.de("GET", "/v1/comandos"), [])
+        self.assertEqual(len(self.canal.de("POST", "/v1/estado")), 1)
+        self.assertEqual(executor.chamadas, [])
+        self.assertIn("sincronizar.ledger_indisponivel", self.eventos())
+
+    def test_ficheiro_que_nao_e_sqlite(self) -> None:
+        self._correr_com_base(lambda c: c.write_bytes(b"isto nao e sqlite" * 50))
+
+    def test_schema_desconhecido(self) -> None:
+        def preparar(c: Path) -> None:
+            con = sqlite3.connect(c)
+            con.execute("CREATE TABLE outra (x)")
+            con.commit()
+            con.close()
+        self._correr_com_base(preparar)
+
+    def test_colunas_diferentes(self) -> None:
+        def preparar(c: Path) -> None:
+            livro_comandos.abrir(c).close()
+            con = sqlite3.connect(c)
+            con.execute("ALTER TABLE efeitos ADD COLUMN payload TEXT")
+            con.commit()
+            con.close()
+        self._correr_com_base(preparar)
+
+    def test_versao_mais_nova(self) -> None:
+        def preparar(c: Path) -> None:
+            livro_comandos.abrir(c).close()
+            con = sqlite3.connect(c)
+            con.execute("UPDATE meta SET valor = '99' WHERE chave = 'esquema'")
+            con.commit()
+            con.close()
+        self._correr_com_base(preparar)
+
+    def test_falha_de_escrita_a_meio_aborta_sem_post(self) -> None:
+        executor = self.registar_executor()
+        self.programar_entrega(entrega())
+        with mock.patch.object(livro_comandos, "registar_desfecho",
+                               side_effect=sqlite3.OperationalError("disco")):
+            self.assertEqual(self.main(), 1)
+        self.assertEqual(len(executor.chamadas), 1)
+        self.assertEqual(self.canal.resultados(), [])  # sem prova, sem POST
+
+
+class Livro(unittest.TestCase):
+    """O ledger isolado: schema, invariantes e ausência de segredos."""
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.caminho = Path(pasta.name) / "estado" / "loja-x" / "comandos.db"
+        self.caminho.parent.mkdir(parents=True)
+        self.con = livro_comandos.abrir(self.caminho)
+        self.addCleanup(self.con.close)
+
+    def receber(self, nonce: str = NONCE_1, impressao: str = "i1",
+                numero: int = 1, lease: str = LEASE):  # noqa: ANN201
+        return livro_comandos.receber(
+            self.con, command_id=CMD, claim_nonce=nonce, tipo=TIPO_TESTE,
+            impressao=impressao, numero=numero, lease_expira_em=lease)
+
+    def test_schema_separado_do_de_provisioning(self) -> None:
+        tabelas = {l[0] for l in self.con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertEqual(tabelas, {"meta", "efeitos", "tentativas"})
+        self.assertEqual(livro_comandos.caminho_da_loja(Path("estado/x")),
+                         Path("estado/x/comandos.db"))
+        self.assertEqual(self.con.execute("PRAGMA synchronous").fetchone(), (2,))
+
+    def test_pasta_de_estado_em_falta_nao_se_inventa(self) -> None:
+        with self.assertRaises(livro_comandos.ErroLivroComandos):
+            livro_comandos.abrir(self.caminho.parent.parent / "outra" / "comandos.db")
+
+    def test_nonce_novo_fecha_a_entrega_anterior_e_mantem_o_efeito(self) -> None:
+        self.receber()
+        livro_comandos.registar_desfecho(self.con, CMD, "succeeded", '{"a":1}')
+        efeito, t2 = self.receber(NONCE_2, numero=2, lease=LEASE_2)
+        self.assertEqual(efeito.desfecho, "succeeded")
+        self.assertEqual(t2.estado, "recebida")
+        t1 = livro_comandos.obter_tentativa(self.con, CMD, NONCE_1)
+        assert t1 is not None
+        self.assertEqual(t1.estado, "stale")
+        self.assertEqual([t.claim_nonce for _, t in
+                          livro_comandos.por_confirmar(self.con, 5)], [NONCE_2])
+
+    def test_um_desfecho_decidido_nao_se_reescreve(self) -> None:
+        self.receber()
+        livro_comandos.registar_desfecho(self.con, CMD, "succeeded")
+        with self.assertRaises(livro_comandos.ErroLivroComandos):
+            livro_comandos.registar_desfecho(self.con, CMD, "failed", None, "outra coisa")
+        efeito = livro_comandos.obter_efeito(self.con, CMD)
+        assert efeito is not None
+        self.assertEqual(efeito.desfecho, "succeeded")
+
+    def test_invariantes_da_maquina_de_estados(self) -> None:
+        _, t = self.receber()
+        with self.assertRaises(livro_comandos.ErroLivroComandos):
+            livro_comandos.confirmar(self.con, t)  # sem prova não há ack
+        with self.assertRaises(livro_comandos.ErroLivroComandos):
+            livro_comandos.registar_desfecho(self.con, CMD, "succeeded", None, "erro")
+        with self.assertRaises(livro_comandos.ErroLivroComandos):
+            livro_comandos.registar_desfecho(self.con, CMD, "talvez")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.con.execute("UPDATE efeitos SET desfecho = 'succeeded' "
+                             "WHERE command_id = ?", (CMD,))  # sem decidido_em
+        livro_comandos.marcar_stale(self.con, t)
+        livro_comandos.marcar_stale(self.con, t)  # converge, sem erro
+        fechada = livro_comandos.obter_tentativa(self.con, CMD, NONCE_1)
+        assert fechada is not None
+        self.assertEqual(fechada.estado, "stale")
+        self.assertIsNotNone(fechada.fechada_em)
+
+    def test_identidade_divergente(self) -> None:
+        self.receber()
+        with self.assertRaises(livro_comandos.IdentidadeDivergente):
+            self.receber(NONCE_2, impressao="i2")
+        with self.assertRaises(livro_comandos.IdentidadeDivergente):
+            self.receber(numero=2)
+        # O rollback não deixou metade: nem a entrega nova, nem stale na antiga.
+        self.assertIsNone(livro_comandos.obter_tentativa(self.con, CMD, NONCE_2))
+        t1 = livro_comandos.obter_tentativa(self.con, CMD, NONCE_1)
+        assert t1 is not None
+        self.assertEqual(t1.estado, "recebida")
+
+    def test_reabrir_uma_base_existente_nao_a_altera(self) -> None:
+        self.receber()
+        self.con.close()
+        antes = self.caminho.read_bytes()
+        con = livro_comandos.abrir(self.caminho)
+        con.close()
+        self.assertEqual(self.caminho.read_bytes(), antes)
+        self.con = livro_comandos.abrir(self.caminho)
+        self.addCleanup(self.con.close)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# E — concorrência
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class Concorrencia(BaseLoja):
+
+    def test_lock_ocupado_sai_sem_pedidos(self) -> None:
+        lock = sincronizar._adquirir_lock(Path("estado/loja-x") / sincronizar.NOME_LOCK)
+        assert lock is not None
+        try:
+            self.assertEqual(self.main(), 0)
+        finally:
+            lock.close()
+        self.assertIn("sincronizar.ocupado", self.eventos())
+        self.fabrica.assert_not_called()
+        self.assertEqual(self.canal.pedidos, [])
+
+
+_FILHO = r'''
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, os.environ["REPO"])
+import httpx
+import sincronizar
+
+ENTREGA = json.loads(os.environ["ENTREGA"])
+
+class Canal:
+    def post(self, caminho, corpo):
+        if caminho == "/v1/estado":
+            return httpx.Response(200, json={"projecao": "atualizada"})
+        with open("posts.log", "a") as f:
+            f.write(caminho + "\n")
+        return httpx.Response(200, json={"ok": True})
+    def get(self, caminho):
+        return httpx.Response(200, json={"comandos": [ENTREGA]})
+    def fechar(self):
+        pass
+
+def executor(payload):
+    with open("efeitos.log", "a") as f:
+        f.write(str(os.getpid()) + "\n")
+    Path("dentro.flag").write_text("1")
+    time.sleep(float(os.environ["DORMIR"]))
+    return {"ok": True}
+
+sincronizar._abrir_canal = lambda cfg: Canal()
+sincronizar.documento_de_estado = lambda cfg: {"contrato": "situacao/1", "loja": cfg.slug}
+sincronizar.EXECUTORES["teste_convergente"] = executor
+sys.exit(sincronizar.main([]))
+'''
+
+
+class DoisProcessos(unittest.TestCase):
+    """Duas instâncias REAIS (dois processos) do sincronizador da mesma
+    loja: no máximo uma chega ao efeito. O lock é do kernel, não do systemd."""
+
+    def _filho(self, pasta: str, dormir: float,
+               a_entregar: dict | None = None) -> subprocess.Popen:
+        env = {**os.environ, "REPO": str(REPO), "DORMIR": str(dormir),
+               "LOJA_DIR": "lojas/loja-x", "ENV_FILE": "env/loja-x.env",
+               "ENTREGA": json.dumps(a_entregar or entrega()),
+               "PYTHONIOENCODING": "utf-8"}
+        env.pop("HOST_TOKEN", None)
+        return subprocess.Popen([sys.executable, "-c", _FILHO], cwd=pasta,
+                                env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8")
+
+    def test_no_maximo_uma_instancia_executa_o_efeito(self) -> None:
+        with TemporaryDirectory() as pasta:
+            preparar_loja(Path(pasta))
+            primeiro = self._filho(pasta, dormir=3.0)
+            try:
+                limite = time.monotonic() + 60
+                while not (Path(pasta) / "dentro.flag").exists():
+                    if primeiro.poll() is not None or time.monotonic() > limite:
+                        self.fail("o primeiro sincronizador não chegou ao efeito: "
+                                  + primeiro.communicate()[1][-2000:])
+                    time.sleep(0.05)
+                # O primeiro está DENTRO do efeito, com o lock: o segundo sai.
+                segundo = self._filho(pasta, dormir=0.0)
+                saida2, erro2 = segundo.communicate(timeout=60)
+                self.assertEqual(segundo.returncode, 0, erro2[-2000:])
+                self.assertIn("sincronizar.ocupado", saida2)
+            finally:
+                saida1, erro1 = primeiro.communicate(timeout=60)
+            self.assertEqual(primeiro.returncode, 0, erro1[-2000:])
+            # Um terceiro, já sem concorrência, recebe uma entrega NOVA do
+            # mesmo comando (lease perdida, nonce novo): o efeito está provado
+            # e não se repete — só o desfecho é reenviado.
+            terceiro = self._filho(pasta, dormir=0.0, a_entregar=entrega(
+                nonce=NONCE_2, numero=2, lease=LEASE_2))
+            saida3, erro3 = terceiro.communicate(timeout=60)
+            self.assertEqual(terceiro.returncode, 0, erro3[-2000:])
+            self.assertIn("sincronizar.ja_provado", saida3)
+            efeitos = (Path(pasta) / "efeitos.log").read_text().splitlines()
+            self.assertEqual(len(efeitos), 1)
+            posts = (Path(pasta) / "posts.log").read_text().splitlines()
+            self.assertEqual(len(posts), 2)  # a entrega do 1.º e a reentrega do 3.º
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# F — segurança
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class Seguranca(BaseLoja):
+
+    def test_tokens_nonce_e_payload_nunca_em_logs_nem_no_ledger(self) -> None:
+        executor = self.registar_executor()
+        executor.falhas.append(sincronizar.FalhaTransitoria(
+            f"falhou com {AGENT_TOKEN_FALSO}"))
+        self.programar_entrega(entrega())
+        self.canal.programar("POST", "/v1/estado", agente_http.ErroTransporte(
+            f"rede {AGENT_TOKEN_FALSO}"))
+        self.main()
+        self.programar_entrega(entrega())
+        self.canal.programar("POST", CAMINHO_RESULTADO, agente_http.ErroTransporte(
+            f"Authorization: Bearer {AGENT_TOKEN_FALSO}"))
+        self.main()
+        self.programar_entrega(entrega())
+        self.canal.programar("GET", "/v1/comandos", httpx.Response(401))
+        self.main()
+        logs = self.texto_de_logs()
+        for segredo in (AGENT_TOKEN_FALSO, HOST_TOKEN_FALSO, NONCE_1,
+                        MARCA_PAYLOAD, f"Bearer {AGENT_TOKEN_FALSO[:8]}"):
+            with self.subTest(segredo=segredo[:10]):
+                self.assertNotIn(segredo, logs)
+        dump = self.dump_do_ledger()
+        self.assertTrue(dump)
+        for segredo in (AGENT_TOKEN_FALSO, HOST_TOKEN_FALSO, MARCA_PAYLOAD):
+            self.assertNotIn(segredo, dump)
+        self.assertIn(CMD, logs)  # o command_id serve para correlação
+
+    def test_host_token_nunca_entra_no_processo_da_loja(self) -> None:
+        """Mesmo com um env do host no disco ao lado, o sincronizador não o
+        lê: nem a chave nem o valor chegam ao ambiente do processo."""
+        Path("env/.host.env").write_text(
+            f"HOST_TOKEN={HOST_TOKEN_FALSO}\nAGENTE_URL={URL}\n", encoding="utf-8")
+        self.assertEqual(self.main(), 0)
+        self.assertNotIn("HOST_TOKEN", os.environ)
+        self.assertNotIn(HOST_TOKEN_FALSO, " ".join(os.environ.values()))
+        fonte = (REPO / "sincronizar.py").read_text(encoding="utf-8")
+        self.assertNotIn(".host.env", fonte)
+
+    def test_nao_existe_segunda_copia_do_cliente_http(self) -> None:
+        """O sincronizador fala com o plano de agente só pelo canal
+        partilhado: nenhum httpx direto, nenhuma cópia das regras."""
+        for nome in ("sincronizar.py", "nucleo/livro_comandos.py", "provisionador.py"):
+            with self.subTest(ficheiro=nome):
+                fonte = (REPO / nome).read_text(encoding="utf-8")
+                self.assertNotIn("httpx.Client(", fonte)
+                self.assertNotIn("_com_retentativa", fonte)
+                self.assertNotIn("urlparse", fonte)
+                self.assertNotIn("verify=False", fonte)
+        agentes_do_host = ("sincronizar.py", "provisionador.py",
+                           "nucleo/livro_comandos.py", "nucleo/agente_http.py")
+        clientes = [nome for nome in agentes_do_host
+                    if "httpx.Client(" in (REPO / nome).read_text(encoding="utf-8")]
+        self.assertEqual(clientes, ["nucleo/agente_http.py"])
+        self.assertIs(sincronizar.classificar, agente_http.classificar)
+        self.assertIs(sincronizar.redigir, agente_http.redigir)
+
+
+if __name__ == "__main__":
+    unittest.main()

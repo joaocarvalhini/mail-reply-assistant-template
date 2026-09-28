@@ -6614,16 +6614,23 @@ class SqlNumSitioSo(unittest.TestCase):
     # Os únicos donos de SQL que existem, e a base de cada um. O terceiro
     # entrou com o M2-C: nucleo/livro.py é o dono da provisionador.db, o
     # ledger local do host (estado/.host/), keyed por (job_id, claim_nonce).
+    # O quarto entrou com o M2-E Pass 2: nucleo/livro_comandos.py é o dono da
+    # comandos.db, o ledger de comandos POR LOJA (estado/<loja>/), SEPARADO do
+    # de provisioning — keyed por command_id (efeito) e por (command_id,
+    # claim_nonce) (entrega). Decisão D do briefing do M2-E Pass 2 («ledger
+    # SEPARADO do ledger de provisioning», João Carvalho, 2026-09-28).
     DONOS = {
         RAIZ / "nucleo" / "registo.py": "assistente.db",
         RAIZ / "descoberta" / "registo.py": "descoberta.db",
         RAIZ / "nucleo" / "livro.py": "provisionador.db",
+        RAIZ / "nucleo" / "livro_comandos.py": "comandos.db",
     }
     PALAVRAS = ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE TABLE",
                 "ALTER TABLE", "VACUUM")
     # Os testes ficam de fora pelo motivo de sempre: precisam de corromper as
     # bases de propósito para provar que a leitura valida.
-    TESTES = ("test_assistente.py", "test_descoberta.py", "test_provisionador.py")
+    TESTES = ("test_assistente.py", "test_descoberta.py", "test_provisionador.py",
+              "test_sincronizar.py")
     # Diretórios técnicos, não código do projeto.
     IGNORAR = {".venv", "__pycache__", ".git", "node_modules"}
 
@@ -6631,11 +6638,14 @@ class SqlNumSitioSo(unittest.TestCase):
     # não é um parser SQL, é a tripwire que impede os dois donos de se
     # misturarem sem ninguém dar por isso.
     ALHEIO = {
-        "assistente.db": ("descoberta.db", "candidatos", "provisionador.db"),
+        "assistente.db": ("descoberta.db", "candidatos", "provisionador.db",
+                          "comandos.db"),
         "descoberta.db": ("assistente.db", "processados", "consumo",
-                          "provisionador.db"),
+                          "provisionador.db", "comandos.db"),
         "provisionador.db": ("assistente.db", "descoberta.db", "candidatos",
-                             "processados", "consumo"),
+                             "processados", "consumo", "comandos.db"),
+        "comandos.db": ("assistente.db", "descoberta.db", "provisionador.db",
+                        "candidatos", "processados", "consumo"),
     }
 
     def _modulos(self) -> list[Path]:
@@ -6646,12 +6656,14 @@ class SqlNumSitioSo(unittest.TestCase):
                 if f not in self.DONOS and f.name not in self.TESTES
                 and not (set(f.parts) & self.IGNORAR)]
 
-    def test_os_donos_sao_exatamente_estes_tres(self) -> None:
-        """A lista é fechada de propósito: acrescentar um quarto dono é uma
-        decisão arquitetural, e este teste é onde ela se regista. O terceiro
-        foi o ledger do provisionador (M2-C)."""
+    def test_os_donos_sao_exatamente_estes_quatro(self) -> None:
+        """A lista é fechada de propósito: acrescentar um dono é uma decisão
+        arquitetural, e este teste é onde ela se regista. O terceiro foi o
+        ledger do provisionador (M2-C); o quarto, o ledger de comandos por
+        loja (M2-E Pass 2)."""
         self.assertEqual(set(self.DONOS.values()),
-                         {"assistente.db", "descoberta.db", "provisionador.db"})
+                         {"assistente.db", "descoberta.db", "provisionador.db",
+                          "comandos.db"})
         for dono in self.DONOS:
             self.assertTrue(dono.is_file(),
                             f"{dono} desapareceu: quem é o dono da base?")

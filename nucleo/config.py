@@ -494,7 +494,7 @@ def carregar_loja(caminho: Path) -> dict:
 
 def carregar_config(
     dry_run_flag: bool | None, sem_segredos: tuple[str, ...] = (),
-    so_leitura: bool = False,
+    so_leitura: bool = False, loja_opcional: bool = False,
 ) -> Config:
     """A configuração desta instalação.
 
@@ -503,7 +503,18 @@ def carregar_config(
     escrever os nomes à mão. O que for dispensado deixa de ser obrigatório e
     fica com um valor reconhecível; tudo o resto continua a parar o arranque
     se faltar, que é o comportamento que se quer numa passagem a sério.
+
+    `loja_opcional` é só para quem OBSERVA e exige `so_leitura`: uma loja
+    acabada de provisionar (Fase 1, «0 · Configurada») ainda não tem
+    loja.toml -- o gerador retém-no até a ficha estar completa -- e o
+    sincronizar.py tem de reportar o estado real dela na mesma. Sem o
+    ficheiro, os valores da loja ficam nas omissões do código, que é
+    aceitável só porque quem observa não decide nem escreve a clientes; a
+    passagem, que decide, continua a recusar arrancar sem ele.
     """
+    if loja_opcional and not so_leitura:
+        raise ValueError("loja_opcional só é permitido a quem só observa "
+                         "(so_leitura=True).")
     carregar_ambiente()
     # Uma variável decide a loja; as quatro abaixo derivam dela. Continuam a
     # poder ser sobrepostas uma a uma (correr a mesma loja contra outra base
@@ -519,7 +530,11 @@ def carregar_config(
     # `so_leitura` para quem so observa: devolve os caminhos sem criar a
     # pasta de estado nem escrever a marca de dono. Ver pasta_de_estado().
     estado = pasta_de_estado(raiz, criar=not so_leitura)
-    loja = carregar_loja(Path(os.environ.get("LOJA_FILE", str(raiz / "loja.toml"))))
+    ficheiro_da_loja = Path(os.environ.get("LOJA_FILE", str(raiz / "loja.toml")))
+    if loja_opcional and not ficheiro_da_loja.exists():
+        loja: dict = {}
+    else:
+        loja = carregar_loja(ficheiro_da_loja)
 
     def da_loja(seccao: str, chave: str, omissao):
         """O .env ganha ao loja.toml, e o loja.toml ganha à omissão do código.
