@@ -20,9 +20,10 @@ import { POOL_PADRAO } from '../src/provisioning.js';
 const wranglerFalso = (argvVistos, { schemaPresente = true } = {}) => (argv) => {
   argvVistos.push(argv);
   if (argv[argv.length - 1].includes('idx_hosts_nome')) {
-    return schemaPresente ? 'idx_hosts_nome' : '';
+    return JSON.stringify([{ results: schemaPresente ? [{ name: 'idx_hosts_nome' }] : [], success: true }]);
   }
-  return '';
+  const id = /VALUES \('([^']+)'/.exec(argv.at(-1))?.[1];
+  return JSON.stringify([{ results: [{ id }], success: true }]);
 };
 
 test('o token é opaco, de 256 bits e em base64url canónico', async () => {
@@ -61,6 +62,7 @@ test('o comando wrangler leva só o hash — o token nunca entra em argv', async
   assert.ok(argv.includes(registo.hash));
   assert.ok(!argv.includes(registo.token));
   assert.ok(argv.includes('--remote'));
+  assert.ok(argv.includes('--json'));
 });
 
 test('LOW-6: sem o índice único na base o registo é recusado antes do INSERT', async () => {
@@ -100,7 +102,9 @@ test('se o INSERT falhar, o token não é devolvido', async () => {
     registarHost({
       nome: 'beta-1', pool: 'beta',
       executar: (argv) => {
-        if (argv[argv.length - 1].includes('idx_hosts_nome')) return 'idx_hosts_nome';
+        if (argv[argv.length - 1].includes('idx_hosts_nome')) {
+          return JSON.stringify([{ results: [{ name: 'idx_hosts_nome' }], success: true }]);
+        }
         throw new Error('wrangler falhou');
       },
     }),
@@ -148,6 +152,29 @@ test('Windows: o wrangler corre pelo npx-cli.js do Node, nunca por npx.cmd sem s
 test('comandoWrangler é puro e deterministico', () => {
   assert.deepEqual(
     comandoWrangler('SQL'),
-    ['d1', 'execute', 'mail-reply-assistant-app', '--remote', '--command', 'SQL'],
+    ['d1', 'execute', 'mail-reply-assistant-app', '--remote', '--json', '--command', 'SQL'],
   );
+});
+
+test('stdout de erro com exit 0 nunca confirma índice nem INSERT', async () => {
+  const indiceValido = JSON.stringify([{ results: [{ name: 'idx_hosts_nome' }], success: true }]);
+  for (const erroDeSchema of [
+    '{"error":"idx_hosts_nome missing"}',
+    '[{"results":[{"name":"idx_hosts_nome"}],"success":false}]',
+  ]) {
+    await assert.rejects(registarHost({
+      nome: 'beta-1', pool: 'beta', executar: () => erroDeSchema,
+    }));
+  }
+  for (const erroDeInsert of [
+    '{"error":"SQL failed"}',
+    '[{"results":[],"success":false}]',
+    '[{"results":[],"success":true,"meta":{"changes":0}}]',
+    '[{"results":[{"id":"errado"}],"success":true}]',
+  ]) {
+    await assert.rejects(registarHost({
+      nome: 'beta-1', pool: 'beta', executar: (argv) =>
+        argv.at(-1).includes('idx_hosts_nome') ? indiceValido : erroDeInsert,
+    }));
+  }
 });
