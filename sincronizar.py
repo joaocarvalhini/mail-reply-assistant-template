@@ -377,6 +377,13 @@ Executor = Callable[[dict], "dict | None"]
 
 # Vazio de propósito neste passe: pausar/retomar (e os primeiros efeitos
 # reais) são M2-F. Não se inventam comandos de negócio para testar o canal.
+#
+# GATE antes de registar o PRIMEIRO executor real (M2-F): reavaliar
+# explicitamente a política de _sincronizar() que continua para o poll de
+# comandos depois de o POST /v1/estado falhar (rede/5xx) ou ser recusado
+# (400). Hoje é inócua — nenhum tipo tem executor — e ficou assim por
+# decisão da review do M2-E (fix pass 3); com efeitos reais deixa de o ser
+# por omissão.
 EXECUTORES: dict[str, Executor] = {}
 
 ERRO_SEM_EXECUTOR = "tipo de comando sem executor neste host"

@@ -845,6 +845,80 @@ class Replay(BaseLoja):
         self.assertEqual(ordem, ["efeito", "prova", "post"])
 
 
+# O schema exato, com uma única alteração cirúrgica: mesmas tabelas, mesmas
+# colunas, uma constraint a menos (ou um objeto a mais). É o que a review do
+# M2-E (fix pass 3) mostrou que o pré-exame aceitava.
+SEM_PK_EFEITOS = ("    command_id   TEXT PRIMARY KEY,",
+                  "    command_id   TEXT NOT NULL,")
+SEM_PK_TENTATIVAS = (
+    "    CHECK ((estado = 'recebida') = (fechada_em IS NULL)),\n"
+    "    PRIMARY KEY (command_id, claim_nonce)\n",
+    "    CHECK ((estado = 'recebida') = (fechada_em IS NULL))\n")
+SEM_FK = ("    command_id      TEXT NOT NULL REFERENCES efeitos (command_id),",
+          "    command_id      TEXT NOT NULL,")
+SEM_CHECK_DECIDIDO = (
+    "    CHECK ((desfecho IS NULL) = (decidido_em IS NULL)),\n", "")
+SEM_CHECK_DESFECHO = (
+    "    desfecho     TEXT CHECK (desfecho IN ('succeeded','failed')),",
+    "    desfecho     TEXT,")
+VARIANTES = {
+    "sem_pk_efeitos": SEM_PK_EFEITOS,
+    "sem_pk_tentativas": SEM_PK_TENTATIVAS,
+    "sem_fk": SEM_FK,
+    "sem_check_decidido": SEM_CHECK_DECIDIDO,
+    "sem_check_desfecho": SEM_CHECK_DESFECHO,
+}
+
+
+def criar_base_variante(caminho: Path, antigo: str, novo: str) -> None:
+    """Uma base com o DDL do ledger alterado num único sítio — criada com
+    sqlite3 cru, como alguém de fora do módulo dono a criaria."""
+    ddl = [d.replace(antigo, novo) for d in livro_comandos._CRIACAO]
+    assert sum(d.count(antigo) for d in livro_comandos._CRIACAO) == 1, antigo
+    con = sqlite3.connect(caminho)
+    try:
+        for d in ddl:
+            con.execute(d)
+        con.execute("INSERT INTO meta (chave, valor) VALUES ('esquema', ?)",
+                    (str(livro_comandos.SCHEMA_VERSAO),))
+        con.commit()
+    finally:
+        con.close()
+
+
+def criar_base_com_orfa(caminho: Path) -> None:
+    """Uma base com o schema EXATO e uma tentativa sem o efeito dela —
+    escrita com as FOREIGN KEY desligadas (o default do sqlite3 cru)."""
+    livro_comandos.abrir(caminho).close()
+    con = sqlite3.connect(caminho)
+    try:
+        con.execute(
+            "INSERT INTO tentativas (command_id, claim_nonce, numero, "
+            "lease_expira_em, recebida_em, estado) "
+            "VALUES ('fantasma', ?, 1, ?, ?, 'recebida')",
+            (NONCE_1, LEASE, LEASE))
+        con.commit()
+        assert con.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+        assert con.execute("PRAGMA foreign_key_check").fetchall()
+    finally:
+        con.close()
+
+
+def criar_base_com_trigger(caminho: Path) -> None:
+    livro_comandos.abrir(caminho).close()
+    con = sqlite3.connect(caminho)
+    try:
+        con.execute("CREATE TRIGGER apaga AFTER INSERT ON tentativas "
+                    "BEGIN DELETE FROM efeitos; END")
+        con.commit()
+    finally:
+        con.close()
+
+
+def impressao_do_ficheiro(caminho: Path) -> tuple[bytes, int]:
+    return caminho.read_bytes(), caminho.stat().st_mtime_ns
+
+
 class LedgerCorrompido(BaseLoja):
     """Corrupção, schema desconhecido ou versão mais nova: FAIL CLOSED — o
     estado real continua a ser reportado, mas nenhum GET de comandos e
@@ -852,9 +926,13 @@ class LedgerCorrompido(BaseLoja):
 
     def _correr_com_base(self, preparar) -> None:  # noqa: ANN001
         executor = self.registar_executor()
-        preparar(Path("estado/loja-x/comandos.db"))
+        caminho = Path("estado/loja-x/comandos.db")
+        preparar(caminho)
+        antes = impressao_do_ficheiro(caminho)
         self.programar_entrega(entrega())
         self.assertEqual(self.main(), 1)
+        # Recusada sem mutação: nem reparo, nem migração, nem recriação.
+        self.assertEqual(impressao_do_ficheiro(caminho), antes)
         self.assertEqual(self.canal.de("GET", "/v1/comandos"), [])
         self.assertEqual(len(self.canal.de("POST", "/v1/estado")), 1)
         self.assertEqual(executor.chamadas, [])
@@ -889,6 +967,21 @@ class LedgerCorrompido(BaseLoja):
             con.close()
         self._correr_com_base(preparar)
 
+    def test_mesmas_tabelas_e_colunas_sem_constraints_de_seguranca(self) -> None:
+        for nome, (antigo, novo) in VARIANTES.items():
+            with self.subTest(variante=nome):
+                caminho = Path("estado/loja-x/comandos.db")
+                caminho.unlink(missing_ok=True)
+                self.canal.pedidos.clear()
+                self._correr_com_base(
+                    lambda c, a=antigo, n=novo: criar_base_variante(c, a, n))
+
+    def test_tentativa_orfa_e_recusada_antes_de_qualquer_efeito(self) -> None:
+        self._correr_com_base(criar_base_com_orfa)
+
+    def test_objeto_a_mais_e_recusado(self) -> None:
+        self._correr_com_base(criar_base_com_trigger)
+
     def test_falha_de_escrita_a_meio_aborta_sem_post(self) -> None:
         executor = self.registar_executor()
         self.programar_entrega(entrega())
@@ -897,6 +990,98 @@ class LedgerCorrompido(BaseLoja):
             self.assertEqual(self.main(), 1)
         self.assertEqual(len(executor.chamadas), 1)
         self.assertEqual(self.canal.resultados(), [])  # sem prova, sem POST
+
+
+class SchemaDoLedger(unittest.TestCase):
+    """O pré-exame de uma comandos.db existente (M2-E fix pass 3): read-only,
+    schema exato (PRIMARY KEY, FOREIGN KEY, CHECK, nenhum objeto a mais) e
+    integridade referencial, antes de qualquer operação."""
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.caminho = Path(pasta.name) / "estado" / "loja-x" / "comandos.db"
+        self.caminho.parent.mkdir(parents=True)
+
+    def recusada(self, texto: str) -> None:
+        antes = impressao_do_ficheiro(self.caminho)
+        with self.assertRaises(livro_comandos.ErroLivroComandos) as ctx:
+            livro_comandos.abrir(self.caminho).close()
+        self.assertIn(texto, str(ctx.exception))
+        self.assertEqual(impressao_do_ficheiro(self.caminho), antes)
+        # Nenhum ficheiro auxiliar deixado por uma tentativa de escrita.
+        self.assertEqual(sorted(p.name for p in self.caminho.parent.iterdir()),
+                         ["comandos.db"])
+
+    def test_a_referencia_declara_as_constraints_de_que_o_codigo_depende(self) -> None:
+        """A assinatura esperada não pode perder, ela própria, o que protege."""
+        objetos, detalhe = livro_comandos._assinatura_esperada()
+        por_tabela = {t: (info, idx, fks) for t, info, idx, fks in detalhe}
+        pk = {t: sorted((c[5], c[1]) for c in info if c[5])
+              for t, (info, _, _) in por_tabela.items()}
+        self.assertEqual(pk["efeitos"], [(1, "command_id")])
+        self.assertEqual(pk["tentativas"], [(1, "command_id"), (2, "claim_nonce")])
+        (fk,) = por_tabela["tentativas"][2]
+        self.assertEqual(fk[2:5], ("efeitos", "command_id", "command_id"))
+        sql = {nome: texto for tipo, nome, _, texto in objetos if tipo == "table"}
+        for check in ("(desfecho IS NULL) = (decidido_em IS NULL)",
+                      "desfecho IS NOT NULL OR (resultado IS NULL AND erro IS NULL)",
+                      "erro IS NULL OR desfecho = 'failed'",
+                      "desfecho IN ('succeeded','failed')"):
+            self.assertIn(check, sql["efeitos"])
+        for check in ("estado IN ('recebida','confirmada','stale')",
+                      "(estado = 'recebida') = (fechada_em IS NULL)"):
+            self.assertIn(check, sql["tentativas"])
+
+    def test_base_valida_com_dados_abre_normalmente(self) -> None:
+        con = livro_comandos.abrir(self.caminho)
+        livro_comandos.receber(
+            con, command_id=CMD, claim_nonce=NONCE_1, tipo=TIPO_TESTE,
+            impressao="i", numero=1, lease_expira_em=LEASE)
+        livro_comandos.registar_desfecho(con, CMD, "succeeded")
+        con.close()
+        con = livro_comandos.abrir(self.caminho)
+        try:
+            efeito = livro_comandos.obter_efeito(con, CMD)
+            assert efeito is not None
+            self.assertEqual(efeito.desfecho, "succeeded")
+            self.assertEqual(con.execute("PRAGMA foreign_keys").fetchone(), (1,))
+            self.assertEqual(con.execute("PRAGMA synchronous").fetchone(), (2,))
+        finally:
+            con.close()
+
+    def test_sem_primary_key_sem_foreign_key_ou_sem_check_e_recusada(self) -> None:
+        for nome, (antigo, novo) in VARIANTES.items():
+            with self.subTest(variante=nome):
+                self.caminho.unlink(missing_ok=True)
+                criar_base_variante(self.caminho, antigo, novo)
+                self.recusada("schema exato")
+
+    def test_trigger_a_mais_e_recusado(self) -> None:
+        criar_base_com_trigger(self.caminho)
+        self.recusada("schema exato")
+
+    def test_tentativa_orfa_passa_no_quick_check_mas_e_recusada(self) -> None:
+        criar_base_com_orfa(self.caminho)
+        self.recusada("referências partidas")
+
+    def test_schema_futuro_ou_desconhecido_continua_fail_closed(self) -> None:
+        livro_comandos.abrir(self.caminho).close()
+        con = sqlite3.connect(self.caminho)
+        con.execute("UPDATE meta SET valor = '2' WHERE chave = 'esquema'")
+        con.commit()
+        con.close()
+        self.recusada("versão 2")
+        self.caminho.unlink()
+        con = sqlite3.connect(self.caminho)
+        con.execute("CREATE TABLE outra (x)")
+        con.commit()
+        con.close()
+        self.recusada("estrutura que este código não conhece")
+
+    def test_base_corrompida_continua_fail_closed(self) -> None:
+        self.caminho.write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
+        self.recusada("não é um SQLite legível")
 
 
 class Livro(unittest.TestCase):

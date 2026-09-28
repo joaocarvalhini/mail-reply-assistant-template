@@ -174,14 +174,80 @@ def _chmod(caminho: Path, modo: int) -> None:
         pass
 
 
+def _assinatura(con: sqlite3.Connection) -> tuple:
+    """Tudo o que o schema declara, lido pelo próprio SQLite — só leituras.
+
+    - `sqlite_master` (tipo, nome, tabela, SQL): o conjunto EXATO de objetos.
+      Apanha um trigger, uma view ou um índice a mais (um trigger podia
+      apagar efeitos por baixo do ledger) e, pelo SQL guardado, os CHECK —
+      o SQLite não tem PRAGMA para eles;
+    - `PRAGMA table_info`: nome, tipo, NOT NULL, default e a posição de cada
+      coluna na PRIMARY KEY;
+    - `PRAGMA index_list`/`index_info`: os índices, incluindo os implícitos
+      que materializam as PRIMARY KEY de texto;
+    - `PRAGMA foreign_key_list`: as FOREIGN KEY declaradas.
+
+    Os PRAGMA por objeto só correm depois de o conjunto de objetos bater com
+    o esperado (ver _inspecionar_existente): nunca se interpola num PRAGMA um
+    nome que não seja nosso.
+    """
+    objetos = sorted(con.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall(),
+        key=repr)
+    detalhe = []
+    for tabela in sorted(_ESTRUTURA):
+        indices = con.execute(f'PRAGMA index_list("{tabela}")').fetchall()
+        detalhe.append((
+            tabela,
+            con.execute(f'PRAGMA table_info("{tabela}")').fetchall(),
+            sorted((tuple(i), con.execute(
+                f'PRAGMA index_info("{i[1]}")').fetchall()) for i in indices),
+            con.execute(f'PRAGMA foreign_key_list("{tabela}")').fetchall(),
+        ))
+    return objetos, detalhe
+
+
+def _assinatura_esperada() -> tuple:
+    """A assinatura do schema ATUAL, produzida pelo mesmo SQLite a partir do
+    mesmo `_CRIACAO` que o bootstrap executa, numa base em memória.
+
+    Porque é uma comparação exata, e porque é segura: o único escritor
+    legítimo deste schema é este módulo, e o SQLite guarda o texto do CREATE
+    tal como foi emitido (menos o `IF NOT EXISTS`). Passar a referência pelo
+    mesmo SQLite aplica-lhe exatamente a mesma normalização — não há parser
+    SQL nosso nem regex sobre DDL. Uma base com as mesmas tabelas e colunas
+    mas sem uma PRIMARY KEY, uma FOREIGN KEY ou um CHECK tem outra
+    assinatura e é recusada; uma que só difira em espaços também — não foi
+    este código que a criou, e o fail-closed prefere recusá-la.
+    """
+    ref = sqlite3.connect(":memory:")
+    try:
+        for ddl in _CRIACAO:
+            ref.execute(ddl)
+        return _assinatura(ref)
+    finally:
+        ref.close()
+
+
 def _inspecionar_existente(caminho: Path) -> int:
     """A versão do schema de uma base que já existe, **sem lhe tocar**.
 
-    Sem tabelas → 0 (base nova). Exatamente as nossas tabelas, com as nossas
-    colunas, integridade ok → a versão registada. Outra coisa qualquer →
-    ErroLivroComandos: tratar como nova era criar por cima de dados que podem
-    ser de alguém, e ler às cegas era executar efeitos contra um registo em
-    que não se pode confiar.
+    Ligação `mode=ro`: nada aqui cria, altera, repara ou migra — uma base
+    recusada fica byte a byte como estava. Sem tabelas → 0 (base nova).
+    Senão, por esta ordem, e qualquer divergência → ErroLivroComandos:
+
+    1. exatamente as nossas tabelas, com as nossas colunas;
+    2. a versão registada em `meta` (mais nova → quem chama recusa);
+    3. na versão atual, a assinatura completa do schema (_assinatura) igual
+       à esperada — PRIMARY KEY, FOREIGN KEY, CHECK, e nenhum objeto a mais;
+    4. `PRAGMA quick_check` = ok (páginas e estrutura);
+    5. `PRAGMA foreign_key_check` VAZIO: nenhuma tentativa órfã. O
+       quick_check não vê isto, e uma entrega sem o efeito dela levava o
+       receber() a tratar o mesmo command_id como um efeito novo.
+
+    Tratar como nova era criar por cima de dados que podem ser de alguém, e
+    ler às cegas era executar efeitos contra um registo em que não se pode
+    confiar.
     """
     ro = sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
     try:
@@ -204,28 +270,56 @@ def _inspecionar_existente(caminho: Path) -> int:
                     raise ErroLivroComandos(
                         f"A base {caminho}: a tabela {tabela} não tem as "
                         "colunas que este código conhece.")
+            linha = ro.execute(
+                "SELECT valor FROM meta WHERE chave = 'esquema'").fetchone()
+            try:
+                versao = int(linha[0]) if linha else 0
+            except ValueError:
+                versao = 0
+            if versao < 1:
+                raise ErroLivroComandos(
+                    f"A base {caminho} não regista uma versão de esquema "
+                    "válida.")
+            if versao > SCHEMA_VERSAO:
+                return versao  # quem chama recusa: código mais velho
+            # Só a assinatura da versão atual é conhecida. Quando existir uma
+            # migração, a base mais velha tem de ser provada contra o schema
+            # DESSA versão antes de migrar — não se migra às cegas.
+            if versao != SCHEMA_VERSAO:
+                raise ErroLivroComandos(
+                    f"A base {caminho} é da versão {versao}, cujo schema este "
+                    "código não sabe provar.")
+            if (not _objetos_conferem(ro)
+                    or _assinatura(ro) != _assinatura_esperada()):
+                raise ErroLivroComandos(
+                    f"A base {caminho} não tem o schema exato do ledger "
+                    "(PRIMARY KEY, FOREIGN KEY, CHECK ou objetos a mais).")
             verificacao = ro.execute("PRAGMA quick_check").fetchall()
             if verificacao != [("ok",)]:
                 raise ErroLivroComandos(
                     f"A base {caminho} falhou a verificação de integridade.")
-            linha = ro.execute(
-                "SELECT valor FROM meta WHERE chave = 'esquema'").fetchone()
+            if ro.execute("PRAGMA foreign_key_check").fetchall():
+                raise ErroLivroComandos(
+                    f"A base {caminho} tem referências partidas (tentativas "
+                    "sem o efeito delas).")
         except sqlite3.DatabaseError:
             raise ErroLivroComandos(
                 f"A base {caminho} não é um SQLite legível. Não se cria por "
                 "cima de um ficheiro que pode ter dados: se for mesmo para "
                 "recomeçar, afaste-o à mão."
             ) from None
-        try:
-            versao = int(linha[0]) if linha else 0
-        except ValueError:
-            versao = 0
-        if versao < 1:
-            raise ErroLivroComandos(
-                f"A base {caminho} não regista uma versão de esquema válida.")
         return versao
     finally:
         ro.close()
+
+
+def _objetos_conferem(con: sqlite3.Connection) -> bool:
+    """O conjunto de (tipo, nome) de sqlite_master é exatamente o esperado —
+    a condição para a _assinatura poder interpolar nomes em PRAGMA."""
+    reais = sorted(con.execute(
+        "SELECT type, name FROM sqlite_master").fetchall())
+    esperados = sorted((t, n) for t, n, _, _ in _assinatura_esperada()[0])
+    return reais == esperados
 
 
 def abrir(caminho: Path) -> sqlite3.Connection:
