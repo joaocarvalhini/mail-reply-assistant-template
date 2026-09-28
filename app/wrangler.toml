@@ -21,18 +21,24 @@ workers_dev = false
 preview_urls = false
 
 # Custom domain real da aplicação M1.
-# agente.mailreplyassistant.com continua sem rota até M2-D — ver a nota em
-# «Fronteiras previstas» abaixo e em run_worker_first.
+#
+# Plano de agente (M2-D): rota PATH-QUALIFIED `agente.mailreplyassistant.com/v1/*`
+# na zona mailreplyassistant.com — nunca custom_domain do hostname inteiro
+# (ver a nota em run_worker_first e «Fronteiras previstas» abaixo). Uma rota
+# de zona não cria DNS: o hostname precisa de um registo DNS PROXIED na zona
+# antes de a rota receber tráfego (app/README.md, «Deploy do plano de agente»).
+# `zone_name` é o nome público da zona, não um identificador de conta.
 routes = [
-  { pattern = "app.mailreplyassistant.com", custom_domain = true }
+  { pattern = "app.mailreplyassistant.com", custom_domain = true },
+  { pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }
 ]
 
 # `run_worker_first` para /api/*: sem isso o fallback de SPA respondia index.html
 # a uma rota de API que não existisse, em vez do 404 do Worker.
 #
 # /v1/* (M2-A): os padrões de run_worker_first são SÓ de path (têm de começar
-# por `/` ou `!/` — não aceitam hostname). Por isso, quando o hostname de
-# agente for configurado (M2-D), a rota tem de ser path-qualified —
+# por `/` ou `!/` — não aceitam hostname). Por isso a rota do hostname de
+# agente (configurada em M2-D, acima) tem de ser path-qualified —
 # `agente.mailreplyassistant.com/v1/*`, NUNCA custom_domain do hostname
 # inteiro — para que nenhum caminho fora de /v1/* chegue sequer ao router de
 # assets nesse hostname. Defesa em profundidade: o Worker também recusa tudo
@@ -95,10 +101,10 @@ database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
 #   agente.mailreplyassistant.com
 #     — plano de agente (código entra em M2-A: bifurcação por hostname no
 #       Worker, rotas /v1/* com bearer token em src/agente-api.js)
-#     — hostname ainda NÃO configurado; a rota é adicionada no bootstrap do
-#       primeiro host (M2-D), como rota path-qualified
+#     — rota configurada em M2-D (acima) como path-qualified
 #       `agente.mailreplyassistant.com/v1/*` — nunca custom_domain — para o
-#       hostname não servir SPA nem assets (ver nota em run_worker_first)
+#       hostname não servir SPA nem assets (ver nota em run_worker_first);
+#       o registo DNS proxied do hostname é passo de conta, fora deste ficheiro
 #     — SEM aplicação Access
 #     — autenticado apenas por bearer token
 

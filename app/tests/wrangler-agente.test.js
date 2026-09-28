@@ -34,6 +34,22 @@ test('o wrangler.toml real analisa sem violações do plano de agente', () => {
   assert.deepEqual(violacoesDoPlanoAgente(rotas), []);
 });
 
+// M2-D: a rota do plano de agente está PUBLICADA — não basta não haver
+// violações (um toml sem rota nenhuma de agente também não as tem). Tem de
+// existir exatamente a rota path-qualified canónica, sem custom_domain, ao
+// lado do custom domain da app, e nada mais.
+test('M2-D: o wrangler.toml real publica agente.*/v1/* ao lado do custom domain da app', () => {
+  assert.deepEqual(analisarRotas(TOML), [
+    { pattern: 'app.mailreplyassistant.com', customDomain: true },
+    { pattern: `${HOSTNAME_AGENTE}/v1/*`, customDomain: false },
+  ]);
+  // A zona é a do domínio público — nunca um id de conta versionado.
+  assert.match(TOML, /\{ pattern = "agente\.mailreplyassistant\.com\/v1\/\*", zone_name = "mailreplyassistant\.com" \}/);
+  assert.doesNotMatch(TOML, /zone_id\s*=/);
+  // O Worker bifurca pelo mesmo hostname que a rota publica.
+  assert.match(TOML, new RegExp(`AGENTE_HOSTNAME = "${HOSTNAME_AGENTE.replace(/\./g, '\\.')}"`));
+});
+
 // ── Adversariais: as três sintaxes TOML válidas, uma a uma ──────────────────
 
 test('sintaxe A (inline array): custom_domain do hostname de agente FALHA', () => {

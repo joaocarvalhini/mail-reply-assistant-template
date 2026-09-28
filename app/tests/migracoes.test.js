@@ -7,9 +7,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { basename } from 'node:path';
 
 import {
-  aplicarFicheiroEstrito, aplicarMigracoes, d1Memoria, ficheiroMigracao,
+  aplicarFicheiroEstrito, aplicarMigracoes, d1Memoria, ficheiroMigracao, ficheirosMigracao,
 } from './d1-memoria.js';
 import { AGORA, criarLoja } from './helpers.js';
 
@@ -19,6 +20,26 @@ const TABELAS = [
   'desired_config_revisions', 'knowledge_versions', 'audit_log', 'usage_ledger',
   'store_runtime_state',
 ];
+
+// O wrangler aplica as migrations pela ordem do nome e regista-as pelo nome
+// em d1_migrations. Um número repetido (dois `0005_*`) tinha ordem decidida
+// pelo sufixo, e um buraco na sequência é o sinal de uma migration perdida
+// num merge — nos dois casos a lista remota deixava de ser comparável com o
+// repositório no deploy (app/README.md, «Deploy do plano de agente»).
+test('M2-D: a numeração das migrations é contígua, única e começa em 0001', () => {
+  const nomes = ficheirosMigracao().map((f) => basename(f));
+  const numeros = nomes.map((nome) => {
+    const correspondencia = /^(\d{4})_[a-z0-9_]+\.sql$/.exec(nome);
+    assert.ok(correspondencia, `nome de migration fora da convenção NNNN_nome.sql: ${nome}`);
+    return Number(correspondencia[1]);
+  });
+  assert.deepEqual(numeros, numeros.map((_, i) => i + 1), nomes.join(', '));
+  // O conjunto que o M2-D espera na APP D1 real — o freeze do M2-E.
+  assert.deepEqual(nomes.slice(0, 5), [
+    '0001_schema.sql', '0002_provisioning_retry.sql', '0003_claim_nonce.sql',
+    '0004_store_runtime_state.sql', '0005_command_attempts.sql',
+  ]);
+});
 
 test('aplicam numa base vazia e criam todos os domínios M0', async () => {
   const { sqlite } = d1Memoria();

@@ -169,6 +169,79 @@ O procedimento, as versões e o resultado estão em
 smoke não faz parte do `npm test` — obriga a instalar o wrangler, e a app não
 tem dependências; repete-se quando as SQL centrais do ledger mudarem.
 
+## Deploy do plano de agente (M2-D)
+
+O lado control plane do primeiro host real. Nada disto corre no `npm test`:
+são comandos para o operador, em `app/`, com o wrangler autenticado na conta
+certa. O runbook do host é
+[`docs/template/como-preparar-um-host.md`](../docs/template/como-preparar-um-host.md)
+(precondições C2–C7 e gate G2).
+
+**Rota.** O `wrangler.toml` publica
+`agente.mailreplyassistant.com/v1/*` como rota de zona path-qualified
+(`zone_name = "mailreplyassistant.com"`), ao lado do custom domain da app —
+nunca `custom_domain` para o hostname de agente (`tests/wrangler-agente.test.js`
+recusa-o). O `wrangler deploy` avisa que a rota «will attempt to serve Assets
+on a configured path»: é o aviso genérico de uma rota com path num Worker com
+Static Assets, e não se aplica — `run_worker_first` inclui `/v1/*`, por isso
+esses pedidos vão sempre primeiro ao Worker.
+
+**O que depende da conta Cloudflare** (não versionado, não inventado aqui):
+
+- o **registo DNS proxied** de `agente` na zona. Uma rota de zona não cria
+  DNS: sem registo o hostname não resolve. No painel: *DNS → Records → Add
+  record*, tipo `AAAA`, nome `agente`, conteúdo `100::`, **Proxied** (o
+  endereço é o descartável da documentação da Cloudflare para hostnames só
+  servidos por Workers — o pedido nunca chega a origem nenhuma);
+- **nenhuma aplicação Access** pode cobrir `agente.mailreplyassistant.com`
+  (nem por wildcard `*.mailreplyassistant.com`): o plano de agente é só
+  bearer (§3.7). Confirmar em *Zero Trust → Access → Applications*;
+- a conta em que o wrangler está autenticado tem de ser a dona da zona e das
+  duas D1 (`npx wrangler whoami`).
+
+**Sequência** (a ordem importa: migrations antes do código, §«Ordem
+operacional de deploy» acima):
+
+```bash
+# 0. Conta certa e ponto de restauro da APP D1 (anotar o bookmark).
+npx wrangler whoami
+npx wrangler d1 time-travel info mail-reply-assistant-app
+
+# 1. Migrations: listar as pendentes, aplicar, verificar.
+npx wrangler d1 migrations list mail-reply-assistant-app --remote
+npx wrangler d1 migrations apply mail-reply-assistant-app --remote
+npx wrangler d1 migrations list mail-reply-assistant-app --remote   # → «No migrations to apply»
+npx wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT name FROM d1_migrations ORDER BY id"
+#   → 0001_schema.sql … 0005_command_attempts.sql, por esta ordem e só estas
+npx wrangler d1 execute mail-reply-assistant-app --remote --command "PRAGMA table_info(commands)"
+#   → inclui claim_nonce, lease_expires_at, available_at e queue_seq (0005)
+
+# 2. DNS proxied de `agente` e verificação do Access — painel (ver acima).
+
+# 3. Build do dashboard e deploy do Worker (rota incluída).
+cd ui && npm ci && npm run build && cd ..
+npx wrangler deploy --dry-run        # só local: confere bindings e rotas
+npx wrangler deploy
+npx wrangler deployments list
+
+# 4. Smoke da rota (G2): sem credencial, 401 JSON antes de qualquer escrita.
+curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' -X POST https://agente.mailreplyassistant.com/v1/provisioning/claim
+#   → 401 application/json. HTML ou 200 = rota errada (SPA no hostname de agente).
+curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://agente.mailreplyassistant.com/
+#   → nunca 200 HTML: fora de /v1/* o hostname não tem Worker nem assets.
+
+# 5. Registo do host no pool beta (C5). O HOST_TOKEN sai UMA vez, no fim.
+node scripts/registar-host.mjs --nome <host> --pool beta --remote
+npx wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT id, nome, pool, visto_em FROM hosts WHERE nome = '<host>'"
+```
+
+O `registar-host.mjs` recusa correr sem `idx_hosts_nome` (0002) e recusa um
+pool onde o control plane não cria jobs (só `beta`, o `POOL_PADRAO`) sem
+`--permitir-pool-novo` — uma gralha no pool era um host registado que nunca
+recebe trabalho. Nome repetido falha no INSERT e não imprime token. Se o
+wrangler falhar DEPOIS de o INSERT chegar à base, a linha fica sem token
+conhecido: apaga-se à mão (runbook, L7) antes de repetir.
+
 ## O que NÃO está aqui (macros seguintes)
 
 Passos 2–6 do wizard, `provisionador.py` e `sincronizar.py` (M2), OAuth

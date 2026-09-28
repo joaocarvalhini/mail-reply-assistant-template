@@ -12,6 +12,8 @@ import { hashDeToken } from '../src/agente.js';
 import {
   comandoVerificacaoSchema, comandoWrangler, prepararRegistoHost, registarHost,
 } from '../scripts/registar-host.mjs';
+import { comandoNpx } from '../scripts/wrangler.mjs';
+import { POOL_PADRAO } from '../src/provisioning.js';
 
 // O mock do wrangler: o preflight (LOW-6) é a primeira chamada e tem de
 // «ver» o índice na base; o INSERT é a segunda.
@@ -103,6 +105,43 @@ test('se o INSERT falhar, o token não é devolvido', async () => {
       },
     }),
     /wrangler falhou/,
+  );
+});
+
+test('M2-D: um pool que não recebe jobs é recusado antes de qualquer wrangler', async () => {
+  const argvVistos = [];
+  // `bta` é a gralha típica: sem a guarda, o host ficava registado e a
+  // receber 204 para sempre.
+  await assert.rejects(
+    registarHost({ nome: 'beta-1', pool: 'bta', executar: wranglerFalso(argvVistos) }),
+    /Pool 'bta' não recebe jobs.*'beta'.*--permitir-pool-novo/,
+  );
+  assert.equal(argvVistos.length, 0);
+});
+
+test('M2-D: outro pool só com opt-in explícito; o pool beta é o dos jobs', async () => {
+  assert.equal(POOL_PADRAO, 'beta');
+  const argvVistos = [];
+  const registo = await registarHost({
+    nome: 'ensaio-1', pool: 'ensaio', permitirPoolNovo: true, executar: wranglerFalso(argvVistos),
+  });
+  assert.equal(registo.pool, 'ensaio');
+  assert.ok(argvVistos[1].join(' ').includes("'ensaio'"));
+});
+
+test('Windows: o wrangler corre pelo npx-cli.js do Node, nunca por npx.cmd sem shell', () => {
+  // npx.cmd sem shell falha com EINVAL desde o Node 18.20.2/20.12.2; com
+  // shell, o SQL do argv passava pelo cmd.exe.
+  const windows = comandoNpx({
+    plataforma: 'win32', node: 'C:\\nodejs\\node.exe', existe: () => true,
+  });
+  assert.equal(windows.programa, 'C:\\nodejs\\node.exe');
+  assert.match(windows.prefixo[0], /node_modules[\\/]npm[\\/]bin[\\/]npx-cli\.js$/);
+  assert.equal(windows.prefixo[1], 'wrangler');
+  assert.deepEqual(comandoNpx({ plataforma: 'linux' }), { programa: 'npx', prefixo: ['wrangler'] });
+  assert.throws(
+    () => comandoNpx({ plataforma: 'win32', node: 'C:\\x\\node.exe', existe: () => false }),
+    /npx-cli\.js não encontrado/,
   );
 });
 
