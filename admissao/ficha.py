@@ -48,6 +48,7 @@ import unicodedata
 
 from admissao.campos import ESTADOS, ESTADOS_UTILIZAVEIS, POR_CHAVE, SIM_NAO
 from nucleo.config import pasta_de_estado
+from nucleo.ficheiros import escrever_atomico
 
 FICHA_VERSAO = 1
 
@@ -65,6 +66,21 @@ def _hoje() -> str:
     return date.today().isoformat()
 
 
+def _confirmar_posse_disjunta(gerados: dict, adotados: list) -> None:
+    """`gerados` e `adotados` são conjuntos logicamente disjuntos: um path no
+    cruzamento é proveniência contraditória (o gerador diz-se dono e
+    entregue aos humanos ao mesmo tempo), e não há regra segura para
+    escolher um dos donos — falha-se em vez de adivinhar (HIGH 1 da revisão
+    4 do M2-C). Aplicada na leitura e na gravação: estado inválido não é
+    usado nem persistido. A mensagem nomeia paths intra-loja, nunca valores.
+    """
+    comuns = sorted(set(gerados) & set(adotados))
+    if comuns:
+        raise ValueError(
+            "ficha com proveniência contraditória — paths simultaneamente "
+            f"em gerados e adotados: {', '.join(comuns)}")
+
+
 @dataclass
 class Ficha:
     """As respostas de uma loja, e de onde vieram."""
@@ -73,6 +89,12 @@ class Ficha:
     origem_padrao: dict[str, str] = field(default_factory=dict)
     gerados: dict[str, str] = field(default_factory=dict)
     campos: dict[str, dict] = field(default_factory=dict)
+    # Ficheiros entregues aos humanos por `--adotar` (admissao/gerar.py). O
+    # sha é removido de `gerados` e o path fica registado AQUI: sem esta
+    # marca explícita, um rerun que encontrasse o ficheiro byte a byte igual
+    # ao render não conseguiria distinguir «adotado» de «crash antes do sha
+    # ser persistido» e reapropriava-se dele (HIGH 1 da revisão 3 do M2-C).
+    adotados: list[str] = field(default_factory=list)
 
     # ── leitura ──────────────────────────────────────────────────────────
     def estado(self, chave: str) -> str:
@@ -140,6 +162,7 @@ class Ficha:
             loja=self.loja,
             origem_padrao=dict(self.origem_padrao),
             gerados=dict(self.gerados),
+            adotados=list(self.adotados),
             campos={
                 chave: dict(envelope)
                 for chave, envelope in self.campos.items()
@@ -185,6 +208,7 @@ class Ficha:
             "atualizada_em": _agora(),
             "origem_padrao": self.origem_padrao,
             "gerados": self.gerados,
+            "adotados": sorted(self.adotados),
             "campos": self.campos,
         }
         return json.dumps(corpo, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -224,11 +248,15 @@ def caminho(nome: str) -> Path:
 def de_ficheiro(alvo: Path, nome: str = "") -> Ficha:
     """Lê uma ficha de um caminho qualquer -- usado pela ficha de referência."""
     dados = json.loads(alvo.read_text(encoding="utf-8"))
+    gerados = dict(dados.get("gerados", {}))
+    adotados = [str(p) for p in dados.get("adotados", [])]
+    _confirmar_posse_disjunta(gerados, adotados)
     return Ficha(
         loja=str(dados.get("loja", nome or alvo.parent.name)),
         origem_padrao=dict(dados.get("origem_padrao", {})),
-        gerados=dict(dados.get("gerados", {})),
+        gerados=gerados,
         campos=dict(dados.get("campos", {})),
+        adotados=adotados,
     )
 
 
@@ -238,11 +266,18 @@ def carregar(nome: str) -> Ficha:
     if not alvo.is_file():
         return Ficha(loja=nome)
     dados = json.loads(alvo.read_text(encoding="utf-8"))
+    gerados = dict(dados.get("gerados", {}))
+    # A chave é opcional: fichas gravadas antes desta versão não a têm, e
+    # código antigo ignora-a ao ler fichas novas. Compatível nos dois
+    # sentidos, sem migração.
+    adotados = [str(p) for p in dados.get("adotados", [])]
+    _confirmar_posse_disjunta(gerados, adotados)
     return Ficha(
         loja=str(dados.get("loja", nome)),
         origem_padrao=dict(dados.get("origem_padrao", {})),
-        gerados=dict(dados.get("gerados", {})),
+        gerados=gerados,
         campos=dict(dados.get("campos", {})),
+        adotados=adotados,
     )
 
 
@@ -272,6 +307,7 @@ def gravar(ficha: Ficha, origem: str = "admissao") -> Path:
     campo, é um acontecimento, e um acontecimento sem registo não se audita
     depois. Custa trinta linhas agora e evita redesenhar o modelo mais tarde.
     """
+    _confirmar_posse_disjunta(ficha.gerados, ficha.adotados)
     alvo = caminho(ficha.loja)
     antes = carregar(ficha.loja).campos if alvo.is_file() else {}
 
@@ -279,12 +315,15 @@ def gravar(ficha: Ficha, origem: str = "admissao") -> Path:
         copias = pasta(ficha.loja) / "backups"
         copias.mkdir(parents=True, exist_ok=True)
         marca = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M")
-        (copias / f"ficha-{marca}.json").write_bytes(alvo.read_bytes())
+        escrever_atomico(copias / f"ficha-{marca}.json", alvo.read_bytes())
         antigas = sorted(copias.glob("ficha-*.json"))
         for velha in antigas[:-COPIAS]:
             velha.unlink()
 
-    alvo.write_bytes(ficha.para_json().encode("utf-8"))
+    # Atómica (temp + fsync + rename): um crash nunca publica uma ficha a
+    # meio, que no arranque seguinte falharia o parse como se o ficheiro
+    # estivesse corrompido por fora.
+    escrever_atomico(alvo, ficha.para_json().encode("utf-8"))
 
     linhas = _diferencas(antes, ficha.campos)
     if linhas:

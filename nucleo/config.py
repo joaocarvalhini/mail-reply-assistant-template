@@ -15,6 +15,9 @@ from pathlib import Path
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 
+from nucleo.ficheiros import (
+    criar_diretorio, escrever_atomico, sincronizar_ficheiro,
+)
 from nucleo.taxonomia import REGIMES
 from nucleo.texto import definir_loja
 
@@ -301,7 +304,11 @@ def pasta_de_estado(raiz: Path, criar: bool = True) -> Path:
     """
     pasta = ESTADO / raiz.name
     if criar:
-        pasta.mkdir(parents=True, exist_ok=True)
+        # Durável: a entrada que liga a pasta nova ao pai só sobrevive a um
+        # ciclo de energia depois do fsync da cadeia (HIGH 3 da revisão 3 do
+        # M2-C). Num retry em que já existe, a mesma sincronização re-prova o
+        # que a tentativa anterior pode não ter confirmado.
+        criar_diretorio(pasta)
     _confirmar_dono(pasta, raiz, criar)
     return pasta
 
@@ -314,24 +321,65 @@ def _confirmar_dono(pasta: Path, raiz: Path, criar: bool = True) -> None:
     outra-pasta/x). Sem esta marca, essas duas lojas voltavam a partilhar o
     cursor -- exatamente o problema que a separação existe para resolver, com
     a agravante de já não se ver a olho.
+
+    A marca é publicada atomicamente (temp exclusivo + fsync + rename +
+    fsync do diretório, nucleo/ficheiros.py): um crash nunca deixa um
+    loja.txt a meio, que a escrita antiga permitia — e o retry lia-o como
+    «outro dono», recusando a própria loja (HIGH 4 da revisão 3 do M2-C).
+    Como a escrita é atómica, o ficheiro canónico ou não existe, ou contém
+    um dono COMPLETO — e por isso a leitura não infere nada:
+
+    - conteúdo == dono EXATO: a marca é nossa. Com licença de escrita, a
+      durabilidade é re-provada (fsync do ficheiro e da pasta) antes de
+      confirmar — uma corrida anterior pode ter publicado sem o fsync final;
+    - qualquer outro conteúdo — outro caminho, vazio, prefixo (nosso ou
+      alheio), superstring, bytes ilegíveis: FAIL-CLOSED, sem tocar no
+      ficheiro. Um prefixo é ambíguo por construção: não se distingue um
+      truncamento nosso de um dono válido que por acaso é prefixo
+      (`lojas/loja-x` é prefixo de `lojas/loja-x/loja-x`, e ambos mapeiam
+      para `estado/loja-x`). Sem prova inequívoca de posse, reinterpretar
+      seria roubar ownership (HIGH 2 da revisão 4 do M2-C). Estados
+      ambíguos exigem intervenção humana explícita.
+
+    A representação canónica é única — o caminho relativo tal como foi dado
+    (LOJA_DIR), separadores normalizados para `/`, UTF-8, exatamente um `\\n`
+    no fim — e são esses MESMOS bytes que se escrevem e que se comparam com
+    os bytes lidos, sem transformação nenhuma. Sem strip, startswith,
+    prefixos, substrings, basenames nem normalização de whitespace, newlines
+    ou CR: ` lojas/x\\n` e `lojas/x\\t\\n` não são `lojas/x\\n`, e aceitá-los
+    deixava outra LOJA_DIR reclamar a pasta (HIGH da revisão 5 do M2-C).
+
+    Uma única exceção histórica, também byte a byte: `dono + \\r\\n`, que é
+    o que o writer antigo (`write_text(dono + "\\n")`, em modo texto)
+    produzia em Windows. É aceite tal como está — nunca reescrita nem
+    convertida em LF — e só se escreve LF. Qualquer outra sequência de bytes
+    é recusada. Decisão humana de João Carvalho, 2026-09-28 (M2-C fix pass 5).
     """
     marca = pasta / "loja.txt"
     dono = str(raiz).replace("\\", "/")
+    esperado = dono.encode("utf-8") + b"\n"
+    esperado_crlf_legado = dono.encode("utf-8") + b"\r\n"
     if not marca.is_file():
         if criar:
-            marca.write_text(dono + "\n", encoding="utf-8")
+            escrever_atomico(marca, esperado)
         # Sem marca e sem licença para escrever não há nada a confirmar: a
         # pasta ainda não é de ninguém.
         return
-    anterior = marca.read_text(encoding="utf-8").strip()
-    if anterior and anterior != dono:
-        sys.exit(
-            f"A pasta de estado {pasta} é da loja {anterior}, não da {dono}.\n"
-            "Duas lojas com o mesmo nome de pasta partilhariam o cursor, e uma "
-            "delas passaria a saltar emails sem aviso.\n"
-            "Dê nomes de pasta diferentes às duas lojas, ou defina DB_FILE "
-            "explicitamente para uma delas."
-        )
+    anterior = marca.read_bytes()
+    if anterior == esperado or anterior == esperado_crlf_legado:
+        if criar:
+            sincronizar_ficheiro(marca)
+        return
+    # Os bytes em repr, não descodificados: a divergência pode ser só um
+    # espaço ou um \r, e a mensagem tem de a mostrar a quem a vai resolver.
+    sys.exit(
+        f"A pasta de estado {pasta} tem a marca de dono {anterior!r}, que não "
+        f"é exatamente {esperado!r} (a da {dono}).\n"
+        "Duas lojas com o mesmo nome de pasta partilhariam o cursor, e uma "
+        "delas passaria a saltar emails sem aviso.\n"
+        "Dê nomes de pasta diferentes às duas lojas, ou defina DB_FILE "
+        "explicitamente para uma delas."
+    )
 
 
 # As chaves que este módulo pôs no ambiente a partir de um ficheiro. Não é

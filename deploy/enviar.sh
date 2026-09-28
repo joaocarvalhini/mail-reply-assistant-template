@@ -177,14 +177,19 @@ echo "== 4/4 · a enviar para $SERVIDOR:$DESTINO =="
 #
 #   os pontos de entrada     o que os units do systemd chamam, mais as
 #                            ferramentas que o guião manda correr no servidor
-#   os quatro pacotes        o fecho de imports desses pontos de entrada
+#   os pacotes               o fecho de imports desses pontos de entrada
+#   lojas/exemplo            o molde que o admissao/gerar.py lê em disco --
+#                            precisa de lá estar para o provisionador (M2-C)
 #   deploy/                  as units, o alertar.py do OnFailure=
 #   requirements.txt         o pip install do venv do servidor
 #
 # Fora ficam, de propósito: docs/ (case-study de um cliente), documentos/ e
 # entregas/ (material comercial), website/, .agents/, .github/, README.md,
-# admissao/ e criar_loja.py (a ficha do cliente, que se preenche cá), e o
+# criar_loja.py (a ficha do cliente, que se preenche cá), e o
 # test_assistente.py (o gate corre aqui antes de enviar, e no CI).
+#
+# admissao/ e descoberta/ passaram a ir com o M2-C: o provisionador.py precisa
+# delas para criar o esqueleto da loja e as bases no primeiro provisioning.
 #
 # Acrescentar um módulo novo à raiz obriga a acrescentá-lo aqui. É o custo
 # desta forma, e é deliberado: o esquecimento dá um ImportError no primeiro
@@ -192,6 +197,7 @@ echo "== 4/4 · a enviar para $SERVIDOR:$DESTINO =="
 # cliente. O teste EnvioPorLoja verifica que a lista está fechada nos imports.
 COMUNS=(
   assistente.py
+  provisionador.py
   passagem.py
   aprender.py
   aquecer.py
@@ -206,11 +212,14 @@ COMUNS=(
   situacao.py
   verificar.py
   verificar_kb.py
+  admissao
   comercio
   correio
+  descoberta
   ia
   nucleo
   deploy
+  lojas/exemplo
   requirements.txt
 )
 
@@ -255,7 +264,7 @@ echo "pip install no venv do servidor."
 # posto -- incluindo docs/ com o case-study de outro cliente. Este script não
 # apaga nada em máquinas de clientes: quem apaga é uma pessoa que olhou
 # primeiro. O que está aqui só olha.
-ANTIGOS="docs documentos website .agents .github admissao criar_loja.py test_assistente.py README.md"
+ANTIGOS="docs documentos website .agents .github criar_loja.py test_assistente.py README.md"
 
 # Um caminho de cada vez, e sai sempre com zero quando conseguiu olhar.
 #
