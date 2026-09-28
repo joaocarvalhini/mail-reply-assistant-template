@@ -60,7 +60,7 @@ SHA-256; o valor em claro vive no host.
 
 | Endpoint | Token | Contrato |
 |---|---|---|
-| `POST /v1/estado` | agente | corpo `situacao/1` (o formato que `situacao.py --json` já produz) + métricas agregadas + projeções. A loja é a do token. |
+| `POST /v1/estado` | agente | corpo `situacao/1` (o formato que `situacao.py --json` já produz) + métricas agregadas + projeções. A loja é a do token. **M2-E Pass 1 liga só o `situacao/1`** (abaixo); métricas e projeções ainda não têm formato e são recusadas. |
 | `POST /v1/utilizacao` | agente | reporte `utilizacao/1` (abaixo). Responde às leases pendentes com SETTLE + RELEASE. |
 | `GET /v1/comandos` | agente | comandos `pending` da loja do token, não expirados. Marca `running` com prazo. |
 | `POST /v1/comandos/<id>/resultado` | agente | resultado do comando; idempotente — reentrega do mesmo resultado não reexecuta (o execution ledger é do runtime, §5). |
@@ -69,6 +69,31 @@ SHA-256; o valor em claro vive no host.
 | `POST /v1/provisioning/claim` | host | claim atómico e server-side: atribui no máximo um job `pending` do pool do host. O contrato do corpo é fechado — **ausente ou `{}`**; `null`, array, escalar ou qualquer campo (nomear loja incluído) é `400`. Resposta `200` (abaixo) ou `204` sem trabalho, com `Cache-Control: no-store`. |
 | `POST /v1/provisioning/<job>/passo` | host | progresso (`passo` nomeado, alfabeto `[a-z0-9_-]`, **mais `claim_nonce` obrigatório no corpo** — a identidade da tentativa, recebida no claim; em falta é `400`). Só o host dono do job: outro host recebe `404`. A escrita é condicional (`id` + `host_id` + `estado = 'running'` + `claim_nonce` na própria statement): a guarda de ownership e de tentativa é a escrita, não uma leitura prévia. Um nonce de tentativa morta — mesmo do mesmo host — é `409` e nunca altera o passo da tentativa ativa. Id percent-encoded inválido é `400`. |
 | `POST /v1/provisioning/<job>/resultado` | host | resultado final (`succeeded`/`failed`, `erro` opcional sem segredos, **mais `claim_nonce` obrigatório no corpo**). Idempotente **por tentativa** (`job_id` + `claim_nonce`): a reentrega do mesmo resultado com o mesmo nonce confirma sem reexecutar; divergente na mesma tentativa é `409`; um nonce de tentativa anterior nunca fecha a tentativa ativa nem é tratado como retry idempotente — é `409`. Mesma escrita condicional do passo: de dois resultados em corrida só um vence. O job terminal **fica com o `claim_nonce` gravado** — é contra ele que a reentrega é reconhecida; o sweep só o limpa quando a tentativa morre sem resultado aceite. O `erro` é truncado a 500 caracteres e qualquer sequência com a FORMA de um token (base64url, **43 ou mais caracteres, sem fronteiras de palavra** — colado a outro texto também é redigido) é redigida **antes** do truncamento — o control plane só conhece o hash, por isso a redação é pela forma, e um host que inclua o seu próprio `AGENT_TOKEN` numa mensagem de erro não o vê em D1 nem no dashboard. |
+
+**`POST /v1/estado` (M2-E Pass 1).** O corpo é o documento `situacao/1` tal
+como o `situacao.py --json` o produz — não há envelope nem segundo formato.
+Fail-closed, sempre `400` sem escrever nada: corpo ausente ou não-objeto,
+`contrato` diferente de `situacao/1`, qualquer chave de topo fora do
+documento (`store_id`/`loja_id` incluídos — a loja nunca vem do corpo),
+`configuracao.regime` fora de `ensaio|producao`, `dry_run`/`viva` não
+booleanos, `saude` fora de `parada|degradada|ok` ou incoerente com `viva`,
+`estado` que não seja código curto, `em` fora da forma `AAAA-MM-DDTHH:MM:SSZ`
+ou mais de 5 min no futuro do relógio do control plane. O campo `loja` (o
+slug, nome da pasta no host) valida contra a loja do token: divergência é
+`403`. A projeção vai para `store_runtime_state` por UPSERT condicional a
+`em`: o replay do mesmo documento é idempotente e um documento mais antigo
+não sobrepõe um mais novo. Resposta `200 { "projecao": "atualizada" |
+"obsoleta" }` — `obsoleta` não é erro, não há nada a reenviar. Só se projeta
+saúde, estado da passagem, regime, `dry_run` e última passagem; `caixa`,
+`ultimo_erro`, custos e contagens não saem do host para D1. Um relato não é
+evento de audit.
+
+No dashboard, `GET /api/lojas/<store>/wizard/loja` passa a trazer `runtime`:
+`{ online, ultima_sincronizacao, situacao_em, ultima_passagem, estado, saude,
+regime, dry_run }`, lido só de `store_runtime_state`, ou `null` enquanto o
+host não reportou — mesmo com revisão desired gravada, provisioning job
+concluído ou comandos pendentes. `online` é `ultima_sincronizacao` (relógio
+do control plane) há menos de 15 minutos.
 
 Nota de gate (M2-E): para os comandos de loja, a identidade da tentativa
 (`command_id`, `claim_nonce`) e a forma como o `claim_nonce` chega ao host

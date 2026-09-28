@@ -1,0 +1,55 @@
+{
+  "contrato": "situacao/1",
+  "loja": "loja-a",
+  "identificador": "loja-a",
+  "em": "2026-09-17T11:58:00Z",
+  "janela_dias": 30,
+  "configuracao": {
+    "regime": "ensaio",
+    "dry_run": true,
+    "caixa": "apoio@loja-a.example",
+    "correio": "outlook",
+    "comercio": "shopify",
+    "ia": "anthropic",
+    "modelo": "claude-haiku-4-5"
+  },
+  "viva": false,
+  "estado": "nunca-correu",
+  "saude": "parada",
+  "batimento": {
+    "ultima_passagem": "",
+    "minutos_desde_a_ultima_passagem": null,
+    "ultima_decisao": "",
+    "ultimo_erro": "",
+    "ultimo_erro_em": "",
+    "falhas_seguidas": 0
+  },
+  "cursor": {
+    "em": "",
+    "minutos_de_atraso": null
+  },
+  "processados": {},
+  "ciclo": {
+    "ultimo_fecho_em": "",
+    "por_fechar": 0,
+    "resultados": {},
+    "aceites_sem_alteracao": 0,
+    "editados": 0,
+    "apagados": 0
+  },
+  "aprendizagem": {
+    "casos_por_analisar": 0
+  },
+  "custo": {
+    "emails": 0.0,
+    "ferramentas": 0.0,
+    "total": 0.0,
+    "emails_que_chegaram_ao_modelo": 0,
+    "chamadas_de_email": 0,
+    "chamadas_de_ferramentas": 0,
+    "chamadas_total": 0,
+    "por_ferramenta": {},
+    "cache_leitura": 0,
+    "cache_escrita": 0
+  }
+}

@@ -4892,6 +4892,22 @@ class SituacaoDaLoja(unittest.TestCase):
         self.assertIn("situacao.py",
                       Path("deploy/enviar.sh").read_text(encoding="utf-8"))
 
+    def test_o_documento_e_o_que_o_control_plane_aceita(self) -> None:
+        """Paridade com `POST /v1/estado` (M2-E): o control plane aceita SÓ as
+        chaves de topo do situacao/1, fechadas. `app/tests/situacao-1.json` é
+        a forma que os testes do control plane usam; se o documento ganhar ou
+        perder uma chave sem a fixture mudar, falha aqui -- e não em produção,
+        com o relato recusado."""
+        forma = json.loads(Path("app/tests/situacao-1.json").read_text(encoding="utf-8"))
+        # Sem base: o documento «sem-dados» traz `nota` e perde as secções.
+        sem_base = situacao.situacao(self.cfg)
+        self.assertLessEqual(set(sem_base), set(forma) | {"nota"})
+        self._con()
+        com_base = situacao.situacao(self.cfg)
+        self.assertEqual(set(com_base), set(forma))
+        self.assertEqual(set(com_base["configuracao"]), set(forma["configuracao"]))
+        self.assertEqual(set(com_base["batimento"]), set(forma["batimento"]))
+
 
 class CustoEmBaseLegacy(unittest.TestCase):
     """O situacao.py contra uma base mais antiga do que a coluna `origem`, ou

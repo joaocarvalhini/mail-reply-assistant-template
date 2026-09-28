@@ -37,6 +37,7 @@ import { estadoDoPasso1, validarPayload } from './wizard.js';
 import { gravarRevisao, revisaoAtual } from './desired.js';
 import { criarJobDeProvisionamento, jobDeProvisionamento } from './provisioning.js';
 import { responderPlanoAgente } from './agente-api.js';
+import { estadoReportado } from './estado.js';
 
 const LIMITE_CORPO = 512 * 1024; // a desired config de uma loja cabe aqui com folga
 
@@ -134,7 +135,11 @@ async function onboardingDaLoja(env, storeId) {
 // Sem revisão nenhuma, o passo nasce pré-preenchido com as respostas do
 // onboarding; com revisão, mostra o que está gravado. Em ambos os casos o
 // estado do passo é DERIVADO — nunca uma flag lida da base.
-async function getWizardLoja(request, env, storeId, buscarJwks) {
+//
+// `runtime` é SÓ a projeção reportada pelo host (store_runtime_state, M2-E):
+// `null` enquanto o host não reportou — mesmo com revisão desired gravada ou
+// provisioning job concluído. Intenção nunca é mostrada como realidade (§3.2).
+async function getWizardLoja(request, env, storeId, agora, buscarJwks) {
   const { loja } = await lojaAutorizada(request, env, storeId, buscarJwks);
   const revisao = await revisaoAtual(env.APP_DB, storeId);
   let payload = revisao?.payload ?? null;
@@ -150,6 +155,7 @@ async function getWizardLoja(request, env, storeId, buscarJwks) {
     passo: estadoDoPasso1(payload),
     por_responder: porResponder,
     provisionamento: await jobDeProvisionamento(env.APP_DB, storeId),
+    runtime: await estadoReportado(env.APP_DB, storeId, agora),
   });
 }
 
@@ -215,7 +221,7 @@ export function criarWorker({ buscarJwks, relogio } = {}) {
         const wizard = ROTA_WIZARD.exec(pathname);
         if (wizard) {
           const storeId = decodificarId(wizard[1]);
-          if (metodo === 'GET') return await getWizardLoja(request, env, storeId, buscarJwksLocal);
+          if (metodo === 'GET') return await getWizardLoja(request, env, storeId, agora, buscarJwksLocal);
           if (metodo === 'POST') {
             return await postWizardLoja(request, env, storeId, agora, buscarJwksLocal);
           }

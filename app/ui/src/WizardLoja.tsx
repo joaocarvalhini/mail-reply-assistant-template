@@ -113,7 +113,7 @@ export function WizardLoja({ storeId, aoVoltar }: { storeId: string; aoVoltar: (
     }
   };
 
-  const { passo, provisionamento } = dados;
+  const { passo, provisionamento, runtime } = dados;
 
   return (
     <section>
@@ -135,6 +135,18 @@ export function WizardLoja({ storeId, aoVoltar }: { storeId: string; aoVoltar: (
           {' '}(estado: {provisionamento.estado}).
         </p>
       ) : null}
+
+      {/* Só o que o servidor da loja reportou. Sem relato, diz-se isso — um
+          job concluído ou uma revisão gravada são intenção, não realidade. */}
+      {runtime ? (
+        <p className={runtime.online && runtime.saude === 'ok' ? 'estado feito' : 'estado por-fazer'}>
+          Servidor da loja: {runtime.online ? 'a reportar' : 'sem relato recente'}
+          {' '}· saúde {runtime.saude} · {runtime.regime}{runtime.dry_run ? ' (sem escrever na caixa)' : ''}
+          {' '}· último relato {new Date(runtime.ultima_sincronizacao).toLocaleString('pt-PT')}.
+        </p>
+      ) : (
+        <p className="estado por-fazer">O servidor da loja ainda não reportou o seu estado.</p>
+      )}
 
       {dados.por_responder.length > 0 ? (
         <details className="por-responder">

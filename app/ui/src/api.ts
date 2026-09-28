@@ -79,12 +79,27 @@ export interface PorResponder {
   motivo: string;
 }
 
+// O estado REAL que o servidor da loja reportou (store_runtime_state, M2-E).
+// `null` quando ainda não houve relato nenhum — a UI nunca o preenche a
+// partir da intenção (revisão desired, provisioning job ou comandos).
+export interface Runtime {
+  online: boolean;
+  ultima_sincronizacao: string;
+  situacao_em: string;
+  ultima_passagem: string | null;
+  estado: string;
+  saude: 'parada' | 'degradada' | 'ok';
+  regime: 'ensaio' | 'producao';
+  dry_run: boolean;
+}
+
 export interface Wizard {
   loja: Loja;
   revisao_atual: number;
   passo: EstadoPasso;
   por_responder: PorResponder[];
   provisionamento: Job | null;
+  runtime: Runtime | null;
 }
 
 export interface Submissao {

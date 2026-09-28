@@ -10,9 +10,11 @@
 //   agente  — AGENT_TOKEN (um por loja): a loja deriva-se do token, nunca do
 //             corpo do pedido.
 //
-// M2-B liga as três rotas de provisioning (claim, passo, resultado). As rotas
-// de loja continuam a responder 501 até M2-E — depois de autenticar, nunca
-// antes: um token inválido não aprende sequer se a rota existe.
+// M2-B liga as três rotas de provisioning (claim, passo, resultado). M2-E
+// (Pass 1) liga `POST /v1/estado`. As restantes rotas de loja continuam a
+// responder 501 — depois de autenticar, nunca antes: um token inválido não
+// aprende sequer se a rota existe. As de comandos esperam pela decisão do
+// gate M2-E (entrega do claim_nonce aos comandos, CONTRATO-API.md).
 //
 // Caminhos fora da tabela respondem 404 SEM autenticação: a tabela de
 // caminhos é pública (está no CONTRATO-API), e não autenticar primeiro evita
@@ -22,6 +24,7 @@
 import { erro, json, decodificarId, lerCorpoLimitado, ErroHttp } from './http.js';
 import { autenticarAgente, autenticarHost, hashDeToken } from './agente.js';
 import { reclamarJob, registarPasso, registarResultado } from './provisioning.js';
+import { registarEstado } from './estado.js';
 
 // Corpos do plano de agente são pequenos: um passo, um resultado, um claim
 // vazio. 16 KB é folga larga. O limite é aplicado em BYTES durante a leitura
@@ -112,10 +115,23 @@ async function resultadoDeProvisionamento(request, env, autenticacao, [jobId], a
   }));
 }
 
+// POST /v1/estado — o documento situacao/1 do host, projetado em
+// store_runtime_state (M2-E). A loja é a do AGENT_TOKEN; o `loja` do
+// documento só valida contra ela. Sem corpo não há relato: 400.
+async function estadoDaLoja(request, env, autenticacao, _params, agora) {
+  const corpo = await lerJsonOpcional(request);
+  if (corpo === CORPO_AUSENTE) throw new ErroHttp(400, 'O estado tem de ser um documento situacao/1.');
+  return json(await registarEstado(env.APP_DB, {
+    storeId: autenticacao.storeId,
+    documento: corpo,
+    agora,
+  }));
+}
+
 // A tabela fechada de rotas. Um caminho novo entra aqui com o bloco que o
 // implementa — nunca "à prova" antes disso.
 const ROTAS = [
-  { padrao: /^\/v1\/estado$/, metodo: 'POST', ambito: 'agente' },
+  { padrao: /^\/v1\/estado$/, metodo: 'POST', ambito: 'agente', handler: estadoDaLoja },
   { padrao: /^\/v1\/utilizacao$/, metodo: 'POST', ambito: 'agente' },
   { padrao: /^\/v1\/comandos$/, metodo: 'GET', ambito: 'agente' },
   { padrao: /^\/v1\/comandos\/([^/]+)\/resultado$/, metodo: 'POST', ambito: 'agente' },
@@ -180,6 +196,6 @@ export async function responderPlanoAgente(request, env, agora = new Date()) {
   const rota = pathname.startsWith('/v1/') ? rotaDe(pathname, request.method) : null;
   if (!rota) return erro(404, 'Não encontrado.');
   const autenticacao = await autenticarNoAmbito(env.APP_DB, request, rota.ambito, agora);
-  if (!rota.handler) return erro(501, 'Não implementado.'); // rotas de loja: M2-E
+  if (!rota.handler) return erro(501, 'Não implementado.'); // restantes rotas de loja
   return await rota.handler(request, env, autenticacao, rota.params, agora);
 }

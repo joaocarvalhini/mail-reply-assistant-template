@@ -5,8 +5,8 @@
 //     de browser;
 //   - bearer-only: HOST_TOKEN e AGENT_TOKEN autenticam cada um no seu âmbito
 //     e nunca no outro (401 inválido, 403 âmbito errado);
-//   - os handlers são de M2-B/M2-E: autenticado e no âmbito certo, a resposta
-//     é 501 — nunca antes de autenticar.
+//   - rotas ainda sem handler: autenticado e no âmbito certo, a resposta é
+//     501 — nunca antes de autenticar.
 //
 // Isto prova o contrato do Worker. Não prova a configuração da Cloudflare
 // (hostname, ausência de Access) — essa prova é do bootstrap de M2-D.
@@ -79,10 +79,11 @@ test('hostname de agente: rotas de host autenticam com HOST_TOKEN', async () => 
   assert.equal(semNonce.estado, 400);
 });
 
-test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 até M2-E)', async () => {
+test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 as ainda não ligadas)', async () => {
   const { pedir, agentToken } = await montar();
+  // /v1/estado está ligada (M2-E Pass 1): autenticada e sem corpo, 400.
+  assert.equal((await pedir(AGENTE, '/v1/estado', { metodo: 'POST', bearer: agentToken })).estado, 400);
   for (const [metodo, caminho] of [
-    ['POST', '/v1/estado'],
     ['POST', '/v1/utilizacao'],
     ['GET', '/v1/comandos'],
     ['POST', '/v1/comandos/cmd-1/resultado'],

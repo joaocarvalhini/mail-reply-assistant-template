@@ -60,6 +60,17 @@ job criado`:
 M1 está **code complete**; o elo do Access só fica provado com o Cloudflare
 Zero Trust configurado (E3), que é ação humana externa.
 
+**M2-E Pass 1 — estado real reportado** (control plane; o `sincronizar.py`
+do host é o Pass 2, depois do freeze de M2-C):
+
+- `migrations/0004_store_runtime_state.sql` — a projeção da realidade que o
+  host reporta (uma linha por loja; só saúde, estado da passagem, regime,
+  dry_run, última passagem e os dois relógios);
+- `src/estado.js` — `POST /v1/estado`: valida o `situacao/1` (fail-closed,
+  chaves fechadas, paridade com o Python por `tests/situacao-1.json`), deriva
+  a loja do AGENT_TOKEN e grava por UPSERT condicional à ordem; e a leitura
+  `runtime` que o dashboard mostra — `null` enquanto não houver relato.
+
 O secret `CREDENTIALS_KEKS` (§3.13) deixou de ser usado pelo provisioning no
 M4: o AGENT_TOKEN é cunhado no claim e o payload do job (`provisionar/3`) não
 tem envelope, por isso a criação do job não precisa de KEK. O secret passa a
@@ -124,6 +135,11 @@ da suite não falhar. Não contar com «idempotente na re-aplicação manual».
 
 Se o código subir antes da 0003, **o provisioning quebra**: o claim, o passo
 e o resultado referenciam a coluna em todas as statements de escrita.
+
+A 0004 (`store_runtime_state`, M2-E) é `CREATE TABLE IF NOT EXISTS`:
+idempotente mesmo sob execução estrita. Mesma ordem: se o código de M2-E
+subir antes dela, `POST /v1/estado` e a vista da loja no dashboard falham
+(a tabela não existe) — aplicar a migration primeiro.
 
 
 

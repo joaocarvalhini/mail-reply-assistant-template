@@ -17,6 +17,7 @@ const TABELAS = [
   'users', 'stores', 'memberships', 'claims', 'hosts', 'agent_tokens',
   'provisioning_jobs', 'commands', 'store_credentials', 'integrations',
   'desired_config_revisions', 'knowledge_versions', 'audit_log', 'usage_ledger',
+  'store_runtime_state',
 ];
 
 test('aplicam numa base vazia e criam todos os domínios M0', async () => {
@@ -212,6 +213,48 @@ test('a 0003 NÃO é idempotente sob execução SQL estrita — «duplicate colu
   // seja reexecutável. Ordem de deploy obrigatória no runbook do README:
   // migration primeiro, código que referencia claim_nonce depois.
   assert.throws(() => aplicarFicheiroEstrito(sqlite, M0003), /duplicate column name/i);
+});
+
+// ── 0004 — store_runtime_state: projeção da realidade reportada (M2-E) ─────
+
+const M0004 = ficheiroMigracao('0004_store_runtime_state.sql');
+
+test('a 0004 cria store_runtime_state no upgrade estrito, e é idempotente sob SQL estrito', () => {
+  const sqlite = baseApenas0001();
+  aplicarFicheiroEstrito(sqlite, M0002);
+  aplicarFicheiroEstrito(sqlite, M0003);
+  aplicarFicheiroEstrito(sqlite, M0004);
+  assert.ok(temColuna(sqlite, 'store_runtime_state', 'situacao_em'));
+  // CREATE TABLE IF NOT EXISTS: ao contrário da 0002/0003, re-aplicar não falha.
+  aplicarFicheiroEstrito(sqlite, M0004);
+});
+
+test('store_runtime_state guarda só a projeção: sem caixa, erros livres nem tokens', () => {
+  const { sqlite } = d1Memoria();
+  const colunas = sqlite.prepare('PRAGMA table_info(store_runtime_state)').all().map((c) => c.name);
+  assert.deepEqual(colunas.sort(), [
+    'contrato', 'dry_run', 'estado', 'regime', 'reportado_em', 'saude',
+    'situacao_em', 'store_id', 'ultima_passagem',
+  ]);
+});
+
+test('store_runtime_state: uma linha por loja, vocabulários fechados, loja tem de existir', async () => {
+  const db = d1Memoria();
+  await criarLoja(db, { id: 'loja-a', slug: 'loja-a', nome: 'Loja A' });
+  const inserir = (storeId, { contrato = 'situacao/1', saude = 'ok', regime = 'ensaio', dryRun = 1 } = {}) =>
+    db.prepare(
+      `INSERT INTO store_runtime_state
+         (store_id, contrato, situacao_em, reportado_em, estado, saude, regime, dry_run)
+       VALUES (?, ?, ?, ?, 'ok', ?, ?, ?)`,
+    ).bind(storeId, contrato, AGORA.toISOString(), AGORA.toISOString(), saude, regime, dryRun).run();
+  await inserir('loja-a');
+  await assert.rejects(inserir('loja-a'));                        // uma linha por loja
+  await db.prepare('DELETE FROM store_runtime_state').run();
+  await assert.rejects(inserir('loja-inexistente'));             // FK para stores
+  await assert.rejects(inserir('loja-a', { contrato: 'situacao/2' }));
+  await assert.rejects(inserir('loja-a', { saude: 'boa' }));
+  await assert.rejects(inserir('loja-a', { regime: 'autonomo' }));
+  await assert.rejects(inserir('loja-a', { dryRun: 2 }));
 });
 
 test('a re-aplicação tolerada da suite mantém o schema (só o runner de testes tolera o duplicado)', () => {
