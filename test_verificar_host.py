@@ -1,0 +1,497 @@
+"""Testes do preflight read-only do host (deploy/verificar_host.py, M2-D).
+
+    python -m unittest test_verificar_host -v
+
+Correm no Windows e no Linux: os donos e os modos POSIX são injetados por um
+lstat falso sobre ficheiros reais num diretório temporário, e os comandos
+do systemd por um runner falso — que também prova que só passam comandos da
+allowlist. Nada aqui toca no sistema nem na rede.
+
+As bases e o ledger da árvore falsa nascem pelos módulos donos
+(nucleo/registo.py, descoberta/registo.py, nucleo/livro.py) — o gate
+SqlNumSitioSo do test_assistente.py vale também aqui, e o preflight nem
+sequer as abre.
+
+A paridade das regras de forma (token, URL, slug) é contra o código real
+(provisionador.py, nucleo/config.py): se uma delas mudar, isto falha em vez
+de o preflight passar a aprovar outra coisa. O contrato do env NÃO é
+duplicado: o preflight lê-o do provisionador.py por ast, e aqui prova-se
+que o que lê é o que o módulo tem.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import secrets
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import provisionador
+from descoberta import registo as descoberta_registo
+from nucleo import config, livro
+from nucleo import registo as nucleo_registo
+
+RAIZ_REPO = Path(__file__).resolve().parent
+
+
+def _carregar_vh():
+    spec = importlib.util.spec_from_file_location(
+        "verificar_host", RAIZ_REPO / "deploy" / "verificar_host.py")
+    modulo = importlib.util.module_from_spec(spec)
+    sys.modules["verificar_host"] = modulo  # os dataclasses resolvem-se por aqui
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+vh = _carregar_vh()
+
+UID = 1001
+SLUG = "m2d-ensaio"
+URL = "https://agente.exemplo.pt"
+CINCO = ("LOJA_DIR", "REGIME", "DRY_RUN", "AGENT_TOKEN", "AGENTE_URL")
+
+
+def _token() -> str:
+    t = secrets.token_urlsafe(32)
+    assert len(t) == 43
+    return t
+
+
+class Arvore:
+    """Uma árvore /opt/assistente falsa, num temp, já provisionada."""
+
+    def __init__(self, contrato: tuple | None = None) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.raiz = self.base / "opt" / "assistente"
+        self.unidades = self.base / "etc" / "systemd" / "system"
+        self.host_token, self.agent_token = _token(), _token()
+        self.journal = "2026-09-28T10:00:00 | provisionador.concluida | loja=m2d-ensaio\n"
+        self.enabled = {"provisionador.timer", f"sincronizar@{SLUG}.timer"}
+        self.modos: dict = {}
+        self.comandos: list = []
+        self._montar(contrato)
+
+    def fechar(self) -> None:
+        self._tmp.cleanup()
+
+    def _montar(self, contrato: tuple | None) -> None:
+        r = self.raiz
+        (r / "nucleo").mkdir(parents=True)
+        shutil.copy(RAIZ_REPO / "nucleo" / "livro.py", r / "nucleo" / "livro.py")
+        shutil.copy(RAIZ_REPO / "nucleo" / "config.py", r / "nucleo" / "config.py")
+        fonte = (RAIZ_REPO / "provisionador.py").read_text(encoding="utf-8")
+        if contrato is not None:
+            fonte = fonte.replace(
+                'CHAVES_ENV = ("LOJA_DIR", "REGIME", "DRY_RUN", "AGENT_TOKEN")',
+                f"CHAVES_ENV = {contrato!r}")
+            assert repr(contrato) in fonte
+        (r / "provisionador.py").write_text(fonte, encoding="utf-8")
+        self.contrato = contrato or provisionador.CHAVES_ENV
+        (r / "deploy").mkdir()
+        (r / "env").mkdir()
+        (r / "env" / ".host.env").write_text(
+            f"HOST_TOKEN={self.host_token}\nAGENTE_URL={URL}\n", encoding="utf-8")
+        self.escrever_env_loja()
+        estado = r / "estado" / SLUG
+        estado.mkdir(parents=True)
+        (estado / "loja.txt").write_bytes(f"lojas/{SLUG}\n".encode())
+        for con in (nucleo_registo.abrir_db(estado / "assistente.db"),
+                    descoberta_registo.abrir_db(estado / "descoberta.db")):
+            con.close()
+        (r / "lojas" / SLUG).mkdir(parents=True)
+        (r / "lojas" / SLUG / "loja.toml").write_text("[loja]\n", encoding="utf-8")
+        self.ledger()
+        self.unidades.mkdir(parents=True)
+        shutil.copy(RAIZ_REPO / "deploy" / "sincronizar@.service",
+                    self.unidades / "sincronizar@.service")
+
+    def escrever_env_loja(self, extra: str = "", sem: str = "") -> None:
+        valores = {"LOJA_DIR": f"lojas/{SLUG}", "REGIME": "ensaio", "DRY_RUN": "true",
+                   "AGENT_TOKEN": self.agent_token, "AGENTE_URL": URL}
+        linhas = [f"{k}={valores[k]}" for k in self.contrato if k != sem]
+        texto = "\n".join(linhas) + "\n# comentário do operador\n" + extra
+        (self.raiz / "env" / f"{SLUG}.env").write_text(texto, encoding="utf-8")
+
+    def ledger(self) -> None:
+        caminho = self.raiz / "estado" / ".host" / "provisionador.db"
+        if caminho.exists():
+            caminho.unlink()
+        con = livro.abrir(caminho)
+        try:
+            job, nonce = "0f0f0f0f-0000-4000-8000-000000000001", \
+                "1e1e1e1e-0000-4000-8000-000000000002"
+            t = livro.registar_tentativa(con, job, nonce, SLUG, "2026-09-28T11:00:00+00:00")
+            livro.marcar_passo_ack(con, t, livro.PASSO_PAYLOAD_VALIDADO)
+            for nome in provisionador.PASSOS[1:]:
+                livro.marcar_passo_feito(con, t, nome)
+                livro.marcar_passo_ack(con, t, nome)
+            livro.persistir_resultado(con, t, "succeeded")
+            livro.marcar_ack(con, livro.obter(con, job, nonce))
+        finally:
+            con.close()
+
+    # O lstat falso: o TIPO vem do ficheiro real, dono e modo da tabela.
+    def lstat(self, caminho):  # noqa: ANN001, ANN201
+        real = os.lstat(caminho)
+        tipo = stat.S_IFMT(real.st_mode)
+        omissao = (0o700 if stat.S_ISDIR(real.st_mode) else 0o600, UID)
+        perms, uid = self.modos.get(Path(caminho), omissao)
+        return SimpleNamespace(st_mode=tipo | perms, st_uid=uid)
+
+    def correr(self, argv: list) -> tuple:
+        self.comandos.append(argv)
+        if argv[0] == "journalctl":
+            return 0, self.journal
+        if argv[:2] == ["systemctl", "is-enabled"]:
+            return 0, "enabled\n" if argv[2] in self.enabled else "disabled\n"
+        if argv[:2] == ["systemctl", "is-active"]:
+            return 0, "active\n"
+        if argv[:2] == ["systemctl", "--failed"]:
+            return 0, ""
+        if argv[:2] == ["systemctl", "show"] and argv[2] == "provisionador.service":
+            return 0, "Result=success\nExecMainStatus=0\n"
+        if argv[:2] == ["systemctl", "show"]:
+            return 0, "ConditionResult=no\nResult=success\n"
+        raise AssertionError(f"comando inesperado: {argv}")
+
+    def ambiente(self):  # noqa: ANN201
+        return vh.Ambiente(raiz=self.raiz, unidades=self.unidades, correr=self.correr,
+                           lstat=self.lstat,
+                           uid_de=lambda n: UID if n == "assistente" else None,
+                           euid=1000)
+
+    def pos(self, *extra: str) -> tuple:
+        saida = io.StringIO()
+        with redirect_stdout(saida):
+            rc = vh.main(["pos", "--loja", SLUG, *extra], amb=self.ambiente())
+        return rc, saida.getvalue()
+
+
+class Paridade(unittest.TestCase):
+    """As regras duplicadas têm de ser as do código real."""
+
+    def test_forma_do_token(self):
+        self.assertEqual(vh._TOKEN_FORMA.pattern, provisionador._TOKEN_FORMA.pattern)
+        self.assertEqual(vh.TOKEN_CHARS, provisionador.TOKEN_CHARS)
+
+    def test_url(self):
+        casos = [URL, URL + "/", "https://a.b:8443", "http://a.b", "https://u:p@a.b",
+                 "https://a.b/x", "https://a.b?q=1", "https://a.b#f", "https://a.b:99999",
+                 "https://", "ftp://a.b", "  https://a.b  ", ""]
+        for caso in casos:
+            with self.subTest(caso=caso):
+                self.assertEqual(vh.url_utilizavel(caso), provisionador._url_utilizavel(caso))
+
+    def test_slug(self):
+        self.assertEqual(vh.SLUG_TECNICO.pattern, config.SLUG_TECNICO.pattern)
+        dados = json.loads((RAIZ_REPO / "app" / "tests" / "casos-slug.json")
+                           .read_text(encoding="utf-8"))
+        for caso in dados["validacao"]:
+            with self.subTest(slug=caso["slug"]):
+                self.assertEqual(vh.slug_valido(caso["slug"]), config.slug_valido(caso["slug"]))
+
+
+class ContratoDoCodigo(unittest.TestCase):
+    """O contrato e os passos são lidos do código, não copiados."""
+
+    def test_chaves_env_sao_as_do_modulo(self):
+        self.assertEqual(vh.contrato_env(RAIZ_REPO), provisionador.CHAVES_ENV)
+
+    def test_um_contrato_de_cinco_chaves_e_lido_tal_como_esta(self):
+        a = Arvore(contrato=CINCO)
+        self.addCleanup(a.fechar)
+        self.assertEqual(vh.contrato_env(a.raiz), CINCO)
+
+
+class Allowlist(unittest.TestCase):
+
+    def test_so_leitura_passa(self):
+        py = "/opt/assistente/.venv/bin/python"
+        for argv in (["systemctl", "is-enabled", "x.timer"], ["systemctl", "show", "x"],
+                     ["systemctl", "--version"], ["systemctl", "--failed", "--no-legend", "--plain"],
+                     ["journalctl", "-u", "x", "--no-pager"], ["timedatectl", "show"],
+                     [py, "-B", "-c", "print(1)"]):
+            with self.subTest(argv=argv):
+                self.assertTrue(vh.comando_permitido(argv, py))
+
+    def test_o_que_muda_o_sistema_e_recusado(self):
+        py = "/opt/assistente/.venv/bin/python"
+        for argv in (["systemctl", "enable", "x"], ["systemctl", "start", "x"],
+                     ["systemctl", "restart", "x"], ["systemctl", "daemon-reload"],
+                     ["systemctl", "--failed", "stop"], ["journalctl", "--vacuum-time=1s"],
+                     ["journalctl", "--rotate"], ["timedatectl", "set-ntp", "true"],
+                     ["sudo", "-n", "x"], ["sh", "-c", "x"], [py, "-c", "x"], [py, "script.py"], []):
+            with self.subTest(argv=argv):
+                self.assertFalse(vh.comando_permitido(argv, py))
+
+    def test_o_ambiente_recusa_antes_de_correr(self):
+        a = Arvore()
+        self.addCleanup(a.fechar)
+        with self.assertRaises(PermissionError):
+            a.ambiente().run(["systemctl", "enable", "--now", "x.timer"])
+        self.assertEqual(a.comandos, [])
+
+
+class Pos(unittest.TestCase):
+
+    def setUp(self):
+        self.a = Arvore()
+        self.addCleanup(self.a.fechar)
+
+    def assertSemSegredos(self, saida: str) -> None:
+        self.assertNotIn(self.a.host_token, saida)
+        self.assertNotIn(self.a.agent_token, saida)
+
+    def test_provisionamento_correto_passa_sem_imprimir_segredos(self):
+        # O env escrito pelo PRÓPRIO provisionador, não uma imitação.
+        (self.a.raiz / "env" / f"{SLUG}.env").write_text(
+            provisionador._merge_env(SLUG, self.a.agent_token, "# nota\n"),
+            encoding="utf-8")
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 0, saida)
+        self.assertIn("RESULTADO: PASS", saida)
+        self.assertSemSegredos(saida)
+        for argv in self.a.comandos:
+            self.assertTrue(vh.comando_permitido(argv), argv)
+
+    def test_seg01_e_sempre_assinalado_com_o_mesmo_uid(self):
+        _, saida = self.a.pos()
+        self.assertRegex(saida, r"WARN\s+seg01\s+SEG-01")
+
+    def test_contrato_pos_m2e_exige_cinco_chaves_do_codigo(self):
+        # Base M2-C (4 chaves) com o contrato pós-M2-E pedido: FAIL — é o gate
+        # que só passa depois da integração do M2-E Pass 2.
+        rc, saida = self.a.pos("--contrato-env", ",".join(CINCO))
+        self.assertEqual(rc, 1)
+        self.assertIn("contrato do código ≠ contrato pedido", saida)
+
+    def test_cinco_chaves_passam_quando_o_codigo_as_tem(self):
+        a = Arvore(contrato=CINCO)
+        self.addCleanup(a.fechar)
+        rc, saida = a.pos("--contrato-env", ",".join(CINCO))
+        self.assertEqual(rc, 0, saida)
+        self.assertIn("AGENTE_URL https pura", saida)
+        self.assertNotIn(a.agent_token, saida)
+
+    def test_cinco_chaves_sem_agente_url_falha(self):
+        a = Arvore(contrato=CINCO)
+        self.addCleanup(a.fechar)
+        a.escrever_env_loja(sem="AGENTE_URL")
+        rc, saida = a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("topo do env ≠ contrato", saida)
+        self.assertIn("AGENTE_URL em falta ou fora da forma", saida)
+
+    def test_host_token_no_env_da_loja_falha(self):
+        self.a.escrever_env_loja(extra=f"HOST_TOKEN={self.a.host_token}\n")
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("HOST_TOKEN no env da loja", saida)
+        self.assertSemSegredos(saida)
+
+    def test_agent_token_noutra_loja_falha(self):
+        (self.a.raiz / "env" / "outra.env").write_text(
+            f"AGENT_TOKEN={self.a.agent_token}\n", encoding="utf-8")
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("AGENT_TOKEN presente em 1 env(s)", saida)
+
+    def test_token_no_journal_falha_sem_o_mostrar(self):
+        self.a.journal += f"erro inesperado {self.a.agent_token}\n"
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("AGENT_TOKEN×1", saida)
+        self.assertSemSegredos(saida)
+
+    def test_modo_do_env_da_loja(self):
+        self.a.modos[self.a.raiz / "env" / f"{SLUG}.env"] = (0o644, UID)
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("modo 644, devia ser 600", saida)
+
+    def test_marca_de_dono_byte_a_byte(self):
+        marca = self.a.raiz / "estado" / SLUG / "loja.txt"
+        for conteudo in (f"lojas/{SLUG}\r\n".encode(), b"lojas/m2d\n",
+                         f" lojas/{SLUG}\n".encode()):
+            with self.subTest(conteudo=conteudo):
+                marca.write_bytes(conteudo)
+                rc, saida = self.a.pos()
+                self.assertEqual(rc, 1)
+                self.assertIn("loja.txt ≠", saida)
+
+    def test_temp_orfao_falha(self):
+        (self.a.raiz / "env" / f".{SLUG}.env.tmp-abc").write_text("x", encoding="utf-8")
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("temp(s) órfão(s)", saida)
+
+    def test_modos_do_ledger(self):
+        host = self.a.raiz / "estado" / ".host"
+        self.a.modos[host / "provisionador.db"] = (0o644, UID)
+        self.a.modos[host] = (0o755, UID)
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("ledger com modo 644", saida)
+        self.assertIn("estado/.host com modo 755", saida)
+
+    def test_base_em_falta(self):
+        (self.a.raiz / "estado" / SLUG / "descoberta.db").unlink()
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("descoberta.db em falta", saida)
+
+    def test_fase2_ativada_falha(self):
+        self.a.enabled.add(f"assistente@{SLUG}.timer")
+        rc, saida = self.a.pos()
+        self.assertEqual(rc, 1)
+        self.assertIn("Fase 2 ativada", saida)
+
+    def test_slug_invalido_e_uso_invalido(self):
+        with redirect_stdout(io.StringIO()), patch("sys.stderr", io.StringIO()):
+            self.assertEqual(vh.main(["pos", "--loja", "../x"], amb=self.a.ambiente()), 2)
+
+
+class Pre(unittest.TestCase):
+
+    def setUp(self):
+        self.a = Arvore()
+        self.addCleanup(self.a.fechar)
+        r = self.a.raiz
+        for rel in vh.CODIGO:
+            p = r / rel
+            if not p.exists():
+                if "." in p.name:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("x", encoding="utf-8")
+                else:
+                    p.mkdir(parents=True, exist_ok=True)
+        (r / ".venv" / "bin").mkdir(parents=True)
+        (r / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
+        for unit in vh.UNIDADES:
+            shutil.copy(RAIZ_REPO / "deploy" / unit, r / "deploy" / unit)
+            shutil.copy(RAIZ_REPO / "deploy" / unit, self.a.unidades / unit)
+        helper_orig = RAIZ_REPO / "deploy" / "ativar-sincronizar.sh"
+        shutil.copy(helper_orig, r / "deploy" / "ativar-sincronizar.sh")
+        self.usr = self.a.base / "usr"
+        self.helper = self.usr / "local" / "libexec" / "mra" / "ativar-sincronizar"
+        self.helper.parent.mkdir(parents=True)
+        shutil.copy(helper_orig, self.helper)
+        for p in [self.helper, *self.helper.parents]:
+            self.a.modos[p] = (0o755, 0)
+            if p == self.usr:
+                break
+        self.a.modos[r] = (0o750, UID)
+        self.os_release = self.a.base / "os-release"
+        self.os_release.write_text('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n',
+                                   encoding="utf-8")
+        correr_pos = self.a.correr
+
+        def correr(argv):
+            if argv[0].endswith("python"):
+                return 0, "3.13 3.46.1\n" if "print" in argv[3] else ""
+            if argv[:2] == ["systemctl", "--version"]:
+                return 0, "systemd 257 (257.7-1)\n"
+            if argv[0] == "timedatectl":
+                return 0, "yes\n"
+            return correr_pos(argv)
+        self.correr = correr
+
+    def ambiente(self):  # noqa: ANN201
+        amb = self.a.ambiente()
+        amb.correr, amb.helper, amb.helper_ate = self.correr, self.helper, self.usr
+        amb.os_release = self.os_release
+        return amb
+
+    def pre(self, *extra: str) -> tuple:
+        saida = io.StringIO()
+        with redirect_stdout(saida):
+            rc = vh.main(["pre", *extra], amb=self.ambiente())
+        return rc, saida.getvalue()
+
+    def test_por_omissao_nenhuma_chamada_remota(self):
+        import http.client
+        import socket
+        with patch.object(socket, "getaddrinfo", side_effect=AssertionError("DNS")), \
+             patch.object(http.client, "HTTPSConnection", side_effect=AssertionError("HTTP")):
+            rc, saida = self.pre()
+        self.assertEqual(rc, 0, saida)
+        self.assertIn("sem --rede: nenhuma chamada remota feita", saida)
+        self.assertNotIn(self.a.host_token, saida)
+
+    def test_rede_opt_in_nunca_envia_credencial(self):
+        import http.client
+        import socket
+        pedidos = []
+
+        class Conexao:
+            def __init__(self, host, porto, timeout, context):
+                pedidos.append((host, porto, context.verify_mode))
+
+            def request(self, metodo, caminho, body=None, headers=None):
+                pedidos.append((metodo, caminho, dict(headers or {})))
+
+            def getresponse(self):
+                return SimpleNamespace(status=401, read=lambda n: b"{}",
+                                       getheader=lambda k, d=None: "application/json")
+
+            def close(self):
+                pass
+
+        with patch.object(socket, "getaddrinfo", return_value=[()]), \
+             patch.object(http.client, "HTTPSConnection", Conexao):
+            rc, saida = self.pre("--rede")
+        self.assertEqual(rc, 0, saida)
+        self.assertIn("401 JSON", saida)
+        import ssl
+        self.assertEqual(pedidos[0], ("agente.exemplo.pt", 443, ssl.CERT_REQUIRED))
+        metodo, caminho, cabecalhos = pedidos[1]
+        self.assertEqual((metodo, caminho), ("POST", "/v1/provisioning/claim"))
+        self.assertNotIn("Authorization", cabecalhos)
+
+    def test_helper_adulterado(self):
+        casos = {
+            "não pertence a root": {self.helper: (0o755, UID)},
+            "escrito por group/other": {self.helper.parent: (0o775, 0)},
+        }
+        for esperado, modos in casos.items():
+            with self.subTest(esperado=esperado):
+                guardado = dict(self.a.modos)
+                self.a.modos.update(modos)
+                rc, saida = self.pre()
+                self.a.modos = guardado
+                self.assertEqual(rc, 1)
+                self.assertIn(esperado, saida)
+
+    def test_unit_instalada_diferente(self):
+        (self.a.unidades / "provisionador.timer").write_text("[Timer]\n", encoding="utf-8")
+        rc, saida = self.pre()
+        self.assertEqual(rc, 1)
+        self.assertIn("provisionador.timer instalada difere", saida)
+
+    def test_host_env_sem_forma(self):
+        (self.a.raiz / "env" / ".host.env").write_text(
+            "HOST_TOKEN=curto\nAGENTE_URL=http://x\n", encoding="utf-8")
+        rc, saida = self.pre()
+        self.assertEqual(rc, 1)
+        self.assertIn("HOST_TOKEN em falta ou fora da forma", saida)
+        self.assertIn("AGENTE_URL em falta ou fora da forma", saida)
+
+    @unittest.skipIf(sys.platform.startswith("linux"), "só fora do Linux")
+    def test_fora_do_linux_sai_com_2(self):
+        with redirect_stdout(io.StringIO()), patch("sys.stderr", io.StringIO()):
+            self.assertEqual(vh.main(["pre"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
