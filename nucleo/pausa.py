@@ -52,8 +52,8 @@ CONTEUDO = b"pausada\n"
 
 
 class MarcaInvalida(OSError):
-    """Existe `pausada` mas não é um ficheiro (uma pasta, por exemplo): não
-    se apaga o que não se escreveu. Não se resolve repetindo."""
+    """Existe `pausada` mas não é um ficheiro regular (uma pasta, um symlink,
+    um FIFO…): não se apaga o que não se escreveu. Não se resolve repetindo."""
 
 
 def pasta_de(raiz: Path) -> Path:
@@ -99,14 +99,19 @@ def pausar(pasta_estado: Path) -> None:
 
 def retomar(pasta_estado: Path) -> None:
     """Garante a ausência da marca, durável. Já ausente → só o fsync do
-    diretório (a remoção anterior pode não ter chegado ao disco)."""
+    diretório (a remoção anterior pode não ter chegado ao disco). Presente e
+    não regular → MarcaInvalida, sem apagar nada."""
     caminho = marca(pasta_estado)
     try:
         modo = os.lstat(caminho).st_mode
     except FileNotFoundError:
         _fsync_diretorio(pasta_estado)
         return
-    if stat.S_ISDIR(modo):
+    # Só se apaga o que esta ferramenta escreve: um ficheiro regular. O
+    # lstat olha para o próprio objeto (nunca para o destino de um symlink);
+    # um symlink, uma pasta, um FIFO, um socket ou um device ficam como estão
+    # e a loja continua pausada (esta_pausada diz True).
+    if not stat.S_ISREG(modo):
         raise MarcaInvalida("a marca de pausa não é um ficheiro")
     caminho.unlink(missing_ok=True)
     _fsync_diretorio(pasta_estado)

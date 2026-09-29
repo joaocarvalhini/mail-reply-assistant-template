@@ -1729,6 +1729,17 @@ class PausarRetomar(BaseLoja):
         self.assertEqual(resultado["estado"], "failed")
         self.assertEqual(resultado["erro"], "a marca de pausa não é um ficheiro")
 
+    def test_marca_que_e_symlink_retomar_falha_deterministico_sem_apagar(self) -> None:
+        alvo = self.MARCA.with_name("alvo.txt")
+        alvo.write_bytes(b"nao mexer")
+        self.MARCA.symlink_to(alvo.name)
+        self.assertEqual(self.pedir("retomar"), 0)
+        self.assertTrue(self.MARCA.is_symlink())
+        self.assertEqual(alvo.read_bytes(), b"nao mexer")
+        (resultado,) = self.canal.resultados()
+        self.assertEqual(resultado["estado"], "failed")
+        self.assertEqual(resultado["erro"], "a marca de pausa não é um ficheiro")
+
     def test_falha_de_disco_e_transitoria_sem_post_e_sem_desfecho(self) -> None:
         with mock.patch("nucleo.pausa.escrever_atomico",
                         side_effect=PermissionError("sem escrita")):

@@ -20,7 +20,9 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -9660,6 +9662,87 @@ class PausaDaLoja(unittest.TestCase):
         codigo = fonte.split("from __future__", 1)[1]
         for proibido in ("subprocess", "systemctl", "os.system", "shutil"):
             self.assertNotIn(proibido, codigo)
+
+    def _recusa_retomar(self) -> None:
+        """Retomar recusa a marca e não apaga nada; a loja continua pausada."""
+        from nucleo import pausa
+        with self.assertRaises(pausa.MarcaInvalida):
+            pausa.retomar(self.pasta)
+        self.assertTrue(pausa.esta_pausada(self.pasta))
+
+    def test_retomar_so_apaga_um_ficheiro_regular(self) -> None:
+        from nucleo import pausa
+        pausa.pausar(self.pasta)
+        self.assertTrue((self.pasta / "pausada").is_file())
+        pausa.retomar(self.pasta)
+        self.assertFalse(os.path.lexists(self.pasta / "pausada"))
+        self.assertFalse(pausa.esta_pausada(self.pasta))
+
+    def test_retomar_sem_marca_e_idempotente(self) -> None:
+        from nucleo import pausa
+        pausa.retomar(self.pasta)
+        pausa.retomar(self.pasta)
+        self.assertFalse(pausa.esta_pausada(self.pasta))
+
+    def test_retomar_recusa_um_symlink_e_o_destino_fica_intacto(self) -> None:
+        alvo = self.pasta / "alvo.txt"
+        alvo.write_bytes(b"nao mexer")
+        (self.pasta / "pausada").symlink_to(alvo.name)
+        self._recusa_retomar()
+        self.assertTrue((self.pasta / "pausada").is_symlink())
+        self.assertEqual(alvo.read_bytes(), b"nao mexer")
+
+    def test_retomar_recusa_um_symlink_para_um_ficheiro_regular_fora_da_pasta(self) -> None:
+        """O destino é regular, mas a marca é o symlink: lstat, não stat."""
+        fora = Path("fora.txt")
+        fora.write_bytes(b"nao mexer")
+        (self.pasta / "pausada").symlink_to(fora.resolve())
+        self._recusa_retomar()
+        self.assertEqual(fora.read_bytes(), b"nao mexer")
+
+    def test_retomar_recusa_um_symlink_partido(self) -> None:
+        (self.pasta / "pausada").symlink_to("nao-existe")
+        self._recusa_retomar()
+        self.assertTrue((self.pasta / "pausada").is_symlink())
+
+    def test_retomar_recusa_um_diretorio(self) -> None:
+        (self.pasta / "pausada").mkdir()
+        self._recusa_retomar()
+        self.assertTrue((self.pasta / "pausada").is_dir())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO só em POSIX")
+    def test_retomar_recusa_um_fifo(self) -> None:
+        os.mkfifo(self.pasta / "pausada")
+        self._recusa_retomar()
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.pasta / "pausada").st_mode))
+
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "sockets Unix só em POSIX")
+    def test_retomar_recusa_um_socket(self) -> None:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.bind(str(self.pasta / "pausada"))
+            self._recusa_retomar()
+            self.assertTrue(stat.S_ISSOCK(os.lstat(self.pasta / "pausada").st_mode))
+
+    def test_retomar_recusa_qualquer_tipo_nao_regular_sem_chegar_ao_unlink(self) -> None:
+        """Em qualquer plataforma: um device, um FIFO ou um socket simulados
+        pelo modo. O que nunca pode acontecer é um unlink."""
+        from nucleo import pausa
+        for tipo in (stat.S_IFCHR, stat.S_IFBLK, stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFLNK):
+            with self.subTest(tipo=oct(tipo)):
+                falso = os.stat_result((tipo | 0o600, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                with patch("nucleo.pausa.os.lstat", return_value=falso), \
+                     patch.object(Path, "unlink") as unlink:
+                    with self.assertRaises(pausa.MarcaInvalida):
+                        pausa.retomar(self.pasta)
+                unlink.assert_not_called()
+
+    def test_uma_marca_estranha_e_sempre_pausada(self) -> None:
+        from nucleo import pausa
+        (self.pasta / "pausada").symlink_to("nao-existe")
+        self.assertTrue(pausa.esta_pausada(self.pasta))
+        (self.pasta / "pausada").unlink()
+        (self.pasta / "pausada").mkdir()
+        self.assertTrue(pausa.esta_pausada(self.pasta))
 
     def test_a_pasta_e_a_do_estado_da_loja(self) -> None:
         from nucleo import pausa
