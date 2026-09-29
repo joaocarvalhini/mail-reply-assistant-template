@@ -47,8 +47,11 @@ job criado`:
   lockfile próprios, a compilar para `dist/`. Só as duas superfícies de M1:
   lista de lojas e passo «Loja».
 
-M1 está **code complete**; o elo do Access só fica provado com o Cloudflare
-Zero Trust configurado (E3), que é ação humana externa.
+M1 está **CLOSED**: E3 validado em produção a 2026-09-21
+(`app.mailreplyassistant.com` + Cloudflare Access + APP D1 real), ver
+`docs/project-memory/work-logs/2026-09-21-m1-e3-production-smoke.md`.
+`agente.mailreplyassistant.com` é gate de M2 (emenda de 2026-09-29 à linha E3
+de `docs/decisoes/2026-09-17-beta-self-service-first.md`).
 
 O secret `CREDENTIALS_KEKS` (§3.13) é **obrigatório desde M1**: é com ele que o
 agent token é cifrado dentro do payload do provisioning job. Sem ele a conclusão

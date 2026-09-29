@@ -695,7 +695,7 @@ Não carregar todos os Work Logs por defeito.
 > |---|---|---|
 > | E1 | Shopify R4 — exceção de cobrança fora da plataforma | **nada** — deixou de bloquear M9; a beta cobra pelo Shopify Billing. Continua em paralelo como oportunidade futura |
 > | E2 | Shopify R2/R3 — app review e protected customer data nível 2 | **M9** — principal dependência externa do track S |
-> | E3 | Hostnames e organização Cloudflare Zero Trust (`app.<dominio>`, `agente.<dominio>`) | M1, M2 |
+> | E3 | Hostnames e organização Cloudflare Zero Trust (`app.<dominio>`, `agente.<dominio>`) | **M2** (`agente.<dominio>`). A metade de M1 (`app.*` + Access + APP D1 real) fechou a 2026-09-21 — divisão aprovada na emenda de 2026-09-29 da [decisão](docs/decisoes/2026-09-17-beta-self-service-first.md) |
 > | E4 | Host de provisionamento e **auditoria pendente a `/opt/assistente`** | M2 |
 > | E5 | Crédito inicial — primeira compra one-time do lojista reconciliada em `CREDIT` | primeira chamada de IA real |
 >

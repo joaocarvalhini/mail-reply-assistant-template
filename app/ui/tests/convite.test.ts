@@ -5,9 +5,9 @@
 // não entra no `tsc --noEmit` do build nem no bundle.
 //
 // O que isto prova é a regra que o fix de 18/09/2026 introduziu: o token sai
-// do fragmento, na forma canónica, e de mais lado nenhum. A prova do lado do
-// browser — o que o Cloudflare Access faz ao fragmento durante o login — é do
-// smoke de E3.
+// do fragmento, na forma canónica, e de mais lado nenhum. O que o Cloudflare
+// Access faz ao fragmento durante o login fica fora destes testes: é risco
+// residual aceite da beta, não observado no smoke de E3 (2026-09-21).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';

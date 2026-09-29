@@ -128,7 +128,8 @@ token nunca aparece no request target, no pathname, na query string nem no
 Referer enviados ao servidor**. Durante os redirects do login do Access o
 browser pode herdar o fragmento para o URL de `<team>.cloudflareaccess.com` —
 fica no `location.hash` dessa página e no histórico, sem ser enviado; é risco
-residual aceite da beta, observado no smoke de E3. Não há compatibilidade com
+residual aceite da beta, não observado no smoke de E3 (2026-09-21). Não há
+compatibilidade com
 `/claim/<token>`: essa rota não extrai token nenhum.
 
 A SPA aceita **apenas a forma canónica** que `gerarTokenClaim()` produz — 43

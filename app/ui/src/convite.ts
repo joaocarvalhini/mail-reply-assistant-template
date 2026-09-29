@@ -11,7 +11,8 @@
 // enviados ao servidor**. Durante os redirects do login do Access o browser
 // pode herdar o fragmento para o URL de `<team>.cloudflareaccess.com` — fica
 // no `location.hash` dessa página e no histórico do browser, sem ser enviado.
-// É risco residual aceite da beta, e o smoke de E3 observa-o.
+// É risco residual aceite da beta; não foi observado no smoke de E3
+// (2026-09-21).
 //
 // Não há compatibilidade com o formato antigo: `/claim/<token>` não extrai
 // token nenhum. Não existem convites emitidos em produção.

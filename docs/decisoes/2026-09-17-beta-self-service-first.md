@@ -392,7 +392,7 @@ um terceiro, de uma configuração ou de uma ação humana pontual.
 |---|---|---|---|
 | E1 | Shopify R4 — exceção de cobrança fora da plataforma | **nada** | Externa + comercial. **Deixou de bloquear M9** (emenda de 2026-09-17): a beta cobra pelo Shopify Billing. A conversa com o Partner Support continua em paralelo, como oportunidade futura |
 | E2 | Shopify R2/R3 — app review e protected customer data nível 2 | **M9** | Externa. **Principal dependência externa do track S**; corre em tempo de terceiros, arranca já |
-| E3 | Hostnames e organização Cloudflare Zero Trust (`app.<dominio>`, `agente.<dominio>`) | M1, M2 | Execução; só o responsável do projeto decide |
+| E3 | Hostnames e organização Cloudflare Zero Trust (`app.<dominio>`, `agente.<dominio>`) | **M2** (`agente.<dominio>`) | Execução; só o responsável do projeto decide. **Dividido (emenda de 2026-09-29, aprovada por João Carvalho, âmbito: critério de fecho de M1):** a metade de M1 — `app.mailreplyassistant.com` + Access + APP D1 real — ficou validada em produção a 2026-09-21 e fecha M1; `agente.<dominio>` passa a gate só de M2 |
 | E4 | Host de provisionamento e auditoria pendente a `/opt/assistente` | M2 | Execução. **A auditoria fecha antes de o provisionador escrever no host** |
 | E5 | Crédito inicial — primeira compra one-time do lojista reconciliada em `CREDIT` | primeira chamada de IA real | Self-service na dashboard (emenda de 2026-09-17); lançamento por operador como fallback auditado |
 
