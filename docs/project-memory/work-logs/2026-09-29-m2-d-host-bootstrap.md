@@ -128,3 +128,31 @@ sessões de 28–29/09/2026; a aceitação final depende da re-review.
   visto, job `pending` sem host).
 - Estado imediatamente antes do GO: C0–C8 PASS, F.1/F.2 feitos. O GO (F.3,
   `systemctl enable --now provisionador.timer`) não foi feito.
+
+## GO e primeiro provisioning real (29/09/2026)
+
+- GO (F.3, `systemctl enable --now provisionador.timer`) autorizado por João
+  Carvalho em 2026-09-29, depois de reconfirmado o estado pré-GO.
+- Primeira invocação, 12:17:37–40Z: `claim` do job de teste, os seis passos
+  (`payload_validado`, `token_env`, `estado_dir`, `lojas_dir`, `bases`,
+  `sincronizar_timer`, este pelo helper via `sudo`) e `concluida
+  estado=succeeded`.
+- D1: job `e286f80e` `succeeded`, `attempts` 1, `host_id` de `beta-1`, sem
+  `last_error`; `beta-1` visto pela primeira vez; zero jobs vivos. O
+  AGENT_TOKEN M1 da loja foi revogado pelo próprio claim (mesmo instante do
+  `started_at`), e a loja ficou com um só token ativo; audits
+  `job_atribuido` e `job_resultado` escritos.
+- Runtime: `sincronizar@loja-aurora-teste` correu logo a seguir e a cada 2 min
+  (`estado projecao=atualizada`, `sem_comandos`); `store_runtime_state` com
+  `regime=ensaio`, `dry_run=1`.
+- Gates do runbook: G3–G14 PASS (G4 só a loja de teste; G5 ledger íntegro,
+  seis passos com ACK; G7/R1 as cinco chaves, 600; G8 tokens separados; G9
+  bases `ok`; G10 os dois timers enabled/active, nenhuma unit falhada, nenhuma
+  `assistente*@`; G11 `sem_trabalho` exit 0; G12/G13 snapshots idênticos;
+  G14/R7 zero tokens no journal). G15: G6 + `app/tests` 336/336. R2–R6 PASS
+  (R5: o ambiente do runtime só tem `LOJA_DIR` e `ENV_FILE`; R4: `comandos.db`
+  íntegro). Nenhum critério I observado.
+- Evidência L na pasta root-only do host (snapshot F.1, saídas dos gates,
+  snapshots S, journal, cópia do ledger pela API de backup).
+- Não executado: o reboot (opcional no G13, listado na R6) e a R8 (opcional
+  para o M2-D, obrigatória antes de duas lojas no mesmo host).
