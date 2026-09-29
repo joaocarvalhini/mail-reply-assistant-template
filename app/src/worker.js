@@ -10,6 +10,11 @@
 //   GET  /api/lojas/:id/wizard/loja       passo 1, derivado, pré-preenchido
 //   POST /api/lojas/:id/wizard/loja       desired revisão N+1 (+ provisioning)
 //
+// M2-F acrescenta o primeiro comando de ponta a ponta:
+//
+//   GET  /api/lojas/:id/comandos          estado real (runtime) + comandos
+//   POST /api/lojas/:id/comandos          pedir `pausar` / `retomar`
+//
 // Regras que não se contornam aqui:
 //
 //   - a identidade do plano da app vem SÓ do JWT do Access, por `identity()`.
@@ -38,6 +43,7 @@ import { gravarRevisao, revisaoAtual } from './desired.js';
 import { criarJobDeProvisionamento, jobDeProvisionamento } from './provisioning.js';
 import { responderPlanoAgente } from './agente-api.js';
 import { estadoReportado } from './estado.js';
+import { comandosRecentes, emitirComando } from './pausa.js';
 
 const LIMITE_CORPO = 512 * 1024; // a desired config de uma loja cabe aqui com folga
 
@@ -189,7 +195,30 @@ async function postWizardLoja(request, env, storeId, agora, buscarJwks) {
   return json({ revisao_atual: revision, passo, provisionamento });
 }
 
+// GET /api/lojas/:id/comandos — a visão geral do assistente: o estado REAL
+// que o host reportou (`runtime`, com `pausada`) e os comandos recentes. O
+// browser decide o que mostrar pelo `runtime`, nunca pelo último pedido.
+async function getComandos(request, env, storeId, agora, buscarJwks) {
+  await lojaAutorizada(request, env, storeId, buscarJwks);
+  return json({
+    runtime: await estadoReportado(env.APP_DB, storeId, agora),
+    comandos: await comandosRecentes(env.APP_DB, { storeId, agora }),
+  });
+}
+
+// POST /api/lojas/:id/comandos — `{ tipo: pausar | retomar, chave }`. 201
+// para um comando novo; 200 para o replay da mesma chave.
+async function postComandos(request, env, storeId, agora, buscarJwks) {
+  const { identidade } = await lojaAutorizada(request, env, storeId, buscarJwks);
+  const corpo = await lerJson(request);
+  const { comando, replay } = await emitirComando(env.APP_DB, {
+    storeId, ator: identidade.id, corpo, agora,
+  });
+  return json({ comando, replay }, { estado: replay ? 200 : 201 });
+}
+
 const ROTA_WIZARD = /^\/api\/lojas\/([^/]+)\/wizard\/loja$/;
+const ROTA_COMANDOS = /^\/api\/lojas\/([^/]+)\/comandos$/;
 
 // O hostname do plano de agente (§3.7). Var pública — não é segredo — com a
 // omissão a apontar para produção; os testes sobrepõem-na no env.
@@ -225,6 +254,13 @@ export function criarWorker({ buscarJwks, relogio } = {}) {
           if (metodo === 'POST') {
             return await postWizardLoja(request, env, storeId, agora, buscarJwksLocal);
           }
+          return erro(405, 'Método não permitido.');
+        }
+        const comandos = ROTA_COMANDOS.exec(pathname);
+        if (comandos) {
+          const storeId = decodificarId(comandos[1]);
+          if (metodo === 'GET') return await getComandos(request, env, storeId, agora, buscarJwksLocal);
+          if (metodo === 'POST') return await postComandos(request, env, storeId, agora, buscarJwksLocal);
           return erro(405, 'Método não permitido.');
         }
         return erro(404, 'Não encontrado.');
