@@ -8,6 +8,8 @@ encomenda em bruto -- ver Correspondencia.pode_revelar.
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -104,17 +106,261 @@ def extrair_numero_encomenda(assunto: str, corpo: str) -> str | None:
     numeros = extrair_numeros_encomenda(assunto, corpo)
     return numeros[0] if numeros else None
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Transporte: GraphQL Admin API, só leitura
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# O que sai daqui continua a ser o dict de encomenda com as chaves do REST
+# (`name`, `email`, `financial_status`, `fulfillments`, ...): é o formato que
+# o resumir_encomenda() e o _sinais_de_identidade() leem, e o Protocol
+# Comercio não mudou. A tradução do GraphQL para esse dict vive só neste
+# bloco -- quem consome não sabe que o transporte mudou.
+#
+# Só há `query`. Nenhum documento deste módulo declara uma `mutation`, e o
+# teste de conformidade falha se aparecer uma: é a par do scope `read_orders`
+# a garantia de que esta app não escreve na loja.
+#
+# Os campos pedidos são só os que o resto do código lê. O REST devolvia o
+# objeto `customer` inteiro e as moradas completas; aqui pede-se o nome de
+# faturação, o telefone da encomenda, o código postal e o telefone de
+# expedição, e nada mais.
+#
+# `Order.customer` fica de fora de propósito. No GraphQL o objeto Customer é
+# coberto pelo scope `read_customers`, que esta app não declara (ver a secção
+# 7.3 da arquitetura da beta). O que o REST dava em `customer.first_name`,
+# `last_name` e `phone` vem agora de `billingAddress` (o nome de quem pagou --
+# não o da morada de entrega, que num presente é o de outra pessoa) e de
+# `Order.phone`. Se a encomenda não tem morada de faturação o nome fica vazio
+# e o sinal "nome_completo_do_remetente" não dispara: falha para o lado
+# seguro, que é escalar.
+
+VERSAO_API = "2026-01"
+
+_CAMPOS_ENCOMENDA = """
+      legacyResourceId
+      name
+      email
+      phone
+      createdAt
+      cancelledAt
+      displayFinancialStatus
+      displayFulfillmentStatus
+      currentTotalPriceSet { shopMoney { amount currencyCode } }
+      billingAddress { firstName lastName }
+      shippingAddress { zip phone }
+      fulfillments(first: 10) {
+        legacyResourceId
+        displayStatus
+        trackingInfo(first: 1) { number company url }
+      }
+"""
+
+# `reverse: true` porque o REST devolvia a mais recente primeiro, e o nível 3
+# de resolver_encomenda() fala de "uma encomenda recente". O `first` é baixo
+# de propósito: o custo pedido é calculado sobre ele (a Shopify recusa uma
+# consulta acima de 1000 pontos) e cada encomenda traz as suas expedições.
+_CONSULTA_ENCOMENDAS = (
+    "query Encomendas($pesquisa: String!, $primeiras: Int!, $depois: String) {\n"
+    "  orders(first: $primeiras, after: $depois, query: $pesquisa,\n"
+    "         sortKey: PROCESSED_AT, reverse: true) {\n"
+    "    nodes {" + _CAMPOS_ENCOMENDA + "    }\n"
+    "    pageInfo { hasNextPage endCursor }\n"
+    "  }\n"
+    "}\n"
+)
+
+# O histórico de eventos da transportadora, de uma só expedição. O REST ia a
+# /orders/{id}/fulfillments/{id}/events; aqui a expedição pede-se pelo id e
+# confirma-se que é desta encomenda, para o par (order_id, fulfillment_id)
+# continuar a significar o mesmo.
+_CONSULTA_EVENTOS = """
+query EventosDaExpedicao($id: ID!) {
+  fulfillment(id: $id) {
+    legacyResourceId
+    order { legacyResourceId }
+    events(first: 50, sortKey: HAPPENED_AT) { nodes { status happenedAt } }
+  }
+}
+"""
+
+# Uma página tem 10 encomendas e o total tem um teto, como o REST tinha (a
+# página por omissão eram 50, e o por_email pedia 10). O teto de páginas é o
+# que impede uma pesquisa larga de ficar a paginar sem fim.
+_PAGINA = 10
+_MAXIMO_POR_NUMERO = 50
+_MAXIMO_POR_EMAIL = 10
+_PAGINAS_MAX = 5
+
+# Um pedido throttled não é um erro: a Shopify diz quanto falta para haver
+# pontos e o balde enche-se a `restoreRate` por segundo.
+_TENTATIVAS_THROTTLE = 3
+_ESPERA_MAXIMA = 10.0
+
+# O displayStatus do fulfillment tem mais valores do que o `shipment_status`
+# do REST tinha. Só passam os que o REST já dava -- o resto (DELAYED,
+# PICKED_UP, ...) fica de fora, como ficava, em vez de aparecer ao cliente
+# com um texto que ninguém traduziu.
+_ESTADO_DO_ENVIO = {
+    "LABEL_PRINTED": "label_printed",
+    "LABEL_PURCHASED": "label_purchased",
+    "ATTEMPTED_DELIVERY": "attempted_delivery",
+    "READY_FOR_PICKUP": "ready_for_pickup",
+    "CONFIRMED": "confirmed",
+    "IN_TRANSIT": "in_transit",
+    "OUT_FOR_DELIVERY": "out_for_delivery",
+    "DELIVERED": "delivered",
+    "FAILURE": "failure",
+}
+
+# O REST só distinguia estes três; tudo o resto (por expedir, em curso, em
+# espera, agendada) era `null`, que o resumo escreve como "ainda não expedida".
+_ESTADO_DE_EXPEDICAO = {
+    "FULFILLED": "fulfilled",
+    "PARTIALLY_FULFILLED": "partial",
+    "RESTOCKED": "restocked",
+}
+
+_TERMO_SEGURO = re.compile(r"[\w#.@+\-]+")
+
+
+class ErroShopify(RuntimeError):
+    """Falha a falar com a Shopify: HTTP, erros de topo do GraphQL, ou uma
+    resposta que não tem a forma esperada.
+
+    Herda de RuntimeError pela mesma razão que o ErroCorreio: a passagem já
+    apanha Exception e os testes já injetam RuntimeError("Shopify 500").
+    `estado` é o código HTTP quando o erro veio do HTTP, e `codigos` os
+    `extensions.code` do GraphQL -- para ninguém ler o texto à procura deles.
+    """
+
+    def __init__(self, detalhe: str, estado: int | None = None,
+                 codigos: tuple[str, ...] = ()) -> None:
+        self.estado = estado
+        self.codigos = codigos
+        super().__init__(f"Shopify {detalhe}"[:220])
+
+
+def _termo(valor: str) -> str:
+    """Um valor para a sintaxe de pesquisa da Shopify.
+
+    O email vem do remetente, e o remetente é quem quiser: sem isto, um
+    endereço com aspas e operadores alargava a pesquisa a encomendas de
+    outros clientes. Valores simples passam como estão (é a forma dos
+    exemplos da Shopify); o resto vai entre aspas, escapado. O que decide é
+    sempre o filtro exato que o chamador aplica a seguir.
+    """
+    if _TERMO_SEGURO.fullmatch(valor):
+        return valor
+    return '"' + valor.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _objeto(valor: object) -> dict:
+    return valor if isinstance(valor, dict) else {}
+
+
+def _inteiro(valor: object) -> int | None:
+    """`legacyResourceId` é um UnsignedInt64, que o GraphQL serializa como texto."""
+    try:
+        return int(valor)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _codigos_de_erro(erros: object) -> tuple[str, ...]:
+    if not isinstance(erros, list):
+        return ()
+    return tuple(
+        str(_objeto(_objeto(e).get("extensions")).get("code"))
+        for e in erros if _objeto(_objeto(e).get("extensions")).get("code")
+    )
+
+
+def _descrever_erros(erros: object) -> str:
+    if isinstance(erros, list):
+        partes = [str(_objeto(e).get("message") or e) for e in erros]
+        return "; ".join(partes)[:200]
+    return str(erros)[:200]
+
+
+def _fulfillment_de(no: object) -> dict:
+    f = _objeto(no)
+    info = next((_objeto(i) for i in (f.get("trackingInfo") or [])), {})
+    return {
+        "id": _inteiro(f.get("legacyResourceId")),
+        "tracking_number": info.get("number"),
+        "tracking_company": info.get("company"),
+        "tracking_url": info.get("url"),
+        "shipment_status": _ESTADO_DO_ENVIO.get(str(f.get("displayStatus"))),
+    }
+
+
+def _encomenda_de(no: object) -> dict:
+    """Um nó do GraphQL, no dict de encomenda que o resto do código lê.
+
+    Sem id nem nome não há encomenda: levanta em vez de a saltar, porque
+    saltar em silêncio falsificava a contagem de candidatos, e é dela que o
+    resolver_encomenda() decide se escala. Tudo o resto é opcional, e o que
+    falta fica None -- o prompt está escrito para não adivinhar.
+    """
+    n = _objeto(no)
+    ident = _inteiro(n.get("legacyResourceId"))
+    nome = n.get("name")
+    if ident is None or not nome:
+        raise ErroShopify("orders: encomenda sem id ou nome na resposta")
+
+    faturacao = n.get("billingAddress")
+    expedicao = n.get("shippingAddress")
+    preco = _objeto(_objeto(n.get("currentTotalPriceSet")).get("shopMoney"))
+    financeiro = n.get("displayFinancialStatus")
+    return {
+        "id": ident,
+        "name": str(nome),
+        "email": n.get("email"),
+        # Sem Customer não há segundo email; ver a nota do topo do bloco.
+        "contact_email": None,
+        "created_at": n.get("createdAt"),
+        "cancelled_at": n.get("cancelledAt"),
+        "financial_status": str(financeiro).lower() if financeiro else None,
+        "fulfillment_status": _ESTADO_DE_EXPEDICAO.get(
+            str(n.get("displayFulfillmentStatus"))
+        ),
+        "fulfillments": [_fulfillment_de(f) for f in (n.get("fulfillments") or [])],
+        "customer": (
+            {
+                "first_name": _objeto(faturacao).get("firstName"),
+                "last_name": _objeto(faturacao).get("lastName"),
+                "phone": n.get("phone"),
+            }
+            if faturacao or n.get("phone") else None
+        ),
+        "shipping_address": (
+            {"zip": _objeto(expedicao).get("zip"),
+             "phone": _objeto(expedicao).get("phone")}
+            if expedicao else None
+        ),
+        "current_total_price": preco.get("amount"),
+        "currency": preco.get("currencyCode"),
+    }
+
+
 class Shopify:
     """Client credentials grant: só funciona porque a app e a loja pertencem à
     mesma organização Shopify. O token expira ao fim de 24h; pede-se um novo
     sempre que a passagem precisa de consultar uma encomenda.
+
+    As consultas vão para o GraphQL Admin API. O token continua a vir do
+    endpoint OAuth, que não é parte do Admin API.
     """
 
     def __init__(self, cfg: Config) -> None:
-        self.base = f"https://{cfg.shopify_store}/admin/api/2026-01"
+        self.base = f"https://{cfg.shopify_store}/admin/api/{VERSAO_API}"
+        self._endpoint = f"{self.base}/graphql.json"
         self.http = httpx.Client(timeout=15.0)
         self._cfg = cfg
         self._token: str | None = None
+        # `extensions.cost` da última resposta: custo pedido e gasto, e o
+        # estado do balde. Só diagnóstico -- nada decide a partir daqui.
+        self.ultimo_custo: dict = {}
 
     def _obter_token(self) -> str:
         if self._token:
@@ -132,30 +378,112 @@ class Shopify:
         self._token = r.json()["access_token"]
         return self._token
 
-    # Campos pedidos à Shopify. Inclui os de identidade, que servem para
-    # confirmar que a encomenda é de quem escreveu, e nunca são mostrados ao
-    # cliente nem enviados ao modelo.
-    CAMPOS_ENCOMENDA = (
-        "id,name,email,contact_email,created_at,cancelled_at,financial_status,"
-        "fulfillment_status,fulfillments,customer,shipping_address,"
-        "current_total_price,currency"
-    )
+    @staticmethod
+    def _espera_throttle(custo: object) -> float:
+        """Quanto esperar por pontos, segundo o balde; 1s sem esses dados (o
+        mínimo que a Shopify recomenda), e nunca mais do que o teto."""
+        c = _objeto(custo)
+        balde = _objeto(c.get("throttleStatus"))
+        try:
+            falta = float(c["requestedQueryCost"]) - float(balde["currentlyAvailable"])
+            espera = falta / float(balde["restoreRate"])
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            espera = 1.0
+        return min(max(espera, 1.0), _ESPERA_MAXIMA)
 
-    def _procurar(self, **params: str) -> list[dict]:
-        r = _com_retentativa(lambda: self.http.get(
-            f"{self.base}/orders.json",
-            headers={"X-Shopify-Access-Token": self._obter_token()},
-            params={"status": "any", "fields": self.CAMPOS_ENCOMENDA, **params},
-        ))
-        if r.status_code >= 400:
-            raise RuntimeError(f"Shopify orders {r.status_code}: {r.text[:200]}")
-        return list(r.json().get("orders", []))
+    def _graphql(self, consulta: str, variaveis: dict) -> dict:
+        """Um documento GraphQL, e o `data` da resposta.
+
+        Um 4xx/5xx e um `errors` de topo levantam ErroShopify: a Shopify
+        responde 200 com `errors` e campos a null quando, por exemplo, falta
+        o scope ou a aprovação de dados protegidos, e ler o `data` parcial
+        como se estivesse completo mostrava uma encomenda sem os campos que
+        provam a quem pertence. O THROTTLED é a exceção -- repete-se, depois
+        de esperar o que o balde disser.
+        """
+        for tentativa in range(1, _TENTATIVAS_THROTTLE + 1):
+            r = _com_retentativa(lambda: self.http.post(
+                self._endpoint,
+                headers={"X-Shopify-Access-Token": self._obter_token()},
+                json={"query": consulta, "variables": variaveis},
+            ))
+            if r.status_code >= 400:
+                raise ErroShopify(f"graphql {r.status_code}: {r.text[:200]}",
+                                  estado=r.status_code)
+            try:
+                corpo = r.json()
+            except ValueError as exc:
+                raise ErroShopify("graphql: resposta que não é JSON") from exc
+            if not isinstance(corpo, dict):
+                raise ErroShopify("graphql: resposta que não é um objeto")
+
+            custo = _objeto(corpo.get("extensions")).get("cost")
+            if isinstance(custo, dict):
+                self.ultimo_custo = custo
+
+            erros = corpo.get("errors")
+            if erros:
+                codigos = _codigos_de_erro(erros)
+                if "THROTTLED" in codigos and tentativa < _TENTATIVAS_THROTTLE:
+                    time.sleep(self._espera_throttle(custo))
+                    continue
+                raise ErroShopify(f"graphql: {_descrever_erros(erros)}", codigos=codigos)
+
+            dados = corpo.get("data")
+            if not isinstance(dados, dict):
+                raise ErroShopify("graphql: resposta sem data")
+            return dados
+        raise ErroShopify("graphql: sem resposta")  # pragma: no cover
+
+    def _procurar(self, pesquisa: str, aceitar: Callable[[dict], bool],
+                  maximo: int) -> list[dict]:
+        """As encomendas que a pesquisa devolve e o filtro exato aceita, até
+        `maximo`, seguindo a paginação.
+
+        O filtro existe porque a pesquisa da Shopify é uma ajuda, não uma
+        garantia: por_email() alimenta o nível de confiança que revela a
+        encomenda sem número, e um resultado a mais seria mostrar a de outro
+        cliente. O que conta é o que se prova aqui, não o que a pesquisa
+        achou parecido.
+        """
+        encontradas: list[dict] = []
+        cursor: str | None = None
+        for _ in range(_PAGINAS_MAX):
+            dados = self._graphql(
+                _CONSULTA_ENCOMENDAS,
+                {"pesquisa": pesquisa, "primeiras": _PAGINA, "depois": cursor},
+            )
+            ligacao = _objeto(dados.get("orders"))
+            nos = ligacao.get("nodes")
+            if not isinstance(nos, list):
+                raise ErroShopify("orders: resposta sem a lista de encomendas")
+            for no in nos:
+                encomenda = _encomenda_de(no)
+                if aceitar(encomenda):
+                    encontradas.append(encomenda)
+                    if len(encontradas) >= maximo:
+                        return encontradas
+            pagina = _objeto(ligacao.get("pageInfo"))
+            if not pagina.get("hasNextPage"):
+                return encontradas
+            cursor = pagina.get("endCursor")
+            if not cursor:
+                raise ErroShopify("orders: página seguinte sem cursor")
+        log("shopify-paginacao-truncada", pesquisa=pesquisa[:40], paginas=_PAGINAS_MAX)
+        return encontradas
 
     def por_numero(self, numero: str) -> list[dict]:
-        return self._procurar(name=f"#{numero}")
+        nome = f"#{numero}"
+        return self._procurar(
+            f"name:{_termo(nome)}", lambda enc: enc["name"] == nome, _MAXIMO_POR_NUMERO
+        )
 
     def por_email(self, email: str) -> list[dict]:
-        return self._procurar(email=email, limit="10")
+        return self._procurar(
+            f"email:{_termo(email)}",
+            lambda enc: emails_iguais(enc.get("email"), email),
+            _MAXIMO_POR_EMAIL,
+        )
 
     def encomenda(self, numero: str, email_remetente: str) -> dict | None:
         """Compatibilidade: número mais email exato. Ver resolver_encomenda()."""
@@ -187,16 +515,27 @@ class Shopify:
         foi criada, não quando chegou ao cliente. Visto em produção,
         21/08/2026: sem isto, uma resposta confundiu a data da encomenda com
         a de entrega e citou um prazo errado com ar de certeza.
+
+        Uma falha da Shopify aqui devolve None, como sempre devolveu: a
+        encomenda continua a ser mostrada, só sem a linha da data.
         """
-        r = self.http.get(
-            f"{self.base}/orders/{order_id}/fulfillments/{fulfillment_id}/events.json",
-            headers={"X-Shopify-Access-Token": self._obter_token()},
-        )
-        if r.status_code >= 400:
+        if _inteiro(order_id) is None or _inteiro(fulfillment_id) is None:
             return None
-        for evento in r.json().get("fulfillment_events", []):
-            if evento.get("status") == "delivered":
-                return str(evento.get("happened_at") or "")[:10] or None
+        try:
+            dados = self._graphql(
+                _CONSULTA_EVENTOS,
+                {"id": f"gid://shopify/Fulfillment/{int(fulfillment_id)}"},
+            )
+        except ErroShopify as exc:
+            log("erro-data-entrega", encomenda=order_id, erro=str(exc))
+            return None
+        expedicao = _objeto(dados.get("fulfillment"))
+        if _inteiro(_objeto(expedicao.get("order")).get("legacyResourceId")) != int(order_id):
+            return None
+        eventos = _objeto(expedicao.get("events")).get("nodes") or []
+        for evento in eventos:
+            if _objeto(evento).get("status") == "DELIVERED":
+                return str(_objeto(evento).get("happenedAt") or "")[:10] or None
         return None
 
 @dataclass(frozen=True)
