@@ -19,7 +19,8 @@ Pass 1), **antes** da integração do M2-E Pass 2. Tudo o que depende do Pass 2
 está marcado **«Gate após integração M2-E Pass 2»** e tem de ser revalidado
 contra o código congelado do M2-E antes do ensaio. O bootstrap D.3, o
 preflight e o primeiro provisioning real (F, com os gates G e R) correram num
-host real a 29/09/2026.
+host real a 29/09/2026; o ensaio M2-D fechou nesse dia com PASS (H), sem a
+R8, que é opcional para o M2-D.
 
 **Autoridade:** o código e a configuração mandam (`provisionador.py`,
 `nucleo/livro.py`, `deploy/`, `app/`). A arquitetura está em

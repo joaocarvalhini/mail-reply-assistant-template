@@ -154,5 +154,13 @@ sessões de 28–29/09/2026; a aceitação final depende da re-review.
   íntegro). Nenhum critério I observado.
 - Evidência L na pasta root-only do host (snapshot F.1, saídas dos gates,
   snapshots S, journal, cópia do ledger pela API de backup).
-- Não executado: o reboot (opcional no G13, listado na R6) e a R8 (opcional
-  para o M2-D, obrigatória antes de duas lojas no mesmo host).
+- Reboot (G13/R6), autorizado por João Carvalho em 2026-09-29: o host voltou
+  em ~15 s; Snapshot S igual antes e depois; os dois timers voltaram
+  enabled/active sozinhos, sem units falhadas nem ativações novas; as
+  primeiras execuções naturais depois do boot (sem disparo manual) deram
+  `sem_trabalho` e `estado`/`sem_comandos`, exit 0. Na D1 só avançaram o
+  `visto_em` do `beta-1` e o `reportado_em` do runtime; jobs, tokens,
+  audits, lojas e comandos iguais.
+- **M2-D fechado a 2026-09-29:** C0–C8, G0–G15 e R1–R7 PASS, nenhum
+  critério I, evidência L recolhida. Fica de fora a R8 (opcional para o M2-D,
+  obrigatória antes de duas lojas no mesmo host).
