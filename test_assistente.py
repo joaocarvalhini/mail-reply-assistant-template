@@ -9569,5 +9569,118 @@ class LinguagemParaOCliente(unittest.TestCase):
         self.assertTrue(condicao.ativa(f.utilizaveis()))
 
 
+class PausaDaLoja(unittest.TestCase):
+    """M2-F: a marca `estado/<loja>/pausada` (nucleo/pausa.py), a guarda das
+    entradas do trabalho agendado e o relato no situacao/1.
+
+    Os executores que a escrevem, pela invocação do sincronizador inteira,
+    estão em test_sincronizar (PausarRetomar)."""
+
+    RAIZ = Path("lojas/loja-p")
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        anterior = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, anterior)
+        self.pasta = Path("estado/loja-p")
+        self.pasta.mkdir(parents=True)
+        self.cfg = cfg(raiz=self.RAIZ, db=self.pasta / "assistente.db",
+                       fornecedor_ia="falso", regime="ensaio")
+
+    def marcar(self) -> None:
+        from nucleo import pausa
+        pausa.pausar(self.pasta)
+
+    # ── a marca ──────────────────────────────────────────────────────────
+
+    def test_pausar_e_retomar_sao_convergentes(self) -> None:
+        from nucleo import pausa
+        self.assertFalse(pausa.esta_pausada(self.pasta))
+        pausa.pausar(self.pasta)
+        pausa.pausar(self.pasta)
+        self.assertTrue(pausa.esta_pausada(self.pasta))
+        self.assertEqual((self.pasta / "pausada").read_bytes(), b"pausada\n")
+        pausa.retomar(self.pasta)
+        pausa.retomar(self.pasta)
+        self.assertFalse(pausa.esta_pausada(self.pasta))
+        self.assertEqual(sorted(p.name for p in self.pasta.iterdir()), [])
+
+    def test_na_duvida_pausada(self) -> None:
+        """Só a ausência PROVADA conta como a trabalhar: um erro a ler a
+        marca não retoma trabalho."""
+        from nucleo import pausa
+        with patch("nucleo.pausa.os.lstat", side_effect=PermissionError("x")):
+            self.assertTrue(pausa.esta_pausada(self.pasta))
+
+    def test_uma_marca_que_nao_e_ficheiro_pausa_e_nao_se_apaga(self) -> None:
+        from nucleo import pausa
+        (self.pasta / "pausada").mkdir()
+        self.assertTrue(pausa.esta_pausada(self.pasta))
+        pausa.pausar(self.pasta)  # já pausada: não reescreve
+        self.assertTrue((self.pasta / "pausada").is_dir())
+        with self.assertRaises(pausa.MarcaInvalida):
+            pausa.retomar(self.pasta)
+        self.assertTrue((self.pasta / "pausada").is_dir())
+
+    def test_pausar_so_acrescenta_a_marca_e_retomar_devolve_tudo_como_estava(self) -> None:
+        """Pausar não toca no env (AGENT_TOKEN), no loja.toml, no regime, nas
+        bases nem nos timers: a árvore inteira fica byte a byte igual, com uma
+        única entrada a mais."""
+        from nucleo import pausa
+        Path("lojas/loja-p").mkdir(parents=True)
+        Path("env").mkdir()
+        ficheiros = {
+            Path("lojas/loja-p/loja.toml"): b'regime = "producao"\n',
+            Path("env/loja-p.env"): b"AGENT_TOKEN=segredo\n",
+            self.pasta / "assistente.db": b"SQLite\x00base",
+            self.pasta / "comandos.db": b"SQLite\x00livro",
+        }
+        for caminho, conteudo in ficheiros.items():
+            caminho.write_bytes(conteudo)
+
+        def arvore() -> dict[str, bytes]:
+            return {p.as_posix(): p.read_bytes()
+                    for p in Path(".").rglob("*") if p.is_file()}
+
+        antes = arvore()
+        pausa.pausar(self.pasta)
+        durante = arvore()
+        self.assertEqual(set(durante) - set(antes), {"estado/loja-p/pausada"})
+        self.assertEqual({k: v for k, v in durante.items() if k in antes}, antes)
+        pausa.retomar(self.pasta)
+        self.assertEqual(arvore(), antes)
+
+    def test_a_pausa_nao_tem_como_tocar_em_timers(self) -> None:
+        """Os executores correm como `assistente` sem privilégios: o módulo
+        nem importa o que lhe permitiria desligar units ou correr processos."""
+        fonte = (Path(__file__).parent / "nucleo" / "pausa.py").read_text(
+            encoding="utf-8")
+        codigo = fonte.split("from __future__", 1)[1]
+        for proibido in ("subprocess", "systemctl", "os.system", "shutil"):
+            self.assertNotIn(proibido, codigo)
+
+    def test_a_pasta_e_a_do_estado_da_loja(self) -> None:
+        from nucleo import pausa
+        self.assertEqual(pausa.pasta_de(self.RAIZ),
+                         pasta_de_estado(self.RAIZ, criar=False))
+
+    # ── o relato ─────────────────────────────────────────────────────────
+
+    def test_o_situacao_1_relata_a_marca_mesmo_sem_base(self) -> None:
+        self.assertIs(situacao.situacao(self.cfg)["pausada"], False)
+        self.marcar()
+        documento = situacao.situacao(self.cfg)
+        self.assertEqual(documento["estado"], "sem-dados")
+        self.assertIs(documento["pausada"], True)
+        self.assertIn("PAUSADA", "\n".join(situacao._linhas(documento)))
+
+    def test_o_situacao_1_com_base_tambem_a_relata(self) -> None:
+        abrir_db(self.cfg.db).close()
+        self.marcar()
+        self.assertIs(situacao.situacao(self.cfg)["pausada"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

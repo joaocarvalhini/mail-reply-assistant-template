@@ -17,6 +17,10 @@
 //   - a projeção guarda o mínimo que o dashboard mostra do runtime (§11.4).
 //     `caixa`, `ultimo_erro`, custos e contagens NÃO entram — nem em D1, nem
 //     na resposta, nem em audit;
+//   - `pausada` (M2-F) é a marca de pausa lida do disco do host. É a ÚNICA
+//     fonte de «a loja está pausada» no dashboard: nunca o comando pedido,
+//     nunca o resultado dele. Opcional no documento — um host anterior ao
+//     M2-F não a manda e a projeção fica `null` (desconhecido), nunca `false`;
 //   - replay e ordem: a escrita é um UPSERT condicional sobre `situacao_em`
 //     (o `em` do host). O mesmo relato outra vez deixa a mesma projeção; um
 //     relato mais antigo que chegue atrasado não sobrepõe um mais novo.
@@ -32,8 +36,8 @@ export const CONTRATO_SITUACAO = 'situacao/1';
 // tests/situacao-1.json (lida aqui e em test_assistente.py).
 export const CHAVES_TOPO = new Set([
   'contrato', 'loja', 'identificador', 'em', 'janela_dias', 'configuracao',
-  'estado', 'viva', 'saude', 'nota', 'batimento', 'cursor', 'processados',
-  'ciclo', 'aprendizagem', 'custo',
+  'pausada', 'estado', 'viva', 'saude', 'nota', 'batimento', 'cursor',
+  'processados', 'ciclo', 'aprendizagem', 'custo',
 ]);
 
 // nucleo/taxonomia.py: REGIMES. situacao.py: saude().
@@ -88,6 +92,9 @@ export function projetarSituacao(documento, agora) {
   if (!eObjeto(configuracao)) recusar('situacao/1: configuracao em falta.');
   if (!REGIMES.has(configuracao.regime)) recusar('situacao/1: regime desconhecido.');
   if (typeof configuracao.dry_run !== 'boolean') recusar('situacao/1: dry_run em falta.');
+  if (documento.pausada !== undefined && typeof documento.pausada !== 'boolean') {
+    recusar('situacao/1: pausada fora da forma.');
+  }
 
   if (typeof documento.estado !== 'string' || !CODIGO_ESTADO.test(documento.estado)) {
     recusar('situacao/1: estado fora da forma.');
@@ -119,6 +126,7 @@ export function projetarSituacao(documento, agora) {
       saude: documento.saude,
       regime: configuracao.regime,
       dry_run: configuracao.dry_run,
+      pausada: documento.pausada ?? null,
       ultima_passagem: ultimaPassagem,
     },
   };
@@ -141,8 +149,9 @@ export async function registarEstado(db, { storeId, documento, agora }) {
   // `reportado_em` (o host continua vivo) — idempotente no conteúdo.
   const { meta } = await db.prepare(
     `INSERT INTO store_runtime_state
-       (store_id, contrato, situacao_em, reportado_em, estado, saude, regime, dry_run, ultima_passagem)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (store_id, contrato, situacao_em, reportado_em, estado, saude, regime, dry_run,
+        pausada, ultima_passagem)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (store_id) DO UPDATE SET
        contrato = excluded.contrato,
        situacao_em = excluded.situacao_em,
@@ -151,11 +160,13 @@ export async function registarEstado(db, { storeId, documento, agora }) {
        saude = excluded.saude,
        regime = excluded.regime,
        dry_run = excluded.dry_run,
+       pausada = excluded.pausada,
        ultima_passagem = excluded.ultima_passagem
      WHERE excluded.situacao_em >= store_runtime_state.situacao_em`,
   ).bind(
     storeId, projecao.contrato, projecao.situacao_em, agora.toISOString(),
     projecao.estado, projecao.saude, projecao.regime, projecao.dry_run ? 1 : 0,
+    projecao.pausada === null ? null : Number(projecao.pausada),
     projecao.ultima_passagem,
   ).run();
 
@@ -167,7 +178,7 @@ export async function registarEstado(db, { storeId, documento, agora }) {
 // (desired config, provisioning job, comandos pendentes ou `stores.estado`).
 export async function estadoReportado(db, storeId, agora) {
   const linha = await db.prepare(
-    `SELECT situacao_em, reportado_em, estado, saude, regime, dry_run, ultima_passagem
+    `SELECT situacao_em, reportado_em, estado, saude, regime, dry_run, pausada, ultima_passagem
      FROM store_runtime_state WHERE store_id = ?`,
   ).bind(storeId).first();
   if (!linha) return null;
@@ -181,5 +192,7 @@ export async function estadoReportado(db, storeId, agora) {
     saude: linha.saude,
     regime: linha.regime,
     dry_run: linha.dry_run === 1,
+    // null: o host não reporta pausa (anterior ao M2-F) — desconhecido.
+    pausada: linha.pausada == null ? null : linha.pausada === 1,
   };
 }

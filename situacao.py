@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 import assistente as a
+from nucleo import pausa
 
 CONTRATO = "situacao/1"
 
@@ -128,6 +129,10 @@ def situacao(cfg: a.Config, dias: int = 30) -> dict:
             "ia": cfg.fornecedor_ia,
             "modelo": cfg.modelo,
         },
+        # A pausa pedida pelo lojista (M2-F), lida do disco — a marca que os
+        # executores de pausar/retomar escrevem e que a passagem respeita. É
+        # daqui, e só daqui, que o dashboard sabe que a loja está pausada.
+        "pausada": pausa.esta_pausada(pausa.pasta_de(cfg.raiz)),
     }
 
     if not cfg.db.is_file():
@@ -259,6 +264,8 @@ def _linhas(d: dict) -> list[str]:
         f"  correio {cfg['correio']} · comércio {cfg['comercio']} · "
         f"ia {cfg['ia']}/{cfg['modelo']}",
     ]
+    if d.get("pausada"):
+        linhas.append("  PAUSADA pelo lojista — nenhuma passagem corre até retomar")
     if d["estado"] == "sem-dados":
         linhas += [f"  {d['nota']}", ""]
         return linhas

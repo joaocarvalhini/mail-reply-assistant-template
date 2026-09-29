@@ -105,8 +105,41 @@ test('situacao/1 válido é projetado em store_runtime_state, só com o mínimo'
     saude: 'degradada',
     regime: 'ensaio',
     dry_run: 1,
+    pausada: 0,
     ultima_passagem: '2026-09-17T11:57:00Z',
   });
+});
+
+// ── M2-F — `pausada` é lida do host, e só do host ─────────────────────────
+
+test('pausada do situacao/1 é projetada; sem o campo (host anterior ao M2-F) fica null', async () => {
+  const { reportar, projecao, wizard, tokenA } = await montar();
+  await reportar(tokenA, situacao('loja-a', { pausada: true }));
+  assert.equal((await projecao('loja-a')).pausada, 1);
+  assert.equal((await wizard('loja-a')).json.runtime.pausada, true);
+
+  const semCampo = situacao('loja-a', { em: '2026-09-17T11:59:00Z' });
+  delete semCampo.pausada;
+  assert.equal((await reportar(tokenA, semCampo)).estado, 200);
+  assert.equal((await projecao('loja-a')).pausada, null);
+  assert.equal((await wizard('loja-a')).json.runtime.pausada, null);
+});
+
+test('pausada fora da forma é recusada sem escrever nada', async () => {
+  const { reportar, projecao, tokenA } = await montar();
+  for (const mau of ['true', 1, null, {}]) {
+    const resposta = await reportar(tokenA, situacao('loja-a', { pausada: mau }));
+    assert.equal(resposta.estado, 400, JSON.stringify(mau));
+  }
+  assert.equal(await projecao('loja-a'), null);
+});
+
+test('um relato de pausa mais antigo não desfaz um retomar mais novo', async () => {
+  const { reportar, projecao, tokenA } = await montar();
+  await reportar(tokenA, situacao('loja-a', { em: '2026-09-17T11:59:00Z', pausada: false }));
+  const atrasado = await reportar(tokenA, situacao('loja-a', { em: '2026-09-17T11:58:00Z', pausada: true }));
+  assert.deepEqual(atrasado.json, { projecao: 'obsoleta' });
+  assert.equal((await projecao('loja-a')).pausada, 0);
 });
 
 test('uma loja sem base (documento «sem-dados») também reporta', async () => {
@@ -312,6 +345,7 @@ test('intenção não aparece como runtime antes do relato real', async () => {
     saude: 'ok',
     regime: 'ensaio',
     dry_run: true,
+    pausada: false,
   });
 });
 
