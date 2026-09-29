@@ -92,22 +92,39 @@ sessões de 28–29/09/2026; a aceitação final depende da re-review.
 
 - C0/G0: SEG-01 opção (a) aprovada por João Carvalho, só para a beta —
   [decisão](../../decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md).
-- C1: não há commit de freeze do M2-E registado. O código Python de runtime
-  no host é igual ao da ponta de `feat/m2-e-runtime-sync` (`8ca1760`,
-  antecessor de `7bdc652`); só mudaram ferramentas de deploy do M2-D e o
-  `PYTHONDONTWRITEBYTECODE=1` do `provisionador.service`. Falta confirmação
-  humana de que `8ca1760` é o freeze.
+- C1: `8ca1760` aprovado por João Carvalho como freeze de referência do M2-E
+  ([decisão](../../decisoes/2026-09-29-freeze-m2-e.md)); o host corre
+  `7bdc652` = esse runtime + só alterações M2-D. PASS.
 - C2: `d1_migrations` 0001–0005; `migrations list` sem pendentes.
 - C3: Worker ativo `fb2ad138` (29/09, 01:18Z, deploy de `b3bb333`); o `app/`
   desse commit é igual ao de `7bdc652` fora do README.
 - C4: `agente.*` resolve (proxied); rota path-qualified no `wrangler.toml`
   (`wrangler-agente.test.js` 29/29); G2 sem credencial → 401 JSON; raiz 522.
 - C5: `beta-1`, pool `beta`, `visto_em` NULL, nenhum job a referenciá-lo.
-- C6/C7: **bloqueado.** O único job do pool `beta` é o resíduo do smoke M1
-  (`loja-aurora-teste`, `pending`, TTL vencido a 26/09, payload
-  `provisionar/2`): o sweep fecha-o como `expired` no primeiro pedido
-  autenticado e o claim nunca o entrega. Não há job de teste válido; falta
-  o fluxo canónico C7 (onboarding, convite, claim, passo «Loja»).
+- C6/C7: o único job do pool `beta` era o resíduo do smoke M1
+  (`loja-aurora-teste`, `pending`, TTL vencido a 26/09, `provisionar/2`,
+  nunca reclamado). O `varrerJobsExpirados` só corre em endpoints do agente
+  autenticados (claim/passo/resultado); correr o provisionador seria o GO.
+  Aplicada à mão a mesma transição do sweep — `pending` → `expired`, guardada
+  por id, loja, pool, `host_id` NULL, `attempts` 0, sem nonce e TTL vencido —
+  com o audit `provisionamento.job_expirado` (`ator=operador`) no mesmo
+  pedido. Nada apagado; C6: 0 jobs vivos no pool.
+- O AGENT_TOKEN M1 da loja de teste (nunca usado: sem relato de runtime nem
+  comandos) não foi revogado à mão: pelo desenho, é revogado pelo claim
+  vencedor do job novo da mesma loja. C7 vai pelo ciclo de recuperação da
+  própria loja de teste (passo «Loja» → `provisionamento.job_recriado`,
+  `provisionar/3`), sem convite nem loja nova.
+- C7: o owner gravou o passo «Loja» (revisão 4) e o Worker criou o job de
+  recuperação `e286f80e` (`provisionamento.job_recriado`, recupera o job M1):
+  `provisionar/3` sem token (chaves `desired_revision, nome, slug, versao`),
+  `pending`, pool `beta`, `host_id` NULL, `attempts` 0, expira a 06/10.
+  C6: é o único job vivo do pool. C6 e C7 PASS.
 - C8: NTP sincronizado (preflight).
-- F.1/F.2 não executados (condicionados a todos os gates verdes). O GO não foi
-  feito; o `provisionador.timer` continua disabled/inactive.
+- F.1: snapshot «antes» guardado no host, numa pasta de evidência root-only;
+  units, helper e `provisionador.py` iguais à referência, `estado/.host`
+  vazio, timer disabled/inactive, nenhuma unit do produto ativada.
+- F.2: `pre --rede` PASS (DNS, TLS verificado, claim sem credencial → 401
+  JSON); único WARN `seg01`, coberto pelo G0. A D1 não mudou (`beta-1` nunca
+  visto, job `pending` sem host).
+- Estado imediatamente antes do GO: C0–C8 PASS, F.1/F.2 feitos. O GO (F.3,
+  `systemctl enable --now provisionador.timer`) não foi feito.
