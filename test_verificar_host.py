@@ -860,7 +860,7 @@ class PrepararHost(unittest.TestCase):
 
     def test_ordem_do_instalar(self):
         t = self.texto
-        mesmo_commit = t.index('comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
+        mesmo_commit = t.index('provar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
         primeira_escrita = t.index('pasta_da_app "$RAIZ/env" 700 sim')
         venv = t.index('como_app "$PYTHON_SISTEMA" -m venv "$VENV"')
         helper = t.index('instalar_root "$AQUI/ativar-sincronizar.sh" "$HELPER" 0755')
@@ -1147,7 +1147,7 @@ class PayloadCompleto(_BashDoBootstrap):
 
     def test_o_bootstrap_compara_antes_de_qualquer_escrita_root(self):
         t = (RAIZ_REPO / "deploy" / "preparar-host.sh").read_text(encoding="utf-8")
-        compara = t.index('comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
+        compara = t.index('provar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
         for escrita in ('pasta_da_app "$RAIZ/env"', 'instalar_root "$AQUI/ativar-sincronizar.sh"',
                         'mv -f -- "$tmp" "$SUDOERS"', 'instalar_root "$AQUI/$u"',
                         "sc daemon-reload"):
@@ -1230,8 +1230,9 @@ class BytecodeNaoProvado(_BashDoBootstrap):
         self.assertEqual(self.importar(), "REFERENCE")
 
     def test_pyc_compativel_nunca_passa_a_prova(self):
-        """Sem a limpeza (uma cache que apareça depois dela), a prova recusa —
-        nunca declara consistente um payload com bytecode por provar."""
+        """Sem a limpeza, uma cache já presente quando a prova a percorre é
+        recusada. (Uma que apareça numa pasta já percorrida a prova não vê —
+        isso é a janela quiescente, JanelaQuiescente.)"""
         self.pyc_malicioso()
         r = self.bootstrap(limpar=False)
         self.assertEqual(r.returncode, 1, r.stdout)
@@ -1388,10 +1389,11 @@ class BytecodeNaoProvado(_BashDoBootstrap):
 
     def test_o_instalar_limpa_antes_de_provar(self):
         t = self.SCRIPT.read_text(encoding="utf-8")
-        limpa = t.index('limpar_bytecode "$RAIZ" "$comuns"')
-        prova = t.index('comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
-        self.assertLess(t.index('comuns="$(ler_comuns "$AQUI/enviar.sh")"'), limpa)
-        self.assertLess(limpa, prova)
+        passo = t.index('provar_payload "$REFERENCIA" "$RAIZ" "$comuns"')
+        self.assertLess(t.index('comuns="$(ler_comuns "$AQUI/enviar.sh")"'), passo)
+        corpo = t[t.index("provar_payload() {"):]
+        self.assertLess(corpo.index('limpar_bytecode "$2" "$3"'),
+                        corpo.index('comparar_payload "$1" "$2" "$3"'))
 
     def test_o_provisionador_nao_escreve_bytecode(self):
         """A unit do M2-D não recria caches entre um bootstrap e o seguinte.
@@ -1401,6 +1403,231 @@ class BytecodeNaoProvado(_BashDoBootstrap):
         texto = (RAIZ_REPO / "deploy" / "provisionador.service").read_text(encoding="utf-8")
         self.assertIn("\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n", texto)
         self.assertLess(texto.index("PYTHONDONTWRITEBYTECODE"), texto.index("ExecStart="))
+
+
+class JanelaQuiescente(_BashDoBootstrap):
+    """Finding da fix pass 3: a árvore é do `assistente` e muda enquanto ele
+    corre — um .pyc que apareça numa pasta que a prova já percorreu passava.
+    A limpeza e a prova só correm com o runtime quiescente, confirmado antes
+    e depois. As leituras do sistema (pgrep, systemctl, cron) são aqui
+    fixtures; o formato real delas é gate do host Linux."""
+
+    B = BytecodeNaoProvado
+    ENVIAR, PAYLOAD, MUTAVEIS = B.ENVIAR, B.PAYLOAD, B.MUTAVEIS
+    setUp_payload, escrever = B.setUp_payload, staticmethod(PayloadCompleto.escrever)
+    importar, pyc_malicioso, caches = B.importar, B.pyc_malicioso, B.caches
+
+    # O que um host pré-GO mostra: tudo carregado e parado.
+    PRE_GO = ("provisionador.service loaded inactive dead Provisionador do host\n"
+              "provisionador.timer loaded inactive dead Corre o provisionador\n"
+              "sincronizar@verificacao-bootstrap.timer loaded inactive dead Sincroniza\n")
+
+    def setUp(self):
+        BytecodeNaoProvado.setUp(self)
+        self.sim = self.raiz.parent / "sim"
+        self.sim.mkdir()
+        self.unidades(self.PRE_GO)
+        # O .pyc do reviewer, preparado fora da árvore; o escritor copia-o.
+        pyc = self.pyc_malicioso()
+        self.destino_pyc = pyc
+        self.pyc_preparado = self.sim / "malicioso.pyc"
+        shutil.move(str(pyc), self.pyc_preparado)
+        pyc.parent.rmdir()
+
+    # ── fixtures do sistema ────────────────────────────────────────────
+
+    def processos(self, chamada: int, texto: str) -> None:
+        (self.sim / f"proc.{chamada}").write_text(texto, encoding="utf-8")
+
+    def unidades(self, texto: str) -> None:
+        (self.sim / "units").write_text(texto, encoding="utf-8")
+
+    def provar(self, escritor: bool = False, sequencia: str = "") -> subprocess.CompletedProcess:
+        """O passo 6 real (provar_payload), com as leituras do sistema
+        simuladas e, opcionalmente, o escritor da race: quando a prova passa
+        de nucleo/ para deploy/, põe o .pyc malicioso em nucleo/__pycache__."""
+        s, ref, raiz = self.sim.as_posix(), self.ref.as_posix(), self.raiz.as_posix()
+        destino = self.destino_pyc.as_posix()
+        fixtures = (
+            f'processos_da_conta() {{ local n; n=$(( $(cat "{s}/cont" 2>/dev/null || echo 0) + 1 )); '
+            f'echo "$n" > "{s}/cont"; [ ! -f "{s}/proc.$n" ] || cat "{s}/proc.$n"; '
+            f'return "$(cat "{s}/proc_rc" 2>/dev/null || echo 0)"; }}; '
+            f'unidades_do_produto() {{ cat "{s}/units"; }}; '
+            f'agendamentos_da_conta() {{ [ ! -f "{s}/cron" ] || cat "{s}/cron"; '
+            f'return "$(cat "{s}/cron_rc" 2>/dev/null || echo 0)"; }}; '
+            f'como_app() {{ printf "%s\\n" "$*" >> "{s}/como_app.log"; "$@"; }}; ')
+        if escritor:
+            fixtures += (
+                f'find() {{ if [ "$1" = "{raiz}/deploy" ] && [ "$2" = "!" ] '
+                f'&& [ ! -e "{s}/plantado" ]; then mkdir -p "$(dirname "{destino}")"; '
+                f'cp "{s}/malicioso.pyc" "{destino}"; : > "{s}/plantado"; fi; command find "$@"; }}; ')
+        passo = sequencia or f'provar_payload "{ref}" "{raiz}" "$lista"'
+        return self.bash(fixtures + f'lista="$(ler_comuns "{ref}/deploy/enviar.sh")" && {passo}')
+
+    def assertFalhaSemLimpar(self, r: subprocess.CompletedProcess, frase: str) -> None:
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(frase, r.stderr)
+        self.assertFalse((self.sim / "como_app.log").exists(), "nada pode ter sido limpo")
+
+    def caches_legitimas(self) -> None:
+        subprocess.run([sys.executable, "-c", "import provisionador, sincronizar, nucleo.sub.canal"],
+                       cwd=self.raiz, check=True, capture_output=True, timeout=60)
+        self.assertTrue(self.caches())
+
+    # ── a reprodução do finding ─────────────────────────────────────────
+
+    def test_reproducao_sem_o_gate_a_race_passava(self):
+        """Pré-condição do finding: a sequência de e2bb383 (limpar → comparar)
+        acaba PASS com o escritor, e o import seguinte corre o .pyc malicioso."""
+        r = self.provar(escritor=True, sequencia=(
+            f'limpar_bytecode "{self.raiz.as_posix()}" "$lista" && '
+            f'comparar_payload "{self.ref.as_posix()}" "{self.raiz.as_posix()}" "$lista"'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.sim / "plantado").exists(), "o escritor não chegou a correr")
+        self.assertEqual(self.importar(), "MALICIOUS")
+
+    # ── C: o runtime aparece durante a janela ─────────────────────────
+
+    def test_c_escritor_a_correr_na_confirmacao_final_falha(self):
+        self.processos(2, "4243 python3\n")  # 1.ª leitura vazia, 2.ª com o escritor
+        r = self.provar(escritor=True)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("não está quiescente (depois da prova", r.stderr)
+        self.assertIn("4243 python3", r.stderr)
+        self.assertNotIn("do princípio ao fim", r.stdout)
+        self.assertTrue((self.sim / "plantado").exists())
+
+    def test_c_escritor_que_ja_saiu_tambem_nao_passa(self):
+        """Um escritor que já acabou não aparece nos processos; o que deixou
+        na árvore aparece na última procura — PASS nunca."""
+        r = self.provar(escritor=True)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("apareceu bytecode durante a prova", r.stderr)
+        self.assertIn("__pycache__", r.stderr)
+        self.assertNotIn("do princípio ao fim", r.stdout)
+
+    # ── A e B: o runtime já está ativo antes ──────────────────────────
+
+    def test_a_processo_do_assistente_ativo_falha_antes_da_limpeza(self):
+        self.caches_legitimas()
+        antes = self.caches()
+        self.processos(1, "4242 python\n")
+        r = self.provar()
+        self.assertFalhaSemLimpar(r, "não está quiescente (antes da prova")
+        self.assertIn("4242 python", r.stderr)
+        self.assertIn("janela de", r.stderr)  # a instrução de manutenção
+        self.assertEqual(self.caches(), antes)
+
+    def test_b_unit_do_produto_ativa_ou_armada_falha(self):
+        casos = {
+            "provisionador.timer loaded active waiting Corre o provisionador\n": "provisionador.timer (active)",
+            "provisionador.service loaded activating start Provisionador\n": "provisionador.service (activating)",
+            "sincronizar@loja-a.timer loaded active waiting Sincroniza\n": "sincronizar@loja-a.timer (active)",
+            "sincronizar@loja-a.service loaded deactivating stop-sigterm Sinc\n": "sincronizar@loja-a.service (deactivating)",
+            "assistente@loja-a.timer loaded active waiting Fase 2\n": "assistente@loja-a.timer (active)",
+        }
+        for linha, esperado in casos.items():
+            with self.subTest(esperado=esperado):
+                self.unidades(self.PRE_GO + linha)
+                r = self.provar()
+                self.assertFalhaSemLimpar(r, "units do produto a correr ou armadas")
+                self.assertIn(esperado, r.stderr)
+
+    def test_b_cron_do_assistente_falha(self):
+        (self.sim / "cron").write_text("crontab /var/spool/cron/crontabs/assistente\n",
+                                       encoding="utf-8")
+        r = self.provar()
+        self.assertFalhaSemLimpar(r, "agendamentos do assistente")
+
+    # ── D e E: quiescente ───────────────────────────────────────────────
+
+    def test_d_quiescente_com_caches_legitimas_passa(self):
+        self.caches_legitimas()
+        r = self.provar()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("runtime quiescente (antes da prova)", r.stdout)
+        self.assertIn("runtime quiescente (depois da prova)", r.stdout)
+        self.assertIn("do princípio ao fim", r.stdout)
+        self.assertEqual(self.caches(), [])
+        self.assertEqual(self.importar(), "REFERENCE")
+
+    def test_e_primeiro_bootstrap_pre_go_passa_sem_parar_nada(self):
+        # Um serviço que falhou antes (sem Restart=) está parado: não bloqueia.
+        self.unidades(self.PRE_GO + "● provisionador.service loaded failed failed Provisionador\n")
+        r = self.provar()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = self.SCRIPT.read_text(encoding="utf-8")
+        inicio = t.index("# ── A janela da prova")
+        janela = t[inicio:t.index("# Carregado com `source`", inicio)]
+        codigo = "\n".join(l for l in janela.splitlines() if not l.lstrip().startswith("#"))
+        # Nada que mude o estado do operador — só as mensagens o sugerem.
+        for proibido in (r"\bkill\b", r"\bpkill\b", r"\bsc (stop|disable|kill|mask)\b",
+                         r"^\s*systemctl\b", r"\bloginctl\b", r"\bcrontab -r\b"):
+            with self.subTest(proibido=proibido):
+                self.assertNotRegex(codigo, re.compile(proibido, re.MULTILINE))
+
+    # ── leituras que falham ou não se entendem: fechado ───────────────
+
+    def test_leitura_falhada_ou_inesperada_falha_fechado(self):
+        casos = {
+            "proc_rc": ("2", "não consegui listar os processos"),
+            "cron_rc": ("2", "não consegui ler os agendamentos"),
+        }
+        for ficheiro, (valor, frase) in casos.items():
+            with self.subTest(ficheiro=ficheiro):
+                (self.sim / ficheiro).write_text(valor, encoding="utf-8")
+                try:
+                    self.assertFalhaSemLimpar(self.provar(), frase)
+                finally:
+                    (self.sim / ficheiro).unlink()
+                    (self.sim / "cont").unlink(missing_ok=True)
+        for listagem in ("provisionador.timer loaded esquisito x Desc\n",
+                         "provisionador.timer loaded\n",
+                         "Failed to connect to bus: No such file or directory\n"):
+            with self.subTest(listagem=listagem):
+                self.unidades(listagem)
+                self.assertFalhaSemLimpar(self.provar(), "formato inesperado")
+
+    def test_o_pgrep_e_lido_pelo_codigo_de_saida(self):
+        """processos_da_conta real, com um pgrep falso: 1 = nenhum, 0 = há,
+        outro = erro (fechado). Pergunta pelo UID efetivo e pelo real."""
+        casos = {("1", "1"): (0, ""), ("0", "1"): (0, "77 python"),
+                 ("1", "0"): (0, "77 python"), ("3", "1"): (2, ""), ("1", "2"): (2, "")}
+        for (rc_u, rc_U), (rc, saida) in casos.items():
+            with self.subTest(u=rc_u, U=rc_U):
+                r = self.bash(
+                    f'pgrep() {{ echo "$*" >> "{self.sim.as_posix()}/pgrep.log"; '
+                    f'case "$1" in -u) [ {rc_u} != 0 ] || echo "77 python"; return {rc_u};; '
+                    f'-U) [ {rc_U} != 0 ] || echo "77 python"; return {rc_U};; esac; }}; '
+                    f'rc=0; x="$(processos_da_conta)" || rc=$?; printf "%s|%s" "$rc" "$x"')
+                self.assertEqual(r.stdout.split("|", 1)[0], str(rc), r.stderr)
+                if rc == 0:
+                    self.assertEqual(r.stdout.split("|", 1)[1].strip(), saida)
+        chamadas = (self.sim / "pgrep.log").read_text(encoding="utf-8").splitlines()
+        self.assertIn("-u assistente -l", chamadas)
+        self.assertIn("-U assistente -l", chamadas)
+
+    def test_os_padroes_cobrem_todas_as_units_que_correm_como_assistente(self):
+        import fnmatch
+        t = self.SCRIPT.read_text(encoding="utf-8")
+        padroes = re.search(r"^UNIDADES_DO_PRODUTO=\((.*)\)$", t, re.MULTILINE).group(1)
+        padroes = [p.strip("'") for p in padroes.split()]
+        for unit in sorted((RAIZ_REPO / "deploy").glob("*.service")) + \
+                sorted((RAIZ_REPO / "deploy").glob("*.timer")):
+            texto = unit.read_text(encoding="utf-8")
+            corre_como_assistente = ("User=assistente" in texto or unit.suffix == ".timer")
+            if corre_como_assistente:
+                with self.subTest(unit=unit.name):
+                    self.assertTrue(any(fnmatch.fnmatch(unit.name, p) for p in padroes))
+
+    def test_ordem_da_janela(self):
+        t = self.SCRIPT.read_text(encoding="utf-8")
+        corpo = t[t.index("provar_payload() {"):]
+        corpo = corpo[:corpo.index("\n}\n")]
+        ordem = [corpo.index(x) for x in ("verificar_quiescencia antes", "limpar_bytecode",
+                                           "comparar_payload", "verificar_quiescencia depois",
+                                           "bytecode_por_provar", "do princípio ao fim")]
+        self.assertEqual(ordem, sorted(ordem))
 
 
 class ContaDeServico(_BashDoBootstrap):

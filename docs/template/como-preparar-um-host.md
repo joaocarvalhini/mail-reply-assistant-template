@@ -216,7 +216,7 @@ Por esta ordem, cada passo com a sua verificação:
 
 | # | O quê | Como |
 |---|---|---|
-| 1 | A árvore é o payload da referência | `comparar_payload`: cada ficheiro da referência (a `COMUNS` inteira — os `.py` da raiz como `provisionador.py` e `sincronizar.py`, os pacotes `nucleo/`, `admissao/`, `descoberta/`…, `deploy/`, `requirements.txt`, `lojas/exemplo`) existe em `/opt/assistente`, é regular e igual byte a byte. Antes da prova, `limpar_bytecode` apaga, **como `assistente`**, as caches `__pycache__/` do payload (só nas pastas da `COMUNS` e na raiz; cada uma tem de ser uma pasta verdadeira só com `.pyc` regulares — um symlink ou outro conteúdo pára sem seguir nem apagar nada). Pára com um ficheiro em falta, diferente ou symlink; com algo a mais que o runtime possa carregar (um ficheiro dentro de uma entrada da lista; qualquer bytecode — `__pycache__`, `.pyc`, `.pyo` — que a referência não tenha, incluindo `.pyc` soltos, que não se apagam; um `.py`/`.so` solto na raiz; uma pasta na raiz que o envio não conhece); ou com uma referência que não é a `COMUNS` atual. Nunca olha para `env/`, `estado/`, `lojas/<loja>` nem `.venv/`. Uma mistura de versões não é corrigida: refazer D.3.0 e D.3.2 do mesmo checkout (e retirar à mão o que sobrar de envios anteriores — o `tar -x` do `enviar.sh` nunca apaga) |
+| 1 | A árvore é o payload da referência | `comparar_payload`: cada ficheiro da referência (a `COMUNS` inteira — os `.py` da raiz como `provisionador.py` e `sincronizar.py`, os pacotes `nucleo/`, `admissao/`, `descoberta/`…, `deploy/`, `requirements.txt`, `lojas/exemplo`) existe em `/opt/assistente`, é regular e igual byte a byte. Só corre com o **runtime quiescente** (ver abaixo), confirmado antes da limpeza e depois da prova. Antes da prova, `limpar_bytecode` apaga, **como `assistente`**, as caches `__pycache__/` do payload (só nas pastas da `COMUNS` e na raiz; cada uma tem de ser uma pasta verdadeira só com `.pyc` regulares — um symlink ou outro conteúdo pára sem seguir nem apagar nada). Pára com um ficheiro em falta, diferente ou symlink; com algo a mais que o runtime possa carregar (um ficheiro dentro de uma entrada da lista; qualquer bytecode — `__pycache__`, `.pyc`, `.pyo` — que a referência não tenha, incluindo `.pyc` soltos, que não se apagam; um `.py`/`.so` solto na raiz; uma pasta na raiz que o envio não conhece); ou com uma referência que não é a `COMUNS` atual. Nunca olha para `env/`, `estado/`, `lojas/<loja>` nem `.venv/`. Uma mistura de versões não é corrigida: refazer D.3.0 e D.3.2 do mesmo checkout (e retirar à mão o que sobrar de envios anteriores — o `tar -x` do `enviar.sh` nunca apaga) |
 | 2 | `env/` 700, `estado/` 750, `estado/.host/` 700 | Criados como `assistente` (`runuser`); os modos de `env/` e `estado/.host/` convergem |
 | 3 | `.host.env` e ledger, se existirem | Só verificados: regulares, dono `assistente`, 600. Nunca lidos, criados nem corrigidos |
 | 4 | venv + requirements | `python3 -m venv` e `pip install --no-cache-dir -r requirements.txt` como `assistente`; um venv partido não é apagado |
@@ -238,9 +238,43 @@ do `x.py`, mesmo com `-B` (que só impede escrever) — um `.py` provado ao lado
 de uma cache por provar não prova nada. Depois do bootstrap voltam a aparecer
 caches legítimas (o `enviar.sh`, o `sincronizar@`, a Fase 2; o
 `provisionador.service` corre com `PYTHONDONTWRITEBYTECODE=1` e não as cria), e
-o bootstrap seguinte apaga-as outra vez: o rerun converge. Se uma aparecer
-entre a limpeza e a prova (um `sincronizar@` a arrancar nesse segundo), a
-prova pára — nunca um PASS falso — e volta-se a correr.
+o bootstrap seguinte apaga-as outra vez.
+
+**A janela da prova: runtime quiescente.** A árvore é do `assistente` e muda
+enquanto ele corre: um `.pyc` que apareça numa pasta que a prova já percorreu
+não é visto por ela, e nenhum scan (nem um segundo) fecha isso numa árvore em
+mudança. Por isso o bootstrap não tenta provar uma árvore mutável: a limpeza e
+a prova só correm com o runtime quiescente, verificado antes da limpeza e
+outra vez depois da prova —
+
+- nenhum processo com UID efetivo ou real `assistente` (`pgrep -u`/`-U`; a
+  conta é do produto e exatamente a canónica, D.3.1);
+- nenhuma unit do produto (`provisionador.*`, `sincronizar@*`, `assistente*`)
+  a correr nem armada — só `inactive` ou `failed`;
+- nenhum crontab do `assistente` nem linha de cron a correr como ele.
+
+Uma leitura que falhe ou venha num formato inesperado conta como não
+quiescente. Se não estiver quiescente, o bootstrap pára com a lista do que
+encontrou e **não para, desativa nem mata nada** por si. Depois da prova, uma
+última procura de bytecode é uma rede a mais, não a garantia.
+
+- **Pré-GO** (primeiro bootstrap e reruns antes de F.3): o
+  `provisionador.timer` está disabled e não há lojas — a janela é natural, e
+  `instalar` corre direto.
+- **Pós-GO**: o rerun continua suportado, mas pede uma janela de manutenção
+  explícita, aberta pelo operador:
+
+  ```bash
+  systemctl list-units --all 'provisionador.*' 'sincronizar@*' 'assistente*'   # o que está ativo
+  systemctl stop provisionador.timer 'sincronizar@*.timer'   # e os assistente* da Fase 2, se houver
+  systemctl is-active provisionador.service 'sincronizar@*.service'   # esperar por inactive
+  bash /root/mra-bootstrap/deploy/preparar-host.sh instalar
+  systemctl start provisionador.timer sincronizar@<slug>.timer   # os que estavam ativos
+  ```
+
+  `stop` e não `disable`: os timers continuam enabled e voltam no próximo
+  arranque. O bootstrap converge como antes, sem destruir nem desativar
+  estado.
 
 O systemctl do script passa por uma allowlist sem `enable`/`start`/`restart`,
 e nenhuma unit `assistente*@` é instalada: isso é a Fase 2 (`deploy/instalar-loja.sh`),
@@ -264,7 +298,8 @@ só avança com o G0 registado. Depois da rede e do control plane (C4, F.2):
 **Voltar a correr** depois de um envio novo: D.3.0 e D.3.2 do mesmo checkout, e
 `preparar-host.sh instalar` — prova outra vez o payload inteiro, atualiza o
 helper e as units que o commit mudou, instala requirements novos e não
-desliga nada.
+desliga nada. Pós-GO, dentro da janela de manutenção do D.3.3 (e o `enviar.sh`
+também, para o runtime não arrancar sobre um envio a meio).
 
 ---
 

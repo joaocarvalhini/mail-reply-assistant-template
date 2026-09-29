@@ -65,7 +65,7 @@ SUDOERS=/etc/sudoers.d/mail-reply-assistant
 REGRA_SUDOERS='assistente ALL=(root) NOPASSWD: /usr/local/libexec/mail-reply-assistant/ativar-sincronizar'
 DIR_UNIDADES=/etc/systemd/system
 UNIDADES=(provisionador.service provisionador.timer sincronizar@.service sincronizar@.timer)
-PACOTES=(python3 python3-venv sudo ca-certificates curl tar)
+PACOTES=(python3 python3-venv sudo ca-certificates curl tar procps)
 PYTHON_MINIMO=3.12
 SYSTEMD_MINIMO=244
 
@@ -219,8 +219,9 @@ ler_comuns() {  # <enviar.sh>
 # nenhuma. Outros processos Python voltam a criá-las depois (o enviar.sh, o
 # sincronizar@ e a Fase 2; o provisionador.service não, corre com
 # PYTHONDONTWRITEBYTECODE=1), e o bootstrap seguinte volta a apagá-las — o
-# rerun converge. Se um desses processos criar uma cache entre a limpeza e a
-# prova, a prova pára (fechada, nunca um PASS falso) e volta-se a correr.
+# rerun converge. A limpeza e a prova só correm com o runtime quiescente
+# (provar_payload): um scan não apanha o que aparece numa pasta que já
+# percorreu, por isso ninguém pode estar a escrever durante a janela.
 #
 # Só nas pastas da COMUNS e no __pycache__ da raiz (dos .py soltos); nunca em
 # env/, estado/, lojas/<loja> nem .venv/. Cada __pycache__ tem de ser uma
@@ -358,6 +359,140 @@ comparar_payload() {  # <referência> <raiz> <lista COMUNS, uma por linha>
   ok "$raiz = referência, byte a byte ($n ficheiros do payload do enviar.sh)"
 }
 
+# ── A janela da prova: runtime quiescente ────────────────────────────────────
+#
+# A árvore é do $UTILIZADOR: enquanto houver um processo dele, um .pyc (ou um
+# .py) pode aparecer numa pasta que a prova já percorreu, e a prova acaba
+# PASS sobre uma árvore que já não é a que provou. Nenhum scan resolve isso
+# numa árvore que muda durante o scan. A limpeza e a prova só correm com o
+# runtime do produto QUIESCENTE, do princípio ao fim:
+#
+#   - nenhum processo com UID efetivo ou real do $UTILIZADOR (a conta é do
+#     produto e o bootstrap já exige que seja exatamente a canónica: não há
+#     processo legítimo dela que possa correr durante a prova);
+#   - nenhuma unit do produto (as que correm como $UTILIZADOR: provisionador,
+#     sincronizar@, assistente* da Fase 2) a correr nem armada — um timer
+#     ativo arranca o runtime a meio da janela;
+#   - nenhum crontab do $UTILIZADOR, nem linha de cron a correr como ele.
+#
+# Verifica-se antes da limpeza e outra vez depois da prova; qualquer leitura
+# que falhe ou venha num formato inesperado conta como não quiescente. O
+# bootstrap NUNCA para, desativa nem mata nada para chegar aqui: num host em
+# produção, quem abre a janela de manutenção é o operador (runbook D.3.3).
+UNIDADES_DO_PRODUTO=('provisionador.*' 'sincronizar@*' 'assistente*')
+
+processos_da_conta() {  # "pid nome" de cada processo do $UTILIZADOR (UID efetivo e real)
+  local opcao rc
+  for opcao in -u -U; do
+    rc=0
+    pgrep "$opcao" "$UTILIZADOR" -l || rc=$?
+    [ "$rc" -le 1 ] || return 2  # 1 = nenhum; mais do que isso é erro
+  done
+}
+
+unidades_do_produto() {  # o `systemctl list-units` das units do produto
+  sc list-units --all --plain --no-legend --full "${UNIDADES_DO_PRODUTO[@]}"
+}
+
+agendamentos_da_conta() {  # crontabs e linhas de cron que correm como $UTILIZADOR
+  local f rc
+  for f in "/var/spool/cron/crontabs/$UTILIZADOR" "/var/spool/cron/$UTILIZADOR"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then printf 'crontab %s\n' "$f"; fi
+  done
+  for f in /etc/crontab /etc/cron.d/*; do
+    [ -f "$f" ] || continue
+    rc=0
+    grep -Eq "^[[:space:]]*[^#[:space:]].*[[:space:]]$UTILIZADOR[[:space:]]" -- "$f" || rc=$?
+    case "$rc" in
+      0) printf 'cron %s\n' "$f" ;;
+      1) ;;
+      *) return 2 ;;  # não se leu: não se declara quiescente
+    esac
+  done
+}
+
+# Do `list-units --plain --no-legend` (UNIT LOAD ACTIVE SUB …), as units que
+# não estão paradas. Só `inactive` e `failed` contam como paradas; um estado
+# que não se conhece, ou uma linha que não se entende, é erro (exit 2) — não
+# se declara quiescente o que não se leu.
+unidades_nao_paradas() {  # stdin
+  local linha unidade ativo
+  local -a campos
+  while IFS= read -r linha; do
+    read -ra campos <<< "$linha"
+    [ "${#campos[@]}" -gt 0 ] || continue
+    # Algumas versões marcam as units falhadas com um círculo à esquerda.
+    if [ "${campos[0]}" = "●" ] || [ "${campos[0]}" = "*" ]; then campos=("${campos[@]:1}"); fi
+    [ "${#campos[@]}" -ge 4 ] || return 2
+    unidade="${campos[0]}" ativo="${campos[2]}"
+    case "$unidade" in *.service|*.timer|*.socket|*.path) ;; *) return 2 ;; esac
+    case "$ativo" in
+      inactive|failed) ;;
+      active|activating|deactivating|reloading|refreshing|maintenance)
+        printf '%s (%s)\n' "$unidade" "$ativo" ;;
+      *) return 2 ;;
+    esac
+  done
+}
+
+verificar_quiescencia() {  # <antes|depois>
+  local fase="$1" processos unidades agendas
+  processos="$(processos_da_conta)" \
+    || falhar "não consegui listar os processos do $UTILIZADOR ($fase da prova): sem essa leitura não há prova."
+  unidades="$(unidades_do_produto | unidades_nao_paradas)" \
+    || falhar "não consegui ler o estado das units do produto ($fase da prova), ou veio num formato inesperado: sem essa leitura não há prova."
+  agendas="$(agendamentos_da_conta)" \
+    || falhar "não consegui ler os agendamentos do $UTILIZADOR ($fase da prova): sem essa leitura não há prova."
+  if [ -n "$processos$unidades$agendas" ]; then
+    falhar "o runtime do produto não está quiescente ($fase da prova do payload).
+${processos:+  processos do $UTILIZADOR:
+$(sed 's/^/    /' <<< "$processos")
+}${unidades:+  units do produto a correr ou armadas:
+$(sed 's/^/    /' <<< "$unidades")
+}${agendas:+  agendamentos do $UTILIZADOR:
+$(sed 's/^/    /' <<< "$agendas")
+}A limpeza e a prova só correm sem runtime: a árvore é do $UTILIZADOR e muda
+enquanto ele corre. O bootstrap não para nada por si. Abrir a janela de
+manutenção (runbook D.3.3): parar os timers do produto que estão ativos
+(systemctl stop provisionador.timer 'sincronizar@*.timer' e os assistente*),
+esperar que os serviços acabem, e voltar a correr este passo."
+  fi
+  ok "runtime quiescente ($fase da prova): nenhum processo do $UTILIZADOR, nenhuma unit do produto ativa, nenhum cron"
+}
+
+bytecode_por_provar() {  # <referência> <raiz> <lista COMUNS> — cada bytecode que a referência não tem
+  local ref="$1" raiz="$2" e f nome
+  local -a comuns
+  mapfile -t comuns <<< "$3"
+  for e in "${comuns[@]}"; do
+    [ -d "$raiz/$e" ] || continue
+    while IFS= read -r -d '' f; do
+      [ -f "$ref/${f#"$raiz"/}" ] || printf '%s\n' "$f"
+    done < <(find "$raiz/$e" \( -name __pycache__ -o -name '*.pyc' -o -name '*.pyo' \) -print0)
+  done
+  while IFS= read -r -d '' f; do
+    nome="${f##*/}"
+    [ -f "$ref/$nome" ] || printf '%s\n' "$f"
+  done < <(find "$raiz" -mindepth 1 -maxdepth 1 \( -name __pycache__ -o -name '*.pyc' -o -name '*.pyo' \) -print0)
+}
+
+# O passo 6 do `instalar`, inteiro. A garantia vem da quiescência (ninguém
+# escreve na árvore durante a janela); a última procura de bytecode é uma
+# rede a mais, não a prova.
+provar_payload() {  # <referência> <raiz> <lista COMUNS>
+  local restos
+  verificar_quiescencia antes
+  limpar_bytecode "$2" "$3"
+  comparar_payload "$1" "$2" "$3"
+  verificar_quiescencia depois
+  restos="$(bytecode_por_provar "$1" "$2" "$3")"
+  [ -z "$restos" ] \
+    || falhar "apareceu bytecode durante a prova — a janela não esteve quiescente:
+$(sed 's/^/    /' <<< "$restos")
+Rever quem escreveu na árvore antes de voltar a correr."
+  ok "payload provado com o runtime quiescente do princípio ao fim da janela"
+}
+
 # Carregado com `source` (os testes, o enviar-referencia.sh): só as
 # definições acima; nada do que se segue corre.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
@@ -422,7 +557,7 @@ if [ "${#faltam[@]}" -gt 0 ]; then
 else
   ok "${PACOTES[*]}"
 fi
-for cmd in runuser useradd visudo sudo install stat cmp; do
+for cmd in runuser useradd visudo sudo install stat cmp pgrep; do
   command -v "$cmd" >/dev/null || falhar "comando '$cmd' em falta"
 done
 
@@ -501,8 +636,7 @@ REFERENCIA="$(dirname -- "$AQUI")"
 [ -z "$(find "$REFERENCIA" \( ! -user root -o -perm /022 \) -print -quit)" ] \
   || falhar "a referência $REFERENCIA tem entradas que não são de root ou são escritas por group/other"
 comuns="$(ler_comuns "$AQUI/enviar.sh")"
-limpar_bytecode "$RAIZ" "$comuns"
-comparar_payload "$REFERENCIA" "$RAIZ" "$comuns"
+provar_payload "$REFERENCIA" "$RAIZ" "$comuns"
 # O helper, o sudoers e as units que se seguem saem de $AQUI (a referência),
 # nunca de $RAIZ: o que a comparação provou vale para AGORA, e o $UTILIZADOR
 # pode mudar a árvore a seguir.

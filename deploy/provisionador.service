@@ -15,9 +15,9 @@ WorkingDirectory=/opt/assistente
 
 # Lê env/.host.env (HOST_TOKEN + AGENTE_URL), escreve em estado/.host/
 # (ledger + lock) e prepara lojas/, estado/ e env/ das lojas provisionadas.
-# Sem __pycache__ na árvore: o preparar-host.sh apaga as caches e prova que
-# não sobra bytecode por provar; um serviço que as recriasse entre a limpeza
-# e a prova fazia o rerun falhar. Só impede escrever — ler continua igual.
+# Sem __pycache__ na árvore: o preparar-host.sh apaga as caches (com o
+# runtime parado) e prova que não sobra bytecode por provar; assim não se
+# acumulam entre bootstraps. Só impede escrever — ler continua igual.
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/provisionador.py
 
