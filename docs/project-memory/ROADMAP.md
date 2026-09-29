@@ -32,6 +32,13 @@ concluído com PASS em 14/09/2026; registo em
 É um facto de execução: não altera o âmbito aprovado nem acrescenta iniciativas,
 prioridades ou datas.
 
+## Orientação não aprovada: padrões externos
+
+[EXTERNAL-PATTERNS-AND-TOOLING.md](EXTERNAL-PATTERNS-AND-TOOLING.md) reúne
+orientação e candidatos de tooling para M4–M8 e Track S (adotar padrões antes de
+ferramentas; ROI e licença primeiro). Não é iniciativa aprovada, prioridade nem
+decisão de adoção de dependências.
+
 As decisões já aceites continuam em [decisoes/](../decisoes/); não são
 automaticamente novas iniciativas. Roadmaps de lojas, propostas antigas e
 backlog disperso não conferem aprovação para inclusão aqui.
