@@ -91,6 +91,31 @@ export interface Runtime {
   saude: 'parada' | 'degradada' | 'ok';
   regime: 'ensaio' | 'producao';
   dry_run: boolean;
+  // A marca de pausa lida do disco do host (M2-F). `null`: o host não a
+  // reporta (runtime anterior ao M2-F) — desconhecido, nunca «ativa».
+  pausada: boolean | null;
+}
+
+export type TipoComando = 'pausar' | 'retomar';
+export type EstadoComando = 'pending' | 'running' | 'succeeded' | 'failed' | 'expired';
+
+// Um comando como o control plane o mostra: o estado do TRANSPORTE. Não
+// diz se a loja está pausada — isso é o `runtime`.
+export interface Comando {
+  id: string;
+  tipo: TipoComando;
+  estado: EstadoComando;
+  tentativas: number;
+  erro: string | null;
+  criado_em: string;
+  iniciado_em: string | null;
+  terminado_em: string | null;
+  expira_em: string;
+}
+
+export interface VisaoComandos {
+  runtime: Runtime | null;
+  comandos: Comando[];
 }
 
 export interface Wizard {
@@ -132,6 +157,17 @@ export const trocarConvite = (token: string) =>
 
 export const lerWizardLoja = (storeId: string) =>
   pedir<Wizard>(`/api/lojas/${encodeURIComponent(storeId)}/wizard/loja`);
+
+export const lerComandos = (storeId: string) =>
+  pedir<VisaoComandos>(`/api/lojas/${encodeURIComponent(storeId)}/comandos`);
+
+// `chave`: idempotência do pedido. A mesma chave repetida (um retry depois
+// de uma falha de rede) dá o mesmo comando, nunca um segundo.
+export const pedirComando = (storeId: string, tipo: TipoComando, chave: string) =>
+  pedir<{ comando: Comando; replay: boolean }>(`/api/lojas/${encodeURIComponent(storeId)}/comandos`, {
+    method: 'POST',
+    body: JSON.stringify({ tipo, chave }),
+  });
 
 export const submeterWizardLoja = (
   storeId: string,
