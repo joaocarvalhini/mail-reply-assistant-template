@@ -138,9 +138,13 @@ def extrair_numero_encomenda(assunto: str, corpo: str) -> str | None:
 VERSAO_API = "2026-01"
 
 # `Order.fulfillments` é uma lista, não uma ligação: só aceita `first`, que a
-# trunca, e não tem cursor. Por isso a lista nunca se toma por completa sem
-# prova -- `fulfillmentsCount` (total exato, incluindo canceladas) é a prova,
-# e `_encomenda_de` recusa a encomenda se o total e a lista não baterem.
+# trunca ("Truncate the array result to this size"), e não tem cursor. A única
+# prova de que não há mais é pedir UM a mais do que se está disposto a aceitar:
+# se a lista volta com `limite` ou menos, o (limite+1)-ésimo não existe nesse
+# instantâneo; se volta com `limite + 1`, houve truncagem. O
+# `fulfillmentsCount` é uma verificação adicional -- a própria Shopify avisa
+# que uma escrita recente pode não estar ainda numa contagem EXACT --, nunca a
+# prova de completude.
 _CAMPOS_EXPEDICAO = """
         legacyResourceId
         displayStatus
@@ -160,20 +164,28 @@ _CAMPOS_ENCOMENDA = """
       billingAddress { firstName lastName }
       shippingAddress { zip phone }
       fulfillmentsCount { count precision }
-      fulfillments(first: 10) {""" + _CAMPOS_EXPEDICAO + """      }
 """
 
-# Uma encomenda com mais expedições do que as `first: 10` da página de
-# encomendas (raro) pede-se sozinha, com o teto mais largo. O teto não é a
-# garantia: a garantia é o `fulfillmentsCount` bater com a lista devolvida.
-_EXPEDICOES_POR_ENCOMENDA = 250
-_CONSULTA_EXPEDICOES = (
-    "query ExpedicoesDaEncomenda($id: ID!) {\n"
-    "  order(id: $id) {\n"
-    "    legacyResourceId\n"
-    "    fulfillmentsCount { count precision }\n"
-    f"    fulfillments(first: {_EXPEDICOES_POR_ENCOMENDA}) {{" + _CAMPOS_EXPEDICAO + "    }\n"
-    "  }\n"
+# Quantas expedições se aceita por encomenda: 10 na página de encomendas (o
+# custo pedido escala com isto), 250 quando uma encomenda tem mais do que 10
+# e se pede sozinha. Acima de 250 não há prova de completude e levanta.
+_EXPEDICOES_INICIAIS = 10
+_EXPEDICOES_AMPLIADAS = 250
+
+
+def _campos_encomenda(limite: int) -> str:
+    """Os campos de uma encomenda, com a lista de expedições pedida com
+    `limite + 1` (a sonda que prova, ou desmente, que `limite` chegou)."""
+    return (_CAMPOS_ENCOMENDA + f"      fulfillments(first: {limite + 1}) {{"
+            + _CAMPOS_EXPEDICAO + "      }\n")
+
+
+# Uma encomenda com mais de `_EXPEDICOES_INICIAIS` expedições volta a pedir-se
+# inteira e sozinha, com TODOS os campos: o resultado sai só desta resposta,
+# nunca de uma mistura dela com a da página (dois instantâneos diferentes).
+_CONSULTA_ENCOMENDA_COMPLETA = (
+    "query EncomendaCompleta($id: ID!) {\n"
+    "  order(id: $id) {" + _campos_encomenda(_EXPEDICOES_AMPLIADAS) + "  }\n"
     "}\n"
 )
 
@@ -185,7 +197,7 @@ _CONSULTA_ENCOMENDAS = (
     "query Encomendas($pesquisa: String!, $primeiras: Int!, $depois: String) {\n"
     "  orders(first: $primeiras, after: $depois, query: $pesquisa,\n"
     "         sortKey: PROCESSED_AT, reverse: true) {\n"
-    "    nodes {" + _CAMPOS_ENCOMENDA + "    }\n"
+    "    nodes {" + _campos_encomenda(_EXPEDICOES_INICIAIS) + "    }\n"
     "    pageInfo { hasNextPage endCursor }\n"
     "  }\n"
     "}\n"
@@ -304,6 +316,8 @@ def _objeto(valor: object) -> dict:
 
 def _inteiro(valor: object) -> int | None:
     """`legacyResourceId` é um UnsignedInt64, que o GraphQL serializa como texto."""
+    if isinstance(valor, bool):
+        return None
     try:
         return int(valor)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -394,8 +408,11 @@ def _fulfillment_de(no: object) -> dict:
     if rastreio is not None and not isinstance(rastreio, list):
         raise ErroShopify("orders: trackingInfo malformado na resposta")
     info = next((_objeto(i) for i in (rastreio or [])), {})
+    ident = _inteiro(f.get("legacyResourceId"))
+    if ident is None or ident <= 0:
+        raise ErroShopify("orders: expedição sem id válido na resposta")
     return {
-        "id": _inteiro(f.get("legacyResourceId")),
+        "id": ident,
         "tracking_number": info.get("number"),
         "tracking_company": info.get("company"),
         "tracking_url": info.get("url"),
@@ -403,7 +420,8 @@ def _fulfillment_de(no: object) -> dict:
     }
 
 
-def _encomenda_de(no: object, zona: ZoneInfo | None) -> dict:
+def _encomenda_de(no: object, zona: ZoneInfo | None,
+                  limite_expedicoes: int = _EXPEDICOES_INICIAIS) -> dict:
     """Um nó do GraphQL, no dict de encomenda que o resto do código lê.
 
     Campos estruturais -- têm de vir, senão levanta (saltar em silêncio
@@ -412,8 +430,9 @@ def _encomenda_de(no: object, zona: ZoneInfo | None) -> dict:
       legacyResourceId (inteiro), name, createdAt (ISO 8601 com offset),
       displayFulfillmentStatus, currentTotalPriceSet.shopMoney (amount e
       currencyCode), fulfillments (a lista; vazia é uma encomenda por
-      expedir, ausente não é nada) com um fulfillmentsCount EXACT que bata
-      com ela, e a chave cancelledAt (o valor null é "não cancelada"; a chave
+      expedir, ausente não é nada) com no máximo `limite_expedicoes` (mais
+      que isso é truncagem sem prova), ids válidos e distintos, e um
+      fulfillmentsCount EXACT que bata com ela, e a chave cancelledAt (o valor null é "não cancelada"; a chave
       ausente não diz nada; com valor e sem fuso da loja levanta, ver
       abaixo). displayFulfillmentStatus tem de ser um valor conhecido do enum.
     Opcionais por natureza, e ficam None: email, phone, displayFinancialStatus,
@@ -459,13 +478,20 @@ def _encomenda_de(no: object, zona: ZoneInfo | None) -> dict:
     expedicoes = n.get("fulfillments")
     if not isinstance(expedicoes, list):
         raise ErroShopify("orders: encomenda sem a lista fulfillments na resposta")
+    if len(expedicoes) > limite_expedicoes:
+        # A sonda `limite + 1` voltou cheia: há mais do que se prova ter lido.
+        raise ErroShopify("orders: mais expedições do que as que se consegue "
+                          f"provar completas ({limite_expedicoes})")
+    lidas = [_fulfillment_de(f) for f in expedicoes]
+    if len({f["id"] for f in lidas}) != len(lidas):
+        raise ErroShopify("orders: expedições com id repetido na resposta")
     contagem = _objeto(n.get("fulfillmentsCount"))
     total = contagem.get("count")
     if (isinstance(total, bool) or not isinstance(total, int)
             or contagem.get("precision") != "EXACT"):
         raise ErroShopify("orders: encomenda sem fulfillmentsCount exato na resposta")
-    if total != len(expedicoes):
-        raise ErroShopify("orders: lista de expedições incompleta na resposta")
+    if total != len(lidas):
+        raise ErroShopify("orders: fulfillmentsCount e lista de expedições discordam")
 
     faturacao = n.get("billingAddress")
     expedicao = n.get("shippingAddress")
@@ -480,7 +506,7 @@ def _encomenda_de(no: object, zona: ZoneInfo | None) -> dict:
         "cancelled_at": _no_fuso(cancelada, zona),
         "financial_status": str(financeiro).lower() if financeiro else None,
         "fulfillment_status": _ESTADO_DE_EXPEDICAO.get(estado_expedicao),
-        "fulfillments": [_fulfillment_de(f) for f in expedicoes],
+        "fulfillments": lidas,
         "customer": (
             {
                 "first_name": _objeto(faturacao).get("firstName"),
@@ -612,28 +638,28 @@ class Shopify:
             return None
         return self._zona
 
-    def _com_expedicoes_completas(self, no: object) -> object:
-        """O nó, com a lista de expedições inteira quando a página trouxe só
-        parte dela. O `first: 10` da página de encomendas trunca a lista; se o
-        total exato é maior pede-se a encomenda sozinha com o teto largo. Se
-        ainda assim o total não bater, o `_encomenda_de` recusa-a."""
+    def _instantaneo(self, no: object) -> tuple[object, int]:
+        """O nó de que se constrói a encomenda, e quantas expedições se aceita
+        nele. Se a página trouxe a sonda cheia (mais de
+        `_EXPEDICOES_INICIAIS`), a encomenda pede-se de novo, sozinha e
+        INTEIRA, e é essa segunda resposta -- só ela -- que passa a valer: os
+        campos agregados (estado, preço, cancelamento, email) e a lista têm de
+        ser do mesmo instante. Se a encomenda mudou entre as duas consultas
+        ganha a segunda, e a segunda também é validada por inteiro em
+        `_encomenda_de`; nunca se copia a lista nova para o nó velho."""
         n = _objeto(no)
         lista = n.get("fulfillments")
-        contagem = _objeto(n.get("fulfillmentsCount"))
-        total = contagem.get("count")
         ident = _inteiro(n.get("legacyResourceId"))
         if (ident is None or not isinstance(lista, list)
-                or contagem.get("precision") != "EXACT"
-                or isinstance(total, bool) or not isinstance(total, int)
-                or total <= len(lista)):
-            return no
-        dados = self._graphql(_CONSULTA_EXPEDICOES,
+                or len(lista) <= _EXPEDICOES_INICIAIS):
+            return no, _EXPEDICOES_INICIAIS
+        dados = self._graphql(_CONSULTA_ENCOMENDA_COMPLETA,
                               {"id": f"gid://shopify/Order/{ident}"})
-        completa = _objeto(dados.get("order"))
-        if _inteiro(completa.get("legacyResourceId")) != ident:
-            raise ErroShopify("orders: a encomenda das expedições não é a pedida")
-        return {**n, "fulfillments": completa.get("fulfillments"),
-                "fulfillmentsCount": completa.get("fulfillmentsCount")}
+        completa = dados.get("order")
+        if (not isinstance(completa, dict)
+                or _inteiro(completa.get("legacyResourceId")) != ident):
+            raise ErroShopify("orders: a encomenda do segundo pedido não é a pedida")
+        return completa, _EXPEDICOES_AMPLIADAS
 
     def _procurar(self, tipo: str, pesquisa: str, aceitar: Callable[[dict], bool],
                   maximo: int) -> list[dict]:
@@ -676,7 +702,8 @@ class Shopify:
                 raise ErroShopify("orders: resposta sem a lista de encomendas")
             novas = 0
             for no in nos:
-                encomenda = _encomenda_de(self._com_expedicoes_completas(no), zona)
+                no_final, limite = self._instantaneo(no)
+                encomenda = _encomenda_de(no_final, zona, limite)
                 anterior = vistas.get(encomenda["id"])
                 if anterior is not None:
                     if anterior != encomenda:

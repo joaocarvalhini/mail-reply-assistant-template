@@ -17,6 +17,7 @@ import re
 import unittest
 from types import SimpleNamespace
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -631,13 +632,10 @@ class DadosEmFalta(Base):
         with self.assertRaises(ErroShopify):
             Loja({"data": {"orders": None}}).adaptador.por_numero("21910")
 
-    def test_expedicao_sem_id_nao_impede_o_resto(self) -> None:
+    def test_expedicao_sem_id_levanta(self) -> None:
         sem_id = no(fulfillments=[{"displayStatus": "IN_TRANSIT", "trackingInfo": []}])
-        [enc] = Loja(pagina([sem_id])).adaptador.por_numero("21910")
-        [exp] = enc["fulfillments"]
-        self.assertIsNone(exp["id"])
-        self.assertIsNone(exp["tracking_number"])
-        self.assertEqual(exp["shipment_status"], "in_transit")
+        with self.assertRaises(ErroShopify):
+            Loja(pagina([sem_id])).adaptador.por_numero("21910")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -691,14 +689,9 @@ def entrega(quando: object, encomenda: str = "5001", expedicao: str = "9001") ->
     }}}
 
 
-def expedicoes_da(encomenda: str, lista: list[dict], total: int | None = None,
-                  precisao: str = "EXACT") -> dict:
-    """A resposta à consulta de uma só encomenda com todas as expedições."""
-    return {"data": {"order": {
-        "legacyResourceId": encomenda,
-        "fulfillmentsCount": contagem(len(lista) if total is None else total, precisao),
-        "fulfillments": lista,
-    }}}
+def encomenda_pedida(**over: object) -> dict:
+    """A resposta à consulta de uma só encomenda, com todos os campos."""
+    return {"data": {"order": no(**over)}}
 
 
 class DataDeEntrega(Base):
@@ -1161,64 +1154,136 @@ class PaginacaoSemAvanco(Base):
 
 
 class ExpedicoesCompletas(Base):
+    """Completude da lista de expedições: prova-se pedindo `limite + 1`, não
+    pela contagem, e os ids são válidos e distintos."""
+
     def _lista(self, n: int) -> list[dict]:
         return [expedicao(i) for i in range(1, n + 1)]
 
-    def test_a_consulta_pede_a_contagem_exata_e_a_lista(self) -> None:
-        pedido = modulo._CONSULTA_ENCOMENDAS
-        self.assertIn("fulfillmentsCount { count precision }", pedido)
-        self.assertIn("fulfillments(first: 10)", pedido)
+    def _pagina_com_sonda_cheia(self, n: int = 11, **over: object) -> dict:
+        return pagina([no(fulfillments=self._lista(n), **over)])
 
-    def test_lista_completa_nao_faz_pedidos_extra(self) -> None:
+    # a sonda ---------------------------------------------------------------
+
+    def test_a_consulta_pede_um_a_mais_do_que_o_limite_e_a_contagem(self) -> None:
+        self.assertIn(f"fulfillments(first: {modulo._EXPEDICOES_INICIAIS + 1})",
+                      modulo._CONSULTA_ENCOMENDAS)
+        self.assertIn("fulfillments(first: 11)", modulo._CONSULTA_ENCOMENDAS)
+        self.assertIn("fulfillmentsCount { count precision }", modulo._CONSULTA_ENCOMENDAS)
+        self.assertIn("fulfillments(first: 251)", modulo._CONSULTA_ENCOMENDA_COMPLETA)
+
+    def test_dez_reais_e_nenhum_undecimo_e_aceite_sem_pedidos_extra(self) -> None:
         loja = Loja(pagina([no(fulfillments=self._lista(10))]))
         [enc] = loja.adaptador.por_numero("21910")
         self.assertEqual(len(enc["fulfillments"]), 10)
         self.assertEqual(len(loja.pedidos), 1)
 
-    def test_mais_de_dez_expedicoes_pedem_a_lista_inteira(self) -> None:
-        primeiras = self._lista(10)
-        loja = Loja(
-            pagina([no(fulfillments=primeiras, fulfillmentsCount=contagem(12))]),
-            expedicoes_da("5001", self._lista(12)),
-        )
+    def test_undecimo_na_sonda_nao_deixa_aceitar_a_primeira_lista(self) -> None:
+        """A contagem da página até bate com a sonda (11), e mesmo assim a
+        lista da página não é a que vale: a encomenda pede-se inteira."""
+        loja = Loja(self._pagina_com_sonda_cheia(),
+                    encomenda_pedida(fulfillments=self._lista(11)))
         [enc] = loja.adaptador.por_numero("21910")
-        self.assertEqual([f["id"] for f in enc["fulfillments"]], list(range(9001, 9013)))
         self.assertEqual(len(loja.pedidos), 2)
         self.assertEqual(loja.pedidos[1]["variaveis"], {"id": "gid://shopify/Order/5001"})
-        self.assertRegex(loja.pedidos[1]["query"], r"^\s*query\b")
+        self.assertEqual([f["id"] for f in enc["fulfillments"]], list(range(9001, 9012)))
+
+    def test_contagem_exata_dez_mas_ha_undecimo_nao_aceita_a_lista_de_dez(self) -> None:
+        # Escrita recente ainda fora da contagem: count 10, mas a sonda trouxe 11.
+        loja = Loja(self._pagina_com_sonda_cheia(fulfillmentsCount=contagem(10)),
+                    encomenda_pedida(fulfillments=self._lista(11),
+                                     fulfillmentsCount=contagem(10)))
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("21910")
+        self.assertIn("discordam", str(erro.exception))
 
     def test_o_undecimo_fulfillment_nao_desaparece_do_resumo(self) -> None:
         onze = self._lista(10) + [expedicao(11, estado="DELIVERED")]
         loja = Loja(
-            pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(11))]),
-            expedicoes_da("5001", onze),
+            self._pagina_com_sonda_cheia(),
+            encomenda_pedida(fulfillments=onze),
             entrega("2026-08-13T14:30:00Z", expedicao="9011"),
         )
         [enc] = loja.adaptador.por_numero("21910")
         resumo = resumir_encomenda(enc, loja.adaptador, prazo_dias=14)
         self.assertIn("Código de rastreio: RR11", resumo)
-        self.assertIn("Estado do envio: entregue", resumo)
         self.assertIn("Entregue em: 2026-08-13", resumo)
         self.assertEqual(loja.pedidos[-1]["variaveis"],
                          {"id": "gid://shopify/Fulfillment/9011"})
 
-    def test_a_lista_pedida_sozinha_tambem_tem_de_estar_completa(self) -> None:
-        # 300 no total; o teto do pedido é 250: não se declara completa.
-        loja = Loja(
-            pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(300))]),
-            expedicoes_da("5001", self._lista(250), total=300),
-        )
-        with self.assertRaises(ErroShopify) as erro:
-            loja.adaptador.por_numero("21910")
-        self.assertIn("incompleta", str(erro.exception))
+    # o limite alargado -----------------------------------------------------
 
-    def test_resposta_que_continua_truncada_levanta(self) -> None:
-        loja = Loja(
-            pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(11))]),
-            expedicoes_da("5001", self._lista(10), total=11),
-        )
+    def test_duzentas_e_cinquenta_com_a_sonda_vazia_sao_aceites(self) -> None:
+        loja = Loja(self._pagina_com_sonda_cheia(),
+                    encomenda_pedida(fulfillments=self._lista(250)))
+        [enc] = loja.adaptador.por_numero("21910")
+        self.assertEqual(len(enc["fulfillments"]), 250)
+        self.assertIn("first: 251", loja.pedidos[1]["query"])
+
+    def test_limite_maximo_atingido_sem_prova_levanta(self) -> None:
+        for descricao, total in (("count_bate_com_a_sonda", 251), ("count_diz_250", 250)):
+            with self.subTest(descricao):
+                loja = Loja(self._pagina_com_sonda_cheia(),
+                            encomenda_pedida(fulfillments=self._lista(251),
+                                             fulfillmentsCount=contagem(total)))
+                with self.assertRaises(ErroShopify) as erro:
+                    loja.adaptador.por_numero("21910")
+                self.assertIn("provar", str(erro.exception))
+
+    def test_duzentas_e_cinquenta_com_count_diferente_levanta(self) -> None:
+        loja = Loja(self._pagina_com_sonda_cheia(),
+                    encomenda_pedida(fulfillments=self._lista(250),
+                                     fulfillmentsCount=contagem(251)))
         with self.assertRaises(ErroShopify):
             loja.adaptador.por_numero("21910")
+
+    def test_o_teto_nao_se_cumpre_com_o_count_a_dizer_250(self) -> None:
+        """250 devolvidas e count 250 não provam nada se houver a 251.ª: aqui
+        a sonda trouxe-a (251 entradas), e a resposta é recusada."""
+        loja = Loja(self._pagina_com_sonda_cheia(),
+                    encomenda_pedida(fulfillments=self._lista(251),
+                                     fulfillmentsCount=contagem(250)))
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("21910")
+
+    # ids -------------------------------------------------------------------
+
+    def test_ids_duplicados_com_count_coincidente_levantam(self) -> None:
+        duas = [expedicao(1), expedicao(1)]
+        with self.assertRaises(ErroShopify) as erro:
+            Loja(pagina([no(fulfillments=duas, fulfillmentsCount=contagem(2))])
+                 ).adaptador.por_numero("21910")
+        self.assertIn("repetido", str(erro.exception))
+
+    def test_id_invalido_levanta(self) -> None:
+        for invalido in (None, "", "abc", 0, "0", -3, "-3", True, "1.5", [], {}):
+            with self.subTest(repr(invalido)):
+                exp = {**expedicao(1), "legacyResourceId": invalido}
+                with self.assertRaises(ErroShopify):
+                    Loja(pagina([no(fulfillments=[exp])])).adaptador.por_numero("21910")
+        sem_chave = expedicao(1)
+        del sem_chave["legacyResourceId"]
+        with self.assertRaises(ErroShopify):
+            Loja(pagina([no(fulfillments=[sem_chave])])).adaptador.por_numero("21910")
+
+    def test_duplicados_na_sonda_nao_completam_o_limite(self) -> None:
+        # 11 entradas, mas só 10 ids distintos: nem a sonda nem a lista valem.
+        com_repetida = self._lista(10) + [expedicao(3)]
+        loja = Loja(pagina([no(fulfillments=com_repetida, fulfillmentsCount=contagem(11))]),
+                    encomenda_pedida(fulfillments=com_repetida, fulfillmentsCount=contagem(11)))
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("21910")
+        self.assertIn("repetido", str(erro.exception))
+
+    def test_duplicados_nao_contam_para_chegar_ao_limite_de_250(self) -> None:
+        # 250 entradas e count 250, mas só 200 distintas.
+        repetidas = [expedicao(1 + i % 200) for i in range(250)]
+        loja = Loja(self._pagina_com_sonda_cheia(),
+                    encomenda_pedida(fulfillments=repetidas, fulfillmentsCount=contagem(250)))
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("21910")
+
+    # a contagem como verificação adicional --------------------------------
 
     def test_contagem_que_nao_e_exata_levanta(self) -> None:
         for precisao in ("AT_LEAST", "", None, "exact"):
@@ -1241,33 +1306,163 @@ class ExpedicoesCompletas(Base):
                 with self.assertRaises(ErroShopify):
                     Loja(pagina([n])).adaptador.por_numero("21910")
 
-    def test_contagem_menor_do_que_a_lista_levanta(self) -> None:
-        with self.assertRaises(ErroShopify):
-            Loja(pagina([no(fulfillmentsCount=contagem(0))])).adaptador.por_numero("21910")
+    def test_contagem_e_lista_discordam_levanta(self) -> None:
+        for total in (0, 2):
+            with self.subTest(total):
+                with self.assertRaises(ErroShopify):
+                    Loja(pagina([no(fulfillmentsCount=contagem(total))])
+                         ).adaptador.por_numero("21910")
 
-    def test_contagem_maior_do_que_a_lista_sem_precisao_exata_nao_pede_mais(self) -> None:
-        loja = Loja(pagina([no(fulfillmentsCount=contagem(5, "AT_LEAST"))]))
+    def test_a_contagem_nao_exata_da_segunda_resposta_levanta(self) -> None:
+        loja = Loja(self._pagina_com_sonda_cheia(),
+                    encomenda_pedida(fulfillments=self._lista(11),
+                                     fulfillmentsCount=contagem(11, "AT_LEAST")))
         with self.assertRaises(ErroShopify):
             loja.adaptador.por_numero("21910")
-        self.assertEqual(len(loja.pedidos), 1)
 
-    def test_a_encomenda_das_expedicoes_tem_de_ser_a_pedida(self) -> None:
-        for resposta in (expedicoes_da("7777", self._lista(12)),
-                         {"data": {"order": None}},
-                         {"errors": [{"message": "Access denied"}]}):
-            with self.subTest(str(resposta)[:40]):
-                loja = Loja(
-                    pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(12))]),
-                    resposta)
+    def test_falha_do_segundo_pedido_levanta(self) -> None:
+        for resposta in ({"errors": [{"message": "Access denied"}]}, httpx.Response(403),
+                         {"data": None}):
+            with self.subTest(str(resposta)[:30]):
+                loja = Loja(self._pagina_com_sonda_cheia(), resposta)
                 with self.assertRaises(ErroShopify):
                     loja.adaptador.por_numero("21910")
 
     def test_so_leitura_e_sem_scope_novo(self) -> None:
-        for doc in (modulo._CONSULTA_ENCOMENDAS, modulo._CONSULTA_EXPEDICOES):
+        for doc in (modulo._CONSULTA_ENCOMENDAS, modulo._CONSULTA_ENCOMENDA_COMPLETA):
             self.assertRegex(doc, r"^\s*query\b")
             self.assertNotRegex(doc, r"(?i)\bmutation\b")
-            for proibido in ("customer", "Customer", "lineItems", "product"):
+            for proibido in ("customer", "Customer", "lineItems", "product", "events"):
                 self.assertNotIn(proibido, doc)
+
+
+class UmSoInstantaneo(Base):
+    """A encomenda final sai de UMA resposta: a segunda consulta é integral e
+    nada se copia da primeira para dentro dela."""
+
+    ZONA = ZoneInfo("Europe/Lisbon")
+
+    def _lista(self, n: int) -> list[dict]:
+        return [expedicao(i) for i in range(1, n + 1)]
+
+    def _primeira(self, **over: object) -> dict:
+        return pagina([no(fulfillments=self._lista(11), fulfillmentsCount=contagem(12),
+                          **over)])
+
+    def _resultado(self, primeira: dict, segunda: dict) -> dict:
+        [enc] = Loja(primeira, segunda).adaptador.por_numero("21910")
+        return enc
+
+    def test_a_segunda_consulta_pede_todos_os_campos_da_primeira(self) -> None:
+        def campos(doc: str) -> set[str]:
+            return set(re.findall(r"^\s{6}(\w+)", doc, re.M))
+        self.assertEqual(campos(modulo._CONSULTA_ENCOMENDAS.split("nodes {")[1]),
+                         campos(modulo._CONSULTA_ENCOMENDA_COMPLETA.split("order(id: $id) {")[1]))
+        self.assertTrue({"legacyResourceId", "name", "createdAt", "cancelledAt",
+                         "displayFulfillmentStatus", "currentTotalPriceSet",
+                         "fulfillments", "fulfillmentsCount"} <= campos(
+            modulo._CONSULTA_ENCOMENDA_COMPLETA))
+
+    def test_contagem_12_na_primeira_e_11_na_segunda_sai_da_segunda(self) -> None:
+        segunda = encomenda_pedida(fulfillments=self._lista(11), fulfillmentsCount=contagem(11))
+        enc = self._resultado(self._primeira(), segunda)
+        self.assertEqual(len(enc["fulfillments"]), 11)
+        self.assertEqual(enc, modulo._encomenda_de(segunda["data"]["order"], self.ZONA, 250))
+
+    def test_o_estado_agregado_da_segunda_e_o_que_vale(self) -> None:
+        segunda = encomenda_pedida(displayFulfillmentStatus="FULFILLED",
+                                   fulfillments=self._lista(11), fulfillmentsCount=contagem(11))
+        enc = self._resultado(self._primeira(displayFulfillmentStatus="PARTIALLY_FULFILLED"),
+                              segunda)
+        self.assertEqual(enc["fulfillment_status"], "fulfilled")
+
+    def test_preco_cancelamento_e_estados_nao_sao_os_da_primeira(self) -> None:
+        primeira = self._primeira(
+            email="primeiro@cliente.example", cancelledAt=None,
+            displayFinancialStatus="PAID",
+            currentTotalPriceSet={"shopMoney": {"amount": "45.90", "currencyCode": "EUR"}},
+            billingAddress={"firstName": "Marta", "lastName": "Exemplo"})
+        segunda = encomenda_pedida(
+            email="segundo@cliente.example", cancelledAt="2026-08-12T08:00:00Z",
+            displayFinancialStatus="REFUNDED",
+            currentTotalPriceSet={"shopMoney": {"amount": "0.00", "currencyCode": "USD"}},
+            billingAddress=None, phone=None, shippingAddress=None,
+            fulfillments=self._lista(11), fulfillmentsCount=contagem(11))
+        enc = self._resultado(primeira, segunda)
+        self.assertEqual(enc["email"], "segundo@cliente.example")
+        self.assertEqual(enc["cancelled_at"], "2026-08-12T09:00:00+01:00")
+        self.assertEqual(enc["financial_status"], "refunded")
+        self.assertEqual((enc["current_total_price"], enc["currency"]), ("0.00", "USD"))
+        self.assertIsNone(enc["customer"])
+        self.assertIsNone(enc["shipping_address"])
+        self.assertEqual(enc, modulo._encomenda_de(segunda["data"]["order"], self.ZONA, 250))
+
+    def test_o_cancelamento_que_desaparece_na_segunda_tambem_e_o_da_segunda(self) -> None:
+        enc = self._resultado(
+            self._primeira(cancelledAt="2026-08-12T08:00:00Z"),
+            encomenda_pedida(cancelledAt=None, fulfillments=self._lista(11),
+                             fulfillmentsCount=contagem(11)))
+        self.assertIsNone(enc["cancelled_at"])
+
+    def test_race_com_menos_expedicoes_na_segunda_e_um_instantaneo_coerente(self) -> None:
+        """Entre as duas consultas a encomenda perdeu expedições: a segunda
+        resposta vale inteira (10, com a sua contagem), nunca 12 de uma e o
+        resto da outra."""
+        segunda = encomenda_pedida(displayFulfillmentStatus="UNFULFILLED",
+                                   fulfillments=self._lista(10), fulfillmentsCount=contagem(10))
+        enc = self._resultado(self._primeira(), segunda)
+        self.assertEqual(len(enc["fulfillments"]), 10)
+        self.assertIsNone(enc["fulfillment_status"])
+        self.assertEqual(enc, modulo._encomenda_de(segunda["data"]["order"], self.ZONA, 250))
+
+    def test_race_com_contagem_incoerente_na_segunda_levanta(self) -> None:
+        segunda = encomenda_pedida(fulfillments=self._lista(11), fulfillmentsCount=contagem(12))
+        with self.assertRaises(ErroShopify):
+            self._resultado(self._primeira(), segunda)
+
+    def test_segunda_resposta_de_outra_encomenda_levanta(self) -> None:
+        for resposta in (encomenda_pedida(legacyResourceId="7777", fulfillments=self._lista(11),
+                                          fulfillmentsCount=contagem(11)),
+                         encomenda_pedida(legacyResourceId=None),
+                         {"data": {"order": None}}, {"data": {"order": []}},
+                         {"data": {}}):
+            with self.subTest(str(resposta)[:50]):
+                with self.assertRaises(ErroShopify):
+                    self._resultado(self._primeira(), resposta)
+
+    def test_segunda_resposta_estruturalmente_incompleta_levanta(self) -> None:
+        for campo in ("name", "createdAt", "cancelledAt", "displayFulfillmentStatus",
+                      "currentTotalPriceSet", "fulfillments", "fulfillmentsCount"):
+            with self.subTest(campo):
+                segunda = encomenda_pedida(fulfillments=self._lista(11),
+                                           fulfillmentsCount=contagem(11))
+                del segunda["data"]["order"][campo]
+                with self.assertRaises(ErroShopify):
+                    self._resultado(self._primeira(), segunda)
+
+    def test_segunda_resposta_com_estado_desconhecido_ou_data_invalida_levanta(self) -> None:
+        for over in ({"displayFulfillmentStatus": "FUTURE_STATE"}, {"createdAt": "ontem"}):
+            with self.subTest(over):
+                segunda = encomenda_pedida(fulfillments=self._lista(11),
+                                           fulfillmentsCount=contagem(11), **over)
+                with self.assertRaises(ErroShopify):
+                    self._resultado(self._primeira(), segunda)
+
+    def test_segunda_resposta_completa_e_coerente_e_aceite(self) -> None:
+        segunda = encomenda_pedida(fulfillments=self._lista(12), fulfillmentsCount=contagem(12))
+        enc = self._resultado(self._primeira(), segunda)
+        self.assertEqual(len(enc["fulfillments"]), 12)
+        self.assertEqual(enc["id"], 5001)
+
+    def test_o_dedupe_da_paginacao_ve_o_instantaneo_final(self) -> None:
+        """A mesma encomenda em duas páginas, cada uma com a sua segunda
+        consulta: o conteúdo final tem de coincidir para contar como uma só."""
+        seg = encomenda_pedida(fulfillments=self._lista(11), fulfillmentsCount=contagem(11))
+        loja = Loja(
+            pagina([no(fulfillments=self._lista(11), fulfillmentsCount=contagem(11))],
+                   seguinte="c1"), seg,
+            pagina([no(fulfillments=self._lista(11), fulfillmentsCount=contagem(11))]), seg)
+        self.assertEqual(len(loja.adaptador.por_numero("21910")), 1)
 
 
 class EstadoDeExpedicaoDesconhecido(Base):

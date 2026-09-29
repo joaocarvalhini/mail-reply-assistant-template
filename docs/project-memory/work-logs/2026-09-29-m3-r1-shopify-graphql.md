@@ -116,11 +116,8 @@ Veredicto sobre `0f81de9`: BLOCKED. Fecha-se só o que ele apontou.
   como defesa adicional.
 - **Expedições.** `Order.fulfillments` é uma *lista* (2026-01), não uma
   ligação: só aceita `first`, que trunca, e não tem cursor -- não se pagina.
-  A prova de completude é `Order.fulfillmentsCount { count precision }`
-  (`precision` = EXACT|AT_LEAST): a encomenda só é aceite com `EXACT` e
-  `count == len(fulfillments)`. Se a página trouxe só parte (`first: 10`) pede-se
-  essa encomenda sozinha (`order(id:)`, `first: 250`) e volta a exigir-se a
-  igualdade; se ainda não bater (>250, AT_LEAST, encomenda trocada) levanta.
+  *(Este mecanismo, baseado só em `fulfillmentsCount`, foi substituído no
+  terceiro re-review, abaixo.)*
   Precisam da lista inteira: `resumir_encomenda` (rastreio, transportadora,
   estado, link) e, por cada expedição `delivered`, `data_entrega`.
 - **`data_entrega` por `deliveredAt`.** Elimina a ligação de eventos (que teria
@@ -136,10 +133,42 @@ Veredicto sobre `0f81de9`: BLOCKED. Fecha-se só o que ele apontou.
 Por confirmar em dev store (fora do âmbito do patch): que `deliveredAt` vem
 preenchido quando o REST tinha um evento `delivered` (a documentação só o descreve
 numa frase; se vier null a linha da data e o prazo deixam de sair -- falha
-segura, mas há perda face ao REST); que `fulfillmentsCount` e `first: 250` são
+segura, mas há perda face ao REST); que `fulfillmentsCount` e `first: 251` são
 aceites com `read_orders` e cabem no custo (1000 pontos); e que a lista sem
 `first` não seria de facto completa (a documentação não o diz, por isso não se
 depende disso).
+
+## Terceiro re-review do Codex (29/09/2026, mesma branch)
+
+Veredicto sobre `669704a`: BLOCKED, só a completude/coerência das expedições.
+
+- **Completude não depende do count.** `count == len(lista)` não prova nada (a
+  Shopify avisa que uma escrita recente pode não estar numa contagem EXACT, e
+  a lista pode trazer ids repetidos). A prova é a sonda `limite + 1`: a página
+  pede `fulfillments(first: 11)` para aceitar até 10; se voltam ≤ 10, o 11.º não
+  existe nesse instantâneo; se volta 11, houve truncagem. Só a semântica de
+  «Truncate the array result to this size» é assumida.
+- **Segundo pedido, integral, e mesma regra.** Com a sonda cheia, a encomenda
+  pede-se sozinha (`order(id:)`, mesmos campos, `fulfillments(first: 251)`):
+  aceita-se até 250; 251 devolvidas ⇒ sem prova ⇒ `ErroShopify` (não se aceita
+  250 só porque o count diz 250). Se a API recusar o 251 (custo, limite), falha
+  igualmente fechado: caso raro, sem dados parciais.
+- **Ids.** Cada expedição tem `legacyResourceId` inteiro positivo (bool, texto,
+  0, negativo ⇒ erro) e os ids são distintos; repetidos ⇒ erro, e nunca
+  contam para completar um limite. Uma expedição sem id, antes tolerada,
+  passa a levantar.
+- **`fulfillmentsCount` fica como verificação adicional:** tem de ser EXACT e
+  igual ao número de expedições lidas, senão levanta (discordância = erro).
+- **Um só instantâneo.** A encomenda final sai *apenas* da segunda resposta,
+  validada por inteiro em `_encomenda_de` (id, nome, datas, cancelamento,
+  estado, preço, expedições, contagem) e confirmada como a mesma Order (id).
+  Nada se copia da primeira para dentro dela. Race entre as duas consultas:
+  ganha a segunda, se for coerente por si (mesmo com menos expedições);
+  incoerente ⇒ erro; nunca um híbrido.
+
+Sem alterações: `deliveredAt` (sem events), fuso, `name:#N`, `status=any`,
+scopes. A `fulfillmentsCount` e o `first: 251` continuam por confirmar em dev
+store (custo ≤ 1000 pontos; se falhar, o caso das >10 expedições escala).
 
 ## Track S — auditoria read-only (documentação oficial, 29/09/2026)
 
