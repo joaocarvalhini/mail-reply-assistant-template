@@ -6491,9 +6491,11 @@ class RestosDeDeploysAntigos(unittest.TestCase):
     GUIAO = RAIZ / "deploy" / "enviar.sh"
 
     def setUp(self) -> None:
-        for programa in ("bash", "sh"):
-            if shutil.which(programa) is None:
-                raise unittest.SkipTest(f"{programa} indisponível")
+        self.bash = shutil.which("bash")
+        if self.bash is None:
+            raise unittest.SkipTest("bash indisponível")
+        if shutil.which("sh") is None:
+            raise unittest.SkipTest("sh indisponível")
 
     def bloco(self) -> str:
         """O bloco da sonda, lido do próprio enviar.sh."""
@@ -6520,7 +6522,7 @@ class RestosDeDeploysAntigos(unittest.TestCase):
             "}\n"
             + self.bloco()
         )
-        r = subprocess.run(["bash", "-c", guiao], capture_output=True, text=True,
+        r = subprocess.run([self.bash, "-c", guiao], capture_output=True, text=True,
                            encoding="utf-8", cwd=self.RAIZ, timeout=60)
         self.assertEqual(r.returncode, 0, f"o bloco saiu com {r.returncode}: {r.stderr}")
         return r.stdout
