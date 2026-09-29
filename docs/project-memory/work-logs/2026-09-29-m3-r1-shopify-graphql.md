@@ -14,7 +14,7 @@ Codex review»). Nada aqui foi aprovado como decisão; ver «Por decidir».
 |---|---|
 | `GET orders.json?name=#N&status=any` | `orders(query: "name:#N", reverse: true)`, pág. de 10, teto 50 |
 | `GET orders.json?email=E&limit=10` | `orders(query: "email:E", reverse: true)`, teto 10 |
-| `GET orders/{id}/fulfillments/{id}/events.json` | `fulfillment(id:) { order, events(first: 50) }` |
+| `GET orders/{id}/fulfillments/{id}/events.json` | `fulfillment(id:) { order, deliveredAt }` (ver «Segundo re-review») |
 | `POST /admin/oauth/access_token` | **igual** — o endpoint OAuth não é o Admin API |
 
 Consumidores (todos inalterados): `passagem.py` (`resolver_encomenda`,
@@ -98,6 +98,49 @@ degradar para «sem datas», não falhar; (b) que o REST dava mesmo o offset da 
 precisa da base IANA do sistema (Linux: `tzdata`; Windows: pacote `tzdata`); sem
 ela o resultado é o mesmo, sem datas.
 
+## Segundo re-review do Codex (29/09/2026, mesma branch)
+
+Veredicto sobre `0f81de9`: BLOCKED. Fecha-se só o que ele apontou.
+
+- **Cancelamento conhecido não desaparece.** `cancelledAt` preenchido com o
+  fuso da loja indisponível ou inválido levanta `ErroShopify` (o contrato não
+  tem «cancelada, dia desconhecido», e `cancelled_at=None` lê-se «não
+  cancelada»). `cancelledAt` null continua «não cancelada», com ou sem fuso.
+  `resumir_encomenda` nunca omite um cancelamento: sem dia legível escreve
+  «Cancelada (data desconhecida)».
+- **Paginação que avança.** Guarda os cursores já usados (e o inicial) e recusa
+  um `endCursor` repetido (mesmo cursor, ciclo A→B→A); recusa também uma página
+  com `hasNextPage` e nenhuma encomenda nova. Deduplica por `legacyResourceId`:
+  um duplicado igual conta uma vez (não enche o `maximo`, não cria pluralidade
+  falsa); o mesmo id com conteúdo diferente levanta. O teto de páginas fica
+  como defesa adicional.
+- **Expedições.** `Order.fulfillments` é uma *lista* (2026-01), não uma
+  ligação: só aceita `first`, que trunca, e não tem cursor -- não se pagina.
+  A prova de completude é `Order.fulfillmentsCount { count precision }`
+  (`precision` = EXACT|AT_LEAST): a encomenda só é aceite com `EXACT` e
+  `count == len(fulfillments)`. Se a página trouxe só parte (`first: 10`) pede-se
+  essa encomenda sozinha (`order(id:)`, `first: 250`) e volta a exigir-se a
+  igualdade; se ainda não bater (>250, AT_LEAST, encomenda trocada) levanta.
+  Precisam da lista inteira: `resumir_encomenda` (rastreio, transportadora,
+  estado, link) e, por cada expedição `delivered`, `data_entrega`.
+- **`data_entrega` por `deliveredAt`.** Elimina a ligação de eventos (que teria
+  de se percorrer inteira para provar que não há um `DELIVERED` mais adiante);
+  ninguém mais consome eventos. `Fulfillment.deliveredAt` é `DateTime` anulável
+  («The date that this fulfillment was delivered»); null ⇒ sem data, sem prazo
+  (lado seguro). Converte-se para o dia da loja como antes.
+- **Estado desconhecido.** `displayFulfillmentStatus` tem de ser um dos 10
+  valores de `OrderDisplayFulfillmentStatus` (2026-01); qualquer outro levanta em
+  vez de virar «ainda não expedida». Mapeamento REST inalterado (fulfilled,
+  partial, restocked; os restantes conhecidos → None).
+
+Por confirmar em dev store (fora do âmbito do patch): que `deliveredAt` vem
+preenchido quando o REST tinha um evento `delivered` (a documentação só o descreve
+numa frase; se vier null a linha da data e o prazo deixam de sair -- falha
+segura, mas há perda face ao REST); que `fulfillmentsCount` e `first: 250` são
+aceites com `read_orders` e cabem no custo (1000 pontos); e que a lista sem
+`first` não seria de facto completa (a documentação não o diz, por isso não se
+depende disso).
+
 ## Track S — auditoria read-only (documentação oficial, 29/09/2026)
 
 **Facto do repo vs. requisito externo atual.**
@@ -175,5 +218,5 @@ apps «unlisted» existentes ficaram isentas (staff, 24/03/2025), as novas não.
   desta frente proibia-o) — depende de a comparação em loja real mostrar perda.
 - Se se pede `read_all_orders` para a beta.
 - Se 7.3 («os campos de identidade usados vêm no payload da encomenda») e 7.6
-  («três chamadas») devem ser corrigidas: no GraphQL há três documentos (encomendas, eventos, fuso) e a
+  («três chamadas») devem ser corrigidas: no GraphQL há quatro documentos (encomendas, expedições, entrega, fuso) e a
   identidade vem de faturação e telefone da encomenda, não do objeto `customer`.
