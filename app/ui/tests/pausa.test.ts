@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ChaveDoPedido, fraseDoPedido, vistaDaPausa } from '../src/pausa.ts';
+import { ChaveDoPedido, eDefinitivo, fraseDoPedido, vistaDaPausa } from '../src/pausa.ts';
 import type { Comando, Runtime } from '../src/api.ts';
 import { ErroApi, lerComandos, pedirComando } from '../src/api.ts';
 
@@ -108,26 +108,164 @@ test('comando concluído nunca é lido como estado: succeeded + desconhecida nã
   assert.equal(v.acao, null);
 });
 
-test('a chave de idempotência: o retry do mesmo pedido reutiliza-a', () => {
+test('a chave por omissão é um UUID v4 aceite pelo control plane', () => {
+  const chave = new ChaveDoPedido().para('loja-1', 'pausar');
+  assert.match(chave, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('a chave é da tentativa lógica: a mesma loja e tipo reutilizam-na', () => {
   let n = 0;
   const chaves = new ChaveDoPedido(() => `k${++n}`);
-  assert.equal(chaves.para('pausar'), 'k1');
-  assert.equal(chaves.para('pausar'), 'k1');
+  assert.equal(chaves.para('loja-1', 'pausar'), 'k1');
+  assert.equal(chaves.para('loja-1', 'pausar'), 'k1');
   assert.equal(n, 1);
 });
 
-test('a chave muda quando o pedido é resolvido ou muda de tipo', () => {
+test('pausar e retomar (ou outra loja) são tentativas diferentes: nunca partilham chave', () => {
   let n = 0;
   const chaves = new ChaveDoPedido(() => `k${++n}`);
-  assert.equal(chaves.para('pausar'), 'k1');
-  assert.equal(chaves.para('retomar'), 'k2');
-  chaves.resolver();
-  assert.equal(chaves.para('retomar'), 'k3');
+  assert.equal(chaves.para('loja-1', 'pausar'), 'k1');
+  assert.equal(chaves.para('loja-1', 'retomar'), 'k2');
+  assert.equal(chaves.para('loja-2', 'retomar'), 'k3');
+  assert.equal(chaves.para('loja-1', 'retomar'), 'k4');
 });
 
-test('a chave por omissão é um UUID v4 aceite pelo control plane', () => {
-  const chave = new ChaveDoPedido().para('pausar');
-  assert.match(chave, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+test('eDefinitivo: só um 4xx prova que o pedido não foi aceite', () => {
+  for (const estado of [400, 401, 403, 404, 409, 422]) {
+    assert.equal(eDefinitivo(new ErroApi(estado, 'x')), true, String(estado));
+  }
+  for (const estado of [408, 429, 500, 502, 503, 504]) {
+    assert.equal(eDefinitivo(new ErroApi(estado, 'x')), false, String(estado));
+  }
+  for (const falha of [new TypeError('Failed to fetch'), new Error('x'), null, undefined, 'x', {}]) {
+    assert.equal(eDefinitivo(falha), false);
+  }
+});
+
+type Comportamento = number | 'rede' | 'sem-comando';
+
+// Simula o control plane: o id do comando deriva da chave e, num 2xx ou num
+// 5xx, o comando nasce ANTES de a resposta chegar ao browser.
+function servidorSimulado(respostas: Comportamento[]) {
+  const corpos: Array<{ tipo: string; chave: string }> = [];
+  const comandos = new Map<string, Comando>();
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const corpo = JSON.parse(String(init.body));
+    corpos.push(corpo);
+    const comportamento = respostas.shift() ?? 201;
+    if (comportamento === 'rede') throw new TypeError('Failed to fetch');
+    if (comportamento === 'sem-comando') return new Response('{}', { status: 200 });
+    const replay = comandos.has(corpo.chave);
+    if (comportamento < 400 || comportamento >= 500) {
+      if (!replay) {
+        comandos.set(corpo.chave, comando({ id: `cmd-${comandos.size + 1}`, tipo: corpo.tipo }));
+      }
+    }
+    if (comportamento >= 400) {
+      return new Response(JSON.stringify({ erro: 'falhou' }), { status: comportamento });
+    }
+    return new Response(JSON.stringify({ comando: comandos.get(corpo.chave), replay }), {
+      status: comportamento,
+    });
+  }) as typeof fetch;
+  return { corpos, comandos };
+}
+
+function pedir(chaves: ChaveDoPedido, tipo: 'pausar' | 'retomar' = 'pausar') {
+  return chaves.executar('loja-1', tipo, (chave) => pedirComando('loja-1', tipo, chave));
+}
+
+test('5xx: o retry usa exatamente a mesma chave e colapsa no mesmo comando', async () => {
+  const { corpos, comandos } = servidorSimulado([502, 200]);
+  const chaves = new ChaveDoPedido();
+  await assert.rejects(pedir(chaves), (e: unknown) => e instanceof ErroApi && e.estado === 502);
+  const resposta = await pedir(chaves);
+  assert.equal(corpos.length, 2);
+  assert.equal(corpos[0].chave, corpos[1].chave);
+  assert.equal(resposta.replay, true);
+  assert.equal(comandos.size, 1);
+});
+
+test('erro de rede: o retry usa a mesma chave', async () => {
+  const { corpos, comandos } = servidorSimulado(['rede', 201]);
+  const chaves = new ChaveDoPedido();
+  await assert.rejects(pedir(chaves), TypeError);
+  await pedir(chaves);
+  assert.equal(corpos[0].chave, corpos[1].chave);
+  assert.equal(comandos.size, 1);
+});
+
+test('timeout/abort é ambíguo: o retry usa a mesma chave', async () => {
+  servidorSimulado([]);
+  const usadas: string[] = [];
+  const chaves = new ChaveDoPedido();
+  await assert.rejects(chaves.executar('loja-1', 'pausar', async (chave) => {
+    usadas.push(chave);
+    throw new DOMException('The operation timed out', 'TimeoutError');
+  }));
+  await chaves.executar('loja-1', 'pausar', async (chave) => { usadas.push(chave); });
+  assert.equal(usadas[0], usadas[1]);
+});
+
+test('2xx sem comando (proxy, página do Access) é ambíguo: mantém a chave', async () => {
+  const { corpos } = servidorSimulado(['sem-comando', 201]);
+  const chaves = new ChaveDoPedido();
+  await assert.rejects(pedir(chaves), /inesperada/);
+  await pedir(chaves);
+  assert.equal(corpos[0].chave, corpos[1].chave);
+});
+
+test('sucesso: o pedido lógico seguinte tem chave nova e cria outro comando', async () => {
+  const { corpos, comandos } = servidorSimulado([201, 201]);
+  const chaves = new ChaveDoPedido();
+  await pedir(chaves);
+  await pedir(chaves);
+  assert.notEqual(corpos[0].chave, corpos[1].chave);
+  assert.equal(comandos.size, 2);
+});
+
+test('um replay que devolve o comando já existente é sucesso: a chave larga-se', async () => {
+  // Resposta ambígua e depois replay 200: o clique seguinte é outra intenção,
+  // nunca um replay eterno do comando velho.
+  const { corpos } = servidorSimulado([503, 200, 201]);
+  const chaves = new ChaveDoPedido();
+  await assert.rejects(pedir(chaves));
+  await pedir(chaves);
+  await pedir(chaves);
+  assert.equal(corpos[0].chave, corpos[1].chave);
+  assert.notEqual(corpos[1].chave, corpos[2].chave);
+});
+
+test('4xx definitivo (400, 404, 409): a chave larga-se; o retry é outra tentativa', async () => {
+  for (const estado of [400, 404, 409]) {
+    const { corpos } = servidorSimulado([estado, 201]);
+    const chaves = new ChaveDoPedido();
+    await assert.rejects(pedir(chaves), (e: unknown) => e instanceof ErroApi && e.estado === estado);
+    await pedir(chaves);
+    assert.notEqual(corpos[0].chave, corpos[1].chave, String(estado));
+  }
+});
+
+test('408 e 429 não são veredicto: mantêm a chave', async () => {
+  for (const estado of [408, 429]) {
+    const { corpos } = servidorSimulado([estado, 201]);
+    const chaves = new ChaveDoPedido();
+    await assert.rejects(pedir(chaves));
+    await pedir(chaves);
+    assert.equal(corpos[0].chave, corpos[1].chave, String(estado));
+  }
+});
+
+test('pausar ambíguo seguido de retomar: retomar tem a sua própria chave', async () => {
+  const { corpos } = servidorSimulado([502, 201, 201]);
+  const chaves = new ChaveDoPedido();
+  await assert.rejects(pedir(chaves, 'pausar'));
+  await pedir(chaves, 'retomar');
+  await pedir(chaves, 'pausar');
+  assert.notEqual(corpos[0].chave, corpos[1].chave);
+  // A tentativa ambígua de pausar foi substituída por outra intenção.
+  assert.notEqual(corpos[0].chave, corpos[2].chave);
+  assert.deepEqual(corpos.map((c) => c.tipo), ['pausar', 'retomar', 'pausar']);
 });
 
 interface Chamada { url: string; init: RequestInit }

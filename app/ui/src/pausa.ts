@@ -74,12 +74,25 @@ export function fraseDoPedido(vista: VistaDaPausa): string | null {
   }
 }
 
-// A chave de idempotência do pedido em curso. Uma chave por INTENÇÃO: um
-// retry do mesmo pedido (a resposta perdeu-se na rede) reutiliza-a, e o
-// control plane devolve o mesmo comando em vez de criar um segundo. Muda
-// quando o pedido é resolvido (o servidor respondeu) ou muda o tipo.
+// Um erro do servidor que prova que o pedido NÃO foi aceite: 4xx (fechado no
+// contrato: 400 corpo/tipo/chave, 404 loja, 409 chave de outro pedido), menos
+// 408 e 429, que são «tente mais tarde», não um veredicto. Tudo o resto — rede,
+// timeout, 5xx, resposta ilegível — é AMBÍGUO: o Worker pode ter gravado o
+// comando antes de a resposta se perder.
+export function eDefinitivo(falha: unknown): boolean {
+  const estado = (falha as { estado?: unknown } | null)?.estado;
+  return typeof estado === 'number' && estado >= 400 && estado < 500
+    && estado !== 408 && estado !== 429;
+}
+
+// A chave de idempotência do pedido em curso. Uma chave por TENTATIVA LÓGICA
+// (loja + tipo): enquanto o resultado for ambíguo, o retry reutiliza-a e o
+// control plane — que deriva o id do comando de (loja, chave) — devolve o
+// mesmo comando em vez de criar um segundo. Só um desfecho definitivo a
+// larga: sucesso (também um replay, que devolve o comando já existente) ou um
+// 4xx que prova que nada foi aceite. Mudar de loja ou de tipo é outra intenção.
 export class ChaveDoPedido {
-  private emCurso: { tipo: TipoComando; chave: string } | null = null;
+  private emCurso: { loja: string; tipo: TipoComando; chave: string } | null = null;
   private readonly gerar: () => string;
 
   // Sem parameter properties: o `node --test` só remove tipos.
@@ -87,13 +100,23 @@ export class ChaveDoPedido {
     this.gerar = gerar;
   }
 
-  para(tipo: TipoComando): string {
-    if (this.emCurso?.tipo !== tipo) this.emCurso = { tipo, chave: this.gerar() };
+  para(loja: string, tipo: TipoComando): string {
+    if (this.emCurso?.loja !== loja || this.emCurso.tipo !== tipo) {
+      this.emCurso = { loja, tipo, chave: this.gerar() };
+    }
     return this.emCurso.chave;
   }
 
-  // O servidor respondeu (sucesso ou 4xx/5xx): a intenção está resolvida.
-  resolver(): void {
-    this.emCurso = null;
+  // Corre `enviar` com a chave da tentativa e decide o que fazer com ela.
+  async executar<T>(loja: string, tipo: TipoComando, enviar: (chave: string) => Promise<T>): Promise<T> {
+    const chave = this.para(loja, tipo);
+    try {
+      const resposta = await enviar(chave);
+      this.emCurso = null;
+      return resposta;
+    } catch (falha) {
+      if (eDefinitivo(falha)) this.emCurso = null;
+      throw falha;
+    }
   }
 }

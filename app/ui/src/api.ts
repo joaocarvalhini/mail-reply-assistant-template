@@ -163,11 +163,16 @@ export const lerComandos = (storeId: string) =>
 
 // `chave`: idempotência do pedido. A mesma chave repetida (um retry depois
 // de uma falha de rede) dá o mesmo comando, nunca um segundo.
-export const pedirComando = (storeId: string, tipo: TipoComando, chave: string) =>
-  pedir<{ comando: Comando; replay: boolean }>(`/api/lojas/${encodeURIComponent(storeId)}/comandos`, {
-    method: 'POST',
-    body: JSON.stringify({ tipo, chave }),
-  });
+export const pedirComando = async (storeId: string, tipo: TipoComando, chave: string) => {
+  const resposta = await pedir<{ comando: Comando; replay: boolean }>(
+    `/api/lojas/${encodeURIComponent(storeId)}/comandos`,
+    { method: 'POST', body: JSON.stringify({ tipo, chave }) },
+  );
+  // 2xx sem o comando (uma página do Access, um proxy…) não prova que o
+  // pedido foi aceite: fica ambíguo, com a mesma chave.
+  if (typeof resposta?.comando?.id !== 'string') throw new Error('Resposta inesperada do servidor.');
+  return resposta;
+};
 
 export const submeterWizardLoja = (
   storeId: string,

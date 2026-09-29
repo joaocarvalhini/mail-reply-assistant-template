@@ -7,7 +7,7 @@
 // vista volta a ler o control plane de poucos em poucos segundos.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ErroApi, lerComandos, pedirComando, type TipoComando, type VisaoComandos } from './api';
+import { lerComandos, pedirComando, type TipoComando, type VisaoComandos } from './api';
 import { ChaveDoPedido, fraseDoPedido, vistaDaPausa } from './pausa';
 
 const INTERVALO_MS = 5_000;
@@ -23,8 +23,8 @@ export function EstadoDoAssistente({ storeId }: { storeId: string }) {
   const [dados, setDados] = useState<VisaoComandos | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [aEnviar, setAEnviar] = useState(false);
-  // Repetir um pedido que ficou sem resposta (falha de rede) reutiliza a
-  // chave, e o control plane devolve o mesmo comando.
+  // Um retry depois de uma resposta ambígua (rede, timeout, 5xx) reutiliza a
+  // chave, e o control plane devolve o mesmo comando (src/pausa.ts).
   const chaves = useRef(new ChaveDoPedido());
 
   const carregar = useCallback(async () => {
@@ -51,12 +51,8 @@ export function EstadoDoAssistente({ storeId }: { storeId: string }) {
     setErro(null);
     setAEnviar(true);
     try {
-      await pedirComando(storeId, tipo, chaves.current.para(tipo));
-      chaves.current.resolver();
+      await chaves.current.executar(storeId, tipo, (chave) => pedirComando(storeId, tipo, chave));
     } catch (falha) {
-      // O servidor respondeu (4xx/5xx): a chave está resolvida. Sem resposta,
-      // fica guardada para o retry do mesmo pedido.
-      if (falha instanceof ErroApi) chaves.current.resolver();
       setErro((falha as Error).message);
     } finally {
       setAEnviar(false);
