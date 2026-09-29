@@ -779,6 +779,9 @@ não arranca.
 ---
 
 ## N · Baselines Windows-dev que NÃO se aplicam ao host Linux
+**Registado a 2026-09-29: opção (a)**, só para a beta — ver
+[a decisão](../decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md).
+
 
 O desenvolvimento e os testes correram em Windows. Estas diferenças
 significam que o M2-D é a **primeira prova real** de várias garantias:
@@ -804,7 +807,7 @@ do ensaio.
 
 | # | Lacuna | Porque importa | Decisão necessária |
 |---|---|---|---|
-| **SEG-01** | Mesmo UID para provisionador e runtime (M.1) | O runtime consegue ler o `HOST_TOKEN` | **(a)** aceitar para a beta ou **(b)** separar — gate G0 |
+| **SEG-01** | Mesmo UID para provisionador e runtime (M.1) | O runtime consegue ler o `HOST_TOKEN` | **Decidido a 2026-09-29: (a)** aceite para a beta; separar UIDs é hardening pós-beta — [decisão](../decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md) (G0) |
 | L1 | Não há ferramenta para emitir o convite: `criarClaim()` (`app/src/claims.js`) não tem caller fora dos testes | Sem convite não há loja nem job de teste (C7) | Como se cria o job de teste: script operacional novo, ou SQL manual aprovado |
 | L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar (o `wrangler.toml` adia-a para «o bootstrap do primeiro host (M2-D)») | Sem ela não há plano de agente | Aprovar a alteração ao `wrangler.toml` (`{ pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }`, forma aceite pelo guard) e o deploy |
 | L3 | Estado real das migrations na APP D1 desconhecido a partir do repo | A 0003 em falta parte o claim; a 0004/0005 partem o M2-E | Verificar C2 |
