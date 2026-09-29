@@ -1,0 +1,141 @@
+# M3-R1 — adaptador Shopify em GraphQL, e auditoria do Track S — 29/09/2026
+
+Nível 3. Registo factual da migração REST → GraphQL do `comercio/shopify.py`
+(branch `feat/m3-shopify-graphql`, a partir de `main` @ `86d4081`) e da auditoria
+read-only do Track S que se lhe seguiu. Não é fonte de verdade: o comportamento
+está em `comercio/shopify.py` e `test_shopify.py`; a intenção normativa em
+`docs/architecture/BETA-ARCHITECTURE.md` (3.1, 7.3, 7.6). Proveniência: pedido
+humano da sessão de 29/09/2026 («fechar isoladamente o requisito R1 e parar para
+Codex review»). Nada aqui foi aprovado como decisão; ver «Por decidir».
+
+## O que mudou
+
+| Antes (REST) | Depois (GraphQL) |
+|---|---|
+| `GET orders.json?name=#N&status=any` | `orders(query: "name:#N", reverse: true)`, pág. de 10, teto 50 |
+| `GET orders.json?email=E&limit=10` | `orders(query: "email:E", reverse: true)`, teto 10 |
+| `GET orders/{id}/fulfillments/{id}/events.json` | `fulfillment(id:) { order, events(first: 50) }` |
+| `POST /admin/oauth/access_token` | **igual** — o endpoint OAuth não é o Admin API |
+
+Consumidores (todos inalterados): `passagem.py` (`resolver_encomenda`,
+`encomenda`, `resumir_encomenda`, `link_admin`), `verificar.py`
+(`_obter_token`, `encomenda("0", …)`), `medir_deriva.py`, `reprocessar.py`. O
+Protocol `Comercio`, os seis métodos e o dict com as chaves do REST não mudam.
+Scope necessário: `read_orders` (o mesmo de antes; `fulfillment` e `events`
+aceitam-no). Só `query` — nenhuma `mutation`, e há um teste que o prova.
+
+## Divergências deliberadas
+
+- **`Order.customer` não é pedido.** O objeto Customer é coberto por
+  `read_customers` na documentação (`access-scopes`), que a beta não declara
+  (7.3). `customer.first_name/last_name` vêm de `billingAddress` (quem pagou;
+  não da morada de entrega, que num presente é outra pessoa) e `customer.phone`
+  de `Order.phone`. Sem morada de faturação o nome fica vazio e o sinal
+  `nome_completo_do_remetente` não dispara: falha para o lado seguro.
+- **`contact_email` passa a `None`.** O GraphQL não tem `contactEmail`; o
+  equivalente (`customer.defaultEmailAddress`) exige `read_customers`. Uma
+  encomenda cujo `contact_email` diferia do `email` deixa de casar por esse
+  segundo endereço: mais escalamentos, nunca menos.
+- **Filtros exatos por cima da pesquisa.** `name == "#N"` e `email` igual (sem
+  diferenciar maiúsculas) aplicam-se ao resultado: a pesquisa da Shopify é
+  aproximada, e o `por_email` sozinho decide o nível 3 (revela).
+- Menos dados do que o REST: sem objeto `customer` inteiro nem moradas
+  completas; só nome de faturação, telefone da encomenda, código postal e
+  telefone de expedição.
+
+## Não verificado contra uma loja real
+
+Sem credenciais nesta sessão; a documentação oficial não fecha estes pontos.
+Correr `verificar.py` e comparar REST vs GraphQL numa loja de desenvolvimento
+antes de confiar:
+
+1. sintaxe `name:#N` e exatidão (o filtro pós-pesquisa protege, mas uma
+   pesquisa que não encontre nada escala em silêncio);
+2. `orders` sem filtro inclui encomendas arquivadas e canceladas (o REST pedia
+   `status=any`; a documentação da query não diz o que é omitido);
+3. `billingAddress` nomeia o mesmo que `customer.first_name/last_name` nas
+   encomendas reais (taxa de `nome_completo_do_remetente` antes/depois);
+4. forma real do erro sem aprovação de dados protegidos (o adaptador falha
+   fechado em qualquer `errors` de topo);
+5. `requestedQueryCost` real da consulta (`ultimo_custo`); o limite por
+   consulta é 1000.
+
+## Track S — auditoria read-only (documentação oficial, 29/09/2026)
+
+**Facto do repo vs. requisito externo atual.**
+
+Satisfeito (repo): R1 em código, pendente de review e merge; só leitura;
+scopes mínimos (`read_orders`); `embedded = false`; sem `use_legacy_install_flow`.
+
+Falta tecnicamente (repo; tudo M3, nada iniciado nesta frente):
+- OAuth por authorization code + callback com `state` e HMAC. Hoje só existe o
+  `client_credentials`, que a Shopify limita a apps e lojas da mesma organização.
+- Tokens offline **expiráveis** (1 h, refresh de 90 dias): obrigatórios para apps
+  públicas em pedidos ao GraphQL Admin API a partir de 01/01/2027. O corretor de
+  credenciais (3.13) já os prevê; o adaptador ainda não renova.
+- Webhooks de conformidade (`customers/data_request`, `customers/redact`,
+  `shop/redact`) com verificação HMAC (401 se inválido) — obrigatórios a
+  qualquer app pública, mesmo sem guardar dados pessoais; falta o endpoint e as
+  `compliance_topics`. Falta também definir que dados de encomenda o registo por
+  loja retém (`confianca_encomenda`, `dossie_*` gerados pelo modelo) e como se
+  respondem os pedidos por cliente.
+- Política de privacidade publicada (não existe no repo) — R5.
+- `shopify.app.toml` de referência é o de uma app por loja: `client_id`,
+  `application_url` e `redirect_urls` vazios, sem subscrições de conformidade.
+- Versão da API `2026-01` (adaptador) vs `2026-07` (manifesto): alinhar; uma
+  submissão com API a menos de 90 dias de ser descontinuada não é aceite.
+- R4 (Billing, `appPurchaseOneTimeCreate`) e o resto de M3 fora desta frente.
+
+Administrativo / externo (humano):
+- Conta e organização Partner; criar a app com distribuição pública; declarar
+  os scopes no Partner Dashboard.
+- **Protected Customer Data:** o código lê email, telefone, nome e código
+  postal de encomendas — campos de **nível 2** (nome, morada, email, telefone).
+  A Shopify classifica encomendas e expedições como dados de cliente. Numa app
+  pública exige revisão nos dois níveis (custom apps têm-nos sempre; lojas de
+  desenvolvimento dispensam a revisão). Pede-se em API access requests →
+  Protected customer data → motivos por campo → formulário «Data protection
+  details» → submissão. Requisitos: nível 1 (mínimo necessário, transparência,
+  finalidade, retenção, cifra em repouso e em trânsito, acordos de privacidade
+  com o lojista) e nível 2 (backups cifrados, teste separado de produção, DLP,
+  acesso restrito do staff, palavras-passe fortes, registo de acessos, resposta a
+  incidentes). As páginas consultadas não tratam do envio destes dados a um
+  modelo de IA de terceiros; o formulário terá de declarar a Anthropic como
+  subprocessador.
+- **`read_all_orders`:** não declarado; é scope que exige aprovação da Shopify
+  (Partner Dashboard → API access → Access requests → justificar; declarar antes
+  de aprovado dá erro de validação). Sem ele só há os últimos 60 dias (numa loja
+  medida, ≈ 1 caso em 10 fora da janela). A 7.3 fixa `read_orders` e nada mais,
+  por isso pedi-lo é decisão humana, não deste trabalho; **não bloqueia**
+  começar a revisão.
+- Ecrã de submissão: screencast do onboarding, instruções de teste e credenciais
+  válidas, texto da listagem.
+- Tempo de revisão da Shopify (terceiro; as páginas consultadas não dão prazos).
+- Confirmar no Partner Dashboard o veículo «listagem por link direto» que a 7.6
+  assume: as páginas consultadas descrevem só três modelos (público na App Store,
+  custom, Admin descontinuado) e não descrevem distribuição pública sem listagem.
+
+Blockers para **começar** a revisão: OAuth por authorization code + tokens
+expiráveis, endpoints de conformidade, política de privacidade e app pública
+criada com `client_id` real; a decisão sobre o que se retém por cliente. Não
+bloqueiam começar o pedido de PCD nem a conta Partner, que são passos humanos
+independentes do código.
+
+Fontes (todas shopify.dev): `docs/api/admin-graphql/2026-01/objects/{Order,Customer,Fulfillment,FulfillmentEvent}`,
+`.../queries/{orders,fulfillment}`, `docs/api/usage/{access-scopes,rate-limits}`,
+`docs/apps/launch/{protected-customer-data,distribution}`,
+`docs/apps/launch/shopify-app-store/app-store-requirements`,
+`docs/apps/build/privacy-law-compliance`,
+`docs/apps/build/authentication-authorization/access-tokens/offline-access-tokens`,
+changelog «Starting April 2025, new public apps submitted to Shopify app store
+must use GraphQL». A regra é para apps públicas **submetidas à App Store**;
+apps «unlisted» existentes ficaram isentas (staff, 24/03/2025), as novas não.
+
+## Por decidir (não aprovado)
+
+- Se `contact_email`/`customer` justificam declarar `read_customers` (o pedido
+  desta frente proibia-o) — depende de a comparação em loja real mostrar perda.
+- Se se pede `read_all_orders` para a beta.
+- Se 7.3 («os campos de identidade usados vêm no payload da encomenda») e 7.6
+  («três chamadas») devem ser corrigidas: no GraphQL há dois documentos e a
+  identidade vem de faturação e telefone da encomenda, não do objeto `customer`.
