@@ -60,6 +60,44 @@ antes de confiar:
 5. `requestedQueryCost` real da consulta (`ultimo_custo`); o limite por
    consulta é 1000.
 
+## Correções do Codex re-review (29/09/2026, mesma branch)
+
+Veredicto do Codex sobre `ed03698`: BLOCKED, três blockers. O pedido humano
+delimitou-os e proibiu tocar em scopes, `read_customers`, OAuth e Protocol.
+
+- **Paginação (fail-closed).** `_procurar` só devolve quando a Shopify disse
+  `hasNextPage: false` ou quando já tem `maximo` correspondências (>1, o que
+  chega ao resolver para concluir «vários» e não depende do resto). Teto de
+  páginas com mais por ver, `pageInfo` ausente/malformado, `hasNextPage` que não
+  é booleano, ou `endCursor` ausente/vazio → `ErroShopify`. O warning
+  `shopify-paginacao-truncada` regista só `tipo` (numero|email) e `paginas`,
+  nunca o termo (pode ser o email do cliente).
+- **Forma do nó.** Estruturais (falta ⇒ `ErroShopify`): `legacyResourceId`,
+  `name`, `createdAt` (ISO 8601 com offset), a chave `cancelledAt` (o valor null
+  é «não cancelada»), `displayFulfillmentStatus`,
+  `currentTotalPriceSet.shopMoney.{amount,currencyCode}`, `fulfillments` (lista;
+  vazia é legítima). Opcionais → None: `email`, `phone`,
+  `displayFinancialStatus`, `billingAddress`, `shippingAddress`. Um Order só com
+  id e nome já se lia como «ainda não expedida».
+- **Datas.** O REST devolvia instantes com o offset da loja e os consumidores
+  cortavam o dia; o GraphQL (`DateTime`) devolve UTC. Regra: o dia civil é o do
+  fuso da loja, `shop { ianaTimezone }` (consulta própria, pedida uma vez por
+  instância), aplicado por parsing + `astimezone` — `created_at`, `cancelled_at`
+  e `data_entrega` saem no offset da loja; os consumidores leem o dia com
+  `fromisoformat`, sem cortar texto. Sem fuso (consulta falha, nome IANA
+  desconhecido) **não se inventa um**: as datas ficam None, as linhas «Feita
+  em»/«Cancelada em» e a data e o prazo de devolução não se escrevem, e as
+  opções de escolha vão sem data (só o número). Regista-se
+  `shopify-fuso-indisponivel`; a falha não fica em cache.
+- **HTTP.** Sucesso só em 2xx (também no pedido do token); 3xx → `ErroShopify`.
+
+Por confirmar em loja real: (a) que `shop { ianaTimezone }` é legível só com
+`read_orders` — a página do objeto Shop não indica scope; se não for, o efeito é
+degradar para «sem datas», não falhar; (b) que o REST dava mesmo o offset da loja
+(é o comportamento documentado da Shopify, não foi medido aqui). `zoneinfo`
+precisa da base IANA do sistema (Linux: `tzdata`; Windows: pacote `tzdata`); sem
+ela o resultado é o mesmo, sem datas.
+
 ## Track S — auditoria read-only (documentação oficial, 29/09/2026)
 
 **Facto do repo vs. requisito externo atual.**
@@ -137,5 +175,5 @@ apps «unlisted» existentes ficaram isentas (staff, 24/03/2025), as novas não.
   desta frente proibia-o) — depende de a comparação em loja real mostrar perda.
 - Se se pede `read_all_orders` para a beta.
 - Se 7.3 («os campos de identidade usados vêm no payload da encomenda») e 7.6
-  («três chamadas») devem ser corrigidas: no GraphQL há dois documentos e a
+  («três chamadas») devem ser corrigidas: no GraphQL há três documentos (encomendas, eventos, fuso) e a
   identidade vem de faturação e telefone da encomenda, não do objeto `customer`.
