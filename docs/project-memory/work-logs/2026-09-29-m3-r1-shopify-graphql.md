@@ -153,8 +153,12 @@ Veredicto sobre `669704a`: BLOCKED, só a completude/coerência das expedições
   aceita-se até 250; 251 devolvidas ⇒ sem prova ⇒ `ErroShopify` (não se aceita
   250 só porque o count diz 250). Se a API recusar o 251 (custo, limite), falha
   igualmente fechado: caso raro, sem dados parciais.
-- **Ids.** Cada expedição tem `legacyResourceId` inteiro positivo (bool, texto,
-  0, negativo ⇒ erro) e os ids são distintos; repetidos ⇒ erro, e nunca
+- **Ids.** Todo `legacyResourceId` vindo do payload (expedição, encomenda,
+  segunda resposta, resposta da entrega) passa por `_id_shopify`: UnsignedInt64
+  estrito, isto é, int real (sem bool) ou texto só de dígitos ASCII, forma
+  canónica (sem sinal, espaços, ponto, expoente nem zeros à esquerda), entre 1 e
+  2**64-1, validado antes de converter (`int(9001.9)` dava 9001). Os ids das
+  expedições são distintos; repetidos ⇒ erro, e nunca
   contam para completar um limite. Uma expedição sem id, antes tolerada,
   passa a levantar.
 - **`fulfillmentsCount` fica como verificação adicional:** tem de ser EXACT e

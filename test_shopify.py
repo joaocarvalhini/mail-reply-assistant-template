@@ -1336,6 +1336,135 @@ class ExpedicoesCompletas(Base):
                 self.assertNotIn(proibido, doc)
 
 
+class IdsDoShopify(Base):
+    """`legacyResourceId` é um UnsignedInt64, que o GraphQL serializa como
+    texto só de dígitos. Validação estrita, antes de converter: `int()` dava
+    9001 a 9001.9 e fazia passar um id que não existe."""
+
+    ACEITES = (("9001", 9001), (9001, 9001), ("1", 1), (1, 1), ("5001", 5001),
+               (str(2**64 - 1), 2**64 - 1), (2**64 - 1, 2**64 - 1))
+    REJEITADOS = (
+        9001.9, "9001.9", 9001.0, "9001.0", True, False, 0, "0", -1, "-1", "", " ",
+        " 9001 ", "9001 ", " 9001", "+9001", "9e3", "9E3", "1e3", "0x10", "9_001",
+        "9,001", "0900", "00", "9001\n", "\n9001", "abc", "9001abc", "١٢٣", "９００１", "9٠٠١", "9００１",
+        None, [], ["9001"], {}, {"id": 9001}, (9001,), b"9001", 2**64, str(2**64),
+        "9" * 40, -(2**64), float("nan"), float("inf"),
+    )
+
+    @classmethod
+    def _em_json(cls) -> list:
+        """Os rejeitados que uma resposta JSON consegue transportar."""
+        transportaveis = []
+        for valor in cls.REJEITADOS:
+            try:
+                json.dumps(valor, allow_nan=False)
+            except (TypeError, ValueError):
+                continue
+            transportaveis.append(valor)
+        return transportaveis
+
+    def test_aceita_so_inteiro_positivo_real_ou_texto_de_digitos(self) -> None:
+        for valor, esperado in self.ACEITES:
+            with self.subTest(repr(valor)):
+                self.assertEqual(modulo._id_shopify(valor), esperado)
+
+    def test_rejeita_tudo_o_resto(self) -> None:
+        for valor in self.REJEITADOS:
+            with self.subTest(repr(valor)):
+                self.assertIsNone(modulo._id_shopify(valor))
+
+    def test_o_dominio_e_o_do_unsigned_int64(self) -> None:
+        self.assertEqual(modulo._id_shopify(str(2**64 - 1)), 18446744073709551615)
+        self.assertIsNone(modulo._id_shopify(str(2**64)))
+        self.assertIsNone(modulo._id_shopify(0))
+
+    def test_o_inteiro_permissivo_do_resto_do_modulo_nao_foi_alterado(self) -> None:
+        # `_inteiro` continua a ser o de sempre para os argumentos de quem chama.
+        self.assertEqual(modulo._inteiro("9001"), 9001)
+        self.assertEqual(modulo._inteiro(9001.9), 9001)
+
+    def test_id_de_expedicao_malformado_levanta_na_pagina(self) -> None:
+        for valor in self._em_json():
+            with self.subTest(repr(valor)):
+                exp = {**expedicao(1), "legacyResourceId": valor}
+                with self.assertRaises(ErroShopify) as erro:
+                    Loja(pagina([no(fulfillments=[exp])])).adaptador.por_numero("21910")
+                self.assertIn("id válido", str(erro.exception))
+
+    def test_id_de_expedicao_malformado_levanta_na_segunda_resposta(self) -> None:
+        onze = [expedicao(i) for i in range(1, 12)]
+        onze[4] = {**onze[4], "legacyResourceId": "9005.9"}
+        loja = Loja(pagina([no(fulfillments=[expedicao(i) for i in range(1, 12)])]),
+                    encomenda_pedida(fulfillments=onze))
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("21910")
+
+    def test_9001_ponto_9_nao_colide_com_9001(self) -> None:
+        """O caso do review: duas expedições, 9001 e 9001.9, e o count a
+        bater. Antes vinham como 9001 e 9001 (ou como duas distintas)."""
+        exps = [expedicao(1), {**expedicao(2), "legacyResourceId": 9001.9}]
+        with self.assertRaises(ErroShopify):
+            Loja(pagina([no(fulfillments=exps)])).adaptador.por_numero("21910")
+        exps = [expedicao(1), {**expedicao(2), "legacyResourceId": "9001.9"}]
+        with self.assertRaises(ErroShopify):
+            Loja(pagina([no(fulfillments=exps)])).adaptador.por_numero("21910")
+
+    def test_id_de_encomenda_malformado_levanta(self) -> None:
+        for valor in self._em_json():
+            with self.subTest(repr(valor)):
+                with self.assertRaises(ErroShopify):
+                    Loja(pagina([no(legacyResourceId=valor)])).adaptador.por_numero("21910")
+
+    def test_id_malformado_na_pagina_nao_e_curado_pela_segunda_consulta(self) -> None:
+        """Um nó da página com id "5001.9" e a sonda cheia não pode virar a
+        encomenda 5001 só porque a segunda resposta, essa sim, traz um id bom:
+        o id da página já é inválido, e nem se chega a pedir a segunda."""
+        onze = [expedicao(i) for i in range(1, 12)]
+        for valor in ("5001.9", 5001.9, " 5001", "+5001", True, "05001"):
+            with self.subTest(repr(valor)):
+                loja = Loja(pagina([no(legacyResourceId=valor, fulfillments=onze)]),
+                            encomenda_pedida(fulfillments=onze))
+                with self.assertRaises(ErroShopify):
+                    loja.adaptador.por_numero("21910")
+                self.assertEqual(len(loja.pedidos), 1)
+
+    def test_id_de_encomenda_na_segunda_resposta_tem_de_ser_estrito(self) -> None:
+        primeira = pagina([no(fulfillments=[expedicao(i) for i in range(1, 12)])])
+        for valor in ("5001.9", 5001.9, True, " 5001", "05001"):
+            with self.subTest(repr(valor)):
+                segunda = encomenda_pedida(legacyResourceId=valor,
+                                           fulfillments=[expedicao(i) for i in range(1, 12)])
+                with self.assertRaises(ErroShopify):
+                    Loja(primeira, segunda).adaptador.por_numero("21910")
+
+    def test_ids_da_resposta_da_entrega_tambem_sao_estritos(self) -> None:
+        for order_id, exp_id in (("5001.9", "9001"), ("5001", "9001.9"),
+                                 (5001.0, "9001"), ("5001", True), ("5001", 9001.0),
+                                 ("5001", " 9001"), ("+5001", "9001"), ("5001", "9٠٠١"),
+                                 ("5001", "09001"), (" 5001", "9001")):
+            with self.subTest((order_id, exp_id)):
+                resposta = {"data": {"fulfillment": {
+                    "legacyResourceId": exp_id, "order": {"legacyResourceId": order_id},
+                    "deliveredAt": "2026-08-13T14:30:00Z"}}}
+                self.assertIsNone(Loja(resposta).adaptador.data_entrega(5001, 9001))
+
+    def test_ids_validos_continuam_a_dar_a_data_de_entrega(self) -> None:
+        for order_id, exp_id in (("5001", "9001"), (5001, 9001)):
+            with self.subTest((order_id, exp_id)):
+                resposta = {"data": {"fulfillment": {
+                    "legacyResourceId": exp_id, "order": {"legacyResourceId": order_id},
+                    "deliveredAt": "2026-08-13T14:30:00Z"}}}
+                self.assertEqual(Loja(resposta).adaptador.data_entrega(5001, 9001), "2026-08-13")
+
+    def test_ids_repetidos_continuam_a_levantar(self) -> None:
+        # 9001 e "9001" são o mesmo id.
+        exps = [{**expedicao(1), "legacyResourceId": 9001},
+                {**expedicao(2), "legacyResourceId": "9001"}]
+        with self.assertRaises(ErroShopify) as erro:
+            Loja(pagina([no(fulfillments=exps)])).adaptador.por_numero("21910")
+        self.assertIn("repetido", str(erro.exception))
+
+
 class UmSoInstantaneo(Base):
     """A encomenda final sai de UMA resposta: a segunda consulta é integral e
     nada se copia da primeira para dentro dela."""

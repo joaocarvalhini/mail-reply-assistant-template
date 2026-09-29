@@ -314,6 +314,29 @@ def _objeto(valor: object) -> dict:
     return valor if isinstance(valor, dict) else {}
 
 
+_UNSIGNED_INT64_MAX = 2**64 - 1
+_DIGITOS_DECIMAIS = re.compile(r"[1-9][0-9]*", re.ASCII)
+
+
+def _id_shopify(valor: object) -> int | None:
+    """Um `legacyResourceId` (UnsignedInt64) tal como o GraphQL o serializa: um
+    texto só de dígitos decimais ASCII, sem sinal, espaços, ponto, expoente nem
+    zeros à esquerda (a forma canónica: "0900" e "900" seriam dois textos para
+    o mesmo id). Aceita também um int real. Valida tudo antes de converter e
+    exige 1 <= id <= 2**64 - 1; o resto (9001.9, "9001.9", bool, "", " 9001 ",
+    "+9001", "9e3", 0, -1, None, listas, objetos) é None, nunca um id
+    aproximado -- `int(9001.9)` dava 9001 e fazia passar um id que não existe."""
+    if isinstance(valor, bool):
+        return None
+    if isinstance(valor, int):
+        inteiro = valor
+    elif isinstance(valor, str) and _DIGITOS_DECIMAIS.fullmatch(valor):
+        inteiro = int(valor)
+    else:
+        return None
+    return inteiro if 1 <= inteiro <= _UNSIGNED_INT64_MAX else None
+
+
 def _inteiro(valor: object) -> int | None:
     """`legacyResourceId` é um UnsignedInt64, que o GraphQL serializa como texto."""
     if isinstance(valor, bool):
@@ -408,8 +431,8 @@ def _fulfillment_de(no: object) -> dict:
     if rastreio is not None and not isinstance(rastreio, list):
         raise ErroShopify("orders: trackingInfo malformado na resposta")
     info = next((_objeto(i) for i in (rastreio or [])), {})
-    ident = _inteiro(f.get("legacyResourceId"))
-    if ident is None or ident <= 0:
+    ident = _id_shopify(f.get("legacyResourceId"))
+    if ident is None:
         raise ErroShopify("orders: expedição sem id válido na resposta")
     return {
         "id": ident,
@@ -443,7 +466,7 @@ def _encomenda_de(no: object, zona: ZoneInfo | None,
     if not isinstance(no, dict):
         raise ErroShopify("orders: encomenda malformada na resposta")
     n = no
-    ident = _inteiro(_exigir(n, "legacyResourceId"))
+    ident = _id_shopify(_exigir(n, "legacyResourceId"))
     nome = _exigir(n, "name")
     if ident is None or not isinstance(nome, str):
         raise ErroShopify("orders: encomenda com id ou nome inválido na resposta")
@@ -649,7 +672,7 @@ class Shopify:
         `_encomenda_de`; nunca se copia a lista nova para o nó velho."""
         n = _objeto(no)
         lista = n.get("fulfillments")
-        ident = _inteiro(n.get("legacyResourceId"))
+        ident = _id_shopify(n.get("legacyResourceId"))
         if (ident is None or not isinstance(lista, list)
                 or len(lista) <= _EXPEDICOES_INICIAIS):
             return no, _EXPEDICOES_INICIAIS
@@ -657,7 +680,7 @@ class Shopify:
                               {"id": f"gid://shopify/Order/{ident}"})
         completa = dados.get("order")
         if (not isinstance(completa, dict)
-                or _inteiro(completa.get("legacyResourceId")) != ident):
+                or _id_shopify(completa.get("legacyResourceId")) != ident):
             raise ErroShopify("orders: a encomenda do segundo pedido não é a pedida")
         return completa, _EXPEDICOES_AMPLIADAS
 
@@ -796,9 +819,9 @@ class Shopify:
             log("erro-data-entrega", encomenda=order_id, erro=str(exc))
             return None
         expedicao = _objeto(dados.get("fulfillment"))
-        if _inteiro(_objeto(expedicao.get("order")).get("legacyResourceId")) != int(order_id):
+        if _id_shopify(_objeto(expedicao.get("order")).get("legacyResourceId")) != int(order_id):
             return None
-        if _inteiro(expedicao.get("legacyResourceId")) != int(fulfillment_id):
+        if _id_shopify(expedicao.get("legacyResourceId")) != int(fulfillment_id):
             return None
         return _data_civil(_no_fuso(expedicao.get("deliveredAt"), self._fuso()))
 
