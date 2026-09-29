@@ -1,7 +1,7 @@
 ---
 title: Como preparar um host de provisionamento (ensaio M2-D)
 type: guide
-status: draft
+status: implemented
 tags:
   - template
   - operacao
@@ -14,13 +14,16 @@ tags:
 > limpo até ao primeiro provisioning real de uma loja de teste — com gates de
 > PASS/FAIL objetivos e um rollback que não destrói evidência.
 
-**Estado:** rascunho preparado sobre a base `3149697` (M2-C congelado + M2-E
-Pass 1), **antes** da integração do M2-E Pass 2. Tudo o que depende do Pass 2
-está marcado **«Gate após integração M2-E Pass 2»** e tem de ser revalidado
-contra o código congelado do M2-E antes do ensaio. O bootstrap D.3, o
-preflight e o primeiro provisioning real (F, com os gates G e R) correram num
-host real a 29/09/2026; o ensaio M2-D fechou nesse dia com PASS (H), sem a
-R8, que é opcional para o M2-D.
+**Estado:** executado e **fechado** num host real a 2026-09-29, com PASS pelos
+critérios H: C0–C8, G0–G15 e R1–R7, nenhum critério I, evidência L recolhida.
+O host correu `7bdc652` (`feat/m2-d-linux-real`), que contém o runtime do
+freeze do M2-E `8ca1760` mais alterações só do M2-D — ver
+[a decisão do freeze](../decisoes/2026-09-29-freeze-m2-e.md). As marcas
+**«Gate após integração M2-E Pass 2»** ao longo do documento assinalam o que
+dependia do Pass 2; ficou provado contra esse freeze (R1–R7). Continua aberta
+a R8 (opcional para o M2-D, obrigatória antes de duas lojas no mesmo host) e
+as lacunas da secção «Lacunas e decisões». Registo da execução:
+[work log](../project-memory/work-logs/2026-09-29-m2-d-host-bootstrap.md).
 
 **Autoridade:** o código e a configuração mandam (`provisionador.py`,
 `nucleo/livro.py`, `deploy/`, `app/`). A arquitetura está em
@@ -75,7 +78,7 @@ registada** (quem, quando, evidência) antes do passo F.
 | # | Precondição | Como verificar (read-only) | Responsável |
 |---|---|---|---|
 | C0 | **Decisão SEG-01 registada** (secção M.1) | Registo escrito: quem aprovou, data, opção (a) ou (b) | Humano |
-| C1 | M2-E congelado; o código a enviar é esse commit | `git log -1 --oneline` no checkout de envio = commit do freeze | Operador |
+| C1 | O runtime M2-E do código a enviar é o do freeze `8ca1760` ([decisão](../decisoes/2026-09-29-freeze-m2-e.md)). Commits posteriores são aceites se não mudarem esse runtime e só trouxerem alterações do M2-D (deploy/bootstrap/hardening) | O freeze é antecessor do checkout de envio (`git merge-base --is-ancestor 8ca1760 HEAD`) e nenhum `.py` de runtime difere fora de `deploy/` e dos testes (`git diff 8ca1760 HEAD -- '*.py' ':!deploy/' ':!test_*.py'` vazio); o que mudar em `deploy/` fica documentado | Operador |
 | C2 | Migrations 0001–0005 aplicadas à APP D1 real | Em `app/`: `npx wrangler d1 migrations list mail-reply-assistant-app --remote` → «No migrations to apply» | Operador |
 | C3 | Worker com o código do freeze deployado | Painel Cloudflare / `npx wrangler deployments list` | Operador |
 | C4 | Rota do plano de agente configurada: `agente.mailreplyassistant.com/v1/*`, **path-qualified, nunca `custom_domain`**, e registo DNS proxied para o hostname | `wrangler.toml` com a rota; em `app/`: `npm test` (o `tests/wrangler-agente.test.js` recusa qualquer forma insegura); smoke G2 | Operador + aprovação |
@@ -825,26 +828,35 @@ significam que o M2-D é a **primeira prova real** de várias garantias:
 
 ---
 
-## Lacunas e decisões pendentes
+## Lacunas e decisões
 
-Registadas, **não resolvidas** aqui. Cada uma precisa de dono e decisão antes
-do ensaio.
+Estado a 2026-09-29, depois do ensaio M2-D fechado num host real. A evidência
+de cada fecho está no
+[work log](../project-memory/work-logs/2026-09-29-m2-d-host-bootstrap.md).
+
+### Fechadas
+
+| # | Lacuna | Como fechou |
+|---|---|---|
+| **SEG-01** | Mesmo UID para provisionador e runtime (M.1) | **Decidido a 2026-09-29: (a)** aceite para a beta; separar UIDs é hardening pós-beta — [decisão](../decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md) (G0) |
+| L1 | Não havia ferramenta para emitir o convite (`criarClaim()` sem caller fora dos testes) | `app/scripts/emitir-convite.mjs` (fluxo C7 do `app/README.md`). No ensaio, o job de teste nasceu pelo ciclo de recuperação canónico da loja de teste (passo «Loja» → `provisionamento.job_recriado`), sem SQL em `provisioning_jobs` |
+| L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar | Rota path-qualified e DNS proxied em produção, Worker M2 deployado; C4 e G2 → `401` JSON |
+| L3 | Estado real das migrations na APP D1 desconhecido | C2: `d1_migrations` 0001–0005, nenhuma pendente |
+| L4 | O bootstrap único do host (`deploy/preparar-host.sh` + `deploy/enviar-referencia.sh`, D.3) nunca tinha corrido num host real | Corrido a 2026-09-29 (Ubuntu 26.04.1, `7bdc652`): D.3.1/D.3.3 verdes, `pre` e `pre --rede` PASS |
+| L9 | Resposta de claim perdida — risco aceite (~35 min) | Risco aceite, sem ação; não ocorreu no ensaio (claim e conclusão em 3 s) |
+| L10 | `ProtectSystem=strict` + `sudo` + `systemctl enable` nunca exercitados juntos | O passo `sincronizar_timer` correu pelo helper via `sudo` e o G10 deu os dois timers `enabled`/`active`, sem units falhadas (também depois de reboot) |
+| L11 | Tudo o que é Pass 2 por revalidar contra o código congelado | R1–R7 PASS contra o freeze `8ca1760` ([decisão](../decisoes/2026-09-29-freeze-m2-e.md)); a R8 continua aberta (abaixo) |
+
+### Abertas
 
 | # | Lacuna | Porque importa | Decisão necessária |
 |---|---|---|---|
-| **SEG-01** | Mesmo UID para provisionador e runtime (M.1) | O runtime consegue ler o `HOST_TOKEN` | **Decidido a 2026-09-29: (a)** aceite para a beta; separar UIDs é hardening pós-beta — [decisão](../decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md) (G0) |
-| L1 | Não há ferramenta para emitir o convite: `criarClaim()` (`app/src/claims.js`) não tem caller fora dos testes | Sem convite não há loja nem job de teste (C7) | Como se cria o job de teste: script operacional novo, ou SQL manual aprovado |
-| L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar (o `wrangler.toml` adia-a para «o bootstrap do primeiro host (M2-D)») | Sem ela não há plano de agente | Aprovar a alteração ao `wrangler.toml` (`{ pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }`, forma aceite pelo guard) e o deploy |
-| L3 | Estado real das migrations na APP D1 desconhecido a partir do repo | A 0003 em falta parte o claim; a 0004/0005 partem o M2-E | Verificar C2 |
-| L4 | O bootstrap único do host passou a `deploy/preparar-host.sh` + `deploy/enviar-referencia.sh` (D.3), com testes estáticos e comportamentais (funções em bash, árvores temporárias) em `test_verificar_host.py`. Corrido pela primeira vez num host real a 29/09/2026 (Ubuntu 26.04.1, `7bdc652`): D.3.1/D.3.3 verdes e `pre` PASS | Foi a primeira execução contra systemd, sudo e apt reais | Fechada para o bootstrap: D.3.1/D.3.3 e o `pre` verde |
-| L5 | BETA-ARCHITECTURE §7.2 diz «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Divergência doc ↔ código (o código manda) | Atualizar a §7.2 depois do freeze (não feito aqui) |
-| L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para o M2-D |
-| L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1 |
-| L8 | Pool `beta` partilhado: o host reclama qualquer job `pending` | Um host de ensaio podia provisionar uma loja real | C6 obrigatório; ou pool dedicado ao ensaio (implica criar o job nesse pool — hoje só `POOL_PADRAO`) |
-| L9 | Resposta de claim perdida — risco aceite (~35 min) | Um ensaio pode parecer parado | Nenhuma; esperar o recuo antes de declarar FAIL por timeout |
-| L10 | `ProtectSystem=strict` + `sudo` + `systemctl enable` nunca exercitados juntos | O último passo pode falhar só em Linux | Nenhuma prévia; G10 prova-o. Se falhar, é decisão de desenho (não improvisar no host) |
-| L11 | Tudo o que é Pass 2 (R1–R8, o `AGENTE_URL` no env da loja) | Os comandos só se escrevem contra o código congelado | Revalidar este documento depois do freeze do M2-E |
-| L12 | O `nucleo/livro.py` não tem acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | O G5 lê o ledger em `mode=ro` por fora do dono, e o preflight não o pode verificar | Acrescentar `abrir_para_leitura()` ao dono do ledger (fora desta branch: `nucleo/` está a ser tocado pelo M2-E) |
+| **R8** | G15 ao vivo com uma segunda loja de teste (o token da loja A recebe `404`/`403` sobre dados da B) | Não bloqueia o M2-D (opcional pelos critérios H), mas **bloqueia pôr uma segunda loja no mesmo host** | Correr a R8 antes da segunda loja num host |
+| L5 | BETA-ARCHITECTURE §7.2 diz «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Divergência doc ↔ código (o código manda) | Atualizar a §7.2 (não feito aqui) |
+| L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para a beta (no ensaio o rollback não foi preciso; a aceitação não está registada) |
+| L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1. No ensaio, cada SQL manual (revogar um `HOST_TOKEN` pré-GO; passar o job M1 vencido a `expired`, com audit) teve aprovação humana caso a caso |
+| L8 | Pool `beta` partilhado: o host reclama qualquer job `pending` | Um host de ensaio podia provisionar uma loja real | C6 obrigatório (aplicado no ensaio); ou pool dedicado ao ensaio (implica criar o job nesse pool — hoje só `POOL_PADRAO`) |
+| L12 | O `nucleo/livro.py` não tem acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | O G5 lê o ledger em `mode=ro` por fora do dono, e o preflight não o pode verificar | Acrescentar `abrir_para_leitura()` ao dono do ledger |
 | L13 | Não há forma suportada de atualizar o runtime de um host depois do GO: o `preparar-host.sh` é só pré-GO (D.3) | O runtime corre de uma árvore gravável pelo `assistente`, que nenhuma sequência de verificações prova estável; um host em produção fica no código do seu bootstrap | Pós-beta: releases imutáveis root-owned (uma pasta por release, só leitura para o `assistente`), com publicação e troca controladas (ex.: symlink `current` trocado por root com o runtime parado) — desenho à parte, não aprovado |
 
 ## Related
