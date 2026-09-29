@@ -6594,6 +6594,196 @@ class RestosDeDeploysAntigos(unittest.TestCase):
                 self.assertNotIn(destrutivo, bloco)
 
 
+class ConfirmacaoPosEnvio(unittest.TestCase):
+    """A confirmação depois do envio: a impressão digital remota tem de bater
+    com a local, e o único estado em que ela pode faltar é um host novo por
+    instalar.
+
+    Encontrado no primeiro bootstrap numa VPS limpa (runbook D.3.2): entre o
+    `preparar-host.sh base` e o `instalar` ainda não há .venv, a impressão
+    remota não corria, e o enviar.sh saía com erro depois de o código ter
+    chegado -- o runbook não se completava. Aí a confirmação é o `instalar`
+    (comparar_payload, byte a byte contra a referência root-owned). Em
+    qualquer outro estado, sem impressão digital continua a ser erro.
+
+    Corre o bloco a sério com o ssh simulado, como RestosDeDeploysAntigos; a
+    impressão remota é simulada pelo venv da árvore: sem .venv/bin/python não
+    há impressão, e com ele é o que lá estiver escrito.
+    """
+
+    RAIZ = Path(__file__).parent
+    GUIAO = RAIZ / "deploy" / "enviar.sh"
+    LOCAL = "aaaaaaaaaaaa"
+
+    def setUp(self) -> None:
+        self.bash = shutil.which("bash")
+        if self.bash is None:
+            raise unittest.SkipTest("bash indisponível")
+        if shutil.which("sh") is None:
+            raise unittest.SkipTest("sh indisponível")
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.tmp = Path(pasta.name)
+        self.raiz = self.tmp / "opt-assistente"
+        self.ref = self.tmp / "mra-bootstrap"
+        # Um host depois do `base` e do envio: a árvore com o payload, a
+        # referência, e nada do que o `instalar` cria.
+        (self.raiz / "nucleo").mkdir(parents=True)
+        (self.raiz / "assistente.py").write_text("# codigo", encoding="utf-8")
+        (self.ref / "deploy").mkdir(parents=True)
+
+    def bloco(self) -> str:
+        """Da sonda até à sonda de restos, lido do próprio enviar.sh."""
+        guiao = self.GUIAO.read_text(encoding="utf-8").replace("\r\n", "\n")
+        bloco = guiao.partition("SONDA_POR_INSTALAR='")[2].partition('ANTIGOS="docs')[0]
+        self.assertTrue(bloco, "não encontrei o bloco da confirmação no enviar.sh")
+        return "SONDA_POR_INSTALAR='" + bloco
+
+    def venv(self, impressao: str) -> None:
+        """Um venv cujo python imprime `impressao` ('' = corre e falha)."""
+        (self.raiz / ".venv" / "bin").mkdir(parents=True)
+        (self.raiz / ".venv" / "bin" / "python").write_text(impressao, encoding="utf-8")
+
+    def correr(self, lojas: str = "lojas/exemplo", remota_antes: str = "",
+               destino: Path | None = None, estado_ssh: int = 0):
+        destino = destino or self.raiz
+        guiao = (
+            "set -euo pipefail\n"
+            f"SERVIDOR=root@servidor-de-teste\nDESTINO='{destino.as_posix()}'\n"
+            f"RAIZ_DO_BOOTSTRAP='{self.raiz.as_posix()}'\n"
+            f"REFERENCIA_DO_BOOTSTRAP='{self.ref.as_posix()}'\n"
+            f"LOJAS=({lojas})\n"
+            f"local_impressao={self.LOCAL}\nremota_impressao='{remota_antes}'\n"
+            "ssh() {\n"
+            f"  if [ {estado_ssh} -ne 0 ]; then return {estado_ssh}; fi\n"
+            '  shift\n  sh -c "$1"\n'
+            "}\n"
+            "impressao_remota() {\n"
+            '  [ -f "$DESTINO/.venv/bin/python" ] || return 1\n'
+            '  i="$(cat "$DESTINO/.venv/bin/python")"\n'
+            '  [ -n "$i" ] || return 1\n'
+            '  echo "$i"\n'
+            "}\n"
+            + self.bloco()
+        )
+        r = subprocess.run([self.bash, "-c", guiao], capture_output=True, text=True,
+                           encoding="utf-8", cwd=self.RAIZ, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    def assertErro(self, estado: int, saida: str) -> None:
+        self.assertEqual(estado, 1, saida)
+        self.assertIn("ERRO", saida)
+        self.assertNotIn("Enviado", saida)
+
+    # ── o host novo por instalar ───────────────────────────────────────
+
+    def test_host_novo_sem_venv_segue_para_o_instalar(self) -> None:
+        estado, saida = self.correr()
+        self.assertEqual(estado, 0, saida)
+        self.assertIn("NÃO confirmado aqui", saida)
+        self.assertIn("preparar-host.sh instalar", saida)
+        self.assertNotIn("Enviado e confirmado", saida)
+        self.assertNotIn("ERRO", saida)
+
+    def test_host_novo_aceita_a_barra_final_do_molde(self) -> None:
+        estado, saida = self.correr(lojas="lojas/exemplo/")
+        self.assertEqual(estado, 0, saida)
+        self.assertIn("NÃO confirmado aqui", saida)
+
+    # ── o host com venv: o comportamento de sempre ─────────────────────
+
+    def test_host_com_venv_funcional_confirma_pela_impressao(self) -> None:
+        self.venv(self.LOCAL)
+        estado, saida = self.correr()
+        self.assertEqual(estado, 0, saida)
+        self.assertIn("Enviado e confirmado", saida)
+        self.assertNotIn("NÃO confirmado", saida)
+
+    def test_venv_que_falha_e_erro(self) -> None:
+        """O erro real: o venv existe e a impressão não sai. Não é um host por
+        instalar, e não passa por um."""
+        self.venv("")
+        estado, saida = self.correr()
+        self.assertErro(estado, saida)
+        self.assertIn("Rever o venv", saida)
+
+    def test_impressao_diferente_e_erro(self) -> None:
+        """O caso original de 02/09: o envio saiu sem erro e o conteúdo não
+        mudou."""
+        self.venv("bbbbbbbbbbbb")
+        estado, saida = self.correr(remota_antes="bbbbbbbbbbbb")
+        self.assertErro(estado, saida)
+
+    def test_venv_partido_nao_e_host_novo(self) -> None:
+        (self.raiz / ".venv").mkdir()  # partido: sem bin/python
+        estado, saida = self.correr()
+        self.assertErro(estado, saida)
+
+    # ── o que não é um host por instalar, sem venv ─────────────────────
+
+    def test_instalar_a_meio_e_erro(self) -> None:
+        """env/ e estado/ nascem no `instalar` antes do venv: com eles, o venv
+        devia existir."""
+        for pasta in ("env", "estado"):
+            with self.subTest(pasta=pasta):
+                (self.raiz / pasta).mkdir()
+                estado, saida = self.correr()
+                self.assertErro(estado, saida)
+                (self.raiz / pasta).rmdir()
+
+    def test_sem_referencia_e_erro(self) -> None:
+        """Sem a referência não há `instalar` que prove o envio."""
+        (self.ref / "deploy").rmdir()
+        self.ref.rmdir()
+        estado, saida = self.correr()
+        self.assertErro(estado, saida)
+
+    def test_outra_loja_e_erro(self) -> None:
+        """O `instalar` só prova a COMUNS: uma loja fora do molde ficava por
+        confirmar."""
+        for lojas in ("lojas/cliente", "lojas/exemplo lojas/cliente"):
+            with self.subTest(lojas=lojas):
+                estado, saida = self.correr(lojas=lojas)
+                self.assertErro(estado, saida)
+
+    def test_outro_destino_e_erro(self) -> None:
+        """O `instalar` prova a RAIZ dele, não um DESTINO qualquer."""
+        outro = self.tmp / "outro"
+        outro.mkdir()
+        estado, saida = self.correr(destino=outro)
+        self.assertErro(estado, saida)
+
+    def test_ssh_que_falha_na_sonda_e_erro(self) -> None:
+        """Um servidor que não respondeu não é um host por instalar."""
+        estado, saida = self.correr(estado_ssh=255)
+        self.assertErro(estado, saida)
+
+    # ── paridade com o bootstrap ───────────────────────────────────────
+
+    def test_raiz_e_referencia_sao_as_do_bootstrap(self) -> None:
+        guiao = self.GUIAO.read_text(encoding="utf-8")
+        preparar = (self.RAIZ / "deploy" / "preparar-host.sh").read_text(encoding="utf-8")
+        referencia = (self.RAIZ / "deploy" / "enviar-referencia.sh").read_text(encoding="utf-8")
+        self.assertIn("\nRAIZ_DO_BOOTSTRAP=/opt/assistente\n", guiao.replace("\r\n", "\n"))
+        self.assertIn("\nRAIZ=/opt/assistente\n", preparar.replace("\r\n", "\n"))
+        self.assertIn("\nREFERENCIA_DO_BOOTSTRAP=/root/mra-bootstrap\n", guiao.replace("\r\n", "\n"))
+        self.assertIn("R=/root/mra-bootstrap", referencia)
+
+    def test_a_sonda_olha_para_o_que_o_instalar_cria(self) -> None:
+        preparar = (self.RAIZ / "deploy" / "preparar-host.sh").read_text(encoding="utf-8")
+        for criado in ('pasta_da_app "$RAIZ/env"', 'pasta_da_app "$RAIZ/estado"',
+                       'VENV="$RAIZ/.venv"'):
+            self.assertIn(criado, preparar)
+        self.assertIn("for caminho in .venv env estado; do", self.bloco())
+
+    def test_a_sonda_nunca_escreve_nada(self) -> None:
+        sonda = self.bloco().partition("host_por_instalar()")[0]
+        for destrutivo in ("rm ", "mkdir", "unlink", "mv ", "truncate", ">", "touch",
+                           "chown", "chmod", "python"):
+            with self.subTest(comando=destrutivo.strip()):
+                self.assertNotIn(destrutivo, sonda)
+
+
 class SqlNumSitioSo(unittest.TestCase):
     """Cada base tem um único módulo dono do seu SQL.
 

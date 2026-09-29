@@ -205,8 +205,13 @@ SERVIDOR=root@<ip-do-host> LOJA_DIR=lojas/exemplo deploy/enviar.sh
 ```
 
 Corre os testes e a triagem localmente **antes** de enviar e faz `chown -R
-assistente:assistente /opt/assistente`. A impressão digital remota falha neste
-primeiro envio (ainda não há venv) — é informativa, não é gate.
+assistente:assistente /opt/assistente`. A impressão digital remota não corre
+neste primeiro envio (ainda não há venv), e a confirmação pós-envio passa para
+o D.3.3: o `enviar.sh` termina com «Enviado, mas NÃO confirmado aqui» só num
+host por instalar — `LOJA_DIR=lojas/exemplo`, a referência em
+`/root/mra-bootstrap` e nenhum de `.venv`, `env/`, `estado/` em
+`/opt/assistente` —, e o `instalar` prova o payload byte a byte antes de
+escrever. Em qualquer outro estado, sem impressão digital é erro.
 
 **D.3.3 · Instalar** (no host, como root):
 
