@@ -9666,6 +9666,58 @@ class PausaDaLoja(unittest.TestCase):
         self.assertEqual(pausa.pasta_de(self.RAIZ),
                          pasta_de_estado(self.RAIZ, criar=False))
 
+    # ── a guarda do trabalho agendado ────────────────────────────────────
+
+    def _nunca(self, *_a: object, **_k: object) -> None:
+        raise AssertionError("uma loja pausada chegou à base ou à rede")
+
+    def _pausada(self, correr, ferramenta: str) -> None:
+        self.marcar()
+        with patch("nucleo.pausa.log") as log:
+            with self.assertRaises(SystemExit) as saida:
+                correr()
+        self.assertEqual(saida.exception.code, 0)
+        log.assert_called_once_with("pausada", ferramenta=ferramenta)
+        self.assertFalse(self.cfg.db.exists())
+
+    def test_a_passagem_nao_corre_com_a_loja_pausada(self) -> None:
+        with patch.object(passagem, "carregar_config", lambda *a, **k: self.cfg), \
+             patch.object(passagem, "confirmar_costuras", self._nunca), \
+             patch.object(passagem, "abrir_db", self._nunca), \
+             patch.object(passagem, "criar_correio", self._nunca):
+            self._pausada(lambda: passagem.main([]), "passagem")
+
+    def test_o_aquecer_nao_chama_o_modelo_com_a_loja_pausada(self) -> None:
+        with patch.object(aquecer.a, "carregar_config", lambda *a, **k: self.cfg), \
+             patch.object(aquecer.a, "abrir_db", self._nunca), \
+             patch.object(aquecer.a, "criar_modelo", self._nunca):
+            self._pausada(lambda: aquecer.main(["--forcar"]), "aquecer")
+
+    def test_as_perguntas_nao_correm_com_a_loja_pausada(self) -> None:
+        import aprender
+        with patch.object(aprender.a, "carregar_ambiente", lambda: None), \
+             patch.object(aprender.a, "carregar_config", lambda *a, **k: self.cfg), \
+             patch.object(aprender.a, "abrir_db", self._nunca), \
+             patch.object(aprender.a, "criar_correio", self._nunca):
+            self._pausada(lambda: aprender.main(["--perguntar", "3"]), "perguntas")
+
+    def test_o_fecho_do_ciclo_nao_le_a_caixa_com_a_loja_pausada(self) -> None:
+        import medir_deriva
+        with patch.object(medir_deriva.a, "carregar_config", lambda *a, **k: self.cfg), \
+             patch.object(medir_deriva.a, "criar_correio", self._nunca):
+            self._pausada(lambda: medir_deriva.main(["--fechar-ciclo", "--json"]),
+                          "fechar-ciclo")
+
+    def test_sem_marca_a_guarda_deixa_passar(self) -> None:
+        from nucleo import pausa
+        pausa.sair_se_pausada(self.RAIZ, "passagem")  # não levanta
+
+    def test_a_manutencao_continua_com_a_loja_pausada(self) -> None:
+        """Cópia da base e purga RGPD: locais, sem caixa nem modelo — parar a
+        purga acumulava correspondência de clientes além da janela."""
+        fonte = Path(__file__).with_name("manutencao.py").read_text(encoding="utf-8")
+        self.assertNotIn("pausa", fonte)
+
     # ── o relato ─────────────────────────────────────────────────────────
 
     def test_o_situacao_1_relata_a_marca_mesmo_sem_base(self) -> None:

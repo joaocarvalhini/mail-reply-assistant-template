@@ -87,6 +87,7 @@ from difflib import SequenceMatcher
 
 import assistente as a
 import casos_antigos as ca
+from nucleo.pausa import sair_se_pausada
 
 _LIMIAR_TAL_E_QUAL = 90.0
 
@@ -323,6 +324,9 @@ def main(argv: list[str] | None = None) -> int:
 
     a.saida_utf8()
     cfg = a.carregar_config(True)
+    if args.fechar_ciclo:
+        # Pausada (M2-F): o fecho do ciclo lê a caixa do lojista.
+        sair_se_pausada(cfg.raiz, "fechar-ciclo")
     # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
     # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
     graph = a.criar_correio(cfg)
