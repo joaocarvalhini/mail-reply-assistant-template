@@ -47,3 +47,13 @@ Próximo milestone: **M2 — Provisioning + Runtime Sync**.
 Antes de qualquer provisionamento escrever num host real, mantém-se o gate E4: auditoria do host e de `/opt/assistente`.
 
 Este Work Log não faz merge para `main`.
+
+## Fecho (2026-09-29)
+
+- **M1 E3 CLOSED** em 2026-09-29, sem repetir o smoke acima.
+- Decisão aprovada por João Carvalho (2026-09-29, âmbito: critério de fecho de
+  M1): `app.*` + Access + APP D1 real fecham M1; `agente.*` passa a gate de M2.
+  Canónico: emenda na linha E3 de `docs/decisoes/2026-09-17-beta-self-service-first.md`.
+- O risco residual do fragmento `#token` herdado no URL do Access **não foi
+  observado** neste smoke.
+- Fecho canónico: commit `fab0536`.
