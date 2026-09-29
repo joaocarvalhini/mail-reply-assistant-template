@@ -137,6 +137,16 @@ def extrair_numero_encomenda(assunto: str, corpo: str) -> str | None:
 
 VERSAO_API = "2026-01"
 
+# `Order.fulfillments` é uma lista, não uma ligação: só aceita `first`, que a
+# trunca, e não tem cursor. Por isso a lista nunca se toma por completa sem
+# prova -- `fulfillmentsCount` (total exato, incluindo canceladas) é a prova,
+# e `_encomenda_de` recusa a encomenda se o total e a lista não baterem.
+_CAMPOS_EXPEDICAO = """
+        legacyResourceId
+        displayStatus
+        trackingInfo(first: 1) { number company url }
+"""
+
 _CAMPOS_ENCOMENDA = """
       legacyResourceId
       name
@@ -149,12 +159,23 @@ _CAMPOS_ENCOMENDA = """
       currentTotalPriceSet { shopMoney { amount currencyCode } }
       billingAddress { firstName lastName }
       shippingAddress { zip phone }
-      fulfillments(first: 10) {
-        legacyResourceId
-        displayStatus
-        trackingInfo(first: 1) { number company url }
-      }
+      fulfillmentsCount { count precision }
+      fulfillments(first: 10) {""" + _CAMPOS_EXPEDICAO + """      }
 """
+
+# Uma encomenda com mais expedições do que as `first: 10` da página de
+# encomendas (raro) pede-se sozinha, com o teto mais largo. O teto não é a
+# garantia: a garantia é o `fulfillmentsCount` bater com a lista devolvida.
+_EXPEDICOES_POR_ENCOMENDA = 250
+_CONSULTA_EXPEDICOES = (
+    "query ExpedicoesDaEncomenda($id: ID!) {\n"
+    "  order(id: $id) {\n"
+    "    legacyResourceId\n"
+    "    fulfillmentsCount { count precision }\n"
+    f"    fulfillments(first: {_EXPEDICOES_POR_ENCOMENDA}) {{" + _CAMPOS_EXPEDICAO + "    }\n"
+    "  }\n"
+    "}\n"
+)
 
 # `reverse: true` porque o REST devolvia a mais recente primeiro, e o nível 3
 # de resolver_encomenda() fala de "uma encomenda recente". O `first` é baixo
@@ -179,16 +200,19 @@ query FusoDaLoja {
 }
 """
 
-# O histórico de eventos da transportadora, de uma só expedição. O REST ia a
-# /orders/{id}/fulfillments/{id}/events; aqui a expedição pede-se pelo id e
-# confirma-se que é desta encomenda, para o par (order_id, fulfillment_id)
-# continuar a significar o mesmo.
-_CONSULTA_EVENTOS = """
-query EventosDaExpedicao($id: ID!) {
+# A data de entrega de uma só expedição. O REST ia buscá-la ao histórico de
+# eventos (/orders/{id}/fulfillments/{id}/events) e escolhia o `delivered`; o
+# GraphQL tem-na na própria expedição, `deliveredAt`, e o histórico de
+# eventos -- uma ligação paginada que teria de se percorrer inteira para
+# provar que não há um `DELIVERED` mais adiante -- deixa de ser preciso.
+# Confirma-se que a expedição é desta encomenda, para o par (order_id,
+# fulfillment_id) continuar a significar o mesmo.
+_CONSULTA_ENTREGA = """
+query EntregaDaExpedicao($id: ID!) {
   fulfillment(id: $id) {
     legacyResourceId
     order { legacyResourceId }
-    events(first: 50, sortKey: HAPPENED_AT) { nodes { status happenedAt } }
+    deliveredAt
   }
 }
 """
@@ -222,13 +246,23 @@ _ESTADO_DO_ENVIO = {
     "FAILURE": "failure",
 }
 
-# O REST só distinguia estes três; tudo o resto (por expedir, em curso, em
-# espera, agendada) era `null`, que o resumo escreve como "ainda não expedida".
+# O REST só distinguia estes três; os restantes valores conhecidos (por expedir,
+# em curso, em espera, agendada, ...) eram `null`, que o resumo escreve como
+# "ainda não expedida".
 _ESTADO_DE_EXPEDICAO = {
     "FULFILLED": "fulfilled",
     "PARTIALLY_FULFILLED": "partial",
     "RESTOCKED": "restocked",
 }
+# Todos os valores de OrderDisplayFulfillmentStatus na 2026-01. Um valor fora
+# desta lista levanta: converter um estado que não se conhece em "ainda não
+# expedida" era transformar desconhecido em facto. Se a Shopify acrescentar um,
+# falha alto e escala até alguém o classificar aqui.
+_ESTADOS_DE_EXPEDICAO_CONHECIDOS = frozenset({
+    *_ESTADO_DE_EXPEDICAO,
+    "IN_PROGRESS", "ON_HOLD", "OPEN", "PENDING_FULFILLMENT",
+    "REQUEST_DECLINED", "SCHEDULED", "UNFULFILLED",
+})
 
 _TERMO_SEGURO = re.compile(r"[\w#.@+\-]+")
 
@@ -378,8 +412,10 @@ def _encomenda_de(no: object, zona: ZoneInfo | None) -> dict:
       legacyResourceId (inteiro), name, createdAt (ISO 8601 com offset),
       displayFulfillmentStatus, currentTotalPriceSet.shopMoney (amount e
       currencyCode), fulfillments (a lista; vazia é uma encomenda por
-      expedir, ausente não é nada), e a chave cancelledAt (o valor null é
-      "não cancelada"; a chave ausente não diz nada).
+      expedir, ausente não é nada) com um fulfillmentsCount EXACT que bata
+      com ela, e a chave cancelledAt (o valor null é "não cancelada"; a chave
+      ausente não diz nada; com valor e sem fuso da loja levanta, ver
+      abaixo). displayFulfillmentStatus tem de ser um valor conhecido do enum.
     Opcionais por natureza, e ficam None: email, phone, displayFinancialStatus,
     billingAddress, shippingAddress -- o prompt está escrito para não adivinhar.
 
@@ -402,9 +438,18 @@ def _encomenda_de(no: object, zona: ZoneInfo | None) -> dict:
     if cancelada is not None and _instante(cancelada) is None:
         raise ErroShopify("orders: cancelledAt não é um instante ISO 8601 com offset")
 
+    if cancelada is not None and zona is None:
+        # Cancelada é um facto que se sabe; o dia é que não. Devolver
+        # cancelled_at=None diria "não cancelada", que é o contrário, e o
+        # contrato não tem como dizer "cancelada, dia desconhecido".
+        raise ErroShopify("orders: encomenda cancelada e o fuso da loja é "
+                          "desconhecido, o dia do cancelamento não se pode dizer")
+
     estado_expedicao = _exigir(n, "displayFulfillmentStatus")
-    if not isinstance(estado_expedicao, str):
-        raise ErroShopify("orders: displayFulfillmentStatus malformado na resposta")
+    if (not isinstance(estado_expedicao, str)
+            or estado_expedicao not in _ESTADOS_DE_EXPEDICAO_CONHECIDOS):
+        raise ErroShopify("orders: displayFulfillmentStatus desconhecido "
+                          f"({str(estado_expedicao)[:40]!r})")
 
     preco = _objeto(_objeto(n.get("currentTotalPriceSet")).get("shopMoney"))
     valor, moeda = preco.get("amount"), preco.get("currencyCode")
@@ -414,6 +459,13 @@ def _encomenda_de(no: object, zona: ZoneInfo | None) -> dict:
     expedicoes = n.get("fulfillments")
     if not isinstance(expedicoes, list):
         raise ErroShopify("orders: encomenda sem a lista fulfillments na resposta")
+    contagem = _objeto(n.get("fulfillmentsCount"))
+    total = contagem.get("count")
+    if (isinstance(total, bool) or not isinstance(total, int)
+            or contagem.get("precision") != "EXACT"):
+        raise ErroShopify("orders: encomenda sem fulfillmentsCount exato na resposta")
+    if total != len(expedicoes):
+        raise ErroShopify("orders: lista de expedições incompleta na resposta")
 
     faturacao = n.get("billingAddress")
     expedicao = n.get("shippingAddress")
@@ -560,6 +612,29 @@ class Shopify:
             return None
         return self._zona
 
+    def _com_expedicoes_completas(self, no: object) -> object:
+        """O nó, com a lista de expedições inteira quando a página trouxe só
+        parte dela. O `first: 10` da página de encomendas trunca a lista; se o
+        total exato é maior pede-se a encomenda sozinha com o teto largo. Se
+        ainda assim o total não bater, o `_encomenda_de` recusa-a."""
+        n = _objeto(no)
+        lista = n.get("fulfillments")
+        contagem = _objeto(n.get("fulfillmentsCount"))
+        total = contagem.get("count")
+        ident = _inteiro(n.get("legacyResourceId"))
+        if (ident is None or not isinstance(lista, list)
+                or contagem.get("precision") != "EXACT"
+                or isinstance(total, bool) or not isinstance(total, int)
+                or total <= len(lista)):
+            return no
+        dados = self._graphql(_CONSULTA_EXPEDICOES,
+                              {"id": f"gid://shopify/Order/{ident}"})
+        completa = _objeto(dados.get("order"))
+        if _inteiro(completa.get("legacyResourceId")) != ident:
+            raise ErroShopify("orders: a encomenda das expedições não é a pedida")
+        return {**n, "fulfillments": completa.get("fulfillments"),
+                "fulfillmentsCount": completa.get("fulfillmentsCount")}
+
     def _procurar(self, tipo: str, pesquisa: str, aceitar: Callable[[dict], bool],
                   maximo: int) -> list[dict]:
         """As encomendas que a pesquisa devolve e o filtro exato aceita, até
@@ -573,14 +648,21 @@ class Shopify:
 
         Falha para o lado seguro: só devolve quando provou que percorreu o
         conjunto -- a Shopify disse que não há página seguinte -- ou quando já
-        tem `maximo` (>1) correspondências, que basta para o resolver_encomenda()
-        concluir "vários candidatos" e não muda com o que vier a seguir. Chegar
-        ao teto de páginas com mais por ver, ou um pageInfo que não se
-        consegue ler, levanta: uma lista truncada lida como completa fazia
-        acreditar que só existia uma encomenda. O `tipo` é só para o registo;
-        o termo da pesquisa pode ser o email de um cliente e não vai para lá.
+        tem `maximo` (>1) correspondências *distintas*, que basta para o
+        resolver_encomenda() concluir "vários candidatos" e não muda com o que
+        vier a seguir. Levanta se: chegou ao teto de páginas com mais por ver;
+        o pageInfo não se consegue ler; o cursor seguinte já foi usado (a
+        paginação não avança); uma página com mais por ver não trouxe nenhuma
+        encomenda nova; ou a mesma encomenda voltou com conteúdo diferente.
+        Uma encomenda que reaparece igual conta uma vez só -- senão um cursor
+        que não avança enchia o `maximo` de repetidas, e isso era uma
+        pluralidade falsa. O teto de páginas fica como defesa adicional.
+        O `tipo` é só para o registo; o termo da pesquisa pode ser o email de
+        um cliente e não vai para lá.
         """
         encontradas: list[dict] = []
+        vistas: dict[int, dict] = {}
+        cursores: set[str | None] = {None}
         cursor: str | None = None
         zona = self._fuso()
         for _ in range(_PAGINAS_MAX):
@@ -592,8 +674,17 @@ class Shopify:
             nos = ligacao.get("nodes")
             if not isinstance(nos, list):
                 raise ErroShopify("orders: resposta sem a lista de encomendas")
+            novas = 0
             for no in nos:
-                encomenda = _encomenda_de(no, zona)
+                encomenda = _encomenda_de(self._com_expedicoes_completas(no), zona)
+                anterior = vistas.get(encomenda["id"])
+                if anterior is not None:
+                    if anterior != encomenda:
+                        raise ErroShopify(
+                            "orders: a mesma encomenda voltou com conteúdo diferente")
+                    continue
+                vistas[encomenda["id"]] = encomenda
+                novas += 1
                 if aceitar(encomenda):
                     encontradas.append(encomenda)
                     if len(encontradas) >= maximo:
@@ -607,6 +698,11 @@ class Shopify:
             cursor = pagina.get("endCursor")
             if not isinstance(cursor, str) or not cursor:
                 raise ErroShopify("orders: página seguinte sem cursor")
+            if cursor in cursores:
+                raise ErroShopify("orders: cursor repetido, a paginação não avança")
+            if not novas:
+                raise ErroShopify("orders: página com mais por ver e sem encomendas novas")
+            cursores.add(cursor)
         log("shopify-paginacao-truncada", tipo=tipo, paginas=_PAGINAS_MAX)
         raise ErroShopify(
             f"orders: pesquisa por {tipo} truncada ao fim de {_PAGINAS_MAX} páginas"
@@ -650,21 +746,23 @@ class Shopify:
         return f"https://admin.shopify.com/store/{loja}/orders/{ident}"
 
     def data_entrega(self, order_id: int, fulfillment_id: int) -> str | None:
-        """Data real de entrega, a partir do histórico de eventos da
-        transportadora -- o fulfillment em si só tem um estado
-        ("delivered"), sem data própria; "created_at" é quando a etiqueta
-        foi criada, não quando chegou ao cliente. Visto em produção,
+        """Data real de entrega, a partir do `deliveredAt` da expedição -- o
+        estado ("delivered") não tem data própria, e "created_at" é quando a
+        etiqueta foi criada, não quando chegou ao cliente. Visto em produção,
         21/08/2026: sem isto, uma resposta confundiu a data da encomenda com
         a de entrega e citou um prazo errado com ar de certeza.
 
-        Uma falha da Shopify aqui devolve None, como sempre devolveu: a
-        encomenda continua a ser mostrada, só sem a linha da data.
+        O `deliveredAt` vem em UTC e converte-se para o dia da loja (ver
+        `_no_fuso`). Sem `deliveredAt`, sem instante legível ou sem fuso da
+        loja não há data -- e sem data não há prazo de devolução, que é o lado
+        seguro. Uma falha da Shopify aqui devolve None, como sempre devolveu:
+        a encomenda continua a ser mostrada, só sem a linha da data.
         """
         if _inteiro(order_id) is None or _inteiro(fulfillment_id) is None:
             return None
         try:
             dados = self._graphql(
-                _CONSULTA_EVENTOS,
+                _CONSULTA_ENTREGA,
                 {"id": f"gid://shopify/Fulfillment/{int(fulfillment_id)}"},
             )
         except ErroShopify as exc:
@@ -673,16 +771,9 @@ class Shopify:
         expedicao = _objeto(dados.get("fulfillment"))
         if _inteiro(_objeto(expedicao.get("order")).get("legacyResourceId")) != int(order_id):
             return None
-        eventos = _objeto(expedicao.get("events")).get("nodes") or []
-        for evento in eventos:
-            if _objeto(evento).get("status") == "DELIVERED":
-                # O dia em que chegou, para o cliente, é o da loja: o
-                # `happenedAt` vem em UTC e é convertido antes de se tirar a
-                # data. Sem fuso, ou sem instante legível, não há data -- e
-                # sem data não há prazo de devolução, que é o lado seguro.
-                return _data_civil(_no_fuso(_objeto(evento).get("happenedAt"),
-                                            self._fuso()))
-        return None
+        if _inteiro(expedicao.get("legacyResourceId")) != int(fulfillment_id):
+            return None
+        return _data_civil(_no_fuso(expedicao.get("deliveredAt"), self._fuso()))
 
 @dataclass(frozen=True)
 class Correspondencia:
@@ -854,9 +945,12 @@ def resumir_encomenda(encomenda: dict, shopify: "Shopify | None" = None,
     linhas.append(
         f"Pagamento: {_TRADUCAO_FINANCEIRO.get(encomenda.get('financial_status'), encomenda.get('financial_status') or 'desconhecido')}"
     )
-    cancelada = _data_civil(encomenda.get("cancelled_at"))
-    if cancelada:
-        linhas.append(f"Cancelada em: {cancelada}")
+    if encomenda.get("cancelled_at"):
+        # Um cancelamento conhecido nunca se omite: sem dia legível diz-se
+        # cancelada, sem dia.
+        cancelada = _data_civil(encomenda["cancelled_at"])
+        linhas.append(f"Cancelada em: {cancelada}" if cancelada
+                      else "Cancelada (data desconhecida)")
     estado = encomenda.get("fulfillment_status")
     linhas.append(f"Envio: {_TRADUCAO_EXPEDICAO.get(estado, estado or 'ainda não expedida')}")
     for f in encomenda.get("fulfillments") or []:

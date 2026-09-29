@@ -64,7 +64,19 @@ def no(**over: object) -> dict:
         }],
     }
     base.update(over)
+    # `fulfillmentsCount` acompanha a lista, a menos que o teste o fixe.
+    if "fulfillmentsCount" not in over and isinstance(base["fulfillments"], list):
+        base["fulfillmentsCount"] = contagem(len(base["fulfillments"]))
     return base
+
+
+def contagem(total: int, precisao: str = "EXACT") -> dict:
+    return {"count": total, "precision": precisao}
+
+
+def expedicao(n: int, estado: str = "IN_TRANSIT") -> dict:
+    return {"legacyResourceId": str(9000 + n), "displayStatus": estado,
+            "trackingInfo": [{"number": f"RR{n}", "company": "CTT", "url": None}]}
 
 
 def pagina(nos: list[dict], seguinte: str | None = None) -> dict:
@@ -671,31 +683,59 @@ class Estados(Base):
 # Data de entrega
 # ─────────────────────────────────────────────────────────────────────────────
 
-def eventos(*estados: tuple[str, str], encomenda: str = "5001") -> dict:
+def entrega(quando: object, encomenda: str = "5001", expedicao: str = "9001") -> dict:
     return {"data": {"fulfillment": {
-        "legacyResourceId": "9001",
+        "legacyResourceId": expedicao,
         "order": {"legacyResourceId": encomenda},
-        "events": {"nodes": [{"status": s, "happenedAt": d} for s, d in estados]},
+        "deliveredAt": quando,
+    }}}
+
+
+def expedicoes_da(encomenda: str, lista: list[dict], total: int | None = None,
+                  precisao: str = "EXACT") -> dict:
+    """A resposta à consulta de uma só encomenda com todas as expedições."""
+    return {"data": {"order": {
+        "legacyResourceId": encomenda,
+        "fulfillmentsCount": contagem(len(lista) if total is None else total, precisao),
+        "fulfillments": lista,
     }}}
 
 
 class DataDeEntrega(Base):
-    def test_devolve_a_data_do_evento_delivered(self) -> None:
-        loja = Loja(eventos(("IN_TRANSIT", "2026-08-11T09:00:00Z"),
-                            ("DELIVERED", "2026-08-13T14:30:00Z")))
+    def test_devolve_a_data_do_delivered_at(self) -> None:
+        loja = Loja(entrega("2026-08-13T14:30:00Z"))
         self.assertEqual(loja.adaptador.data_entrega(5001, 9001), "2026-08-13")
 
+    def test_nao_pede_o_historico_de_eventos(self) -> None:
+        """O `deliveredAt` dispensa a ligação de eventos, que teria de se
+        percorrer inteira para provar que não há um `DELIVERED` mais adiante."""
+        loja = Loja(entrega("2026-08-13T14:30:00Z"))
+        loja.adaptador.data_entrega(5001, 9001)
+        self.assertIn("deliveredAt", loja.pedidos[0]["query"])
+        self.assertNotIn("events", loja.pedidos[0]["query"])
+        self.assertNotIn("happenedAt", loja.pedidos[0]["query"])
+
+    def test_a_data_nao_depende_de_quantos_eventos_a_expedicao_tem(self) -> None:
+        # O DELIVERED que estava fora dos primeiros 50 eventos já não interessa.
+        loja = Loja(entrega("2026-08-13T14:30:00Z"))
+        self.assertEqual(loja.adaptador.data_entrega(5001, 9001), "2026-08-13")
+        self.assertEqual(len(loja.pedidos), 1)
+
     def test_pede_a_expedicao_pelo_id_global(self) -> None:
-        loja = Loja(eventos(("DELIVERED", "2026-08-13T14:30:00Z")))
+        loja = Loja(entrega("2026-08-13T14:30:00Z"))
         loja.adaptador.data_entrega(5001, 9001)
         self.assertEqual(loja.pedidos[0]["variaveis"], {"id": "gid://shopify/Fulfillment/9001"})
 
-    def test_sem_evento_delivered_devolve_none(self) -> None:
-        loja = Loja(eventos(("IN_TRANSIT", "2026-08-11T09:00:00Z")))
+    def test_sem_delivered_at_devolve_none(self) -> None:
+        loja = Loja(entrega(None))
+        self.assertIsNone(loja.adaptador.data_entrega(5001, 9001))
+
+    def test_expedicao_com_outro_id_devolve_none(self) -> None:
+        loja = Loja(entrega("2026-08-13T14:30:00Z", expedicao="9999"))
         self.assertIsNone(loja.adaptador.data_entrega(5001, 9001))
 
     def test_expedicao_de_outra_encomenda_devolve_none(self) -> None:
-        loja = Loja(eventos(("DELIVERED", "2026-08-13T14:30:00Z"), encomenda="7777"))
+        loja = Loja(entrega("2026-08-13T14:30:00Z", encomenda="7777"))
         self.assertIsNone(loja.adaptador.data_entrega(5001, 9001))
 
     def test_expedicao_inexistente_devolve_none(self) -> None:
@@ -720,7 +760,7 @@ class DataDeEntrega(Base):
         self.assertEqual(loja.pedidos, [])
 
     def test_o_resumo_acrescenta_a_data_e_o_prazo_de_devolucao(self) -> None:
-        loja = Loja(pagina([no()]), eventos(("DELIVERED", "2026-08-13T14:30:00Z")))
+        loja = Loja(pagina([no()]), entrega("2026-08-13T14:30:00Z"))
         [enc] = loja.adaptador.por_numero("21910")
         resumo = resumir_encomenda(enc, loja.adaptador, prazo_dias=14)
         self.assertIn("Entregue em: 2026-08-13", resumo)
@@ -807,22 +847,22 @@ class DatasEFusos(Base):
 
     def test_data_de_entrega_no_dia_da_loja(self) -> None:
         # 23:30 UTC de 13/08 é já 14/08 em Lisboa.
-        loja = Loja(eventos(("DELIVERED", "2026-08-13T23:30:00Z")))
+        loja = Loja(entrega("2026-08-13T23:30:00Z"))
         self.assertEqual(loja.adaptador.data_entrega(5001, 9001), "2026-08-14")
 
     def test_data_de_entrega_com_offset_negativo_recua_o_dia(self) -> None:
-        loja = Loja(eventos(("DELIVERED", "2026-08-14T02:30:00Z")),
+        loja = Loja(entrega("2026-08-14T02:30:00Z"),
                     fuso=fuso("America/New_York"))
         self.assertEqual(loja.adaptador.data_entrega(5001, 9001), "2026-08-13")
 
     def test_data_de_entrega_em_utc_e_inverno_fica_igual(self) -> None:
-        loja = Loja(eventos(("DELIVERED", "2026-01-13T23:30:00Z")))
+        loja = Loja(entrega("2026-01-13T23:30:00Z"))
         self.assertEqual(loja.adaptador.data_entrega(5001, 9001), "2026-01-13")
 
     def test_o_prazo_de_devolucao_conta_desde_o_dia_da_loja(self) -> None:
         """Um corte do UTC dava 13/08 e o prazo 27/08; o cliente recebeu-a a
         14/08 (hora local) e o prazo é 28/08."""
-        loja = Loja(pagina([no()]), eventos(("DELIVERED", "2026-08-13T23:30:00Z")))
+        loja = Loja(pagina([no()]), entrega("2026-08-13T23:30:00Z"))
         [enc] = loja.adaptador.por_numero("21910")
         resumo = resumir_encomenda(enc, loja.adaptador, prazo_dias=14)
         self.assertIn("Entregue em: 2026-08-14", resumo)
@@ -831,7 +871,7 @@ class DatasEFusos(Base):
     def test_data_de_entrega_ilegivel_nao_e_uma_data(self) -> None:
         for valor in ("2026-08-13T14:30:00", "2026-08-13", "quinta", None, ""):
             with self.subTest(happenedAt=valor):
-                loja = Loja(eventos(("DELIVERED", valor)))
+                loja = Loja(entrega(valor))
                 self.assertIsNone(loja.adaptador.data_entrega(5001, 9001))
 
     # sem fuso -------------------------------------------------------------
@@ -865,7 +905,7 @@ class DatasEFusos(Base):
         self.assertEqual(achado.opcoes, (("#21910", ""), ("#21800", "")))
 
     def test_sem_fuso_nao_ha_data_de_entrega_nem_prazo(self) -> None:
-        loja = Loja(pagina([no()]), eventos(("DELIVERED", "2026-08-13T14:30:00Z")),
+        loja = Loja(pagina([no()]), entrega("2026-08-13T14:30:00Z"),
                     fuso={"errors": [{"message": "x"}]})
         with mock.patch.object(modulo, "log"):
             [enc] = loja.adaptador.por_numero("21910")
@@ -950,6 +990,315 @@ class ResolverComConjuntoTruncado(Base):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Fail-closed: cancelamento sem fuso, cursor que não avança, expedições
+# incompletas, estado desconhecido
+# ─────────────────────────────────────────────────────────────────────────────
+
+FALHAS_DO_FUSO = (
+    ("erro_graphql", {"errors": [{"message": "Access denied"}]}),
+    ("erro_http", httpx.Response(403, text="nao")),
+    ("sem_shop", {"data": {"shop": None}}),
+    ("nome_invalido", fuso("Nao/Existe")),
+    ("nome_vazio", fuso("")),
+    ("nome_nao_texto", fuso(3)),
+)
+
+
+class CancelamentoConhecidoNaoDesaparece(Base):
+    def test_nao_cancelada_sem_fuso_continua_nao_cancelada(self) -> None:
+        for descricao, falha in FALHAS_DO_FUSO:
+            with self.subTest(descricao):
+                loja = Loja(pagina([no(cancelledAt=None)]), fuso=falha)
+                with mock.patch.object(modulo, "log"):
+                    [enc] = loja.adaptador.por_numero("21910")
+                self.assertIsNone(enc["cancelled_at"])
+                self.assertNotIn("Cancelada", resumir_encomenda(enc))
+
+    def test_cancelada_com_fuso_da_o_dia_civil_da_loja(self) -> None:
+        # 23:30 UTC de 12/08 já é 13/08 em Lisboa.
+        loja = Loja(pagina([no(cancelledAt="2026-08-12T23:30:00Z")]))
+        [enc] = loja.adaptador.por_numero("21910")
+        self.assertEqual(enc["cancelled_at"], "2026-08-13T00:30:00+01:00")
+        self.assertIn("Cancelada em: 2026-08-13", resumir_encomenda(enc))
+
+    def test_cancelada_sem_fuso_nunca_vira_nao_cancelada(self) -> None:
+        """Sem fuso (falha ou nome inválido) não se sabe o dia, e o contrato
+        não tem "cancelada, dia desconhecido": levanta em vez de devolver
+        cancelled_at=None, que o resto do sistema lê como "não cancelada"."""
+        for descricao, falha in FALHAS_DO_FUSO:
+            with self.subTest(descricao):
+                loja = Loja(pagina([no(cancelledAt="2026-08-12T08:00:00Z")]), fuso=falha)
+                with mock.patch.object(modulo, "log"), \
+                        self.assertRaises(ErroShopify) as erro:
+                    loja.adaptador.por_numero("21910")
+                self.assertIn("cancelada", str(erro.exception))
+
+    def test_cancelada_sem_fuso_tambem_levanta_por_email_e_no_resolver(self) -> None:
+        falha = {"errors": [{"message": "x"}]}
+        cancelada = no(cancelledAt="2026-08-12T08:00:00Z")
+        with mock.patch.object(modulo, "log"):
+            with self.assertRaises(ErroShopify):
+                Loja(pagina([cancelada]), fuso=falha).adaptador.por_email("cliente@cliente.example")
+            with self.assertRaises(ErroShopify):
+                resolver_encomenda(Loja(pagina([cancelada]), fuso=falha).adaptador,
+                                   mensagem(), "", "21910")
+
+    def test_o_resumo_nunca_omite_um_cancelamento_conhecido(self) -> None:
+        self.assertIn("Cancelada em: 2026-08-12",
+                      resumir_encomenda({"name": "#1", "cancelled_at": "2026-08-12T09:00:00+01:00"}))
+        for ilegivel in ("lixo", "  x ", 20260812):
+            with self.subTest(ilegivel):
+                resumo = resumir_encomenda({"name": "#1", "cancelled_at": ilegivel})
+                self.assertIn("Cancelada (data desconhecida)", resumo)
+        self.assertNotIn("Cancelada", resumir_encomenda({"name": "#1", "cancelled_at": None}))
+
+
+class PaginacaoSemAvanco(Base):
+    def _nos(self, *ids: int, **over: object) -> list[dict]:
+        return [no(name="#1", legacyResourceId=str(i), **over) for i in ids]
+
+    def test_cursor_repetido_com_os_mesmos_dez_ids_levanta(self) -> None:
+        """O caso reproduzido: cinco páginas, o mesmo endCursor e os mesmos 10
+        ids -- dava 50 entradas repetidas e o `maximo` cheio."""
+        pagina_fixa = pagina(self._nos(*range(1, 11)), seguinte="c1")
+        loja = Loja(*[pagina_fixa for _ in range(5)])
+        with mock.patch.object(modulo, "log"), self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("1")
+        self.assertIn("cursor repetido", str(erro.exception))
+        self.assertLessEqual(len(loja.pedidos), 2)
+
+    def test_cursor_igual_ao_que_acabou_de_ser_usado_levanta(self) -> None:
+        loja = Loja(pagina(self._nos(1), seguinte="c1"),
+                    pagina(self._nos(2), seguinte="c1"))
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("1")
+
+    def test_ciclo_a_b_a_levanta(self) -> None:
+        loja = Loja(pagina(self._nos(1, 2), seguinte="cA"),
+                    pagina(self._nos(3, 4), seguinte="cB"),
+                    pagina(self._nos(5, 6), seguinte="cA"))
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("1")
+        self.assertIn("cursor repetido", str(erro.exception))
+
+    def test_ids_repetidos_com_cursores_novos_nao_avancam(self) -> None:
+        mesmas = [pagina(self._nos(1, 2, 3), seguinte=f"c{n}") for n in range(1, 6)]
+        loja = Loja(*mesmas)
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("1")
+        self.assertIn("sem encomendas novas", str(erro.exception))
+        self.assertEqual(len(loja.pedidos), 2)
+
+    def test_pagina_vazia_com_mais_por_ver_nao_avanca(self) -> None:
+        loja = Loja(pagina(self._nos(1), seguinte="c1"), pagina([], seguinte="c2"))
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("1")
+
+    def test_paginas_parcialmente_sobrepostas_contam_cada_encomenda_uma_vez(self) -> None:
+        loja = Loja(pagina(self._nos(1, 2), seguinte="c1"),
+                    pagina(self._nos(2, 3), seguinte="c2"),
+                    pagina(self._nos(3, 4)))
+        self.assertEqual([e["id"] for e in loja.adaptador.por_numero("1")], [1, 2, 3, 4])
+
+    def test_duplicados_na_mesma_pagina_contam_uma_vez(self) -> None:
+        loja = Loja(pagina(self._nos(1, 1, 2, 2)))
+        self.assertEqual([e["id"] for e in loja.adaptador.por_numero("1")], [1, 2])
+
+    def test_duplicados_nao_enchem_o_maximo(self) -> None:
+        """15 entradas em bruto, 9 encomendas distintas: abaixo do teto de 10,
+        por isso a pesquisa segue até ao fim e não devolve à pressa."""
+        loja = Loja(pagina(self._nos(*range(1, 7)), seguinte="c1"),
+                    pagina(self._nos(*range(1, 10))))
+        ids = [e["id"] for e in loja.adaptador.por_numero("1")]
+        self.assertEqual(ids, list(range(1, 10)))
+        self.assertEqual(len(loja.pedidos), 2)
+
+    def test_dez_encomendas_distintas_continuam_a_atingir_o_maximo(self) -> None:
+        nos = [no(legacyResourceId=str(i), name=f"#{i}") for i in range(1, 11)]
+        loja = Loja(pagina(nos, seguinte="c1"))
+        self.assertEqual(len(loja.adaptador.por_email("cliente@cliente.example")), 10)
+
+    def test_mesmo_id_com_conteudo_incompativel_levanta(self) -> None:
+        loja = Loja(pagina(self._nos(1, 2), seguinte="c1"),
+                    pagina(self._nos(2, 3, displayFulfillmentStatus="UNFULFILLED",
+                                     fulfillments=[], fulfillmentsCount=contagem(0))))
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("1")
+        self.assertIn("conteúdo diferente", str(erro.exception))
+
+    def test_o_teto_de_paginas_continua_a_ser_defesa_adicional(self) -> None:
+        respostas = [pagina(self._nos(n), seguinte=f"c{n}") for n in range(1, 9)]
+        loja = Loja(*respostas)
+        with mock.patch.object(modulo, "log"), self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("1")
+        self.assertEqual(len(loja.pedidos), modulo._PAGINAS_MAX)
+
+    def test_paginacao_normal_continua_funcional(self) -> None:
+        loja = Loja(pagina(self._nos(1, 2), seguinte="c1"),
+                    pagina(self._nos(3, 4), seguinte="c2"),
+                    pagina(self._nos(5)))
+        self.assertEqual([e["id"] for e in loja.adaptador.por_numero("1")], [1, 2, 3, 4, 5])
+        self.assertEqual([p["variaveis"]["depois"] for p in loja.pedidos], [None, "c1", "c2"])
+
+    def test_o_resolver_nao_decide_com_uma_contagem_falseada(self) -> None:
+        # A mesma encomenda em bruto três vezes, com o cursor parado: nem
+        # "várias" (contagem inflacionada) nem "única" (conjunto por provar).
+        repetida = pagina([no()], seguinte="c1")
+        with self.assertRaises(ErroShopify):
+            resolver_encomenda(Loja(repetida, repetida, repetida).adaptador,
+                               mensagem(), "", None)
+        with self.assertRaises(ErroShopify):
+            resolver_encomenda(Loja(repetida, repetida, repetida).adaptador,
+                               mensagem(), "", "21910")
+
+    def test_o_resolver_com_a_mesma_encomenda_repetida_mas_o_fim_provado(self) -> None:
+        """Repetida entre páginas mas com a paginação a acabar bem: é uma só
+        encomenda, e é única -- o duplicado não cria pluralidade."""
+        loja = Loja(pagina([no()], seguinte="c1"), pagina([no()]))
+        achado = resolver_encomenda(loja.adaptador, mensagem(), "", None)
+        self.assertEqual(achado.confianca, "alta")
+        self.assertEqual(achado.razoes, ("email_da_compra_unico",))
+
+
+class ExpedicoesCompletas(Base):
+    def _lista(self, n: int) -> list[dict]:
+        return [expedicao(i) for i in range(1, n + 1)]
+
+    def test_a_consulta_pede_a_contagem_exata_e_a_lista(self) -> None:
+        pedido = modulo._CONSULTA_ENCOMENDAS
+        self.assertIn("fulfillmentsCount { count precision }", pedido)
+        self.assertIn("fulfillments(first: 10)", pedido)
+
+    def test_lista_completa_nao_faz_pedidos_extra(self) -> None:
+        loja = Loja(pagina([no(fulfillments=self._lista(10))]))
+        [enc] = loja.adaptador.por_numero("21910")
+        self.assertEqual(len(enc["fulfillments"]), 10)
+        self.assertEqual(len(loja.pedidos), 1)
+
+    def test_mais_de_dez_expedicoes_pedem_a_lista_inteira(self) -> None:
+        primeiras = self._lista(10)
+        loja = Loja(
+            pagina([no(fulfillments=primeiras, fulfillmentsCount=contagem(12))]),
+            expedicoes_da("5001", self._lista(12)),
+        )
+        [enc] = loja.adaptador.por_numero("21910")
+        self.assertEqual([f["id"] for f in enc["fulfillments"]], list(range(9001, 9013)))
+        self.assertEqual(len(loja.pedidos), 2)
+        self.assertEqual(loja.pedidos[1]["variaveis"], {"id": "gid://shopify/Order/5001"})
+        self.assertRegex(loja.pedidos[1]["query"], r"^\s*query\b")
+
+    def test_o_undecimo_fulfillment_nao_desaparece_do_resumo(self) -> None:
+        onze = self._lista(10) + [expedicao(11, estado="DELIVERED")]
+        loja = Loja(
+            pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(11))]),
+            expedicoes_da("5001", onze),
+            entrega("2026-08-13T14:30:00Z", expedicao="9011"),
+        )
+        [enc] = loja.adaptador.por_numero("21910")
+        resumo = resumir_encomenda(enc, loja.adaptador, prazo_dias=14)
+        self.assertIn("Código de rastreio: RR11", resumo)
+        self.assertIn("Estado do envio: entregue", resumo)
+        self.assertIn("Entregue em: 2026-08-13", resumo)
+        self.assertEqual(loja.pedidos[-1]["variaveis"],
+                         {"id": "gid://shopify/Fulfillment/9011"})
+
+    def test_a_lista_pedida_sozinha_tambem_tem_de_estar_completa(self) -> None:
+        # 300 no total; o teto do pedido é 250: não se declara completa.
+        loja = Loja(
+            pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(300))]),
+            expedicoes_da("5001", self._lista(250), total=300),
+        )
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("21910")
+        self.assertIn("incompleta", str(erro.exception))
+
+    def test_resposta_que_continua_truncada_levanta(self) -> None:
+        loja = Loja(
+            pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(11))]),
+            expedicoes_da("5001", self._lista(10), total=11),
+        )
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("21910")
+
+    def test_contagem_que_nao_e_exata_levanta(self) -> None:
+        for precisao in ("AT_LEAST", "", None, "exact"):
+            with self.subTest(precisao):
+                with self.assertRaises(ErroShopify):
+                    Loja(pagina([no(fulfillmentsCount=contagem(1, precisao))])
+                         ).adaptador.por_numero("21910")
+
+    def test_contagem_em_falta_ou_malformada_levanta(self) -> None:
+        for descricao, valor in (("ausente", "__ausente__"), ("null", None),
+                                 ("sem_count", {"precision": "EXACT"}),
+                                 ("count_texto", {"count": "1", "precision": "EXACT"}),
+                                 ("count_bool", {"count": True, "precision": "EXACT"})):
+            with self.subTest(descricao):
+                n = no()
+                if valor == "__ausente__":
+                    del n["fulfillmentsCount"]
+                else:
+                    n["fulfillmentsCount"] = valor
+                with self.assertRaises(ErroShopify):
+                    Loja(pagina([n])).adaptador.por_numero("21910")
+
+    def test_contagem_menor_do_que_a_lista_levanta(self) -> None:
+        with self.assertRaises(ErroShopify):
+            Loja(pagina([no(fulfillmentsCount=contagem(0))])).adaptador.por_numero("21910")
+
+    def test_contagem_maior_do_que_a_lista_sem_precisao_exata_nao_pede_mais(self) -> None:
+        loja = Loja(pagina([no(fulfillmentsCount=contagem(5, "AT_LEAST"))]))
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("21910")
+        self.assertEqual(len(loja.pedidos), 1)
+
+    def test_a_encomenda_das_expedicoes_tem_de_ser_a_pedida(self) -> None:
+        for resposta in (expedicoes_da("7777", self._lista(12)),
+                         {"data": {"order": None}},
+                         {"errors": [{"message": "Access denied"}]}):
+            with self.subTest(str(resposta)[:40]):
+                loja = Loja(
+                    pagina([no(fulfillments=self._lista(10), fulfillmentsCount=contagem(12))]),
+                    resposta)
+                with self.assertRaises(ErroShopify):
+                    loja.adaptador.por_numero("21910")
+
+    def test_so_leitura_e_sem_scope_novo(self) -> None:
+        for doc in (modulo._CONSULTA_ENCOMENDAS, modulo._CONSULTA_EXPEDICOES):
+            self.assertRegex(doc, r"^\s*query\b")
+            self.assertNotRegex(doc, r"(?i)\bmutation\b")
+            for proibido in ("customer", "Customer", "lineItems", "product"):
+                self.assertNotIn(proibido, doc)
+
+
+class EstadoDeExpedicaoDesconhecido(Base):
+    def _uma(self, estado: object) -> dict:
+        return Loja(pagina([no(displayFulfillmentStatus=estado)])).adaptador.por_numero("21910")[0]
+
+    def test_valor_desconhecido_levanta_em_vez_de_virar_por_expedir(self) -> None:
+        for estado in ("FUTURE_STATE", "fulfilled", "Fulfilled", "DELIVERED", " FULFILLED",
+                       "UNKNOWN", 3, ["FULFILLED"], {"a": 1}, True):
+            with self.subTest(estado):
+                with self.assertRaises(ErroShopify) as erro:
+                    self._uma(estado)
+                self.assertIn("displayFulfillmentStatus", str(erro.exception))
+
+    def test_o_resumo_nunca_diz_por_expedir_por_causa_de_um_estado_desconhecido(self) -> None:
+        with self.assertRaises(ErroShopify):
+            Loja(pagina([no(displayFulfillmentStatus="FUTURE_STATE")])).adaptador.por_email(
+                "cliente@cliente.example")
+
+    def test_todos_os_valores_do_enum_2026_01_sao_aceites(self) -> None:
+        esperado = {"FULFILLED": "fulfilled", "PARTIALLY_FULFILLED": "partial",
+                    "RESTOCKED": "restocked", "IN_PROGRESS": None, "ON_HOLD": None,
+                    "OPEN": None, "PENDING_FULFILLMENT": None, "REQUEST_DECLINED": None,
+                    "SCHEDULED": None, "UNFULFILLED": None}
+        self.assertEqual(len(esperado), 10)
+        for estado, rest in esperado.items():
+            with self.subTest(estado):
+                self.assertEqual(self._uma(estado)["fulfillment_status"], rest)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Transporte: endpoint, token, leitura apenas
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -986,7 +1335,7 @@ class SoLeitura(Base):
     def test_os_documentos_do_modulo_so_tem_query(self) -> None:
         documentos = [v for n, v in vars(modulo).items()
                       if n.startswith("_CONSULTA") and isinstance(v, str)]
-        self.assertEqual(len(documentos), 3)
+        self.assertEqual(len(documentos), 4)
         for doc in documentos:
             with self.subTest(doc.split("(")[0].strip()):
                 self.assertRegex(doc, r"^\s*query\s+\w+")
@@ -994,7 +1343,7 @@ class SoLeitura(Base):
                 self.assertNotRegex(doc, r"(?i)\bsubscription\b")
 
     def test_nenhum_pedido_enviado_e_uma_mutation(self) -> None:
-        loja = Loja(pagina([no()]), pagina([no()]), eventos(("DELIVERED", "2026-08-13T14:30:00Z")))
+        loja = Loja(pagina([no()]), pagina([no()]), entrega("2026-08-13T14:30:00Z"))
         loja.adaptador.por_numero("21910")
         loja.adaptador.por_email("cliente@cliente.example")
         loja.adaptador.data_entrega(5001, 9001)
