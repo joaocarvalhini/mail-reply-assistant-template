@@ -1378,6 +1378,62 @@ class IdsDoShopify(Base):
         self.assertIsNone(modulo._id_shopify(str(2**64)))
         self.assertIsNone(modulo._id_shopify(0))
 
+    def test_texto_enorme_e_rejeitado_sem_levantar_valueerror(self) -> None:
+        """O `int()` de um texto com milhares de dígitos levanta ValueError
+        (limite de conversão do Python) -- o comprimento vê-se antes."""
+        for tamanho in (21, 25, 100, 4300, 4301, 5000, 100_000):
+            with self.subTest(tamanho):
+                self.assertIsNone(modulo._id_shopify("9" * tamanho))
+                self.assertIsNone(modulo._id_shopify("1" + "0" * (tamanho - 1)))
+        self.assertIsNone(modulo._id_shopify(10**5000))  # um int real também
+
+    def test_o_comprimento_e_o_do_maximo_do_unsigned_int64(self) -> None:
+        maximo = str(2**64 - 1)
+        self.assertEqual(len(maximo), modulo._DIGITOS_MAXIMOS)
+        self.assertEqual(modulo._id_shopify(maximo), 2**64 - 1)
+        self.assertIsNone(modulo._id_shopify(str(2**64)))          # 20 dígitos, acima do máximo
+        self.assertIsNone(modulo._id_shopify("1" + "0" * 20))      # 21 dígitos
+        self.assertEqual(modulo._id_shopify("9" * 19), 10**19 - 1)  # 19 dígitos: converte
+        self.assertEqual(modulo._id_shopify("1" + "0" * 19), 10**19)  # 20 dígitos, abaixo do máximo
+
+    def test_texto_enorme_como_id_de_encomenda_levanta_erroshopify(self) -> None:
+        for tamanho in (21, 5000):
+            with self.subTest(tamanho):
+                with self.assertRaises(ErroShopify) as erro:
+                    Loja(pagina([no(legacyResourceId="9" * tamanho)])
+                         ).adaptador.por_numero("21910")
+                self.assertNotIsInstance(erro.exception, ValueError)
+                with self.assertRaises(ErroShopify):
+                    Loja(pagina([no(legacyResourceId="9" * tamanho)])
+                         ).adaptador.por_email("cliente@cliente.example")
+
+    def test_texto_enorme_como_id_de_expedicao_levanta_erroshopify(self) -> None:
+        for tamanho in (21, 5000):
+            with self.subTest(tamanho):
+                exp = {**expedicao(1), "legacyResourceId": "9" * tamanho}
+                with self.assertRaises(ErroShopify) as erro:
+                    Loja(pagina([no(fulfillments=[exp])])).adaptador.por_numero("21910")
+                self.assertIn("id válido", str(erro.exception))
+
+    def test_texto_enorme_na_segunda_resposta_e_na_entrega(self) -> None:
+        onze = [expedicao(i) for i in range(1, 12)]
+        com_id_enorme = [{**onze[0], "legacyResourceId": "9" * 5000}, *onze[1:]]
+        loja = Loja(pagina([no(fulfillments=onze)]),
+                    encomenda_pedida(fulfillments=com_id_enorme))
+        with self.assertRaises(ErroShopify):
+            loja.adaptador.por_numero("21910")
+        resposta = {"data": {"fulfillment": {
+            "legacyResourceId": "9" * 5000, "order": {"legacyResourceId": "5001"},
+            "deliveredAt": "2026-08-13T14:30:00Z"}}}
+        self.assertIsNone(Loja(resposta).adaptador.data_entrega(5001, 9001))
+
+    def test_o_maximo_do_unsigned_int64_e_aceite_de_ponta_a_ponta(self) -> None:
+        maximo = str(2**64 - 1)
+        [enc] = Loja(pagina([no(legacyResourceId=maximo)])).adaptador.por_numero("21910")
+        self.assertEqual(enc["id"], 2**64 - 1)
+        with self.assertRaises(ErroShopify):
+            Loja(pagina([no(legacyResourceId=str(2**64))])).adaptador.por_numero("21910")
+
     def test_o_inteiro_permissivo_do_resto_do_modulo_nao_foi_alterado(self) -> None:
         # `_inteiro` continua a ser o de sempre para os argumentos de quem chama.
         self.assertEqual(modulo._inteiro("9001"), 9001)

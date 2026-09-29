@@ -315,6 +315,7 @@ def _objeto(valor: object) -> dict:
 
 
 _UNSIGNED_INT64_MAX = 2**64 - 1
+_DIGITOS_MAXIMOS = len(str(_UNSIGNED_INT64_MAX))  # 20
 _DIGITOS_DECIMAIS = re.compile(r"[1-9][0-9]*", re.ASCII)
 
 
@@ -325,12 +326,17 @@ def _id_shopify(valor: object) -> int | None:
     o mesmo id). Aceita também um int real. Valida tudo antes de converter e
     exige 1 <= id <= 2**64 - 1; o resto (9001.9, "9001.9", bool, "", " 9001 ",
     "+9001", "9e3", 0, -1, None, listas, objetos) é None, nunca um id
-    aproximado -- `int(9001.9)` dava 9001 e fazia passar um id que não existe."""
+    aproximado -- `int(9001.9)` dava 9001 e fazia passar um id que não existe.
+    O comprimento limita-se (20 dígitos) ANTES do `int()`: um texto com
+    milhares de dígitos faz o `int()` levantar ValueError (limite de
+    conversão do Python), e um payload inválido tem de sair como None e
+    daí como ErroShopify, nunca como excepção de outra família."""
     if isinstance(valor, bool):
         return None
     if isinstance(valor, int):
         inteiro = valor
-    elif isinstance(valor, str) and _DIGITOS_DECIMAIS.fullmatch(valor):
+    elif (isinstance(valor, str) and len(valor) <= _DIGITOS_MAXIMOS
+            and _DIGITOS_DECIMAIS.fullmatch(valor)):
         inteiro = int(valor)
     else:
         return None
