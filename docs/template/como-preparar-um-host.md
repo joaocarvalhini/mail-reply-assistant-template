@@ -17,8 +17,9 @@ tags:
 **Estado:** rascunho preparado sobre a base `3149697` (M2-C congelado + M2-E
 Pass 1), **antes** da integração do M2-E Pass 2. Tudo o que depende do Pass 2
 está marcado **«Gate após integração M2-E Pass 2»** e tem de ser revalidado
-contra o código congelado do M2-E antes do ensaio. Nada neste documento foi
-executado num host real.
+contra o código congelado do M2-E antes do ensaio. O bootstrap D.3 e o
+preflight `pre` correram pela primeira vez num host real a 29/09/2026; o
+provisioning (F) ainda não.
 
 **Autoridade:** o código e a configuração mandam (`provisionador.py`,
 `nucleo/livro.py`, `deploy/`, `app/`). A arquitetura está em
@@ -322,15 +323,38 @@ novos e não desliga nada. Depois do GO não há rerun (ver «Contrato da beta»
 
 ### E.2 · Criar `env/.host.env`
 
-O token é colado no stdin de um `cat` — nunca em argv, variável de shell ou
-histórico. O `set -C` (noclobber) faz o comando recusar se o ficheiro já
-existir: nunca substitui um `.host.env` por engano (a rotação é K.7):
+Na máquina do operador, em PowerShell, na mesma janela do `registar-host.mjs`
+(C5) e logo a seguir. O token é pedido oculto e validado localmente (43
+caracteres `[A-Za-z0-9_-]`); segue só pelo stdin de `ssh -T` — sem
+pseudo-TTY, por isso sem eco, sem sequências de colagem e sem Ctrl-D — e
+nunca em argv, variável de ambiente ou histórico. No host é validado outra
+vez; o ficheiro nasce como `assistente` com `umask 077` e `set -C`
+(noclobber: nunca substitui um `.host.env` por engano — a rotação é K.7), com
+exatamente as duas linhas, 104 bytes:
+
+```powershell
+$s = Read-Host -AsSecureString 'HOST_TOKEN (oculto)'
+$p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
+try { $t = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }
+if ($t -cmatch '^[A-Za-z0-9_-]{43}\z') {
+  $t | ssh -T root@<ip-do-host> 'umask 077; t=$(tr -d ''\r\n''); case $t in *[!A-Za-z0-9_-]*) echo FALHOU: forma no host >&2; exit 1;; esac; [ ${#t} -eq 43 ] || { echo FALHOU: tamanho no host >&2; exit 1; }; printf ''HOST_TOKEN=%s\nAGENTE_URL=https://agente.mailreplyassistant.com\n'' $t | runuser -u assistente -- sh -c ''umask 077; set -C; cat > /opt/assistente/env/.host.env'' && stat -c ''%F %U:%G %a %s'' /opt/assistente/env/.host.env'
+  "ssh exit=$LASTEXITCODE"
+} else { 'FALHOU: o token não tem 43 caracteres [A-Za-z0-9_-]. Nada foi enviado.' }
+Remove-Variable s, t, p -ErrorAction SilentlyContinue
+Clear-Host; Set-Clipboard -Value ' '
+```
+
+Esperado: `regular file assistente:assistente 600 104` e `ssh exit=0`. O
+`printf` é builtin da shell do root (o token não chega ao argv de nenhum
+processo). Um tamanho diferente, ou um `FALHOU`, pára aqui: não se repete nem
+se apaga nada sem rever. Foi o método usado no primeiro host real
+(29/09/2026); o anterior — colar as duas linhas no `cat` de um `ssh -t` e
+terminar com Ctrl-D — não terminou a partir do PowerShell e deixou um
+ficheiro inválido.
+
+Verificação no host (não mostra o valor):
 
 ```bash
-sudo -u assistente sh -c 'umask 077; set -C; cat > /opt/assistente/env/.host.env'
-# colar as duas linhas e terminar com Ctrl-D:
-#   HOST_TOKEN=<o valor impresso pelo registar-host.mjs>
-#   AGENTE_URL=https://agente.mailreplyassistant.com
 stat -c '%U %a' /opt/assistente/env/.host.env                         # assistente 600
 sudo -u assistente awk -F= '/^HOST_TOKEN=/{print length($2)}' /opt/assistente/env/.host.env   # 43
 sudo -u assistente grep -c '^AGENT_TOKEN' /opt/assistente/env/.host.env                        # 0
@@ -755,6 +779,9 @@ Enquanto os dois correrem com o mesmo UID, não é.
 Registo: quem aprovou, data, opção, âmbito, referência. Sem registo, o M2-D
 não arranca.
 
+**Registado a 2026-09-29: opção (a)**, só para a beta — ver
+[a decisão](../decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md).
+
 ### M.2 · Checklist
 
 - [ ] G0 registado.
@@ -779,9 +806,6 @@ não arranca.
 ---
 
 ## N · Baselines Windows-dev que NÃO se aplicam ao host Linux
-**Registado a 2026-09-29: opção (a)**, só para a beta — ver
-[a decisão](../decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md).
-
 
 O desenvolvimento e os testes correram em Windows. Estas diferenças
 significam que o M2-D é a **primeira prova real** de várias garantias:
@@ -811,7 +835,7 @@ do ensaio.
 | L1 | Não há ferramenta para emitir o convite: `criarClaim()` (`app/src/claims.js`) não tem caller fora dos testes | Sem convite não há loja nem job de teste (C7) | Como se cria o job de teste: script operacional novo, ou SQL manual aprovado |
 | L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar (o `wrangler.toml` adia-a para «o bootstrap do primeiro host (M2-D)») | Sem ela não há plano de agente | Aprovar a alteração ao `wrangler.toml` (`{ pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }`, forma aceite pelo guard) e o deploy |
 | L3 | Estado real das migrations na APP D1 desconhecido a partir do repo | A 0003 em falta parte o claim; a 0004/0005 partem o M2-E | Verificar C2 |
-| L4 | O bootstrap único do host passou a `deploy/preparar-host.sh` + `deploy/enviar-referencia.sh` (D.3), com testes estáticos e comportamentais (funções em bash, árvores temporárias) em `test_verificar_host.py`; **ainda não corrido num host real** | O M2-D é a primeira execução contra systemd, sudo e apt reais | Nenhuma prévia; D.3.1/D.3.3 e o `pre` verde são a prova |
+| L4 | O bootstrap único do host passou a `deploy/preparar-host.sh` + `deploy/enviar-referencia.sh` (D.3), com testes estáticos e comportamentais (funções em bash, árvores temporárias) em `test_verificar_host.py`. Corrido pela primeira vez num host real a 29/09/2026 (Ubuntu 26.04.1, `7bdc652`): D.3.1/D.3.3 verdes e `pre` PASS | Foi a primeira execução contra systemd, sudo e apt reais | Fechada para o bootstrap: D.3.1/D.3.3 e o `pre` verde |
 | L5 | BETA-ARCHITECTURE §7.2 diz «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Divergência doc ↔ código (o código manda) | Atualizar a §7.2 depois do freeze (não feito aqui) |
 | L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para o M2-D |
 | L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1 |
