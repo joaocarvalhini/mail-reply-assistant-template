@@ -43,9 +43,17 @@
 #     Uma divergência perigosa (symlink, dono errado, venv partido, sudoers
 #     editado à mão) pára com a correção por escrito, e nada mais é feito.
 #
-# Idempotente: reexecutar converge (instala o que falta, atualiza o que o
-# commit mudou) e não mexe no que já está certo. Num host já em produção —
-# provisionador.timer enabled por um GO anterior — também não desliga nada.
+# CONTRATO DA BETA: só PRÉ-GO (host novo, antes do passo F.3 do runbook). Um
+# host que já passou o GO — o provisionador já correu, há lojas
+# provisionadas, ou há units do produto ativadas — é recusado antes de
+# qualquer mutação (verificar_pre_go): atualizar o runtime de um host em
+# produção fica fora do M2-D. A árvore /opt/assistente é gravável pelo
+# `assistente`, e nenhuma sequência de verificações prova que ela fica
+# estável enquanto o runtime pode correr; isso pede um mecanismo de releases
+# imutáveis root-owned com publicação/troca controlada (pós-beta).
+#
+# Idempotente dentro do contrato: reexecutar antes do GO converge (instala o
+# que falta, atualiza o que o commit mudou) e não mexe no que já está certo.
 #
 # Alvo: Debian-like com systemd (na prática Debian 13 ou Ubuntu 24.04 LTS);
 # /bin/bash e /bin/systemctl têm de existir (é o que o helper usa).
@@ -216,12 +224,10 @@ ler_comuns() {  # <enviar.sh>
 # o mtime e o tamanho do x.py no cabeçalho é carregado EM VEZ do x.py, mesmo
 # com -B (que só impede escrever). Não se comparam com nada (não vêm no
 # `git archive`); apagam-se, antes da prova, e a prova exige que não reste
-# nenhuma. Outros processos Python voltam a criá-las depois (o enviar.sh, o
-# sincronizar@ e a Fase 2; o provisionador.service não, corre com
-# PYTHONDONTWRITEBYTECODE=1), e o bootstrap seguinte volta a apagá-las — o
-# rerun converge. A limpeza e a prova só correm com o runtime quiescente
-# (provar_payload): um scan não apanha o que aparece numa pasta que já
-# percorreu, por isso ninguém pode estar a escrever durante a janela.
+# nenhuma. Antes do GO só o enviar.sh as cria (a impressão digital remota
+# importa o assistente como $UTILIZADOR), e um rerun pré-GO volta a apagá-las.
+# Um scan não apanha o que aparece numa pasta que já percorreu: isto só vale
+# num host pré-GO, sem runtime (verificar_pre_go), nunca num host em produção.
 #
 # Só nas pastas da COMUNS e no __pycache__ da raiz (dos .py soltos); nunca em
 # env/, estado/, lojas/<loja> nem .venv/. Cada __pycache__ tem de ser uma
@@ -359,27 +365,79 @@ comparar_payload() {  # <referência> <raiz> <lista COMUNS, uma por linha>
   ok "$raiz = referência, byte a byte ($n ficheiros do payload do enviar.sh)"
 }
 
-# ── A janela da prova: runtime quiescente ────────────────────────────────────
+# ── O contrato: só pré-GO ────────────────────────────────────────────────────
 #
-# A árvore é do $UTILIZADOR: enquanto houver um processo dele, um .pyc (ou um
-# .py) pode aparecer numa pasta que a prova já percorreu, e a prova acaba
-# PASS sobre uma árvore que já não é a que provou. Nenhum scan resolve isso
-# numa árvore que muda durante o scan. A limpeza e a prova só correm com o
-# runtime do produto QUIESCENTE, do princípio ao fim:
+# A árvore é do $UTILIZADOR. Enquanto um processo dele puder correr, um .pyc
+# (ou um .py) pode aparecer numa pasta que a prova já percorreu — e nenhuma
+# sequência de verificações (duas leituras de processos, um scan final) prova
+# que a árvore ficou estável: um escritor transitório escreve numa parte já
+# percorrida, acaba, e deixa tudo verde. Por isso o bootstrap não tenta
+# provar a árvore de um host que já corre o produto: é só PRÉ-GO, e um host
+# com evidência de ter passado o GO é recusado antes de qualquer mutação.
 #
-#   - nenhum processo com UID efetivo ou real do $UTILIZADOR (a conta é do
-#     produto e o bootstrap já exige que seja exatamente a canónica: não há
-#     processo legítimo dela que possa correr durante a prova);
-#   - nenhuma unit do produto (as que correm como $UTILIZADOR: provisionador,
-#     sincronizar@, assistente* da Fase 2) a correr nem armada — um timer
-#     ativo arranca o runtime a meio da janela;
-#   - nenhum crontab do $UTILIZADOR, nem linha de cron a correr como ele.
+# A evidência é o estado durável que o próprio runtime deixa — não há um
+# marcador novo para manter em sincronia:
+#   - estado/.host/provisionador.{lock,db}: o provisionador já correu (cria-os
+#     na primeira invocação com config válida);
+#   - estado/<loja>/loja.txt: a marca de dono de uma loja provisionada;
+#   - env/<loja>.env: o env de uma loja (o .host.env não conta);
+#   - lojas/<loja> além do molde lojas/exemplo;
+#   - units do produto ativadas (symlinks em *.wants/: o `enable --now` do GO,
+#     as instâncias sincronizar@ que o provisionador ativa, a Fase 2).
 #
-# Verifica-se antes da limpeza e outra vez depois da prova; qualquer leitura
-# que falhe ou venha num formato inesperado conta como não quiescente. O
-# bootstrap NUNCA para, desativa nem mata nada para chegar aqui: num host em
-# produção, quem abre a janela de manutenção é o operador (runbook D.3.3).
+# Atualizar o runtime de um host depois do GO fica fora do M2-D beta: pede
+# releases imutáveis root-owned com publicação/troca controlada, não mais
+# verificações sobre uma árvore gravável.
 UNIDADES_DO_PRODUTO=('provisionador.*' 'sincronizar@*' 'assistente*')
+
+evidencia_pos_go() {  # <raiz> <pasta das units> — uma linha por evidência
+  local raiz="$1" unidades="$2" f padrao
+  for f in "$raiz/estado/.host/provisionador.lock" "$raiz/estado/.host/provisionador.db"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then printf 'o provisionador já correu: %s\n' "$f"; fi
+  done
+  # Os globs não apanham nomes com '.' à frente: estado/.host e env/.host.env
+  # ficam de fora, como devem.
+  for f in "$raiz"/estado/*/loja.txt; do
+    if [ -e "$f" ] || [ -L "$f" ]; then printf 'loja provisionada (marca de dono): %s\n' "$f"; fi
+  done
+  for f in "$raiz"/env/*.env; do
+    if [ -e "$f" ] || [ -L "$f" ]; then printf 'env de uma loja: %s\n' "$f"; fi
+  done
+  for f in "$raiz"/lojas/*; do
+    [ "${f##*/}" != exemplo ] || continue
+    if [ -e "$f" ] || [ -L "$f" ]; then printf 'loja: %s\n' "$f"; fi
+  done
+  for padrao in "${UNIDADES_DO_PRODUTO[@]}"; do
+    for f in "$unidades"/*.wants/$padrao; do
+      if [ -e "$f" ] || [ -L "$f" ]; then printf 'unit do produto ativada: %s\n' "${f#"$unidades"/}"; fi
+    done
+  done
+}
+
+verificar_pre_go() {  # <raiz> <pasta das units>
+  local evidencia
+  evidencia="$(evidencia_pos_go "$1" "$2")" \
+    || falhar "não consegui verificar se este host já passou o GO: sem essa leitura, nada se altera."
+  [ -z "$evidencia" ] || falhar "este host já passou o GO (runbook F.3):
+$(sed 's/^/    /' <<< "$evidencia")
+O bootstrap da beta é só PRÉ-GO: não atualiza nem reinstala o runtime de um
+host em produção (a árvore $1 é gravável pelo $UTILIZADOR, e não há forma de
+a provar estável enquanto o runtime pode correr). Nada foi alterado. Atualizar
+um host pós-GO fica para o mecanismo de releases imutáveis (pós-beta); para
+o ensaio, usar um host novo."
+  ok "host pré-GO: nenhum sinal de o provisionador ter corrido, de lojas provisionadas nem de units do produto ativadas"
+}
+
+# ── Defesa adicional: nenhum runtime conhecido ativo ─────────────────────────
+#
+# Num host pré-GO, nenhum runtime devia estar a correr. Verifica-se na mesma,
+# antes da limpeza e outra vez depois da prova: nenhum processo com UID
+# efetivo ou real do $UTILIZADOR, nenhuma unit do produto a correr nem armada,
+# nenhum cron dele. Uma leitura que falhe ou venha num formato inesperado
+# conta como ativo. É um gate operacional que deteta runtime CONHECIDO ativo
+# — não prova que ninguém escreveu na árvore entre as duas leituras. Essa
+# garantia vem do contrato pré-GO, não daqui. O bootstrap nunca para,
+# desativa nem mata nada.
 
 processos_da_conta() {  # "pid nome" de cada processo do $UTILIZADOR (UID efetivo e real)
   local opcao rc
@@ -444,20 +502,19 @@ verificar_quiescencia() {  # <antes|depois>
   agendas="$(agendamentos_da_conta)" \
     || falhar "não consegui ler os agendamentos do $UTILIZADOR ($fase da prova): sem essa leitura não há prova."
   if [ -n "$processos$unidades$agendas" ]; then
-    falhar "o runtime do produto não está quiescente ($fase da prova do payload).
+    falhar "há runtime do produto ativo ($fase da prova do payload).
 ${processos:+  processos do $UTILIZADOR:
 $(sed 's/^/    /' <<< "$processos")
 }${unidades:+  units do produto a correr ou armadas:
 $(sed 's/^/    /' <<< "$unidades")
 }${agendas:+  agendamentos do $UTILIZADOR:
 $(sed 's/^/    /' <<< "$agendas")
-}A limpeza e a prova só correm sem runtime: a árvore é do $UTILIZADOR e muda
-enquanto ele corre. O bootstrap não para nada por si. Abrir a janela de
-manutenção (runbook D.3.3): parar os timers do produto que estão ativos
-(systemctl stop provisionador.timer 'sincronizar@*.timer' e os assistente*),
-esperar que os serviços acabem, e voltar a correr este passo."
+}Num host pré-GO não devia haver nenhum. O bootstrap não para nada por si:
+ver o que é (um enviar.sh ainda a correr? uma shell como $UTILIZADOR?),
+deixá-lo acabar e voltar a correr. Um host que já corre o produto está fora
+do contrato da beta (pré-GO só)."
   fi
-  ok "runtime quiescente ($fase da prova): nenhum processo do $UTILIZADOR, nenhuma unit do produto ativa, nenhum cron"
+  ok "nenhum runtime conhecido ativo ($fase da prova): nenhum processo do $UTILIZADOR, nenhuma unit do produto ativa, nenhum cron"
 }
 
 bytecode_por_provar() {  # <referência> <raiz> <lista COMUNS> — cada bytecode que a referência não tem
@@ -476,9 +533,10 @@ bytecode_por_provar() {  # <referência> <raiz> <lista COMUNS> — cada bytecode
   done < <(find "$raiz" -mindepth 1 -maxdepth 1 \( -name __pycache__ -o -name '*.pyc' -o -name '*.pyo' \) -print0)
 }
 
-# O passo 6 do `instalar`, inteiro. A garantia vem da quiescência (ninguém
-# escreve na árvore durante a janela); a última procura de bytecode é uma
-# rede a mais, não a prova.
+# O passo 6 do `instalar`, num host pré-GO (verificar_pre_go já passou). O
+# que isto prova é o payload no momento da instalação de um host novo; as
+# verificações de runtime e a última procura de bytecode são defesas a mais,
+# não uma prova de que a árvore ficou estável.
 provar_payload() {  # <referência> <raiz> <lista COMUNS>
   local restos
   verificar_quiescencia antes
@@ -487,10 +545,10 @@ provar_payload() {  # <referência> <raiz> <lista COMUNS>
   verificar_quiescencia depois
   restos="$(bytecode_por_provar "$1" "$2" "$3")"
   [ -z "$restos" ] \
-    || falhar "apareceu bytecode durante a prova — a janela não esteve quiescente:
+    || falhar "apareceu bytecode durante a prova — alguém escreveu na árvore:
 $(sed 's/^/    /' <<< "$restos")
 Rever quem escreveu na árvore antes de voltar a correr."
-  ok "payload provado com o runtime quiescente do princípio ao fim da janela"
+  ok "payload provado no host pré-GO (sem runtime conhecido ativo antes nem depois)"
 }
 
 # Carregado com `source` (os testes, o enviar-referencia.sh): só as
@@ -541,6 +599,12 @@ versao_systemd="$(/bin/systemctl --version | awk 'NR==1 {print $2}')"
 [ -n "$versao_systemd" ] && [ "$versao_systemd" -ge "$SYSTEMD_MINIMO" ] 2>/dev/null \
   || falhar "systemd ${versao_systemd:-?} < $SYSTEMD_MINIMO"
 ok "systemd $versao_systemd"
+
+# ── 1b · só pré-GO ───────────────────────────────────────────────────────────
+# Antes da primeira mutação (o apt do passo 2): um host que já passou o GO
+# sai daqui sem nada alterado.
+passo "1b · host pré-GO"
+verificar_pre_go "$RAIZ" "$DIR_UNIDADES"
 
 # ── 2 · pacotes ──────────────────────────────────────────────────────────────
 passo "2 · pacotes"
@@ -779,25 +843,18 @@ passo "12 · estado final"
 estado_timer="$(sc is-enabled provisionador.timer 2>/dev/null || true)"
 case "$estado_timer" in
   disabled) ok "provisionador.timer disabled — o GO é o passo F.3, à parte" ;;
-  enabled) aviso "provisionador.timer já estava enabled (GO anterior): este script não o toca" ;;
-  *) falhar "provisionador.timer em estado '$estado_timer' (mascarado?). Rever à mão." ;;
+  *) falhar "provisionador.timer em estado '$estado_timer': um host pré-GO tem-no disabled. Rever à mão." ;;
 esac
 if [ "$(sc is-enabled provisionador.service 2>/dev/null || true)" = enabled ]; then
   falhar "provisionador.service está enabled: quem o agenda é o timer. Corrigir com: systemctl disable provisionador.service"
 fi
-# Uma instância sincronizar@ só pode estar ativa para uma loja que o
-# provisionador criou de facto (pasta e marca de dono).
-for ligacao in "$DIR_UNIDADES"/timers.target.wants/sincronizar@*.timer; do
+# Pré-GO não há lojas: nenhuma instância sincronizar@ pode estar ativada
+# (o passo 1b já o exigia; isto confirma no fim).
+for ligacao in "$DIR_UNIDADES"/*.wants/sincronizar@*; do
   [ -e "$ligacao" ] || [ -L "$ligacao" ] || continue
-  nome="${ligacao##*/}"
-  slug="${nome#sincronizar@}"
-  slug="${slug%.timer}"
-  if [ -d "$RAIZ/lojas/$slug" ] && [ -f "$RAIZ/estado/$slug/loja.txt" ]; then
-    ok "sincronizar@$slug.timer enabled (loja provisionada)"
-  else
-    falhar "sincronizar@$slug.timer está enabled sem lojas/$slug e estado/$slug/loja.txt. Rever: systemctl disable --now sincronizar@$slug.timer"
-  fi
+  falhar "${ligacao#"$DIR_UNIDADES"/} está ativada: um host pré-GO não tem lojas. Rever à mão."
 done
+ok "nenhuma instância sincronizar@ ativada"
 falhadas="$(sc list-units --failed --plain --no-legend 'provisionador*' 'sincronizar@*' | awk '{print $1}')" \
   || falhar "não consegui listar as units falhadas"
 [ -z "$falhadas" ] || falhar "units falhadas: $falhadas (journalctl -u <unit>)"

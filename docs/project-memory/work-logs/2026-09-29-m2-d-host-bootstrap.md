@@ -2,7 +2,7 @@
 
 Nível 3. Registo factual das decisões de segurança do bootstrap do host
 (branch `feat/m2-d-host-bootstrap`, fix passes 1 a 3 sobre a review
-independente). Não é fonte de verdade: o comportamento está em
+independente, e o fecho do scope da beta). Não é fonte de verdade: o comportamento está em
 `deploy/preparar-host.sh`, `deploy/enviar-referencia.sh`,
 `deploy/verificar_host.py` e nos testes `test_verificar_host.py`; o
 procedimento no runbook `docs/template/como-preparar-um-host.md` (D.3). Nada
@@ -30,32 +30,38 @@ disto correu ainda num host real. Proveniência: pedidos humanos das sessões de
   seguir symlinks, verificando tudo antes de apagar) e a prova recusa
   qualquer bytecode que a referência não tenha. `.pyc` soltos (importáveis
   sem fonte) não são cache: não se apagam, recusam-se.
-- As caches legítimas que voltam a aparecer entre bootstraps são apagadas
-  outra vez. O `provisionador.service` corre com `PYTHONDONTWRITEBYTECODE=1`;
-  o `sincronizar@.service` não foi tocado (o `Environment=` e o `ExecStart`
+- O `provisionador.service` corre com `PYTHONDONTWRITEBYTECODE=1`; o
+  `sincronizar@.service` não foi tocado (o `Environment=` e o `ExecStart`
   estão fixos pelos testes do M2-E congelado).
-- Correção (fix pass 3): a pass 2 afirmava que uma cache surgida entre a
-  limpeza e a prova fazia a prova parar. É falso — a review reproduziu um
-  `.pyc` escrito numa pasta já percorrida, com PASS no fim. Nenhum scan fecha
-  isso numa árvore que muda durante o scan.
 
-## A janela da prova: runtime quiescente (fix pass 3)
+## Garantias que se revelaram falsas (corrigidas)
 
-- Decisão: a limpeza e a comparação só correm com o runtime do produto
-  quiescente; o bootstrap não tenta provar uma árvore simultaneamente
-  mutável. Quiescente = nenhum processo com UID efetivo ou real `assistente`,
-  nenhuma unit do produto (`provisionador.*`, `sincronizar@*`, `assistente*`)
-  além de `inactive`/`failed`, nenhum cron do `assistente`. Verificado antes
-  da limpeza e depois da prova; leitura falhada ou inesperada = não
-  quiescente.
-- O bootstrap nunca para, desativa nem mata nada: runtime ativo → falha com
-  instrução. Pré-GO a janela é natural; pós-GO o rerun pede uma janela de
-  manutenção explícita do operador (`stop` dos timers, não `disable`).
-- Dentro da janela, as caches são limpas e o bytecode inesperado recusado
-  como na pass 2.
+- Pass 2: «uma cache surgida entre a limpeza e a prova faz a prova parar».
+  Falso: um `.pyc` escrito numa pasta já percorrida acaba em PASS.
+- Pass 3: «com o runtime quiescente antes e depois, e uma última procura de
+  bytecode, a prova vale para toda a janela». Falso: um escritor transitório
+  escreve depois da última procura numa parte já percorrida, acaba, e deixa
+  todos os gates verdes. Duas leituras e um scan não provam estabilidade
+  contínua de uma árvore gravável pelo `assistente`, e mais passagens também
+  não provariam.
 
-## O que a prova não promete
+## Decisão: o bootstrap da beta é só pré-GO
 
-Vale no momento da instalação. Depois, o `assistente` pode mudar a árvore
-(código que corre como ele — não é escalada para root, mas deixa de se poder
-afirmar «o mesmo commit»). O `.venv` (dependências do pip) está fora da prova.
+- Para a beta, `preparar-host.sh instalar` (e `base`) só é suportado num host
+  novo, antes do primeiro GO. Um host com evidência durável de ter passado o
+  GO é recusado antes de qualquer mutação. A evidência é o estado que o
+  runtime já deixa (sem marcador novo): `estado/.host/provisionador.{lock,db}`,
+  `estado/<loja>/loja.txt`, `env/<loja>.env`, `lojas/<loja>` além do molde,
+  units do produto ativadas em `*.wants/`.
+- Não se promete estabilidade atómica de uma árvore gravável pelo
+  `assistente`. A prova do payload vale no momento da instalação de um host
+  novo — e depois o `assistente` pode mudar a árvore (código que corre como
+  ele: não é escalada para root, mas deixa de ser «o mesmo commit»). O `.venv`
+  está fora da prova.
+- As verificações de runtime (processos, units, cron, antes e depois) e a
+  última procura de bytecode ficam como defesa adicional fail-closed contra
+  runtime conhecido ativo — não como prova de atomicidade.
+- Atualizar o runtime de um host depois do GO fica fora do M2-D (runbook,
+  lacuna L13). Desenho futuro recomendado, não aprovado: releases imutáveis
+  root-owned, só leitura para o `assistente`, com publicação e troca
+  controladas.

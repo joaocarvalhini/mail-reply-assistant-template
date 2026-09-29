@@ -948,12 +948,12 @@ class _BashDoBootstrap(unittest.TestCase):
         if cls.bash_exe is None:
             raise unittest.SkipTest("sem bash seguro nesta máquina")
 
-    def bash(self, comandos: str) -> subprocess.CompletedProcess:
+    def bash(self, comandos: str, env: Optional[dict] = None) -> subprocess.CompletedProcess:
         prologo = (f'export PATH="/usr/bin:/bin:$PATH"; '
                    f'source "{self.SCRIPT.as_posix()}" && ')
         return subprocess.run([self.bash_exe, "-c", prologo + comandos],
                               capture_output=True, text=True, encoding="utf-8",
-                              timeout=120)
+                              timeout=120, env=dict(os.environ, **(env or {})))
 
 
 class PayloadCompleto(_BashDoBootstrap):
@@ -1406,11 +1406,12 @@ class BytecodeNaoProvado(_BashDoBootstrap):
 
 
 class JanelaQuiescente(_BashDoBootstrap):
-    """Finding da fix pass 3: a árvore é do `assistente` e muda enquanto ele
-    corre — um .pyc que apareça numa pasta que a prova já percorreu passava.
-    A limpeza e a prova só correm com o runtime quiescente, confirmado antes
-    e depois. As leituras do sistema (pgrep, systemctl, cron) são aqui
-    fixtures; o formato real delas é gate do host Linux."""
+    """O gate operacional de runtime ativo (processos, units, cron), antes da
+    limpeza e depois da prova, num host pré-GO. É uma defesa adicional que
+    deteta runtime CONHECIDO ativo — não prova que a árvore ficou estável (um
+    escritor transitório que escreva depois da última procura passa; por
+    isso o contrato é pré-GO, ContratoPreGo). As leituras do sistema (pgrep,
+    systemctl, cron) são aqui fixtures; o formato real é gate do host Linux."""
 
     B = BytecodeNaoProvado
     ENVIAR, PAYLOAD, MUTAVEIS = B.ENVIAR, B.PAYLOAD, B.MUTAVEIS
@@ -1442,27 +1443,53 @@ class JanelaQuiescente(_BashDoBootstrap):
     def unidades(self, texto: str) -> None:
         (self.sim / "units").write_text(texto, encoding="utf-8")
 
+    def caminho_bash(self, caminho: Path) -> str:
+        """O caminho na forma nativa do bash desta máquina (/c/… no Git Bash,
+        via cygpath; o próprio caminho no Linux) — nada de «C:/…» a depender
+        da tolerância do shell."""
+        if os.name != "nt":
+            return str(caminho)
+        r = subprocess.run([self.bash_exe, "-c", 'cygpath -u "$1"', "_", str(caminho)],
+                           capture_output=True, text=True, encoding="utf-8", timeout=60,
+                           check=True)
+        return r.stdout.strip()
+
     def provar(self, escritor: bool = False, sequencia: str = "") -> subprocess.CompletedProcess:
         """O passo 6 real (provar_payload), com as leituras do sistema
         simuladas e, opcionalmente, o escritor da race: quando a prova passa
-        de nucleo/ para deploy/, põe o .pyc malicioso em nucleo/__pycache__."""
-        s, ref, raiz = self.sim.as_posix(), self.ref.as_posix(), self.raiz.as_posix()
-        destino = self.destino_pyc.as_posix()
+        de nucleo/ para deploy/, põe o .pyc malicioso em nucleo/__pycache__.
+
+        Os caminhos entram por variáveis de ambiente, em forma nativa do bash,
+        e o gancho do escritor compara com o próprio `$raiz` do
+        comparar_payload (escopo dinâmico do bash): o momento em que dispara
+        não depende de nenhuma representação de caminho do lado do Python."""
+        env = {"T_SIM": self.caminho_bash(self.sim), "T_REF": self.caminho_bash(self.ref),
+               "T_RAIZ": self.caminho_bash(self.raiz), "T_PYC": self.destino_pyc.name}
         fixtures = (
-            f'processos_da_conta() {{ local n; n=$(( $(cat "{s}/cont" 2>/dev/null || echo 0) + 1 )); '
-            f'echo "$n" > "{s}/cont"; [ ! -f "{s}/proc.$n" ] || cat "{s}/proc.$n"; '
-            f'return "$(cat "{s}/proc_rc" 2>/dev/null || echo 0)"; }}; '
-            f'unidades_do_produto() {{ cat "{s}/units"; }}; '
-            f'agendamentos_da_conta() {{ [ ! -f "{s}/cron" ] || cat "{s}/cron"; '
-            f'return "$(cat "{s}/cron_rc" 2>/dev/null || echo 0)"; }}; '
-            f'como_app() {{ printf "%s\\n" "$*" >> "{s}/como_app.log"; "$@"; }}; ')
+            'processos_da_conta() { local n; n=$(( $(cat "$T_SIM/cont" 2>/dev/null || echo 0) + 1 )); '
+            'echo "$n" > "$T_SIM/cont"; [ ! -f "$T_SIM/proc.$n" ] || cat "$T_SIM/proc.$n"; '
+            'return "$(cat "$T_SIM/proc_rc" 2>/dev/null || echo 0)"; }; '
+            'unidades_do_produto() { cat "$T_SIM/units"; }; '
+            'agendamentos_da_conta() { [ ! -f "$T_SIM/cron" ] || cat "$T_SIM/cron"; '
+            'return "$(cat "$T_SIM/cron_rc" 2>/dev/null || echo 0)"; }; '
+            'como_app() { printf "%s\\n" "$*" >> "$T_SIM/como_app.log"; "$@"; }; ')
         if escritor:
             fixtures += (
-                f'find() {{ if [ "$1" = "{raiz}/deploy" ] && [ "$2" = "!" ] '
-                f'&& [ ! -e "{s}/plantado" ]; then mkdir -p "$(dirname "{destino}")"; '
-                f'cp "{s}/malicioso.pyc" "{destino}"; : > "{s}/plantado"; fi; command find "$@"; }}; ')
-        passo = sequencia or f'provar_payload "{ref}" "{raiz}" "$lista"'
-        return self.bash(fixtures + f'lista="$(ler_comuns "{ref}/deploy/enviar.sh")" && {passo}')
+                'find() { if [ "$1" = "$raiz/deploy" ] && [ "$2" = "!" ] '
+                '&& [ ! -e "$T_SIM/plantado" ]; then mkdir -p "$raiz/nucleo/__pycache__" '
+                '&& cp "$T_SIM/malicioso.pyc" "$raiz/nucleo/__pycache__/$T_PYC" '
+                '&& : > "$T_SIM/plantado"; fi; command find "$@"; }; ')
+        passo = sequencia or 'provar_payload "$T_REF" "$T_RAIZ" "$lista"'
+        return self.bash(fixtures + f'lista="$(ler_comuns "$T_REF/deploy/enviar.sh")" && {passo}',
+                         env=env)
+
+    def assertEscritorReal(self) -> None:
+        """O escritor disparou mesmo, e o que deixou é o bytecode que o Python
+        importa em vez do fonte: sem isto, um gancho que não disparasse dava
+        um falso PASS/FAIL."""
+        self.assertTrue((self.sim / "plantado").exists(), "o escritor não disparou")
+        self.assertTrue(self.destino_pyc.exists(), "o .pyc não ficou onde o Python o procura")
+        self.assertEqual(self.importar(), "MALICIOUS")
 
     def assertFalhaSemLimpar(self, r: subprocess.CompletedProcess, frase: str) -> None:
         self.assertEqual(r.returncode, 1, r.stdout)
@@ -1476,35 +1503,35 @@ class JanelaQuiescente(_BashDoBootstrap):
 
     # ── a reprodução do finding ─────────────────────────────────────────
 
-    def test_reproducao_sem_o_gate_a_race_passava(self):
-        """Pré-condição do finding: a sequência de e2bb383 (limpar → comparar)
-        acaba PASS com o escritor, e o import seguinte corre o .pyc malicioso."""
+    def test_reproducao_uma_arvore_gravavel_nao_se_prova_so_com_scans(self):
+        """Porque o bootstrap é só pré-GO: limpar → comparar sobre uma árvore
+        onde alguém escreve acaba PASS, e o import seguinte corre o .pyc
+        malicioso."""
         r = self.provar(escritor=True, sequencia=(
-            f'limpar_bytecode "{self.raiz.as_posix()}" "$lista" && '
-            f'comparar_payload "{self.ref.as_posix()}" "{self.raiz.as_posix()}" "$lista"'))
+            'limpar_bytecode "$T_RAIZ" "$lista" && comparar_payload "$T_REF" "$T_RAIZ" "$lista"'))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue((self.sim / "plantado").exists(), "o escritor não chegou a correr")
-        self.assertEqual(self.importar(), "MALICIOUS")
+        self.assertEscritorReal()
 
-    # ── C: o runtime aparece durante a janela ─────────────────────────
+    # ── C: um escritor na janela, nos casos que a defesa apanha ─────────
 
-    def test_c_escritor_a_correr_na_confirmacao_final_falha(self):
+    def test_c_escritor_ainda_a_correr_na_segunda_leitura_falha(self):
         self.processos(2, "4243 python3\n")  # 1.ª leitura vazia, 2.ª com o escritor
         r = self.provar(escritor=True)
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("não está quiescente (depois da prova", r.stderr)
+        self.assertIn("há runtime do produto ativo (depois da prova", r.stderr)
         self.assertIn("4243 python3", r.stderr)
-        self.assertNotIn("do princípio ao fim", r.stdout)
-        self.assertTrue((self.sim / "plantado").exists())
+        self.assertNotIn("payload provado", r.stdout)
+        self.assertEscritorReal()
 
-    def test_c_escritor_que_ja_saiu_tambem_nao_passa(self):
-        """Um escritor que já acabou não aparece nos processos; o que deixou
-        na árvore aparece na última procura — PASS nunca."""
+    def test_c_bytecode_deixado_antes_da_ultima_procura_falha(self):
+        """Um escritor que já acabou, mas escreveu antes da última procura de
+        bytecode: esta apanha-o. (Depois dela não apanharia — não é garantia.)"""
         r = self.provar(escritor=True)
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("apareceu bytecode durante a prova", r.stderr)
         self.assertIn("__pycache__", r.stderr)
-        self.assertNotIn("do princípio ao fim", r.stdout)
+        self.assertNotIn("payload provado", r.stdout)
+        self.assertEscritorReal()
 
     # ── A e B: o runtime já está ativo antes ──────────────────────────
 
@@ -1513,9 +1540,9 @@ class JanelaQuiescente(_BashDoBootstrap):
         antes = self.caches()
         self.processos(1, "4242 python\n")
         r = self.provar()
-        self.assertFalhaSemLimpar(r, "não está quiescente (antes da prova")
+        self.assertFalhaSemLimpar(r, "há runtime do produto ativo (antes da prova")
         self.assertIn("4242 python", r.stderr)
-        self.assertIn("janela de", r.stderr)  # a instrução de manutenção
+        self.assertIn("fora\ndo contrato da beta", r.stderr)
         self.assertEqual(self.caches(), antes)
 
     def test_b_unit_do_produto_ativa_ou_armada_falha(self):
@@ -1539,15 +1566,15 @@ class JanelaQuiescente(_BashDoBootstrap):
         r = self.provar()
         self.assertFalhaSemLimpar(r, "agendamentos do assistente")
 
-    # ── D e E: quiescente ───────────────────────────────────────────────
+    # ── D e E: sem runtime ativo ────────────────────────────────────────
 
-    def test_d_quiescente_com_caches_legitimas_passa(self):
+    def test_d_sem_runtime_e_com_caches_legitimas_passa(self):
         self.caches_legitimas()
         r = self.provar()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("runtime quiescente (antes da prova)", r.stdout)
-        self.assertIn("runtime quiescente (depois da prova)", r.stdout)
-        self.assertIn("do princípio ao fim", r.stdout)
+        self.assertIn("nenhum runtime conhecido ativo (antes da prova)", r.stdout)
+        self.assertIn("nenhum runtime conhecido ativo (depois da prova)", r.stdout)
+        self.assertIn("payload provado no host pré-GO", r.stdout)
         self.assertEqual(self.caches(), [])
         self.assertEqual(self.importar(), "REFERENCE")
 
@@ -1557,7 +1584,7 @@ class JanelaQuiescente(_BashDoBootstrap):
         r = self.provar()
         self.assertEqual(r.returncode, 0, r.stderr)
         t = self.SCRIPT.read_text(encoding="utf-8")
-        inicio = t.index("# ── A janela da prova")
+        inicio = t.index("# ── O contrato: só pré-GO")
         janela = t[inicio:t.index("# Carregado com `source`", inicio)]
         codigo = "\n".join(l for l in janela.splitlines() if not l.lstrip().startswith("#"))
         # Nada que mude o estado do operador — só as mensagens o sugerem.
@@ -1626,8 +1653,126 @@ class JanelaQuiescente(_BashDoBootstrap):
         corpo = corpo[:corpo.index("\n}\n")]
         ordem = [corpo.index(x) for x in ("verificar_quiescencia antes", "limpar_bytecode",
                                            "comparar_payload", "verificar_quiescencia depois",
-                                           "bytecode_por_provar", "do princípio ao fim")]
+                                           "bytecode_por_provar", "payload provado no host pré-GO")]
         self.assertEqual(ordem, sorted(ordem))
+
+
+class ContratoPreGo(_BashDoBootstrap):
+    """O contrato da beta: preparar-host.sh só em hosts PRÉ-GO. A evidência de
+    um host que já passou o GO é o estado durável que o runtime deixa
+    (ledger/lock do provisionador, marcas de dono, envs de loja, lojas além do
+    molde, units do produto ativadas) — não um marcador novo. Um host pós-GO é
+    recusado antes de qualquer mutação."""
+
+    # A mesma árvore e as mesmas fixtures da JanelaQuiescente, sem herdar (e
+    # repetir) os testes dela.
+    J = JanelaQuiescente
+    ENVIAR, PAYLOAD, MUTAVEIS, PRE_GO = J.ENVIAR, J.PAYLOAD, J.MUTAVEIS, J.PRE_GO
+    setUp_payload, escrever = J.setUp_payload, staticmethod(PayloadCompleto.escrever)
+    importar, pyc_malicioso, caches = J.importar, J.pyc_malicioso, J.caches
+    caminho_bash, provar, unidades, caches_legitimas = (J.caminho_bash, J.provar,
+                                                         J.unidades, J.caches_legitimas)
+
+    def setUp(self):
+        JanelaQuiescente.setUp(self)
+        self.units = self.raiz.parent / "systemd"
+        # O fixture comum (MUTAVEIS) é um host que já correu: ledger, loja,
+        # env de loja. Um host pré-GO não tem nada disso — só o que o
+        # bootstrap deixa: units instaladas (não ativadas), estado/.host
+        # vazio, env/ só com o .host.env, .venv.
+        for rel in ("estado/.host/provisionador.db", "env/m2d-ensaio.env"):
+            (self.raiz / rel).unlink()
+        for rel in ("estado/m2d-ensaio", "lojas/m2d-ensaio"):
+            shutil.rmtree(self.raiz / rel)
+        for unit in vh.UNIDADES:
+            self.escrever(self.units / unit, "[Unit]\n")
+        self.assertEqual(sorted(p.name for p in (self.raiz / "env").iterdir()), [".host.env"])
+
+    def pre_go(self, depois: str = "") -> subprocess.CompletedProcess:
+        env = {"T_RAIZ": self.caminho_bash(self.raiz), "T_UNITS": self.caminho_bash(self.units)}
+        return self.bash(f'verificar_pre_go "$T_RAIZ" "$T_UNITS"{depois}', env=env)
+
+    def instantaneo(self) -> dict:
+        return {p.relative_to(self.raiz.parent).as_posix(): (p.read_bytes() if p.is_file() else None)
+                for p in sorted(self.raiz.parent.rglob("*")) if "sim" not in p.parts}
+
+    # ── 1 e 4: pré-GO, primeira vez e rerun ────────────────────────────
+
+    def test_1_host_novo_avanca(self):
+        shutil.rmtree(self.raiz)  # antes do enviar.sh: nem sequer há árvore
+        r = self.pre_go()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("host pré-GO", r.stdout)
+
+    def test_4_rerun_pre_go_e_suportado(self):
+        """O estado de um host depois de um bootstrap pré-GO (e de um enviar.sh
+        que deixou caches) não conta como GO: reexecutar avança até à prova."""
+        self.caches_legitimas()
+        r = self.pre_go()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.provar()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.caches(), [])
+
+    # ── 3 e 5: evidência durável de GO → recusado, sem mutação ─────────
+
+    def test_3_evidencia_duravel_de_go_recusa_antes_de_qualquer_mutacao(self):
+        casos = {
+            "estado/.host/provisionador.lock": "o provisionador já correu",
+            "estado/.host/provisionador.db": "o provisionador já correu",
+            "estado/loja-a/loja.txt": "loja provisionada (marca de dono)",
+            "env/loja-a.env": "env de uma loja",
+            "lojas/loja-a/loja.toml": "loja:",
+            "@timers.target.wants/provisionador.timer": "unit do produto ativada",
+            "@multi-user.target.wants/provisionador.service": "unit do produto ativada",
+            "@timers.target.wants/sincronizar@loja-a.timer": "unit do produto ativada",
+            "@timers.target.wants/assistente@loja-a.timer": "unit do produto ativada",
+            "@timers.target.wants/assistente.timer": "unit do produto ativada",
+        }
+        for rel, frase in casos.items():
+            with self.subTest(evidencia=rel):
+                alvo = (self.units / rel[1:]) if rel.startswith("@") else (self.raiz / rel)
+                self.escrever(alvo, "x")
+                antes = self.instantaneo()
+                try:
+                    r = self.pre_go()
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertIn("este host já passou o GO", r.stderr)
+                    self.assertIn(frase, r.stderr)
+                    self.assertIn("Nada foi alterado", r.stderr)
+                    self.assertEqual(self.instantaneo(), antes)
+                finally:
+                    alvo.unlink()
+
+    def test_5_rerun_pos_go_e_recusado_e_nada_corre_depois(self):
+        """Depois do GO (o provisionador correu e o timer está ativado), o
+        instalar pára no gate: nem limpeza, nem prova, nem units."""
+        self.caches_legitimas()
+        self.escrever(self.raiz / "estado" / ".host" / "provisionador.db", "ledger")
+        self.escrever(self.units / "timers.target.wants" / "provisionador.timer", "link")
+        caches = self.caches()
+        r = self.pre_go(depois=' && limpar_bytecode "$T_RAIZ" "x" && echo "NAO DEVIA CHEGAR AQUI"')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("O bootstrap da beta é só PRÉ-GO", r.stderr)
+        self.assertNotIn("NAO DEVIA CHEGAR AQUI", r.stdout)
+        self.assertEqual(self.caches(), caches)
+
+    def test_as_units_ativadas_usam_os_mesmos_padroes_do_gate_de_runtime(self):
+        t = self.SCRIPT.read_text(encoding="utf-8")
+        corpo = t[t.index("evidencia_pos_go() {"):]
+        corpo = corpo[:corpo.index("\n}\n")]
+        self.assertIn('for padrao in "${UNIDADES_DO_PRODUTO[@]}"', corpo)
+
+    def test_o_gate_corre_antes_da_primeira_mutacao_nos_dois_modos(self):
+        t = self.SCRIPT.read_text(encoding="utf-8")
+        principal = t[t.index('if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi'):]
+        gate = principal.index('verificar_pre_go "$RAIZ" "$DIR_UNIDADES"')
+        self.assertLess(gate, principal.index('if [ "$MODO" = base ]; then'))
+        for mutacao in ("apt-get update", "useradd --system", 'install -d -o "$UTILIZADOR"',
+                        "provar_payload", "pasta_da_app", "como_app", "instalar_root",
+                        "sc daemon-reload", 'mv -f -- "$tmp" "$SUDOERS"'):
+            with self.subTest(mutacao=mutacao):
+                self.assertLess(gate, principal.index(mutacao))
 
 
 class ContaDeServico(_BashDoBootstrap):

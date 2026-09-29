@@ -135,10 +135,12 @@ gestor de notas: vai direto para o `env/.host.env` do host (E.2).
 
 ### D.3 · Passos (por ordem)
 
-O bootstrap é **`deploy/preparar-host.sh`**, em dois modos, idempotente: pode
-ser reexecutado a qualquer momento (também num host já em produção) sem
-apagar dados, recriar o utilizador, tocar em segredos, limpar estado, reemitir
-tokens nem resetar bases. Uma divergência perigosa (symlink, dono errado, venv
+O bootstrap é **`deploy/preparar-host.sh`**, em dois modos. **Só PRÉ-GO**: é
+para um host novo, antes do passo F.3; um host que já passou o GO é recusado
+antes de qualquer mutação (ver «Contrato da beta», abaixo). Dentro disso é
+idempotente: pode ser reexecutado antes do GO sem apagar dados, recriar o
+utilizador, tocar em segredos, limpar estado, reemitir tokens nem resetar
+bases. Uma divergência perigosa (symlink, dono errado, venv
 partido, sudoers editado à mão, conta `assistente` diferente da canónica,
 `docs/` de um deploy antigo, árvore que não é o payload da referência) pára
 com a correção por escrito e nada mais é feito.
@@ -216,14 +218,14 @@ Por esta ordem, cada passo com a sua verificação:
 
 | # | O quê | Como |
 |---|---|---|
-| 1 | A árvore é o payload da referência | `comparar_payload`: cada ficheiro da referência (a `COMUNS` inteira — os `.py` da raiz como `provisionador.py` e `sincronizar.py`, os pacotes `nucleo/`, `admissao/`, `descoberta/`…, `deploy/`, `requirements.txt`, `lojas/exemplo`) existe em `/opt/assistente`, é regular e igual byte a byte. Só corre com o **runtime quiescente** (ver abaixo), confirmado antes da limpeza e depois da prova. Antes da prova, `limpar_bytecode` apaga, **como `assistente`**, as caches `__pycache__/` do payload (só nas pastas da `COMUNS` e na raiz; cada uma tem de ser uma pasta verdadeira só com `.pyc` regulares — um symlink ou outro conteúdo pára sem seguir nem apagar nada). Pára com um ficheiro em falta, diferente ou symlink; com algo a mais que o runtime possa carregar (um ficheiro dentro de uma entrada da lista; qualquer bytecode — `__pycache__`, `.pyc`, `.pyo` — que a referência não tenha, incluindo `.pyc` soltos, que não se apagam; um `.py`/`.so` solto na raiz; uma pasta na raiz que o envio não conhece); ou com uma referência que não é a `COMUNS` atual. Nunca olha para `env/`, `estado/`, `lojas/<loja>` nem `.venv/`. Uma mistura de versões não é corrigida: refazer D.3.0 e D.3.2 do mesmo checkout (e retirar à mão o que sobrar de envios anteriores — o `tar -x` do `enviar.sh` nunca apaga) |
+| 1 | A árvore é o payload da referência | `comparar_payload`: cada ficheiro da referência (a `COMUNS` inteira — os `.py` da raiz como `provisionador.py` e `sincronizar.py`, os pacotes `nucleo/`, `admissao/`, `descoberta/`…, `deploy/`, `requirements.txt`, `lojas/exemplo`) existe em `/opt/assistente`, é regular e igual byte a byte. Só num host pré-GO; antes da limpeza e depois da prova verifica-se, como defesa adicional, que não há runtime conhecido ativo (ver abaixo). Antes da prova, `limpar_bytecode` apaga, **como `assistente`**, as caches `__pycache__/` do payload (só nas pastas da `COMUNS` e na raiz; cada uma tem de ser uma pasta verdadeira só com `.pyc` regulares — um symlink ou outro conteúdo pára sem seguir nem apagar nada). Pára com um ficheiro em falta, diferente ou symlink; com algo a mais que o runtime possa carregar (um ficheiro dentro de uma entrada da lista; qualquer bytecode — `__pycache__`, `.pyc`, `.pyo` — que a referência não tenha, incluindo `.pyc` soltos, que não se apagam; um `.py`/`.so` solto na raiz; uma pasta na raiz que o envio não conhece); ou com uma referência que não é a `COMUNS` atual. Nunca olha para `env/`, `estado/`, `lojas/<loja>` nem `.venv/`. Uma mistura de versões não é corrigida: refazer D.3.0 e D.3.2 do mesmo checkout (e retirar à mão o que sobrar de envios anteriores — o `tar -x` do `enviar.sh` nunca apaga) |
 | 2 | `env/` 700, `estado/` 750, `estado/.host/` 700 | Criados como `assistente` (`runuser`); os modos de `env/` e `estado/.host/` convergem |
 | 3 | `.host.env` e ledger, se existirem | Só verificados: regulares, dono `assistente`, 600. Nunca lidos, criados nem corrigidos |
 | 4 | venv + requirements | `python3 -m venv` e `pip install --no-cache-dir -r requirements.txt` como `assistente`; um venv partido não é apagado |
 | 5 | Helper | `install -m 0755 -o root -g root` atómico (temp + `mv`), cadeia até `/usr` verificada por `lstat` antes e depois; prova de arranque com um slug inválido (exit 1, sem chegar ao `systemctl`) |
 | 6 | sudoers | Só a regra do helper, 0440, `visudo -cf` antes de entrar; um ficheiro existente com outra coisa pára. Depois, `sudo -l -U assistente` tem de conceder **apenas** o helper |
 | 7 | Units | As 4, `root` 0644, atómicas; `daemon-reload`; `LoadState=loaded` (o template por uma instância que nunca é ativada); `systemd-analyze verify` informativo |
-| 8 | Estado final | `provisionador.timer` disabled (enabled só se um GO anterior o fez — não é tocado); `provisionador.service` nunca enabled; cada `sincronizar@<slug>.timer` enabled tem `lojas/<slug>` e a marca de dono; nenhuma unit do provisionador/sincronizar falhada |
+| 8 | Estado final | `provisionador.timer` disabled; `provisionador.service` nunca enabled; nenhuma instância `sincronizar@` ativada (pré-GO não há lojas); nenhuma unit do provisionador/sincronizar falhada |
 
 O que o passo 1 prova é o estado **no momento da instalação**: o
 `assistente` pode mudar a árvore depois, e isso só afeta código que corre como
@@ -235,46 +237,43 @@ correm como `assistente`.
 Porque as caches se apagam em vez de se ignorarem: o Python carrega um
 `__pycache__/x.pyc` com o mtime e o tamanho do `x.py` no cabeçalho **em vez**
 do `x.py`, mesmo com `-B` (que só impede escrever) — um `.py` provado ao lado
-de uma cache por provar não prova nada. Depois do bootstrap voltam a aparecer
-caches legítimas (o `enviar.sh`, o `sincronizar@`, a Fase 2; o
-`provisionador.service` corre com `PYTHONDONTWRITEBYTECODE=1` e não as cria), e
-o bootstrap seguinte apaga-as outra vez.
+de uma cache por provar não prova nada. Antes do GO só o `enviar.sh` as cria
+(a impressão digital remota importa o código como `assistente`), e um rerun
+pré-GO apaga-as outra vez. O `provisionador.service` corre com
+`PYTHONDONTWRITEBYTECODE=1`.
 
-**A janela da prova: runtime quiescente.** A árvore é do `assistente` e muda
-enquanto ele corre: um `.pyc` que apareça numa pasta que a prova já percorreu
-não é visto por ela, e nenhum scan (nem um segundo) fecha isso numa árvore em
-mudança. Por isso o bootstrap não tenta provar uma árvore mutável: a limpeza e
-a prova só correm com o runtime quiescente, verificado antes da limpeza e
-outra vez depois da prova —
+**Contrato da beta: só pré-GO.** A árvore `/opt/assistente` é gravável pelo
+`assistente`. Enquanto um processo dele puder correr, nenhuma sequência de
+verificações sobre ela — duas leituras de processos, uma última procura de
+bytecode — prova que ficou estável: um escritor transitório escreve numa
+pasta já percorrida, acaba, e deixa tudo verde. Por isso o `preparar-host.sh`
+é **só para hosts pré-GO**, e o passo 1b recusa, antes de qualquer mutação
+(nem pacotes, nem limpeza, nem prova, nem units, nem helper), um host com
+evidência durável de ter passado o GO — o estado que o próprio runtime deixa:
 
-- nenhum processo com UID efetivo ou real `assistente` (`pgrep -u`/`-U`; a
-  conta é do produto e exatamente a canónica, D.3.1);
-- nenhuma unit do produto (`provisionador.*`, `sincronizar@*`, `assistente*`)
-  a correr nem armada — só `inactive` ou `failed`;
-- nenhum crontab do `assistente` nem linha de cron a correr como ele.
+- `estado/.host/provisionador.lock` ou `provisionador.db` (o provisionador
+  já correu);
+- `estado/<loja>/loja.txt` (marca de dono de uma loja provisionada);
+- `env/<loja>.env` (o `.host.env` não conta);
+- `lojas/<loja>` além do molde `lojas/exemplo`;
+- units do produto (`provisionador.*`, `sincronizar@*`, `assistente*`)
+  ativadas em `/etc/systemd/system/*.wants/`.
 
-Uma leitura que falhe ou venha num formato inesperado conta como não
-quiescente. Se não estiver quiescente, o bootstrap pára com a lista do que
-encontrou e **não para, desativa nem mata nada** por si. Depois da prova, uma
-última procura de bytecode é uma rede a mais, não a garantia.
+Depois do GO, **não reutilizar `instalar` para atualizar o runtime**: o
+bootstrap recusa e não altera nada. Atualizar um host em produção fica fora do
+M2-D beta — pede um mecanismo de releases imutáveis root-owned com
+publicação/troca controlada (lacuna L13). Para um segundo ensaio com código
+novo, um host novo.
 
-- **Pré-GO** (primeiro bootstrap e reruns antes de F.3): o
-  `provisionador.timer` está disabled e não há lojas — a janela é natural, e
-  `instalar` corre direto.
-- **Pós-GO**: o rerun continua suportado, mas pede uma janela de manutenção
-  explícita, aberta pelo operador:
-
-  ```bash
-  systemctl list-units --all 'provisionador.*' 'sincronizar@*' 'assistente*'   # o que está ativo
-  systemctl stop provisionador.timer 'sincronizar@*.timer'   # e os assistente* da Fase 2, se houver
-  systemctl is-active provisionador.service 'sincronizar@*.service'   # esperar por inactive
-  bash /root/mra-bootstrap/deploy/preparar-host.sh instalar
-  systemctl start provisionador.timer sincronizar@<slug>.timer   # os que estavam ativos
-  ```
-
-  `stop` e não `disable`: os timers continuam enabled e voltam no próximo
-  arranque. O bootstrap converge como antes, sem destruir nem desativar
-  estado.
+**Defesa adicional: nenhum runtime conhecido ativo.** Num host pré-GO não
+devia haver runtime. Verifica-se na mesma, antes da limpeza e outra vez depois
+da prova: nenhum processo com UID efetivo ou real `assistente`, nenhuma unit
+do produto a correr nem armada (só `inactive`/`failed`), nenhum cron do
+`assistente`; uma leitura que falhe ou venha num formato inesperado conta como
+ativo. É um gate operacional que deteta runtime **conhecido** ativo, e uma
+última procura de bytecode é uma rede a mais — nenhum dos dois prova
+estabilidade contínua da árvore. Se encontrar runtime, o bootstrap pára com a
+lista do que viu e **não para, desativa nem mata nada** por si.
 
 O systemctl do script passa por uma allowlist sem `enable`/`start`/`restart`,
 e nenhuma unit `assistente*@` é instalada: isso é a Fase 2 (`deploy/instalar-loja.sh`),
@@ -295,11 +294,10 @@ host e o runtime partilharem o UID; não bloqueia o preflight, mas o ensaio
 só avança com o G0 registado. Depois da rede e do control plane (C4, F.2):
 `python3 -I /root/mra-bootstrap/deploy/verificar_host.py pre --rede`.
 
-**Voltar a correr** depois de um envio novo: D.3.0 e D.3.2 do mesmo checkout, e
-`preparar-host.sh instalar` — prova outra vez o payload inteiro, atualiza o
-helper e as units que o commit mudou, instala requirements novos e não
-desliga nada. Pós-GO, dentro da janela de manutenção do D.3.3 (e o `enviar.sh`
-também, para o runtime não arrancar sobre um envio a meio).
+**Voltar a correr, antes do GO**, depois de um envio novo: D.3.0 e D.3.2 do
+mesmo checkout, e `preparar-host.sh instalar` — prova outra vez o payload
+inteiro, atualiza o helper e as units que o commit mudou, instala requirements
+novos e não desliga nada. Depois do GO não há rerun (ver «Contrato da beta»).
 
 ---
 
@@ -814,6 +812,7 @@ do ensaio.
 | L10 | `ProtectSystem=strict` + `sudo` + `systemctl enable` nunca exercitados juntos | O último passo pode falhar só em Linux | Nenhuma prévia; G10 prova-o. Se falhar, é decisão de desenho (não improvisar no host) |
 | L11 | Tudo o que é Pass 2 (R1–R8, o `AGENTE_URL` no env da loja) | Os comandos só se escrevem contra o código congelado | Revalidar este documento depois do freeze do M2-E |
 | L12 | O `nucleo/livro.py` não tem acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | O G5 lê o ledger em `mode=ro` por fora do dono, e o preflight não o pode verificar | Acrescentar `abrir_para_leitura()` ao dono do ledger (fora desta branch: `nucleo/` está a ser tocado pelo M2-E) |
+| L13 | Não há forma suportada de atualizar o runtime de um host depois do GO: o `preparar-host.sh` é só pré-GO (D.3) | O runtime corre de uma árvore gravável pelo `assistente`, que nenhuma sequência de verificações prova estável; um host em produção fica no código do seu bootstrap | Pós-beta: releases imutáveis root-owned (uma pasta por release, só leitura para o `assistente`), com publicação e troca controladas (ex.: symlink `current` trocado por root com o runtime parado) — desenho à parte, não aprovado |
 
 ## Related
 
