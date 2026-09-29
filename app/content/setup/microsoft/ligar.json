@@ -1,0 +1,13 @@
+{
+  "versao": "setup-ajuda/1",
+  "provider": "microsoft",
+  "step": "ligar",
+  "title": "Ligar o Microsoft 365",
+  "instructions": [
+    "Esqueleto de M0: o conteúdo completo deste passo entra com o wizard (M3)."
+  ],
+  "official_links": [],
+  "assets": [],
+  "known_errors": {},
+  "last_verified": "2026-09-17"
+}

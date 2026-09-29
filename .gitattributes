@@ -11,3 +11,12 @@
 # esta linha, um clone em Windows recebia-o com CRLF e o teste de deriva
 # reprovava sozinho, sem nada ter mudado no campos.py.
 website/content/qualificacao.json text eol=lf
+
+# O que corre no host Linux sai sempre em LF, mesmo de um checkout Windows com
+# core.autocrlf=true: o `git archive` do enviar.sh aplica a conversão do
+# checkout, e um `#!/bin/bash\r` não arranca -- o helper ativar-sincronizar
+# falhava no passo sincronizar_timer, e o preparar-host.sh nem corria. As units
+# seguem a mesma regra para o verificar_host.py comparar bytes iguais.
+*.sh text eol=lf
+deploy/*.service text eol=lf
+deploy/*.timer text eol=lf

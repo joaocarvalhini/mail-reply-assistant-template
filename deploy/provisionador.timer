@@ -1,0 +1,23 @@
+[Unit]
+Description=Corre o provisionador do host de 2 em 2 minutos (M2-C)
+Requires=provisionador.service
+
+[Timer]
+# Um minuto depois do arranque, e depois de 2 em 2 minutos a contar do fim
+# da invocação anterior. OnUnitActiveSec, e não OnCalendar, para que duas
+# invocações nunca se sobreponham se uma demorar mais do que o intervalo.
+OnBootSec=1min
+OnUnitActiveSec=2min
+
+# Espalha o arranque em até 30 segundos: um pool de hosts não deve fazer
+# claim em uníssono.
+RandomizedDelaySec=30s
+
+# Um tick perdido com a máquina desligada corre ao ligar: uma tentativa
+# pendente não fica à espera por silêncio.
+Persistent=true
+
+Unit=provisionador.service
+
+[Install]
+WantedBy=timers.target

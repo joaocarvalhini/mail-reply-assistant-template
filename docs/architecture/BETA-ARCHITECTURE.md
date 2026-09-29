@@ -918,6 +918,41 @@ Duas adições mínimas, e mais nada:
 **Autoridade única por coisa:** a medição é do runtime; o preço é do código; o
 crédito é da APP D1. Nenhum dos três recalcula o do outro.
 
+#### Atribuição de consumo por loja — billable por defeito
+
+Qualquer operação associada a uma loja que invoque um modelo de IA tem o
+respetivo consumo atribuído a essa loja e contabilizado no seu `usage_ledger`,
+salvo quando a operação estiver explicitamente marcada como **non-billable**.
+Não há chamadas de IA «de graça» por omissão: billable é o defeito, a exceção é
+explícita.
+
+Cobre, sem lista ser fechada:
+
+- geração de respostas a emails;
+- classificação/análise com IA;
+- criação ou edição de conhecimento a partir de texto livre do lojista;
+- interpretação de feedback/correções humanas;
+- geração de Knowledge Candidates;
+- replay/simulação que invoque modelos;
+- outras operações de Knowledge Operations / Knowledge Copilot que façam
+  chamadas a modelos.
+
+Três casos, três tratamentos distintos:
+
+| Caso | Efeito |
+|---|---|
+| Operação sem chamada a IA | Não consome crédito. A triagem determinística já é gratuita e assim continua |
+| Operação com chamada a IA **billable** | `RESERVE → chamada ao modelo → SETTLE` pelo consumo real, atribuído à loja |
+| Operação interna, de suporte ou diagnóstico, explicitamente **non-billable** | Mede-se o custo real na mesma (a tabela `consumo` não distingue), mas não se desconta do crédito da loja — a liquidação fica do lado da MRA |
+
+Em caso de falha ou cancelamento: `RESERVE → RELEASE`, pelo ledger já definido
+— sem semântica nova.
+
+O que o lojista vê não muda (vocabulário acima): **Utilização de IA · Crédito ·
+Utilizado · Restante**. Não é preciso expor tokens por chamada; o detalhe
+técnico (tokens, fornecedor, modelo, custo por chamada) fica registado com
+precisão em `consumo`, fora da vista principal.
+
 #### `usage_ledger` — append-only
 
 Nada de `saldo = 10`.
@@ -1200,12 +1235,17 @@ Três notas para evitar leituras erradas:
 - **Idempotentes.** Reentregar um comando devolve o resultado anterior; não
   executa outra vez. Reentrega nunca produz erro por já ter sido aplicada.
   Guardar só os ids não chega para isso — é preciso guardar o **resultado**.
-  Congela-se por isso um **execution ledger** local no runtime, uma linha por
-  `command_id`, com no mínimo:
+  Congela-se por isso um **execution ledger** local no runtime, **uma linha
+  por tentativa de execução**, identificada por `(command_id, claim_nonce)` —
+  NÃO apenas por `command_id`. O `claim_nonce` é o identificador oficial da
+  tentativa, gerado pelo control plane em cada claim vencedor e devolvido ao
+  host na resposta do claim (7.2; para provisioning jobs é o `claim_nonce` da
+  APP D1). Cada linha tem no mínimo:
 
 | Campo | Notas |
 |---|---|
-| `command_id` | chave primária do ledger |
+| `command_id` | o id do comando/job |
+| `claim_nonce` | a tentativa — **a chave primária do ledger é o par `(command_id, claim_nonce)`** |
 | `status` | `running` \| `succeeded` \| `failed` |
 | `finished_at` | |
 | `result_summary` e/ou `result_ref` | suficiente para **reenviar** o resultado sem reexecutar |
@@ -1213,29 +1253,54 @@ Três notas para evitar leituras erradas:
   Sem PII e sem segredos — o ledger guarda o mínimo necessário para reenviar,
   não o material de trabalho.
 
-  Semântica:
+  Semântica (por TENTATIVA, não por job):
 
 ```
-command_id nunca visto
+(command_id, claim_nonce) nunca visto
   → executar
   → persistir o resultado no ledger local ANTES de confirmar ao control plane
-  → POST do resultado
+  → POST do resultado (com o claim_nonce da tentativa)
 
-mesmo command_id outra vez
+mesmo command_id + MESMO claim_nonce outra vez
   → NÃO executar
   → reenviar o resultado já persistido
+
+mesmo command_id + claim_nonce NOVO
+  → é uma NOVA tentativa (lease perdida, re-claim)
+  → recomeçar do passo 1
+  → NÃO reutilizar o resultado da tentativa anterior
 ```
 
   A ordem «persistir antes de confirmar» é o que cobre o caso em que a execução
-  terminou mas o POST do resultado se perdeu: na reentrega o comando já está no
-  ledger, não volta a correr, e o resultado real é reenviado.
+  terminou mas o POST do resultado se perdeu: na reentrega a tentativa já está
+  no ledger, não volta a correr, e o resultado real é reenviado. E a chave por
+  tentativa é o que cobre o caso simétrico: uma mensagem atrasada da tentativa
+  anterior — mesmo do mesmo host — não é retry idempotente da tentativa nova;
+  o control plane rejeita-a (a guarda do resultado exige o `claim_nonce` da
+  tentativa ativa) e o runtime não a confunde com trabalho seu.
+
+  **404/409 encerram a tentativa.** Nos pedidos de passo/resultado de uma
+  tentativa conhecida: `2xx` = aceite/confirmação; `404` ou `409` = a
+  tentativa está morta — o job voltou a `pending` e outro host o reclamou,
+  ou o mesmo host ganhou tentativa nova com nonce diferente, ou a tentativa
+  já não corresponde ao estado atual. O host marca `(command_id,
+  claim_nonce)` como stale no ledger local, **não** reenvia indefinidamente e
+  **não** reexecuta essa tentativa; nova execução só após novo claim com
+  nonce novo. A reentrega do MESMO resultado persistido com o MESMO nonce
+  continua válida enquanto a tentativa vive (até ACK); depois de 404/409 por
+  perda de ownership/tentativa não há ACK possível — a tentativa finaliza
+  localmente como stale.
 
   A **APP D1 continua source of truth** da existência e do estado do comando. O
   ledger local é apenas mecanismo de execução e idempotência do runtime, não uma
   segunda autoridade sobre comandos.
 - **Bounded.** Todo o comando tem um limite de trabalho e de tempo. Um `replay`
   sobre «tudo» é um comando com âmbito explícito, não um convite.
-- **Auditáveis.** Emissão e resultado entram no `audit_log`.
+- **Auditáveis.** Emissão e resultado entram no `audit_log`. As transições
+  terminais que o próprio sistema produz — o sweep a falhar um job por
+  esgotamento de tentativas ou a expirar um job por TTL — gravam o
+  respetivo audit na MESMA unidade tudo-ou-nada da transição: nunca um
+  terminal sem audit, nunca dois audits da mesma transição.
 - **Um só vocabulário.** Os provisioning jobs (7.2) e todos os processos longos
   usam estes mesmos estados e estes mesmos campos. Não se inventa uma máquina de
   estados por processo.
@@ -1250,6 +1315,59 @@ mesmo command_id outra vez
   também são protegidos pela ordem das revisões, com a semântica de 3.10:
   `<` → `STALE` (recusa), `==` → `ALREADY_APPLIED` (no-op bem sucedido, reporta o
   estado efetivo), `>` → aplica.
+
+**Decisão «M2-E command delivery semantics» (gate M2-E dos comandos
+FECHADO).** Aprovada por João Carvalho em 2026-09-28. Âmbito: comandos de
+loja, no plano de agente (`GET /v1/comandos`, `POST
+/v1/comandos/<id>/resultado`). Não altera o provisioning (7.2), que mantém a
+semântica acima integralmente. Forma do fio: CONTRATO-API §«Comandos de loja».
+
+- **`command_id` ≠ `claim_nonce`.** O `command_id` é a identidade permanente
+  do efeito lógico. O `claim_nonce` é a identidade de uma TENTATIVA de
+  entrega: um UUID, no mesmo formato do `claim_nonce` do provisioning
+  (`crypto.randomUUID()`) — não há segundo formato de nonce.
+- **O nonce nasce só na transição `pending → running`.** Durante a lease, o
+  `GET` reentrega a MESMA tentativa — mesmo `command_id`, mesmo
+  `claim_nonce`, mesma `lease_expira_em` — e o polling não prolonga a lease.
+  Um nonce novo só nasce quando a tentativa anterior perdeu a lease, o sweep
+  fez a transição e o comando volta a ser reclamado.
+- **Idempotência local, por `command_id`.** Um efeito já PROVADO como
+  executado nunca volta a ser executado só porque apareceu um nonce novo: o
+  host fecha a tentativa atual com o resultado persistido. **Exceção
+  explícita, só para comandos de loja**, à regra desta secção «mesmo
+  `command_id` + `claim_nonce` NOVO → recomeçar do passo 1, NÃO reutilizar o
+  resultado da tentativa anterior»: essa regra existe porque uma tentativa de
+  provisioning traz material próprio (o token cunhado no claim); uma entrega
+  de comando não traz nada que seja da tentativa.
+- **Idempotência no control plane, por tentativa viva.** Só `(command_id,
+  claim_nonce)` da tentativa viva fecha o comando. A reentrega do mesmo
+  resultado com o mesmo nonce é confirmada sem escrever; um resultado de um
+  nonce stale é `409` e não altera estado nenhum.
+- **FIFO, um comando em voo por loja.** O comando enfileirado primeiro
+  bloqueia os seguintes, também durante o recuo — um comando mais novo nunca
+  ultrapassa um mais antigo. A ordem é uma sequência de enfileiramento
+  persistida e explícita (`commands.queue_seq`), atribuída atomicamente na
+  entrada da fila; nunca o `rowid` implícito.
+- **Lease de 15 minutos, 3 tentativas, recuo de 5 e depois 15 minutos**,
+  contado a partir do fim da lease perdida. Esgotadas as tentativas → `failed`
+  (visível); TTL (`expires_at`, que é só o TTL do comando e nunca a lease)
+  atingido → `expired`. Terminais nunca voltam a `pending`.
+- **Invariante replay-safe.** O transporte NÃO promete exactly-once para
+  efeitos arbitrários: há uma janela inevitável entre «o efeito externo
+  aconteceu» e «a prova local de conclusão foi persistida». Por isso só podem
+  ser executados por este mecanismo comandos cujo executor seja replay-safe —
+  idempotente/convergente por natureza (ex.: «garantir PAUSADO=true») ou
+  protegido por uma guarda de idempotência específica (ex.: a
+  `desired_revision` de 3.10). A semântica de cada comando é das macros que o
+  criam (`pausar`/`retomar` são M2-F).
+
+O ledger local do host para comandos (por loja, keyed por `command_id` para o
+efeito e por `(command_id, claim_nonce)` para a tentativa) é M2-E Pass 2,
+depois do freeze de M2-C: `estado/<loja>/comandos.db`
+(`nucleo/livro_comandos.py`), escrito pelo `sincronizar.py`, separado do
+ledger de provisioning do host. Nenhum executor de comando existe ainda
+(`pausar`/`retomar` são M2-F); um tipo sem executor fecha `failed` sem side
+effect.
 
 ---
 
@@ -1298,7 +1416,7 @@ importação manual (`criar_loja.py --importar`) e passa a ser o **claim**.
 ```
 INTAKE D1 (onboardings)  →  operador emite convite  →  claim token opaco
                                                     →  link por email ao lojista
-browser novo → Cloudflare Access (OTP) → /claim/<token>
+browser novo → Cloudflare Access (OTP) → /claim#<token>
              → cria user (espelho de perfil) + store + membership owner
              → wizard passo 1 → desired config revisão 1 → provisioning job
 ```
@@ -1312,6 +1430,7 @@ com as respostas já dadas, mapeadas por `admissao/campos.py`.
 |---|---|
 | Forma | opaco, ≥128 bits de entropia, gerado com CSPRNG. Nunca derivado de email ou id |
 | Armazenamento | só o hash na APP D1. O valor em claro existe no email e mais lado nenhum |
+| Transporte | no FRAGMENTO do link (`/claim#<token>`), nunca no caminho nem na query: o fragmento não é enviado em pedido HTTP nenhum. A SPA lê-o de `location.hash` e envia-o só no corpo do `POST /api/claim`. Nunca aparece em request target, pathname, query string ou Referer enviados ao servidor. Decisão de 18/09/2026 (responsável do projeto) |
 | Uso | one-time. Consumido numa transação que troca `pendente → consumido` e grava quem consumiu |
 | Expiração | 14 dias. Expirado é indistinguível de inexistente na resposta |
 | Ligação ao email | o claim grava o email convidado; ao ser consumido, compara com a identidade do Access. Divergência → recusa com «este convite é para outro endereço», sem revelar qual |
@@ -1341,10 +1460,20 @@ Um agente **por host**, distinto do `sincronizar.py`, que é **por loja**. A raz
 ```
 systemd: provisionador.timer  (host-level)
   → POST  https://agente.<dominio>/v1/provisioning/claim     (Bearer <HOST_TOKEN>)
+        ← job + agent_token (uma vez) + claim_nonce (identidade da tentativa)
   → executa os passos, idempotentes, um a um
-  → POST  https://agente.<dominio>/v1/provisioning/<job>/passo       (progresso)
-  → POST  https://agente.<dominio>/v1/provisioning/<job>/resultado
+  → POST  https://agente.<dominio>/v1/provisioning/<job>/passo       (progresso + claim_nonce)
+  → POST  https://agente.<dominio>/v1/provisioning/<job>/resultado   (resultado + claim_nonce)
 ```
+
+O `claim_nonce` identifica a tentativa: sem ele o passo e o resultado são
+recusados, e uma mensagem atrasada de uma tentativa anterior — mesmo do mesmo
+host — nunca atua sobre a tentativa nova. O execution ledger do host (secção
+5) é keyed por `(job_id, claim_nonce)`: mesmo nonce, reenvia o resultado
+persistido; nonce novo, recomeça do passo 1. Um `404` ou `409` no passo ou no
+resultado encerra a tentativa (semântica completa em 5): o host marca
+`(job_id, claim_nonce)` como stale localmente, não reexecuta essa tentativa e
+só volta ao job depois de um claim novo com nonce novo.
 
 Só HTTPS outbound. Nenhuma porta nova. O control plane continua sem conseguir
 ligar ao host.
@@ -1391,7 +1520,7 @@ Fase 1. É isso que dá ao dashboard estado real de uma loja que ainda não est�
 | Objeto | Source of truth | Projeção |
 |---|---|---|
 | Existência do provisioning job e o seu estado | APP D1 `provisioning_jobs` | — |
-| Execução e idempotência | ledger local no host (o mesmo da secção 5) | — |
+| Execução e idempotência | ledger local no host (o mesmo da secção 5), keyed por `(job_id, claim_nonce)` — uma linha por tentativa | — |
 | Existência real da loja no disco | host (`estado/<loja>/loja.txt`, `lojas/<loja>/`) | APP D1 `store_runtime_state` |
 | Registo de hosts | APP D1 `hosts` | — |
 

@@ -1,0 +1,131 @@
+# APP — control plane (dashboard + plano de agente)
+# Workers com Static Assets (BETA-ARCHITECTURE.md §3.6). M1 acrescenta o Worker
+# de entrada do plano da app e o frontend (React + TS + Vite, §3.5), que vive em
+# `ui/` com o seu próprio package.json e compila para `dist/`.
+#
+# O Worker fica em JS como o resto de `src/`: a app não tem dependências e os
+# testes correm-no direto em `node --test`. O stack congelado de §3.5 é o do
+# dashboard, e é esse que `ui/` usa.
+name = "mail-reply-assistant-app"
+compatibility_date = "2025-01-01"
+main = "src/worker.js"
+
+# Nenhum hostname alternativo público.
+# A aplicação é exposta apenas pelo custom domain app.mailreplyassistant.com,
+# que está protegido por uma aplicação Cloudflare Access self-hosted.
+#
+# Não usar uma política Access ao nível do Worker inteiro:
+# o plano de agente (M2) partilha este Worker e fica fora de Access,
+# autenticado por bearer token (§3.7).
+workers_dev = false
+preview_urls = false
+
+# Custom domain real da aplicação M1.
+#
+# Plano de agente (M2-D): rota PATH-QUALIFIED `agente.mailreplyassistant.com/v1/*`
+# na zona mailreplyassistant.com — nunca custom_domain do hostname inteiro
+# (ver a nota em run_worker_first e «Fronteiras previstas» abaixo). Uma rota
+# de zona não cria DNS: o hostname precisa de um registo DNS PROXIED na zona
+# antes de a rota receber tráfego (app/README.md, «Deploy do plano de agente»).
+# `zone_name` é o nome público da zona, não um identificador de conta.
+routes = [
+  { pattern = "app.mailreplyassistant.com", custom_domain = true },
+  { pattern = "agente.mailreplyassistant.com/v1/*", zone_name = "mailreplyassistant.com" }
+]
+
+# `run_worker_first` para /api/*: sem isso o fallback de SPA respondia index.html
+# a uma rota de API que não existisse, em vez do 404 do Worker.
+#
+# /v1/* (M2-A): os padrões de run_worker_first são SÓ de path (têm de começar
+# por `/` ou `!/` — não aceitam hostname). Por isso a rota do hostname de
+# agente (configurada em M2-D, acima) tem de ser path-qualified —
+# `agente.mailreplyassistant.com/v1/*`, NUNCA custom_domain do hostname
+# inteiro — para que nenhum caminho fora de /v1/* chegue sequer ao router de
+# assets nesse hostname. Defesa em profundidade: o Worker também recusa tudo
+# o que não seja /v1/* no plano de agente (src/agente-api.js).
+#
+# Os assets são servidos sem passar pelo Worker; o Cloudflare Access aplicado
+# ao hostname continua a protegê-los antes do router de assets.
+[assets]
+directory = "dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/v1/*"]
+
+# Cloudflare Zero Trust / Access.
+#
+# ACCESS_TEAM_DOMAIN leva apenas o team name, sem `.cloudflareaccess.com`,
+# porque identity.js constrói o issuer a partir deste valor.
+#
+# ACCESS_AUD é o Audience Tag da aplicação Access "Mail Reply Assistant".
+# Ambos são identificadores públicos, não secrets.
+[vars]
+ACCESS_TEAM_DOMAIN = "mail-reply-assistant"
+ACCESS_AUD = "24799a55d92fad7e743324c8bbb0e1a3ebfe789776c26369a8b3a05ff2cf7a18"
+
+# M2-A: hostname do plano de agente, lido pelo Worker para a bifurcação.
+# Identificador público, não é segredo.
+AGENTE_HOSTNAME = "agente.mailreplyassistant.com"
+
+# APP D1 — domínio autenticado e multi-tenant, separado da INTAKE D1 do
+# website (§3.8).
+#
+# Criada durante E3 com jurisdição EU:
+#   npx.cmd wrangler d1 create mail-reply-assistant-app --jurisdiction eu
+#
+# O database_id não é segredo.
+[[d1_databases]]
+binding = "APP_DB"
+database_name = "mail-reply-assistant-app"
+database_id = "98e80c0f-162a-4c74-9da0-af94f7bcba60"
+migrations_dir = "migrations"
+
+# INTAKE D1 — base do website, apenas em LEITURA pelo control plane.
+#
+# As duas bases continuam separadas e a INTAKE não é migrada (§3.8).
+# O convite carrega o `onboarding_id` e o passo 1 do wizard chega
+# pré-preenchido com as respostas que o lojista já deu.
+#
+# Quem escreve nesta base é o website.
+[[d1_databases]]
+binding = "INTAKE_DB"
+database_name = "mail-reply-assistant-intake"
+database_id = "f67b821f-e27c-4887-9a17-5139de6fb7c9"
+
+# Fronteiras previstas (§3.7):
+#
+#   app.mailreplyassistant.com
+#     — dashboard/browser
+#     — ativo em M1
+#     — atrás de Cloudflare Access (Everyone + One-time PIN)
+#
+#   agente.mailreplyassistant.com
+#     — plano de agente (código entra em M2-A: bifurcação por hostname no
+#       Worker, rotas /v1/* com bearer token em src/agente-api.js)
+#     — rota configurada em M2-D (acima) como path-qualified
+#       `agente.mailreplyassistant.com/v1/*` — nunca custom_domain — para o
+#       hostname não servir SPA nem assets (ver nota em run_worker_first);
+#       o registo DNS proxied do hostname é passo de conta, fora deste ficheiro
+#     — SEM aplicação Access
+#     — autenticado apenas por bearer token
+
+# Segredos da plataforma — nunca versionados.
+#
+# CREDENTIALS_KEKS
+#   Formato:
+#     {"<versao>":"<KEK base64 de 32 bytes>"}
+#
+#   A versão numérica mais alta é a KEK atual.
+#   As versões antigas têm de ser mantidas enquanto existirem envelopes/jobs
+#   cifrados com elas.
+#
+#   Em M1 cifrava o agent token dentro do payload do provisioning job. Desde o
+#   M4 o provisioning NÃO usa este mecanismo: o AGENT_TOKEN é cunhado no claim
+#   e o payload (provisionar/3) não tem envelope. O secret passa a ser exigido
+#   quando as credenciais dos lojistas chegarem (M3, §3.13) — sem ele é essa
+#   escrita que falha com 500, antes de qualquer persistência.
+#
+# Configurar apenas no passo próprio de E3 com Wrangler.
+#
+# Secrets futuros:
+#   MICROSOFT_CLIENT_SECRET — M3
+#   SHOPIFY_CLIENT_SECRET   — M3

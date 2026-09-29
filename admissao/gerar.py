@@ -25,18 +25,29 @@ ficheiro no disco não bate nem com o novo nem com o registado, foi editado à
 mão -- e aí recusa-se, porque a base de conhecimento real cresce sobretudo à
 mão, e um gerador que apague um mês de trabalho por cima é pior do que não
 haver gerador nenhum.
+
+A exceção ao sha é a adoção: `--adotar` tira o ficheiro de `gerados` e
+regista-o em `adotados`, uma lista explícita na ficha. Sem ela, «sha ausente
++ bytes iguais ao render» era ambíguo entre «adoção humana» e «crash antes
+de gravar a proveniência» -- e só o segundo pode ser reconciliado.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from admissao import guardas, moldes
 from admissao.campos import BLOQUEANTES
 from admissao.ficha import Ficha
+from nucleo.ficheiros import (
+    _fsync_diretorio, criar_diretorio, escrever_atomico,
+    sincronizar_arvore, sincronizar_ficheiro,
+)
 
 MOLDE = Path("lojas/exemplo")
 
@@ -62,7 +73,7 @@ DO_MOLDE_PREENCHIDO = "shopify-app/shopify.app.toml"
 class Ficheiro:
     relativo: str
     conteudo: str
-    estado: str  # novo · alterado · inalterado · editado · retido · copiado
+    estado: str  # novo · alterado · inalterado · editado · retido · copiado · adotado
 
 
 def _sha(texto: str) -> str:
@@ -70,6 +81,11 @@ def _sha(texto: str) -> str:
 
 
 def _estado(destino: Path, relativo: str, conteudo: str, ficha: Ficha) -> str:
+    # A adoção aplica-se ao PATH, não aos bytes: um ficheiro adotado não é
+    # criado, reescrito nem reconciliado, exista ele ou não (HIGH 1 da
+    # revisão 4 do M2-C). Apagado pelo humano, continua apagado.
+    if relativo in ficha.adotados:
+        return "adotado"
     alvo = destino / relativo
     if not alvo.is_file():
         return "novo"
@@ -188,35 +204,71 @@ def escrever(ficheiros: list[Ficheiro], destino: Path, ficha: Ficha) -> list[str
     ficheiro nenhum, e portanto não reescreve o prefixo em cache -- que custa
     cerca de vinte cêntimos de cada vez, sem nada o reportar.
 
-    `write_bytes` e nunca `write_text`: no Windows o `write_text` traduz o \\n
-    para \\r\\n, e um ficheiro cujos bytes dependem do sistema operativo deixa
-    de poder ser comparado com o que se acabou de renderizar.
+    As escritas são atómicas (nucleo/ficheiros.py: temp pontilhado no mesmo
+    diretório → fsync → rename): um crash nunca publica um ficheiro a meio,
+    que no rerun seguinte seria retido como «editado à mão» por ter um sha
+    desconhecido. `bytes` de ponta a ponta, nunca `write_text`: no Windows o
+    `write_text` traduz o \\n para \\r\\n, e um ficheiro cujos bytes dependem
+    do sistema operativo deixa de poder ser comparado com o que se acabou de
+    renderizar.
     """
     tocados: list[str] = []
     for ficheiro in ficheiros:
-        if ficheiro.estado in ("retido", "editado"):
+        if ficheiro.estado in ("retido", "editado", "adotado"):
             continue
         if ficheiro.estado == "inalterado":
-            if (ficheiro.relativo == DO_MOLDE_PREENCHIDO
-                    and ficheiro.relativo not in ficha.gerados):
-                # Uma loja gerada antes de o shopify.app.toml entrar no registo
-                # tem em disco bytes iguais aos que a ferramenta renderiza —
-                # prova de que foi ela a escrevê-los. Registar o sha aqui é o
-                # que deixa o rerun seguinte atualizá-lo em vez de o proteger
-                # como «editado à mão».
+            # Presença com os bytes certos NÃO é prova de durabilidade: um
+            # crash anterior pode ter publicado o rename sem o fsync final.
+            # Antes de este estado poder ser confirmado, sincroniza-se o
+            # ficheiro e o diretório (HIGH 2 da revisão 3 do M2-C).
+            sincronizar_ficheiro(destino / ficheiro.relativo)
+            if (ficheiro.relativo not in A_COPIAR
+                    and ficheiro.relativo not in ficha.gerados
+                    and ficheiro.relativo not in ficha.adotados):
+                # Bytes em disco iguais aos renderizados mas sha por
+                # registar: uma loja gerada antes do registo existir, ou um
+                # crash depois do rename e antes do gravar da ficha. A
+                # coincidência EXATA de bytes é a prova de proveniência —
+                # reconciliar o sha é o que deixa a próxima evolução do
+                # conteúdo ser aplicada como gerada em vez de retida para
+                # sempre como «editado à mão» (HIGH 3 da revisão 2 do M2-C).
+                # Um path em `adotados` NUNCA é reconciliado: o sha ausente é
+                # aí uma decisão humana explícita, não um crash (HIGH 1 da
+                # revisão 3 do M2-C).
                 ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
             continue
         alvo = destino / ficheiro.relativo
-        alvo.parent.mkdir(parents=True, exist_ok=True)
-        alvo.write_bytes(ficheiro.conteudo.encode("utf-8"))
+        criar_diretorio(alvo.parent)
+        escrever_atomico(alvo, ficheiro.conteudo.encode("utf-8"))
         tocados.append(ficheiro.relativo)
         if ficheiro.relativo not in A_COPIAR:
             ficha.gerados[ficheiro.relativo] = _sha(ficheiro.conteudo)
 
     fixtures = MOLDE / "fixtures"
-    if fixtures.is_dir() and not (destino / "fixtures").is_dir():
-        shutil.copytree(fixtures, destino / "fixtures")
+    alvo_fixtures = destino / "fixtures"
+    if fixtures.is_dir() and not alvo_fixtures.is_dir():
+        # mkdtemp: nome exclusivo e imprevisível, criado por ESTA invocação —
+        # só ele é removido em falha, nunca um path preexistente com um nome
+        # parecido. A árvore inteira é sincronizada (ficheiros e diretórios)
+        # antes do rename, e o pai depois: um crash de energia não pode
+        # evaporar uma árvore que o ledger marcaria como feita.
+        tmp = Path(tempfile.mkdtemp(prefix=".fixtures.tmp-", dir=destino))
+        try:
+            shutil.copytree(fixtures, tmp, dirs_exist_ok=True)
+            sincronizar_arvore(tmp)
+            os.replace(tmp, alvo_fixtures)
+            _fsync_diretorio(destino)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
         tocados.append("fixtures/")
+    elif fixtures.is_dir():
+        # A árvore já existe — possivelmente publicada por uma corrida que
+        # falhou DEPOIS do rename e ANTES do fsync do pai. A presença não é
+        # prova de durabilidade: re-sincroniza-se a árvore e o pai antes de o
+        # passo poder confirmar-se (HIGH 2 da revisão 3 do M2-C).
+        sincronizar_arvore(alvo_fixtures)
+        _fsync_diretorio(destino)
     return tocados
 
 
@@ -227,5 +279,21 @@ def adotar(ficha: Ficha, relativo: str) -> bool:
     go-live. Um ficheiro adotado nunca mais é reescrito nem reportado como
     alterado -- e isso é um fim de vida normal para um ficheiro gerado, não uma
     falha.
+
+    A adoção é um estado EXPLÍCITO e durável: o sha sai de `gerados` e o path
+    entra em `adotados`, que a ficha persiste — e aplica-se ao PATH, não aos
+    bytes. Um ficheiro adotado não é criado, reescrito nem reconciliado:
+    editado pelo humano, continua humano; apagado pelo humano, continua
+    apagado; o render evoluir não lhe toca. Sem a marca, um rerun que
+    encontrasse o ficheiro byte a byte igual ao render não distinguia
+    «adotado» de «crash antes do sha ser gravado» e reconciliava o sha —
+    reapropriando-se do ficheiro, que a evolução seguinte do render
+    sobrescrevia (HIGH 1 da revisão 3 do M2-C). A adoção só se desfaz por
+    ação humana explícita (editar a ficha), nunca por inferência de bytes.
     """
-    return ficha.gerados.pop(relativo, None) is not None
+    if ficha.gerados.pop(relativo, None) is None:
+        return False
+    if relativo not in ficha.adotados:
+        ficha.adotados.append(relativo)
+        ficha.adotados.sort()
+    return True

@@ -1,0 +1,115 @@
+/* A folha de estilos do M1: legível, com foco visível e contraste suficiente.
+   Sem design system — a superfície são duas vistas, e um sistema visual antes
+   do dashboard existir seria abstração prematura. */
+
+:root {
+  --tinta: #1b1b1f;
+  --tinta-suave: #55555f;
+  --fundo: #fbfbfd;
+  --superficie: #ffffff;
+  --linha: #d8d8e0;
+  --destaque: #1f4b99;
+  --aviso: #8a4b00;
+  --erro: #9b1c1c;
+  --feito: #14532d;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 2rem 1rem;
+  background: var(--fundo);
+  color: var(--tinta);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#raiz { max-width: 44rem; margin: 0 auto; }
+
+h1 { font-size: 1.5rem; margin: 0 0 0.25rem; }
+.subtitulo { color: var(--tinta-suave); margin: 0 0 1.5rem; }
+
+a, .ligacao {
+  color: var(--destaque);
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+:focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
+
+.lojas { list-style: none; padding: 0; }
+.lojas li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--linha);
+}
+.meta { color: var(--tinta-suave); font-size: 0.875rem; }
+
+.estado { padding: 0.75rem 1rem; border-radius: 6px; margin: 0 0 1rem; }
+.estado.feito { background: #e8f5ec; color: var(--feito); }
+.estado.por-fazer { background: #fdf3e3; color: var(--aviso); }
+.erro { color: var(--erro); font-weight: 600; }
+
+.campo {
+  background: var(--superficie);
+  border: 1px solid var(--linha);
+  border-radius: 6px;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+.campo label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+.campo .ajuda { color: var(--tinta-suave); font-size: 0.875rem; margin: 0 0 0.5rem; }
+.campo input, .campo select {
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid var(--linha);
+  border-radius: 4px;
+  font: inherit;
+  background: var(--superficie);
+  color: inherit;
+}
+
+.marca {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: #fdf3e3;
+  color: var(--aviso);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.por-confirmar { color: var(--aviso); font-size: 0.875rem; margin: 0.5rem 0 0; }
+.por-confirmar button {
+  font: inherit;
+  margin-left: 0.25rem;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--aviso);
+  border-radius: 4px;
+  background: var(--superficie);
+  color: var(--aviso);
+  cursor: pointer;
+}
+
+.por-responder { margin-bottom: 1.5rem; color: var(--tinta-suave); }
+.por-responder code { color: var(--tinta); }
+
+form > button[type="submit"] {
+  font: inherit;
+  font-weight: 600;
+  padding: 0.6rem 1.4rem;
+  border: 0;
+  border-radius: 6px;
+  background: var(--destaque);
+  color: #fff;
+  cursor: pointer;
+}
+form > button[type="submit"][disabled] { opacity: 0.6; cursor: progress; }

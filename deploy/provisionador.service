@@ -1,0 +1,49 @@
+[Unit]
+# O provisionador do host (M2-C): uma invocação oneshot que retoma a
+# tentativa pendente ou faz claim de um job e executa os passos idempotentes
+# da Fase 1. Quem agenda é o provisionador.timer — o timer é o loop.
+Description=Provisionador do host — claim e Fase 1 de provisioning (M2-C)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+
+User=assistente
+Group=assistente
+WorkingDirectory=/opt/assistente
+
+# Lê env/.host.env (HOST_TOKEN + AGENTE_URL), escreve em estado/.host/
+# (ledger + lock) e prepara lojas/, estado/ e env/ das lojas provisionadas.
+# Sem __pycache__ na árvore: o runtime não gera bytecode que ninguém provou
+# (o preparar-host.sh apaga as caches e prova o payload no host pré-GO). Só
+# impede escrever — ler continua igual.
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/assistente/.venv/bin/python /opt/assistente/provisionador.py
+
+# Uma invocação normal demora segundos. Dez minutos significa que encravou;
+# o flock morre com o processo e o tick seguinte retoma.
+TimeoutStartSec=600
+
+# ATENÇÃO — sem NoNewPrivileges=true nem RestrictSUIDSGID=true, de propósito:
+# o passo sincronizar_timer invoca `sudo -n` para o helper root-owned
+# /usr/local/libexec/mail-reply-assistant/ativar-sincronizar, e o sudo é
+# setuid. É a única exceção ao hardening das unidades desta pasta. A
+# superfície é fechada em três camadas: o pre-check lstat do helper e da
+# cadeia antes de qualquer sudo (E.6 do plano M2-C), o sudoers restrito ao
+# helper, e o helper que só aceita um slug validado e só corre
+# `systemctl enable --now sincronizar@<slug>.timer`. Todo o resto se mantém.
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+# A única coisa que precisa de escrever: a árvore da aplicação.
+ReadWritePaths=/opt/assistente
+
+# O stdout vai para o journal: journalctl -u provisionador -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
