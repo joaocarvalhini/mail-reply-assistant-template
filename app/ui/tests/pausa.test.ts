@@ -9,7 +9,11 @@ import assert from 'node:assert/strict';
 
 import { ChaveDoPedido, eDefinitivo, fraseDoPedido, vistaDaPausa } from '../src/pausa.ts';
 import type { Comando, Runtime } from '../src/api.ts';
-import { ErroApi, lerComandos, pedirComando } from '../src/api.ts';
+import {
+  ErroApi, idEsperadoDoComando, lerComandos, motivoDeRespostaAmbigua, pedirComando,
+} from '../src/api.ts';
+// A implementação canónica do servidor: só para a comparar com a do browser.
+import { idDoComando as idDoServidor } from '../../src/pausa.js';
 
 function runtime(pausada: boolean | null, ultima = '2026-09-17T12:00:00.000Z'): Runtime {
   return {
@@ -142,31 +146,44 @@ test('eDefinitivo: só um 4xx prova que o pedido não foi aceite', () => {
   }
 });
 
-type Comportamento = number | 'rede' | 'sem-comando';
+type Corrupcao = 'so-id' | 'id-errado' | 'tipo-errado' | 'sem-replay' | 'replay-string' | 'sem-comando';
+type Comportamento = number | 'rede' | Corrupcao;
 
-// Simula o control plane: o id do comando deriva da chave e, num 2xx ou num
-// 5xx, o comando nasce ANTES de a resposta chegar ao browser.
+// Simula o control plane: o id do comando deriva de (loja, chave) e, num 2xx
+// ou num 5xx, o comando nasce ANTES de a resposta chegar ao browser. Uma
+// `Corrupcao` é um 2xx cujo corpo chega parcial ou incoerente, com o comando
+// já gravado.
 function servidorSimulado(respostas: Comportamento[]) {
   const corpos: Array<{ tipo: string; chave: string }> = [];
   const comandos = new Map<string, Comando>();
-  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
     const corpo = JSON.parse(String(init.body));
     corpos.push(corpo);
+    const loja = decodeURIComponent(url.split('/')[3] ?? '');
     const comportamento = respostas.shift() ?? 201;
     if (comportamento === 'rede') throw new TypeError('Failed to fetch');
-    if (comportamento === 'sem-comando') return new Response('{}', { status: 200 });
     const replay = comandos.has(corpo.chave);
-    if (comportamento < 400 || comportamento >= 500) {
+    if (typeof comportamento !== 'number' || comportamento < 400 || comportamento >= 500) {
       if (!replay) {
-        comandos.set(corpo.chave, comando({ id: `cmd-${comandos.size + 1}`, tipo: corpo.tipo }));
+        comandos.set(corpo.chave, comando({ id: await idEsperadoDoComando(loja, corpo.chave), tipo: corpo.tipo }));
       }
     }
-    if (comportamento >= 400) {
+    if (typeof comportamento === 'number' && comportamento >= 400) {
       return new Response(JSON.stringify({ erro: 'falhou' }), { status: comportamento });
     }
-    return new Response(JSON.stringify({ comando: comandos.get(corpo.chave), replay }), {
-      status: comportamento,
-    });
+    const real = comandos.get(corpo.chave) as Comando;
+    const status = typeof comportamento === 'number' ? comportamento : 200;
+    const completo = { comando: real, replay };
+    const corrompido: Record<Corrupcao, unknown> = {
+      'so-id': { comando: { id: 'x' } },
+      'id-errado': { comando: { ...real, id: 'cmd-00000000000000000000000000000000' }, replay },
+      'tipo-errado': { comando: { ...real, tipo: real.tipo === 'pausar' ? 'retomar' : 'pausar' }, replay },
+      'sem-replay': { comando: real },
+      'replay-string': { comando: real, replay: 'false' },
+      'sem-comando': {},
+    };
+    const conteudo = typeof comportamento === 'number' ? completo : corrompido[comportamento];
+    return new Response(JSON.stringify(conteudo), { status });
   }) as typeof fetch;
   return { corpos, comandos };
 }
@@ -289,12 +306,11 @@ test('lerComandos: GET na rota da loja, com o id codificado', async () => {
 });
 
 test('pedirComando: POST só com tipo e chave — nunca id nem loja no corpo', async () => {
-  const chamadas = simularFetch(201, { comando: comando(), replay: false });
+  const { corpos } = servidorSimulado([201]);
   const chave = '7f0b6c1e-3a5d-4e2b-9c8a-1d2e3f4a5b6c';
-  await pedirComando('loja-1', 'retomar', chave);
-  assert.equal(chamadas[0].url, '/api/lojas/loja-1/comandos');
-  assert.equal(chamadas[0].init.method, 'POST');
-  assert.deepEqual(JSON.parse(String(chamadas[0].init.body)), { tipo: 'retomar', chave });
+  const resposta = await pedirComando('loja-1', 'retomar', chave);
+  assert.deepEqual(corpos, [{ tipo: 'retomar', chave }]);
+  assert.equal(resposta.comando.id, await idEsperadoDoComando('loja-1', chave));
 });
 
 test('outra loja é 404: o cliente devolve ErroApi com o estado, sem dados', async () => {
@@ -303,4 +319,129 @@ test('outra loja é 404: o cliente devolve ErroApi com o estado, sem dados', asy
     e instanceof ErroApi && e.estado === 404 && e.message === 'Não encontrado.');
   await assert.rejects(pedirComando('loja-alheia', 'pausar', 'x'), (e: unknown) =>
     e instanceof ErroApi && e.estado === 404);
+});
+
+// ── a identidade do comando ──────────────────────────────────────────────
+
+const CHAVE = '7f0b6c1e-3a5d-4e2b-9c8a-1d2e3f4a5b6c';
+
+test('o id esperado é o do servidor: a mesma fórmula, byte a byte', async () => {
+  for (const [loja, chave] of [['loja-1', CHAVE], ['loja/estranha ç', CHAVE], ['l', 'k']]) {
+    assert.equal(await idEsperadoDoComando(loja as string, chave as string),
+      await idDoServidor(loja, chave));
+  }
+  // Um vetor fixo, calculado à parte (node:crypto): se alguma das duas
+  // fórmulas mudar, isto rebenta.
+  assert.equal(await idEsperadoDoComando('loja-1', CHAVE), 'cmd-3ac6af94963bad35bb4197628ee26fe3');
+  assert.equal(await idDoServidor('loja-1', CHAVE), 'cmd-3ac6af94963bad35bb4197628ee26fe3');
+});
+
+test('o id depende da loja e da chave', async () => {
+  const base = await idEsperadoDoComando('loja-1', CHAVE);
+  assert.notEqual(base, await idEsperadoDoComando('loja-2', CHAVE));
+  assert.notEqual(base, await idEsperadoDoComando('loja-1', CHAVE.replace('7f0b', '7f0c')));
+});
+
+async function comandoValido(over: Partial<Comando> = {}): Promise<Comando> {
+  return comando({ id: await idEsperadoDoComando('loja-1', CHAVE), ...over });
+}
+
+test('uma resposta completa e coerente está provada (replay false ou true)', async () => {
+  for (const replay of [false, true]) {
+    assert.equal(await motivoDeRespostaAmbigua(
+      { comando: await comandoValido(), replay }, 'loja-1', 'pausar', CHAVE), null);
+  }
+  // Também os estados finais e os campos opcionais preenchidos.
+  assert.equal(await motivoDeRespostaAmbigua({
+    comando: await comandoValido({
+      estado: 'failed', tentativas: 3, erro: 'disco cheio',
+      iniciado_em: '2026-09-17T12:00:00.000Z', terminado_em: '2026-09-17T12:00:05.000Z',
+    }), replay: true,
+  }, 'loja-1', 'pausar', CHAVE), null);
+});
+
+test('cada prova em falta torna a resposta ambígua', async () => {
+  const bom = await comandoValido();
+  const casos: Array<[string, unknown]> = [
+    ['não é objeto', 'ok'],
+    ['null', null],
+    ['array', []],
+    ['sem comando', { replay: false }],
+    ['comando não é objeto', { comando: 'x', replay: false }],
+    ['só id', { comando: { id: bom.id }, replay: false }],
+    ['id errado', { comando: { ...bom, id: 'x' }, replay: false }],
+    ['id de outra chave', { comando: { ...bom, id: await idEsperadoDoComando('loja-1', 'outra') }, replay: false }],
+    ['id de outra loja', { comando: { ...bom, id: await idEsperadoDoComando('loja-2', CHAVE) }, replay: false }],
+    ['tipo errado', { comando: { ...bom, tipo: 'retomar' }, replay: false }],
+    ['sem replay', { comando: bom }],
+    ['replay string', { comando: bom, replay: 'false' }],
+    ['replay número', { comando: bom, replay: 0 }],
+    ['estado desconhecido', { comando: { ...bom, estado: 'done' }, replay: false }],
+    ['tentativas negativas', { comando: { ...bom, tentativas: -1 }, replay: false }],
+    ['tentativas não inteiras', { comando: { ...bom, tentativas: 1.5 }, replay: false }],
+    ['erro número', { comando: { ...bom, erro: 3 }, replay: false }],
+    ['criado_em ilegível', { comando: { ...bom, criado_em: 'ontem' }, replay: false }],
+    ['expira_em em falta', { comando: { ...bom, expira_em: undefined }, replay: false }],
+    ['iniciado_em número', { comando: { ...bom, iniciado_em: 5 }, replay: false }],
+  ];
+  for (const [nome, resposta] of casos) {
+    assert.notEqual(await motivoDeRespostaAmbigua(resposta, 'loja-1', 'pausar', CHAVE), null, nome);
+  }
+});
+
+test('a prova é contra o pedido enviado: o mesmo comando, para outra loja ou tipo, não serve', async () => {
+  const resposta = { comando: await comandoValido(), replay: false };
+  assert.notEqual(await motivoDeRespostaAmbigua(resposta, 'loja-2', 'pausar', CHAVE), null);
+  assert.notEqual(await motivoDeRespostaAmbigua(resposta, 'loja-1', 'retomar', CHAVE), null);
+});
+
+for (const [corrupcao, nome] of [
+  ['so-id', '200 só com {comando:{id}}'],
+  ['id-errado', '200 com id errado'],
+  ['tipo-errado', '200 com tipo errado'],
+  ['sem-replay', '200 sem replay'],
+  ['replay-string', '200 com replay de tipo errado'],
+  ['sem-comando', '200 sem comando'],
+] as const) {
+  test(`${nome}: ambíguo, a chave mantém-se e o retry colapsa no mesmo comando`, async () => {
+    const { corpos, comandos } = servidorSimulado([corrupcao, 200]);
+    const chaves = new ChaveDoPedido();
+    await assert.rejects(pedir(chaves), (e: unknown) => !(e instanceof ErroApi) && !eDefinitivo(e));
+    const resposta = await pedir(chaves);
+    assert.equal(corpos[0].chave, corpos[1].chave);
+    assert.equal(resposta.replay, true);
+    assert.equal(comandos.size, 1);
+    // O retry provou-se: agora a chave larga-se.
+    await pedir(chaves);
+    assert.notEqual(corpos[1].chave, corpos[2].chave);
+  });
+}
+
+test('cenário principal: comando gravado, 2xx parcial, retry, replay válido, um só command_id', async () => {
+  const { corpos, comandos } = servidorSimulado(['so-id', 200]);
+  const chaves = new ChaveDoPedido();
+  await assert.rejects(pedir(chaves));
+  const resposta = await pedir(chaves);
+  assert.equal(corpos.length, 2);
+  assert.equal(corpos[0].chave, corpos[1].chave);
+  assert.equal(comandos.size, 1);
+  assert.deepEqual([...comandos.values()].map((c) => c.id), [resposta.comando.id]);
+  assert.equal(resposta.comando.id, await idEsperadoDoComando('loja-1', corpos[0].chave));
+});
+
+test('2xx completo liberta a chave; um replay válido do mesmo comando também', async () => {
+  const { corpos } = servidorSimulado([201, 201]);
+  const chaves = new ChaveDoPedido();
+  await pedir(chaves);
+  await pedir(chaves);
+  assert.notEqual(corpos[0].chave, corpos[1].chave);
+});
+
+test('outra loja e outro tipo mantêm chaves independentes durante a ambiguidade', () => {
+  let n = 0;
+  const chaves = new ChaveDoPedido(() => `k${++n}`);
+  const pausarA = chaves.para('loja-A', 'pausar');
+  assert.equal(chaves.para('loja-A', 'pausar'), pausarA);
+  assert.notEqual(chaves.para('loja-B', 'pausar'), pausarA);
+  assert.notEqual(chaves.para('loja-A', 'retomar'), pausarA);
 });

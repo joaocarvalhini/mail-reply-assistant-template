@@ -209,6 +209,39 @@ test('replay da mesma chave devolve o MESMO comando, sem segunda linha nem segun
   assert.equal((await m.linhas('SELECT id FROM commands')).length, 1);
 });
 
+test('as respostas REAIS do Worker passam a prova de identidade do browser (ui/src/api.ts)', async (t) => {
+  // O browser só liberta a chave se a resposta for completa e for a da
+  // tentativa enviada. Se a forma do servidor mudar sem a UI, este teste
+  // rebenta em vez de a UI rejeitar sucessos verdadeiros para sempre.
+  let motivo;
+  try {
+    ({ motivoDeRespostaAmbigua: motivo } = await import('../ui/src/api.ts'));
+  } catch {
+    t.skip('este Node não corre TypeScript diretamente (>=22.18)');
+    return;
+  }
+  const m = await montar();
+  const k = chave();
+  const novo = await m.pedirComando('loja-a', { tipo: 'pausar', chave: k });
+  assert.equal(novo.estado, 201);
+  assert.equal(await motivo(novo.json, 'loja-a', 'pausar', k), null);
+
+  const replay = await m.pedirComando('loja-a', { tipo: 'pausar', chave: k }, { agora: minutos(1) });
+  assert.equal(replay.estado, 200);
+  assert.equal(await motivo(replay.json, 'loja-a', 'pausar', k), null);
+
+  const entrega = (await m.buscar()).json.comandos[0];
+  await m.responder(entrega.id, { claim_nonce: entrega.claim_nonce, estado: 'succeeded', resultado: { pausada: true } });
+  const fechado = await m.pedirComando('loja-a', { tipo: 'pausar', chave: k }, { agora: minutos(2) });
+  assert.equal(fechado.json.comando.estado, 'succeeded');
+  assert.equal(await motivo(fechado.json, 'loja-a', 'pausar', k), null);
+
+  // E nunca serve para outra loja, outro tipo ou outra chave.
+  assert.notEqual(await motivo(novo.json, 'loja-b', 'pausar', k), null);
+  assert.notEqual(await motivo(novo.json, 'loja-a', 'retomar', k), null);
+  assert.notEqual(await motivo(novo.json, 'loja-a', 'pausar', chave()), null);
+});
+
 test('a mesma chave noutra loja é outro comando — uma chave nunca alcança a loja alheia', async () => {
   const m = await montar();
   const k = chave();
