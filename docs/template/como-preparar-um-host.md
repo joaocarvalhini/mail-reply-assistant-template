@@ -828,6 +828,46 @@ significam que o M2-D é a **primeira prova real** de várias garantias:
 
 ---
 
+## O · Pausa da loja (M2-F)
+
+O que `pausar`/`retomar` fazem num host, para quem o inspeciona. O contrato é
+[`app/CONTRATO-API.md` §«Pausar e retomar»](../../app/CONTRATO-API.md); o
+código é `nucleo/pausa.py` e os executores do `sincronizar.py`.
+
+- **O estado é uma marca:** `/opt/assistente/estado/<slug>/pausada`
+  (`assistente`, conteúdo `pausada\n`). Existe → pausada; ausente → a
+  trabalhar. Escrita e apagada **só** pelo `sincronizar@<slug>` (executores
+  `pausar`/`retomar`), nunca à mão — uma marca criada ou apagada à mão
+  diverge do comando que o dashboard mostra.
+- **O que NÃO muda:** `env/<slug>.env`, `lojas/<slug>/`, o regime, o
+  `DRY_RUN`, as bases, as units e os timers. Nenhum `systemctl` corre (o
+  `sincronizar@` não tem privilégios). Pausar não desprovisiona.
+- **Quem respeita a marca:** `assistente@`, `assistente-aquecer@`,
+  `assistente-perguntas@` e `assistente-ciclo@` saem com 0 e uma linha
+  `pausada ferramenta=<…>` no journal, sem abrir a base nem a rede; a
+  `assistente-manutencao@` continua. Uma loja em «0 · Configurada» (só o
+  `sincronizar@`, como no ensaio M2-D) não tem trabalho agendado — a marca
+  só muda o que reporta.
+- **O relato:** o `situacao/1` traz `pausada`; o `sincronizar@` só pede
+  comandos numa invocação cujo relato foi aceite, e volta a reportar logo a
+  seguir a aplicar um. No journal: `sincronizar.confirmado` (com o
+  `command_id`) seguido de `sincronizar.estado`; `sincronizar.comandos_adiados`
+  quando o relato não foi aceite.
+
+Inspeção (só leitura, root):
+
+```bash
+ls -l /opt/assistente/estado/<slug>/pausada 2>/dev/null || echo "sem marca (a trabalhar)"
+journalctl -u 'sincronizar@<slug>.service' --since -15min --no-pager -o short-iso
+```
+
+**Levar o M2-F a um host que já passou o GO é a lacuna L13** (abaixo): o
+runtime deste documento não tem `nucleo/pausa.py` nem os executores, e o
+`preparar-host.sh` recusa correr depois do GO. Nenhum procedimento de
+atualização está aprovado.
+
+---
+
 ## Lacunas e decisões
 
 Estado a 2026-09-29, depois do ensaio M2-D fechado num host real. A evidência
@@ -857,7 +897,7 @@ de cada fecho está no
 | L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1. No ensaio, cada SQL manual (revogar um `HOST_TOKEN` pré-GO; passar o job M1 vencido a `expired`, com audit) teve aprovação humana caso a caso |
 | L8 | Pool `beta` partilhado: o host reclama qualquer job `pending` | Um host de ensaio podia provisionar uma loja real | C6 obrigatório (aplicado no ensaio); ou pool dedicado ao ensaio (implica criar o job nesse pool — hoje só `POOL_PADRAO`) |
 | L12 | O `nucleo/livro.py` não tem acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | O G5 lê o ledger em `mode=ro` por fora do dono, e o preflight não o pode verificar | Acrescentar `abrir_para_leitura()` ao dono do ledger |
-| L13 | Não há forma suportada de atualizar o runtime de um host depois do GO: o `preparar-host.sh` é só pré-GO (D.3) | O runtime corre de uma árvore gravável pelo `assistente`, que nenhuma sequência de verificações prova estável; um host em produção fica no código do seu bootstrap | Pós-beta: releases imutáveis root-owned (uma pasta por release, só leitura para o `assistente`), com publicação e troca controladas (ex.: symlink `current` trocado por root com o runtime parado) — desenho à parte, não aprovado |
+| L13 | Não há forma suportada de atualizar o runtime de um host depois do GO: o `preparar-host.sh` é só pré-GO (D.3) | O runtime corre de uma árvore gravável pelo `assistente`, que nenhuma sequência de verificações prova estável; um host em produção fica no código do seu bootstrap. **Bloqueia o E2E real do M2-F** no `beta-1` (secção O) | Pós-beta: releases imutáveis root-owned (uma pasta por release, só leitura para o `assistente`), com publicação e troca controladas (ex.: symlink `current` trocado por root com o runtime parado) — desenho à parte, não aprovado |
 
 ## Related
 
