@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { ChaveDoPedido, eDefinitivo, fraseDoPedido, vistaDaPausa } from '../src/pausa.ts';
 import type { Comando, Runtime } from '../src/api.ts';
 import {
-  ErroApi, idEsperadoDoComando, lerComandos, motivoDeRespostaAmbigua, pedirComando,
+  ErroApi, eInstante, idEsperadoDoComando, lerComandos, motivoDeRespostaAmbigua, pedirComando,
 } from '../src/api.ts';
 // A implementação canónica do servidor: só para a comparar com a do browser.
 import { idDoComando as idDoServidor } from '../../src/pausa.js';
@@ -146,7 +146,7 @@ test('eDefinitivo: só um 4xx prova que o pedido não foi aceite', () => {
   }
 });
 
-type Corrupcao = 'so-id' | 'id-errado' | 'tipo-errado' | 'sem-replay' | 'replay-string' | 'sem-comando';
+type Corrupcao = 'criado-invalido' | 'expira-invalido' | 'so-id' | 'id-errado' | 'tipo-errado' | 'sem-replay' | 'replay-string' | 'sem-comando';
 type Comportamento = number | 'rede' | Corrupcao;
 
 // Simula o control plane: o id do comando deriva de (loja, chave) e, num 2xx
@@ -175,6 +175,8 @@ function servidorSimulado(respostas: Comportamento[]) {
     const status = typeof comportamento === 'number' ? comportamento : 200;
     const completo = { comando: real, replay };
     const corrompido: Record<Corrupcao, unknown> = {
+      'criado-invalido': { comando: { ...real, criado_em: '1' }, replay },
+      'expira-invalido': { comando: { ...real, expira_em: '2026-02-30T00:00:00Z' }, replay },
       'so-id': { comando: { id: 'x' } },
       'id-errado': { comando: { ...real, id: 'cmd-00000000000000000000000000000000' }, replay },
       'tipo-errado': { comando: { ...real, tipo: real.tipo === 'pausar' ? 'retomar' : 'pausar' }, replay },
@@ -381,12 +383,62 @@ test('cada prova em falta torna a resposta ambígua', async () => {
     ['tentativas não inteiras', { comando: { ...bom, tentativas: 1.5 }, replay: false }],
     ['erro número', { comando: { ...bom, erro: 3 }, replay: false }],
     ['criado_em ilegível', { comando: { ...bom, criado_em: 'ontem' }, replay: false }],
+    ['criado_em "1"', { comando: { ...bom, criado_em: '1' }, replay: false }],
+    ['expira_em impossível', { comando: { ...bom, expira_em: '2026-02-30T00:00:00Z' }, replay: false }],
     ['expira_em em falta', { comando: { ...bom, expira_em: undefined }, replay: false }],
     ['iniciado_em número', { comando: { ...bom, iniciado_em: 5 }, replay: false }],
   ];
   for (const [nome, resposta] of casos) {
     assert.notEqual(await motivoDeRespostaAmbigua(resposta, 'loja-1', 'pausar', CHAVE), null, nome);
   }
+});
+
+test('eInstante aceita os instantes ISO 8601 com fuso explícito', () => {
+  for (const v of [
+    '2026-09-17T12:00:00.000Z',            // o toISOString() do Worker
+    '2026-09-17T12:00:00Z',
+    '2026-09-17T12:00:00.123456789Z',
+    '2026-09-17T12:00:00+01:00',
+    '2026-09-17T12:00:00.500-03:30',
+    '2024-02-29T23:59:59Z',                // bissexto
+    '2000-02-29T00:00:00Z',                // bissexto (400)
+    '0001-01-01T00:00:00.000Z',
+  ]) {
+    assert.equal(eInstante(v), true, v);
+  }
+});
+
+test('eInstante recusa o que o Date.parse() aceitaria ou normalizaria', () => {
+  for (const v of [
+    '1', '2026', '2026-01', '2026-01-01', '2026-01-01T12:00', '2026-01-01T12:00:00',
+    '2026-02-30T00:00:00Z', '2026-02-29T00:00:00Z', '1900-02-29T00:00:00Z', '2026-04-31T00:00:00Z',
+    '2026-00-10T00:00:00Z', '2026-13-01T00:00:00Z', '2026-01-00T00:00:00Z', '2026-01-32T00:00:00Z',
+    '2026-01-01T24:00:00Z', '2026-01-01T25:00:00Z', '2026-01-01T12:60:00Z', '2026-01-01T12:00:60Z',
+    '2026-01-01T12:00:00+24:00', '2026-01-01T12:00:00+01:60', '2026-01-01T12:00:00+0100',
+    '2026-01-01T12:00:00+01', '2026-01-01T12:00:00z', '2026-01-01t12:00:00Z',
+    '2026-01-01 12:00:00Z', ' 2026-01-01T12:00:00Z', '2026-01-01T12:00:00Z ', 'x2026-01-01T12:00:00Z',
+    '2026-01-01T12:00:00Zx', '2026-01-01T12:00:00.Z', '2026-01-01T12:00:00.1234567890Z', '',
+    'Thu, 17 Sep 2026 12:00:00 GMT', '٢٠٢٦-٠١-٠١T١٢:٠٠:٠٠Z',
+  ]) {
+    assert.equal(eInstante(v), false, JSON.stringify(v));
+  }
+  for (const v of [null, undefined, 0, 1, 1.5, {}, [], true]) {
+    assert.equal(eInstante(v), false, String(v));
+  }
+});
+
+test('os quatro campos temporais do comando herdam a validação estrita', async () => {
+  const bom = await comandoValido();
+  for (const campo of ['criado_em', 'expira_em', 'iniciado_em', 'terminado_em']) {
+    for (const mau of ['1', '2026-02-30T00:00:00Z', '2026-01-01', 5]) {
+      assert.notEqual(await motivoDeRespostaAmbigua(
+        { comando: { ...bom, [campo]: mau }, replay: false }, 'loja-1', 'pausar', CHAVE), null, `${campo}=${mau}`);
+    }
+  }
+  // Os opcionais continuam a poder ser null; um ISO com offset é aceite.
+  assert.equal(await motivoDeRespostaAmbigua({
+    comando: { ...bom, iniciado_em: null, terminado_em: '2026-09-17T12:00:05+01:00' }, replay: false,
+  }, 'loja-1', 'pausar', CHAVE), null);
 });
 
 test('a prova é contra o pedido enviado: o mesmo comando, para outra loja ou tipo, não serve', async () => {
@@ -396,6 +448,8 @@ test('a prova é contra o pedido enviado: o mesmo comando, para outra loja ou ti
 });
 
 for (const [corrupcao, nome] of [
+  ['criado-invalido', '200 completo mas com criado_em "1"'],
+  ['expira-invalido', '200 completo mas com expira_em 2026-02-30'],
   ['so-id', '200 só com {comando:{id}}'],
   ['id-errado', '200 com id errado'],
   ['tipo-errado', '200 com tipo errado'],

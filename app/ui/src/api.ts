@@ -179,7 +179,30 @@ export async function idEsperadoDoComando(storeId: string, chave: string): Promi
 const ESTADOS_DO_COMANDO = new Set(['pending', 'running', 'succeeded', 'failed', 'expired']);
 const eObjeto = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
-const eInstante = (v: unknown) => typeof v === 'string' && !Number.isNaN(Date.parse(v));
+// Um instante ISO 8601 ESTRITO: data e hora completas, fração de segundo
+// opcional e fuso explícito (Z ou ±HH:MM) — a forma do `toISOString()` que o
+// Worker grava, mais os offsets. Não usa Date.parse(), que aceita «1», «2026»
+// ou «2026-02-30» e normaliza o que devia recusar: a forma valida-se pela
+// regex e a data real pelos componentes.
+const INSTANTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+function diasDoMes(ano: number, mes: number): number {
+  if (mes === 2) return ano % 4 === 0 && (ano % 100 !== 0 || ano % 400 === 0) ? 29 : 28;
+  return [4, 6, 9, 11].includes(mes) ? 30 : 31;
+}
+
+export function eInstante(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  const m = INSTANTE.exec(v);
+  if (!m) return false;
+  const [ano, mes, dia, hora, minuto, segundo] = m.slice(1, 7).map(Number) as [
+    number, number, number, number, number, number,
+  ];
+  if (mes < 1 || mes > 12 || dia < 1 || dia > diasDoMes(ano, mes)) return false;
+  if (hora > 23 || minuto > 59 || segundo > 59) return false;
+  if (m[7] !== undefined && (Number(m[7]) > 23 || Number(m[8]) > 59)) return false;
+  return true;
+}
 const eInstanteOuNulo = (v: unknown) => v === null || eInstante(v);
 
 // Uma resposta 2xx só é um sucesso DEFINITIVO se o comando vier completo e for
