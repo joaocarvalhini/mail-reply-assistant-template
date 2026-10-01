@@ -70,12 +70,15 @@ test('inválido, expirado e consumido por outro são indistinguíveis', async ()
   await consumirClaim(db, token, { identidade: ANA, agora: AGORA });
 
   const mensagens = new Set();
+  // Thunks, não Promises: cada tentativa só arranca quando o seu .catch() é
+  // anexado. Com Promises já iniciadas, uma rejeição que chegasse antes de o
+  // ciclo lá chegar ficava sem handler (unhandledRejection no node:test).
   for (const tentativa of [
-    consumirClaim(db, 'token-inventado', { identidade: BRUNO, agora: AGORA }),
-    consumirClaim(db, expirado.token, { identidade: ANA, agora: AGORA }),
-    consumirClaim(db, token, { identidade: BRUNO, agora: AGORA }), // consumido por outro
+    () => consumirClaim(db, 'token-inventado', { identidade: BRUNO, agora: AGORA }),
+    () => consumirClaim(db, expirado.token, { identidade: ANA, agora: AGORA }),
+    () => consumirClaim(db, token, { identidade: BRUNO, agora: AGORA }), // consumido por outro
   ]) {
-    const erro = await tentativa.catch((e) => e);
+    const erro = await tentativa().catch((e) => e);
     mensagens.add(`${erro.estado}:${erro.message}`);
   }
   assert.deepEqual([...mensagens], ['404:Convite inválido ou expirado.']);
