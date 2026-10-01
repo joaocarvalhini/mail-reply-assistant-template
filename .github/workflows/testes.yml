@@ -39,6 +39,12 @@ jobs:
       - name: Testes
         run: python -m unittest test_assistente
 
+      # O adaptador Shopify em GraphQL (M3-R1): respostas fixas por
+      # MockTransport, sem rede. Etapa própria porque é a fronteira com a
+      # Shopify -- paginação, throttle, erros de topo, leitura apenas.
+      - name: Testes do adaptador Shopify
+        run: python -m unittest test_shopify
+
       # A fronteira de rede da descoberta (KD-1) vive aqui: esquemas, portas,
       # SSRF, redirects e limite de corpo. Etapa própria porque reprovar tem
       # de ser inequívoco -- uma regressão numa validação de segurança não
