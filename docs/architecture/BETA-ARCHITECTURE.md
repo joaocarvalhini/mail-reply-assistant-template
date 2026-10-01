@@ -64,7 +64,7 @@ Estado das frentes a 2026-09-17:
 | Corretor de credenciais (OAuth + envelope encryption) | `PLANNED` | — |
 | Publicação de conhecimento por versão imutável | `PLANNED` | — |
 | Metering, ledger de crédito e enforcement de utilização | `PLANNED` | — |
-| Adaptador Shopify em GraphQL Admin API | `PLANNED` | — |
+| Adaptador Shopify em GraphQL Admin API (M3-R1) | `IMPLEMENTED` | `main` @ `f44cf42`; smokes de dev store por correr (gates de rollout, não do merge) |
 | Ajuda contextual, Setup Copilot, Support Bundle | `PLANNED` | — |
 | Descoberta real a partir de fontes (extração) | `PLANNED` | — |
 | Materialização de candidatos na KB | `PLANNED` | — |
