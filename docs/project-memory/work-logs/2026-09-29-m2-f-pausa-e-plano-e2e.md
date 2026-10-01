@@ -72,6 +72,7 @@ E2E real (§9 do runbook), todos PASS:
 | F UI | «pausado — confirmado pelo servidor da loja» e botão «Retomar o assistente» (reportado pelo humano) |
 | G–H retomar | clique humano 15:12:38Z; UI «Pedido de retoma enviado — à espera do servidor da loja»; `succeeded`, `result {"pausada":false}`, audit |
 | I–J | marca `AUSENTE`; D1 `pausada = 0` |
+| UI final | após atualizar: «O assistente está ativo — confirmado pelo servidor da loja.» e botão «Pausar o assistente» (reportado pelo humano; sem mais cliques) |
 | K | tick natural seguinte saudável (`sincronizar.estado`, `projecao=atualizada`, `sincronizar.sem_comandos`), `reportado_em` a avançar, 0 comandos abertos |
 
 Testes finais (worktree da feat): `test_sincronizar` + `PausaDaLoja` 121 OK (2
@@ -113,7 +114,5 @@ ultrapassado; nada a recuperar.
   primeira loja plenamente configurada.
 - L13 geral (atualização de hosts depois do GO) continua aberta; o `beta-1` foi
   exceção única.
-- O E2E não observou a UI depois do relato `pausada=0` (só até «à espera do
-  servidor da loja»); o D1 confirma `pausada = 0`.
 - Falha pré-existente de teste dependente de data em `main`
   (`SituacaoDaLoja…lida_na_mesma`).
