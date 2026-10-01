@@ -41,6 +41,29 @@ test('M2-D: a numeração das migrations é contígua, única e começa em 0001'
   ]);
 });
 
+// ── 0006 — a pausa real na projeção (M2-F) ───────────────────────────────
+
+test('a 0006 acrescenta pausada à projeção no upgrade estrito, NULL nas linhas existentes', () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON');
+  const ficheiros = ficheirosMigracao();
+  for (const f of ficheiros.filter((x) => basename(x) < '0006')) aplicarFicheiroEstrito(sqlite, f);
+  sqlite.prepare("INSERT INTO stores (id, slug, nome, criado_em) VALUES ('loja-a', 'loja-a', 'A', ?)")
+    .run(AGORA.toISOString());
+  sqlite.prepare(
+    `INSERT INTO store_runtime_state
+       (store_id, contrato, situacao_em, reportado_em, estado, saude, regime, dry_run)
+     VALUES ('loja-a', 'situacao/1', ?, ?, 'ok', 'ok', 'ensaio', 1)`,
+  ).run(AGORA.toISOString(), AGORA.toISOString());
+  aplicarFicheiroEstrito(sqlite, ficheiroMigracao('0006_runtime_pausada.sql'));
+  const linha = sqlite.prepare('SELECT estado, pausada FROM store_runtime_state').get();
+  assert.equal(linha.estado, 'ok');
+  // Desconhecido até o host M2-F reportar — nunca «não pausada» por omissão.
+  assert.equal(linha.pausada, null);
+  assert.throws(() => aplicarFicheiroEstrito(sqlite, ficheiroMigracao('0006_runtime_pausada.sql')),
+    /duplicate column name/i);
+});
+
 test('aplicam numa base vazia e criam todos os domínios M0', async () => {
   const { sqlite } = d1Memoria();
   const nomes = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
@@ -254,7 +277,7 @@ test('store_runtime_state guarda só a projeção: sem caixa, erros livres nem t
   const { sqlite } = d1Memoria();
   const colunas = sqlite.prepare('PRAGMA table_info(store_runtime_state)').all().map((c) => c.name);
   assert.deepEqual(colunas.sort(), [
-    'contrato', 'dry_run', 'estado', 'regime', 'reportado_em', 'saude',
+    'contrato', 'dry_run', 'estado', 'pausada', 'regime', 'reportado_em', 'saude',
     'situacao_em', 'store_id', 'ultima_passagem',
   ]);
 });
@@ -276,6 +299,14 @@ test('store_runtime_state: uma linha por loja, vocabulários fechados, loja tem 
   await assert.rejects(inserir('loja-a', { saude: 'boa' }));
   await assert.rejects(inserir('loja-a', { regime: 'autonomo' }));
   await assert.rejects(inserir('loja-a', { dryRun: 2 }));
+  // M2-F: pausada é 0, 1 ou NULL (host sem relato de pausa) — mais nada.
+  await inserir('loja-a');
+  const pausar = (valor) => db.prepare('UPDATE store_runtime_state SET pausada = ? WHERE store_id = ?')
+    .bind(valor, 'loja-a').run();
+  await pausar(1);
+  await pausar(0);
+  await pausar(null);
+  await assert.rejects(pausar(2));
 });
 
 // ── 0005 — tentativas de entrega de comandos (M2-E command gate) ─────────

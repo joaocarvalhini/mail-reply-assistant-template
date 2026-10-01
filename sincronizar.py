@@ -37,9 +37,17 @@ closed, sem mais pedidos.
 A fronteira que isto não fecha: entre o efeito externo e a prova persistida
 há uma janela em que um crash reexecuta o efeito. Por isso só executores
 REPLAY-SAFE (convergentes, ou com guarda de idempotência própria) podem ser
-registados em EXECUTORES. Neste passe não há nenhum: pausar/retomar são
-M2-F. Um tipo sem executor fecha em `failed`, sem side effect, e a fila da
-loja nunca fica presa por isso.
+registados em EXECUTORES. Os únicos são `pausar` e `retomar` (M2-F),
+convergentes por natureza: garantem a presença/ausência de
+`estado/<slug>/pausada` (nucleo/pausa.py). Um tipo sem executor fecha em
+`failed`, sem side effect, e a fila da loja nunca fica presa por isso.
+
+Com efeitos reais, nenhum comando novo é pedido numa invocação cujo relato
+de estado o control plane não aceitou (M2-F, o gate deixado pelo M2-E): o
+dashboard confirma um efeito pelo estado real reportado, e um host cujo
+estado não chega — rede, 5xx, contrato recusado (400), estado local
+indisponível — não muda de estado às cegas. Depois de um efeito executado,
+o estado é reportado outra vez na mesma invocação.
 
 Segredos: o AGENT_TOKEN vive em `env/<slug>.env` e vai só no header
 Authorization, e só depois de AGENTE_URL validada. O HOST_TOKEN nunca é lido
@@ -63,7 +71,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from nucleo import agente_http, livro_comandos
+from nucleo import agente_http, livro_comandos, pausa
 from nucleo.agente_http import ErroTransporte, classificar, redigir
 from nucleo.config import ESTADO, ler_ambiente, pasta_de_estado, slug_valido
 from nucleo.texto import definir_loja, log, saida_utf8
@@ -375,19 +383,62 @@ class FalhaDeterministica(Exception):
 # num crash. Registar aqui um executor não replay-safe é um bug de desenho.
 Executor = Callable[[dict], "dict | None"]
 
-# Vazio de propósito neste passe: pausar/retomar (e os primeiros efeitos
-# reais) são M2-F. Não se inventam comandos de negócio para testar o canal.
-#
-# GATE antes de registar o PRIMEIRO executor real (M2-F): reavaliar
-# explicitamente a política de _sincronizar() que continua para o poll de
-# comandos depois de o POST /v1/estado falhar (rede/5xx) ou ser recusado
-# (400). Hoje é inócua — nenhum tipo tem executor — e ficou assim por
-# decisão da review do M2-E (fix pass 3); com efeitos reais deixa de o ser
-# por omissão.
-EXECUTORES: dict[str, Executor] = {}
-
 ERRO_SEM_EXECUTOR = "tipo de comando sem executor neste host"
 ERRO_PAYLOAD = "payload do comando fora da forma"
+
+
+def _pasta_desta_loja() -> Path:
+    """A pasta de estado da loja deste processo. O `LOJA_DIR` já foi
+    validado por carregar_config_loja() nesta invocação (e é o mesmo que o
+    systemd dá a todas as units da loja): a marca que o executor escreve é
+    exatamente a que a passagem e o situacao.py leem (pausa.pasta_de)."""
+    return pausa.pasta_de(Path((os.environ.get("LOJA_DIR") or "").strip()))
+
+
+def _sem_payload(payload: dict) -> None:
+    # `pausar` e `retomar` não levam nada: o que vier é fora do contrato.
+    if payload:
+        raise FalhaDeterministica(ERRO_PAYLOAD)
+
+
+def executar_pausar(payload: dict) -> dict:
+    """«Garantir pausada» — convergente: repetir não muda nada. Não toca em
+    configuração, regime, bases nem timers (nucleo/pausa.py)."""
+    _sem_payload(payload)
+    pasta = _pasta_desta_loja()
+    try:
+        pausa.pausar(pasta)
+    except OSError as x:
+        raise FalhaTransitoria(type(x).__name__) from None
+    if not pausa.esta_pausada(pasta):
+        raise FalhaTransitoria("a marca de pausa não ficou no disco")
+    return {"pausada": True}
+
+
+def executar_retomar(payload: dict) -> dict:
+    """«Garantir retomada» — convergente: sem marca, a loja volta a trabalhar
+    exatamente como antes da pausa (nada mais tinha mudado)."""
+    _sem_payload(payload)
+    pasta = _pasta_desta_loja()
+    try:
+        pausa.retomar(pasta)
+    except pausa.MarcaInvalida as x:
+        raise FalhaDeterministica(str(x)) from None
+    except OSError as x:
+        raise FalhaTransitoria(type(x).__name__) from None
+    if pausa.esta_pausada(pasta):
+        raise FalhaTransitoria("a marca de pausa continua no disco")
+    return {"pausada": False}
+
+
+# Só executores REPLAY-SAFE (ver o topo). O GATE que o M2-E deixou para o
+# primeiro executor real — a política de continuar para os comandos depois
+# de o POST /v1/estado falhar ou ser recusado — foi reavaliado no M2-F: com
+# efeitos reais, _sincronizar() já não pede comandos sem o relato aceite.
+EXECUTORES: dict[str, Executor] = {
+    "pausar": executar_pausar,
+    "retomar": executar_retomar,
+}
 
 
 class LedgerIndisponivel(Exception):
@@ -439,10 +490,12 @@ def _erro_seguro(texto: object) -> str:
     return redigir(texto)[:LIMITE_ERRO]
 
 
-def _executar(con: sqlite3.Connection, e: Entrega):  # noqa: ANN202
+def _executar(con: sqlite3.Connection, e: Entrega,  # noqa: ANN202
+              executados: list[str] | None = None):
     """O efeito ainda não está provado. Devolve o Efeito com o desfecho já
     decidido e DURÁVEL, ou uma string de desfecho da invocação quando não
-    há decisão ("transitoria" | "local")."""
+    há decisão ("transitoria" | "local"). Um executor que correu até ao fim
+    acrescenta o command_id a `executados` — o estado real mudou."""
     if not isinstance(e.payload, dict):
         log("sincronizar.payload_invalido", comando=e.command_id, tipo=e.tipo)
         return _livro(livro_comandos.registar_desfecho, con, e.command_id,
@@ -467,6 +520,8 @@ def _executar(con: sqlite3.Connection, e: Entrega):  # noqa: ANN202
         log("sincronizar.executor_falhou", comando=e.command_id, tipo=e.tipo,
             erro=type(x).__name__)
         return "local"
+    if executados is not None:
+        executados.append(e.command_id)
     try:
         guardado = _resultado_para_guardar(resultado)
     except (ValueError, TypeError) as x:
@@ -533,7 +588,8 @@ def enviar_resultado(con: sqlite3.Connection, canal,  # noqa: ANN001
     return classe
 
 
-def processar(con: sqlite3.Connection, canal, e: Entrega) -> str:  # noqa: ANN001
+def processar(con: sqlite3.Connection, canal, e: Entrega,  # noqa: ANN001
+              executados: list[str] | None = None) -> str:
     """Uma entrega validada: ledger → (executor replay-safe → prova) → POST."""
     try:
         efeito, t = _livro(
@@ -553,7 +609,7 @@ def processar(con: sqlite3.Connection, canal, e: Entrega) -> str:  # noqa: ANN00
             estado=t.estado)
         return "ok"
     if efeito.desfecho is None:
-        decidido = _executar(con, e)
+        decidido = _executar(con, e, executados)
         if isinstance(decidido, str):
             return decidido
         efeito = decidido
@@ -565,7 +621,8 @@ def processar(con: sqlite3.Connection, canal, e: Entrega) -> str:  # noqa: ANN00
     return enviar_resultado(con, canal, efeito, t)
 
 
-def sincronizar_comandos(con: sqlite3.Connection, canal) -> str:  # noqa: ANN001
+def sincronizar_comandos(con: sqlite3.Connection, canal,  # noqa: ANN001
+                         executados: list[str] | None = None) -> str:
     """Resume-first (reenvio dos desfechos por confirmar), depois no máximo
     uma entrega nova. Devolve o desfecho da fase de comandos."""
     for efeito, t in _livro(livro_comandos.por_confirmar, con, MAX_REENVIOS):
@@ -597,7 +654,7 @@ def sincronizar_comandos(con: sqlite3.Connection, canal) -> str:  # noqa: ANN001
     except EntregaInvalida as x:
         log("sincronizar.entrega_invalida", causa=x.causa)
         return "local"
-    return processar(con, canal, entrega)
+    return processar(con, canal, entrega, executados)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -618,6 +675,13 @@ def _sincronizar(cfg: ConfigLoja, canal) -> int:  # noqa: ANN001
     estado = reportar_estado(cfg, canal)
     if estado == "auth":
         return 2  # fail closed: a credencial não serve, nada mais se pede
+    if estado != "ok":
+        # M2-F: com executores reais, nenhum comando corre numa invocação
+        # cujo estado real o control plane não aceitou — o efeito ficava sem
+        # confirmação no dashboard. O comando espera na fila (lease/sweep) e
+        # o timer volta a tentar daqui a 2 minutos.
+        log("sincronizar.comandos_adiados", causa=estado)
+        return _SAIDAS[estado]
     try:
         con = livro_comandos.abrir(
             livro_comandos.caminho_da_loja(cfg.pasta_estado))
@@ -626,15 +690,21 @@ def _sincronizar(cfg: ConfigLoja, canal) -> int:  # noqa: ANN001
         # que não se podia registar) nem efeitos.
         log("sincronizar.ledger_indisponivel", causa=redigir(e)[:200])
         return max(_SAIDAS[estado], 1)
+    executados: list[str] = []
     try:
         try:
-            comandos = sincronizar_comandos(con, canal)
+            comandos = sincronizar_comandos(con, canal, executados)
         except LedgerIndisponivel as e:
             log("sincronizar.ledger_indisponivel", causa=redigir(e)[:200])
             comandos = "local"
     finally:
         con.close()
-    return max(_SAIDAS[estado], _SAIDAS[comandos])
+    saida = max(_SAIDAS[estado], _SAIDAS[comandos])
+    if executados:
+        # O estado real mudou nesta invocação: reporta-o já, para o
+        # dashboard o confirmar sem esperar pelo timer seguinte.
+        saida = max(saida, _SAIDAS[reportar_estado(cfg, canal)])
+    return saida
 
 
 def main(argv: list[str] | None = None) -> int:

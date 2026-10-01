@@ -41,6 +41,8 @@ As rotas de M1, todas atrás do Access e todas resolvidas por membership:
 | `GET /api/lojas` | `{ lojas: [{ id, slug, nome, estado, papel }] }` — só as do utilizador. Sem membership nenhuma: lista vazia, sem ids alheios. |
 | `GET /api/lojas/<store>/wizard/loja` | `{ loja, revisao_atual, passo, por_responder, provisionamento }`. `passo` é **derivado** (§11.1): `{ completo, bloqueantes_em_falta[], criticos_por_confirmar[], campos[] }`. Sem revisão nenhuma, os campos chegam pré-preenchidos pelo onboarding, em estado `indicado`. |
 | `POST /api/lojas/<store>/wizard/loja` | corpo `{ base_revision, campos: { <chave>: { valor, estado } } }`. Grava a revisão `base_revision + 1`; base velha → **409**. Quando o passo fecha, cria o provisioning job. Responde `{ revisao_atual, passo, provisionamento }`. |
+| `GET /api/lojas/<store>/comandos` | (M2-F) `{ runtime, comandos }`: o `runtime` reportado (o mesmo do wizard, com `pausada`) e os 10 comandos mais recentes da loja. Ver §«Pausar e retomar». |
+| `POST /api/lojas/<store>/comandos` | (M2-F) corpo fechado `{ tipo: pausar \| retomar, chave }`. `201 { comando, replay: false }` para um comando novo; `200 { comando, replay: true }` para a mesma `chave`. Ver §«Pausar e retomar». |
 
 Um `store_id` desconhecido e um `store_id` sem membership devolvem o **mesmo
 404** — 403 confirmaria que a loja existe. Conclusão do passo, revisão atual e
@@ -77,20 +79,22 @@ Fail-closed, sempre `400` sem escrever nada: corpo ausente ou não-objeto,
 documento (`store_id`/`loja_id` incluídos — a loja nunca vem do corpo),
 `configuracao.regime` fora de `ensaio|producao`, `dry_run`/`viva` não
 booleanos, `saude` fora de `parada|degradada|ok` ou incoerente com `viva`,
-`estado` que não seja código curto, `em` fora da forma `AAAA-MM-DDTHH:MM:SSZ`
+`estado` que não seja código curto, `pausada` presente e não booleano (M2-F),
+`em` fora da forma `AAAA-MM-DDTHH:MM:SSZ`
 ou mais de 5 min no futuro do relógio do control plane. O campo `loja` (o
 slug, nome da pasta no host) valida contra a loja do token: divergência é
 `403`. A projeção vai para `store_runtime_state` por UPSERT condicional a
 `em`: o replay do mesmo documento é idempotente e um documento mais antigo
 não sobrepõe um mais novo. Resposta `200 { "projecao": "atualizada" |
 "obsoleta" }` — `obsoleta` não é erro, não há nada a reenviar. Só se projeta
-saúde, estado da passagem, regime, `dry_run` e última passagem; `caixa`,
+saúde, estado da passagem, regime, `dry_run`, `pausada` (M2-F; opcional no
+documento — sem ele a projeção fica `null`, desconhecido) e última passagem; `caixa`,
 `ultimo_erro`, custos e contagens não saem do host para D1. Um relato não é
 evento de audit.
 
 No dashboard, `GET /api/lojas/<store>/wizard/loja` passa a trazer `runtime`:
 `{ online, ultima_sincronizacao, situacao_em, ultima_passagem, estado, saude,
-regime, dry_run }`, lido só de `store_runtime_state`, ou `null` enquanto o
+regime, dry_run, pausada }`, lido só de `store_runtime_state`, ou `null` enquanto o
 host não reportou — mesmo com revisão desired gravada, provisioning job
 concluído ou comandos pendentes. `online` é `ultima_sincronizacao` (relógio
 do control plane) há menos de 15 minutos.
@@ -198,6 +202,63 @@ ack pendente — o run seguinte reenvia o MESMO desfecho, sem reexecutar;
 `401`/`403` é configuração (fail closed). Um tipo sem executor no host fecha
 `failed` sem side effect; uma entrega fora da forma não é registada nem
 reportada (a lease expira).
+
+**Pausar e retomar (M2-F).** O primeiro comando de ponta a ponta. Usa o
+canal acima tal e qual — sem segunda fila nem segunda máquina de estados.
+
+*Emissão (plano da app).* `POST /api/lojas/<store>/comandos`, atrás do
+Access e da membership (sem membership ou loja inexistente: o mesmo `404`).
+Corpo fechado `{ "tipo": "pausar" | "retomar", "chave": "<uuid v4>" }` —
+qualquer outro campo (`store_id`, `id`, `payload`…), outro tipo ou uma chave
+fora da forma canónica (minúsculas) é `400` sem escrever nada. O **id do
+comando nunca vem do browser**: é `cmd-` + os primeiros 32 hex de
+`sha256(<store_id> "\n" <chave>)`. A mesma chave na mesma loja é o mesmo
+comando: `200 { comando, replay: true }` com o estado atual, sem segunda
+linha nem segundo audit (também em pedidos concorrentes — a colisão na
+PRIMARY KEY desfaz o batch e responde-se com o vencedor); a mesma chave
+com o outro tipo é `409`; a mesma chave noutra loja é outro id. Um comando
+novo entra pela fila (`statementEnfileirar`, com `queue_seq`), payload `{}`,
+TTL de 24 h, no MESMO batch que o audit `comando.emitido` (`ator` = o
+utilizador, `depois = { tipo }` — nunca a chave). Qualquer membro da loja
+pode pedir. O pedido não é decidido pela projeção: um `pausar` sobre uma loja
+já vista como pausada é aceite (no host é um no-op convergente).
+
+*Leitura.* `GET /api/lojas/<store>/comandos` corre o sweep do canal antes
+(um pedido cujo TTL passou com o host em baixo aparece `expired`) e devolve
+`{ runtime, comandos: [{ id, tipo, estado, tentativas, erro, criado_em,
+iniciado_em, terminado_em, expira_em }] }`, do mais novo para o mais antigo.
+Nunca sai payload, resultado, `claim_nonce`, lease nem `queue_seq`. O `erro`
+é o `last_error` já redigido (host e control plane).
+
+*Estado real.* «A loja está pausada» é SÓ `runtime.pausada`, que vem do
+`situacao/1` do host — nunca do pedido nem do resultado do comando. `null`
+é um host que não o reporta (anterior ao M2-F). O dashboard mostra o botão
+pelo estado real e o pedido à parte, como pedido.
+
+*Efeito (host).* Executores replay-safe no `sincronizar.py`: `pausar`
+garante a marca `estado/<slug>/pausada` e `retomar` garante a ausência dela
+(`nucleo/pausa.py`, escrita atómica e durável). Payload não vazio → `failed`
+(«payload do comando fora da forma»); a marca existir mas não ser ficheiro
+→ `retomar` `failed`; erro de disco → falha transitória (sem POST; a lease e
+o sweep governam o retry). Resultado `{ "pausada": true | false }`. Pausar
+não toca no env da loja, no `loja.toml`, no regime, no `DRY_RUN`, nas bases
+nem nos timers; as entradas do trabalho agendado — passagem, aquecer,
+perguntas (`--perguntar`) e fecho do ciclo (`--fechar-ciclo`) — saem com 0
+depois de carregar a configuração e antes de abrir a base ou a rede; a
+`manutencao` (cópia + purga RGPD) continua. Uma passagem já em curso
+termina. Na dúvida (a marca não se consegue ler), a loja conta como pausada.
+
+*Sem estado aceite, sem comandos.* O `sincronizar.py` só pede comandos
+(`GET /v1/comandos`) numa invocação em que o `POST /v1/estado` foi aceite
+(2xx). Rede, `5xx`, `400` (contrato recusado) ou estado local indisponível
+adiam os comandos para o timer seguinte. Depois de um efeito executado, o
+estado é reportado outra vez na mesma invocação — o dashboard confirma sem
+esperar 2 minutos.
+
+*Ordem de deploy.* Migração `0006` → Worker (aceita `pausada`, que é
+opcional) → runtime do host. Um host M2-F contra um Worker anterior teria
+o `situacao/1` recusado (`400`, chave desconhecida) — e, pela regra acima,
+não executaria comandos.
 
 Corpos do plano de agente têm limite de 16 KB **em bytes, aplicado durante a
 leitura do stream** — um corpo chunked sem `Content-Length` não contorna o

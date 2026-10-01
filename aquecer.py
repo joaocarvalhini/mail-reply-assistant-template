@@ -39,6 +39,7 @@ import sys
 from datetime import datetime, timezone
 
 import assistente as a
+from nucleo.pausa import sair_se_pausada
 from nucleo.protocolos import Modelo
 
 # O TTL é de 1 hora. Aquece-se aos 40 minutos de silêncio para haver folga:
@@ -112,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
 
     a.saida_utf8()
     cfg = a.carregar_config(True)
+    # Pausada (M2-F): não se paga uma chamada para aquecer uma loja parada.
+    sair_se_pausada(cfg.raiz, "aquecer")
     # abrir_db() e não abrir_db_existente(): isto corre num temporizador, e
     # numa instalação acabada de montar a base ainda não existe. Falhar de 40
     # em 40 minutos até ao primeiro email seria acordar alguém por nada.

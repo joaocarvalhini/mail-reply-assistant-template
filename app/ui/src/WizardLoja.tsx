@@ -13,6 +13,7 @@ import {
   ErroApi, lerWizardLoja, submeterWizardLoja,
   type CampoDoPasso, type EstadoCampo, type Wizard,
 } from './api';
+import { EstadoDoAssistente } from './EstadoDoAssistente';
 
 type Respostas = Record<string, { valor: unknown; estado: EstadoCampo }>;
 
@@ -147,6 +148,8 @@ export function WizardLoja({ storeId, aoVoltar }: { storeId: string; aoVoltar: (
       ) : (
         <p className="estado por-fazer">O servidor da loja ainda não reportou o seu estado.</p>
       )}
+
+      <EstadoDoAssistente storeId={storeId} />
 
       {dados.por_responder.length > 0 ? (
         <details className="por-responder">

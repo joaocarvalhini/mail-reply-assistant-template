@@ -1,0 +1,19 @@
+-- APP D1 — M2-F: a pausa real da loja na projeção do runtime.
+--
+-- `pausada` é o campo homónimo do documento situacao/1: a marca de pausa
+-- (`estado/<slug>/pausada`) lida do disco do host pelo situacao.py. É a
+-- ÚNICA fonte de «a loja está pausada» no dashboard — escrita só por
+-- `POST /v1/estado` (src/estado.js), como o resto desta tabela. O comando
+-- `pausar`/`retomar` e o resultado dele são intenção e confirmação do
+-- transporte, nunca copiados para aqui (§3.2).
+--
+-- NULL = o host não reporta pausa (runtime anterior ao M2-F): desconhecido,
+-- nunca «não pausada». As linhas existentes ficam NULL até ao relato
+-- seguinte de um host M2-F.
+--
+-- Idempotência: como a 0003 e a 0005, NÃO é idempotente sob execução SQL
+-- estrita (ALTER TABLE sem IF NOT EXISTS em SQLite). O wrangler não
+-- re-aplica migrations registadas; só o runner dos testes tolera
+-- «duplicate column name». Ordem de deploy: migration primeiro, código
+-- depois — o código novo escreve a coluna.
+ALTER TABLE store_runtime_state ADD COLUMN pausada INTEGER CHECK (pausada IN (0, 1));

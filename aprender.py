@@ -72,6 +72,7 @@ from difflib import SequenceMatcher
 
 import assistente as a
 from medir_deriva import buscar_email, resposta_real, semelhanca
+from nucleo.pausa import sair_se_pausada
 
 # Acima disto, a diferença é cosmética e não vale uma pergunta ao lojista.
 LIMIAR_DIVERGENCIA = 90.0
@@ -424,6 +425,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     cfg = a.carregar_config(True)
+    if args.perguntar:
+        # Pausada (M2-F): as perguntas vão ao correio e ao modelo e mandam
+        # uma mensagem ao lojista. As análises locais continuam.
+        sair_se_pausada(cfg.raiz, "perguntas")
     # abrir_db() e não sqlite3.connect(): é ele que cria a coluna revisto_em
     # numa base que ainda não a tenha. Sem isto, a ferramenta rebenta em
     # qualquer instalação onde o assistente ainda não correu desde a migração.

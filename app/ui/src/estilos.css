@@ -113,3 +113,25 @@ form > button[type="submit"] {
   cursor: pointer;
 }
 form > button[type="submit"][disabled] { opacity: 0.6; cursor: progress; }
+
+/* M2-F: o bloco «Assistente» — pausar/retomar. */
+.assistente {
+  margin: 0 0 1.5rem;
+  padding: 1rem;
+  background: var(--superficie);
+  border: 1px solid var(--linha);
+  border-radius: 6px;
+}
+.assistente h2 { font-size: 1.125rem; margin: 0 0 0.75rem; }
+.assistente .pedido { color: var(--tinta-suave); margin: 0 0 0.75rem; }
+.assistente .acao {
+  font: inherit;
+  font-weight: 600;
+  padding: 0.5rem 1.2rem;
+  border: 1px solid var(--destaque);
+  border-radius: 6px;
+  background: var(--superficie);
+  color: var(--destaque);
+  cursor: pointer;
+}
+.assistente .acao[disabled] { opacity: 0.6; cursor: progress; }

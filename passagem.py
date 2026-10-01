@@ -36,6 +36,7 @@ from nucleo.anexos import (
 )
 from nucleo.config import Config, carregar_config
 from nucleo.modelo import RespostaIlegivel, decidir
+from nucleo.pausa import sair_se_pausada
 from nucleo.prompt import construir_prompt
 from nucleo.registo import (
     abrir_db,
@@ -571,6 +572,9 @@ def main(argv: list[str] | None = None) -> int:
 
     saida_utf8()
     cfg = carregar_config(args.dry)
+    # Loja pausada pelo lojista (M2-F): nenhuma passagem, antes da base e da
+    # rede. Sai com 0 — pausada não é avaria (nucleo/pausa.py).
+    sair_se_pausada(cfg.raiz, "passagem")
     # Antes da base e antes da rede: um nome mal escrito no .env não pode
     # sobreviver a uma passagem só porque hoje não havia emails.
     confirmar_costuras(cfg)

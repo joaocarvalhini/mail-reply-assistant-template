@@ -141,6 +141,12 @@ idempotente mesmo sob execução estrita. Mesma ordem: se o código de M2-E
 subir antes dela, `POST /v1/estado` e a vista da loja no dashboard falham
 (a tabela não existe) — aplicar a migration primeiro.
 
+A 0006 (`store_runtime_state.pausada`, M2-F) é um `ALTER TABLE ADD COLUMN`
+simples, como a 0003: sem dados que a façam falhar, não idempotente sob
+execução estrita. As linhas existentes ficam `NULL` (desconhecido) até ao
+relato seguinte de um host M2-F. Mesma ordem: 0006 → Worker → runtime do
+host (CONTRATO-API §«Pausar e retomar», «Ordem de deploy»).
+
 
 
 ```
@@ -222,7 +228,7 @@ npx.cmd wrangler d1 migrations list mail-reply-assistant-app --remote   # → «
 Confirmar-CodigoSaida
 npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT name FROM d1_migrations ORDER BY id"
 Confirmar-CodigoSaida
-#   → 0001_schema.sql … 0005_command_attempts.sql, por esta ordem e só estas
+#   → 0001_schema.sql … 0006_runtime_pausada.sql, por esta ordem e só estas
 npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "PRAGMA table_info(commands)"
 Confirmar-CodigoSaida
 #   → inclui claim_nonce, lease_expires_at, available_at e queue_seq (0005)

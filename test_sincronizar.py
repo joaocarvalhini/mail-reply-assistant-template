@@ -5,10 +5,11 @@
 Sem dependências novas: unittest, TemporaryDirectory e dublês injetados, como
 o test_provisionador. Nenhum teste toca em rede, systemd ou servidores reais.
 
-Os executores usados aqui são DUBLÊS DE TESTE registados só dentro de cada
-teste (`teste_convergente`): o canal e o ledger precisam de um efeito para
-provar crash/replay/idempotência, e neste passe não existe nenhum executor de
-negócio (pausar/retomar são M2-F).
+Os executores usados para o canal são DUBLÊS DE TESTE registados só dentro
+de cada teste (`teste_convergente`): o canal e o ledger precisam de um efeito
+controlável para provar crash/replay/idempotência. Os executores reais —
+`pausar`/`retomar` (M2-F) — têm a sua secção (G), e o harness esvazia o
+registo para as outras.
 
     python -m unittest test_sincronizar -v
 """
@@ -444,16 +445,44 @@ class Estado(BaseLoja):
         self.assertIn("sincronizar.autenticacao", self.eventos())
         self.assertFalse(Path("estado/loja-x/comandos.db").exists())
 
-    def test_400_no_estado_e_config_mas_os_comandos_continuam(self) -> None:
+    # M2-F: o GATE que o M2-E deixou para o primeiro executor real. Com
+    # efeitos reais, um estado que o control plane não aceitou adia os
+    # comandos: nem GET, nem ledger, nem efeito — o dashboard não podia
+    # confirmar o que mudasse.
+
+    def test_400_no_estado_e_config_e_os_comandos_esperam(self) -> None:
+        self.programar_entrega(entrega(tipo="pausar", payload={}))
         self.canal.programar("POST", "/v1/estado", httpx.Response(400))
         self.assertEqual(self.main(), 2)
-        self.assertEqual(len(self.canal.de("GET", "/v1/comandos")), 1)
+        self.assertEqual(self.canal.de("GET", "/v1/comandos"), [])
+        self.assertIn("sincronizar.comandos_adiados", self.eventos())
+        self.assertFalse(Path("estado/loja-x/comandos.db").exists())
+        self.assertFalse(Path("estado/loja-x/pausada").exists())
 
-    def test_transporte_no_estado_e_exit_1_e_os_comandos_continuam(self) -> None:
-        self.canal.programar("POST", "/v1/estado",
-                             agente_http.ErroTransporte("rede em baixo"))
+    def test_transporte_ou_5xx_no_estado_e_exit_1_e_os_comandos_esperam(self) -> None:
+        for falha in (agente_http.ErroTransporte("rede em baixo"),
+                      httpx.Response(503)):
+            with self.subTest(falha=type(falha).__name__):
+                self.canal.pedidos.clear()
+                self.canal.programar("POST", "/v1/estado", falha)
+                self.assertEqual(self.main(), 1)
+                self.assertEqual(self.canal.de("GET", "/v1/comandos"), [])
+
+    def test_estado_local_indisponivel_tambem_adia_os_comandos(self) -> None:
+        with mock.patch.object(sincronizar, "documento_de_estado",
+                               side_effect=sincronizar.EstadoIndisponivel("x")):
+            self.assertEqual(self.main(), 1)
+        self.assertEqual(self.canal.de("GET", "/v1/comandos"), [])
+
+    def test_os_comandos_adiados_correm_no_run_seguinte(self) -> None:
+        executor = self.registar_executor()
+        self.canal.programar("POST", "/v1/estado", httpx.Response(503))
+        self.programar_entrega(entrega())
         self.assertEqual(self.main(), 1)
-        self.assertEqual(len(self.canal.de("GET", "/v1/comandos")), 1)
+        self.assertEqual(executor.chamadas, [])
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(len(executor.chamadas), 1)
+        self.assertEqual(len(self.canal.resultados()), 1)
 
     def test_estado_local_indisponivel_nao_inventa_documento(self) -> None:
         with mock.patch.object(sincronizar, "documento_de_estado",
@@ -567,11 +596,13 @@ class Poll(BaseLoja):
         self.assertEqual(efeito.desfecho, "failed")
         self.assertIn("sincronizar.sem_executor", self.eventos())
 
-    def test_executores_estao_vazios_neste_passe(self) -> None:
-        """Sem o patch do harness: o registo real não tem nenhum executor
-        (pausar/retomar são M2-F)."""
+    def test_os_unicos_executores_reais_sao_pausar_e_retomar(self) -> None:
+        """Sem o patch do harness: o registo real tem SÓ os dois executores
+        replay-safe do M2-F — mais nenhum tipo corre neste host."""
         mock.patch.stopall()
-        self.assertEqual(dict(sincronizar.EXECUTORES), {})
+        self.assertEqual(sincronizar.EXECUTORES, {
+            "pausar": sincronizar.executar_pausar,
+            "retomar": sincronizar.executar_retomar})
 
     def test_payload_nao_objeto_com_identidade_valida_fecha_failed(self) -> None:
         executor = self.registar_executor()
@@ -1587,3 +1618,144 @@ class Wiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# H — os executores reais: pausar / retomar (M2-F)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _arvore(raiz: Path, fora: set[str]) -> dict[str, bytes]:
+    """Os bytes de cada ficheiro da árvore, menos os que a invocação pode
+    legitimamente escrever (ledger, lock, marca de pausa)."""
+    return {str(p.relative_to(raiz)): p.read_bytes()
+            for p in sorted(raiz.rglob("*"))
+            if p.is_file() and p.name not in fora}
+
+
+class PausarRetomar(BaseLoja):
+    """Os executores reais, pela invocação inteira (main): entrega → efeito
+    no disco → desfecho persistido → POST → novo relato de estado."""
+
+    MARCA = Path("estado/loja-x/pausada")
+    DO_CANAL = {"comandos.db", "comandos.db-wal", "comandos.db-shm",
+                "comandos.db-journal", "sincronizar.lock", "pausada"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        sincronizar.EXECUTORES.update(pausar=sincronizar.executar_pausar,
+                                      retomar=sincronizar.executar_retomar)
+
+    def pedir(self, tipo: str, command_id: str = CMD, payload: object = None,
+              **kw: object) -> int:
+        self.programar_entrega(entrega(command_id, tipo=tipo,
+                                       payload={} if payload is None else payload,
+                                       **kw))
+        return self.main()
+
+    def relatos(self) -> list[bool | None]:
+        return [c.get("pausada") for c in self.canal.de("POST", "/v1/estado")]
+
+    def test_pausar_escreve_a_marca_reporta_o_resultado_e_o_estado_real(self) -> None:
+        self.assertEqual(self.pedir("pausar"), 0)
+        self.assertTrue(self.MARCA.is_file())
+        self.assertEqual(self.canal.resultados(), [{
+            "claim_nonce": NONCE_1, "estado": "succeeded",
+            "resultado": {"pausada": True}}])
+        # O estado antes do comando e o estado real DEPOIS do efeito, na
+        # mesma invocação: o dashboard confirma sem esperar pelo timer.
+        self.assertEqual(self.relatos(), [False, True])
+        metodos = [(m, p) for m, p, _ in self.canal.pedidos]
+        self.assertEqual(metodos, [("POST", "/v1/estado"), ("GET", "/v1/comandos"),
+                                   ("POST", CAMINHO_RESULTADO), ("POST", "/v1/estado")])
+
+    def test_pausar_nao_toca_em_configuracao_nem_desprovisiona(self) -> None:
+        from nucleo import registo
+        registo.abrir_db(Path("estado/loja-x/assistente.db")).close()
+        antes = _arvore(Path("."), self.DO_CANAL)
+        self.assertEqual(self.pedir("pausar"), 0)
+        self.assertEqual(self.pedir("retomar", "cmd-2"), 0)
+        self.assertEqual(_arvore(Path("."), self.DO_CANAL), antes)
+
+    def test_retomar_apaga_a_marca_e_a_loja_volta_ao_estado_anterior(self) -> None:
+        self.assertEqual(self.pedir("pausar"), 0)
+        self.canal.pedidos.clear()
+        self.assertEqual(self.pedir("retomar", "cmd-2"), 0)
+        self.assertFalse(self.MARCA.exists())
+        self.assertEqual(self.canal.resultados()[-1]["resultado"], {"pausada": False})
+        self.assertEqual(self.relatos(), [True, False])
+
+    def test_convergentes_repetir_nao_muda_nada(self) -> None:
+        for command_id in ("cmd-1", "cmd-2"):
+            self.assertEqual(self.pedir("pausar", command_id), 0)
+            self.assertTrue(self.MARCA.is_file())
+        for command_id in ("cmd-3", "cmd-4"):
+            self.assertEqual(self.pedir("retomar", command_id), 0)
+            self.assertFalse(self.MARCA.exists())
+        self.assertEqual([r["estado"] for r in self.canal.resultados()],
+                         ["succeeded"] * 4)
+
+    def test_um_efeito_provado_nao_se_repete_com_nonce_novo(self) -> None:
+        """pausar provado; o POST do resultado perdeu-se; o sweep deu uma
+        tentativa nova (nonce novo). A reentrega NÃO reexecuta: responde
+        com o desfecho persistido."""
+        self.canal.programar("POST", CAMINHO_RESULTADO,
+                             agente_http.ErroTransporte("perdido"))
+        self.assertEqual(self.pedir("pausar"), 1)
+        self.assertTrue(self.MARCA.is_file())
+        self.MARCA.unlink()  # prova: se reexecutasse, a marca voltava
+        self.canal.pedidos.clear()
+        self.assertEqual(self.pedir("pausar", nonce=NONCE_2, numero=2, lease=LEASE_2), 0)
+        self.assertFalse(self.MARCA.exists())
+        self.assertIn("sincronizar.ja_provado", self.eventos())
+        self.assertEqual(self.canal.resultados()[-1], {
+            "claim_nonce": NONCE_2, "estado": "succeeded",
+            "resultado": {"pausada": True}})
+
+    def test_payload_nao_vazio_fecha_failed_sem_efeito(self) -> None:
+        self.assertEqual(self.pedir("pausar", payload={"ate": "amanha"}), 0)
+        self.assertFalse(self.MARCA.exists())
+        self.assertEqual(self.canal.resultados(), [{
+            "claim_nonce": NONCE_1, "estado": "failed",
+            "erro": sincronizar.ERRO_PAYLOAD}])
+        # Sem efeito, sem segundo relato.
+        self.assertEqual(len(self.relatos()), 1)
+
+    def test_marca_que_nao_e_ficheiro_retomar_falha_deterministico(self) -> None:
+        self.MARCA.mkdir()
+        self.assertEqual(self.pedir("retomar"), 0)
+        self.assertTrue(self.MARCA.is_dir())
+        (resultado,) = self.canal.resultados()
+        self.assertEqual(resultado["estado"], "failed")
+        self.assertEqual(resultado["erro"], "a marca de pausa não é um ficheiro")
+
+    def test_marca_que_e_symlink_retomar_falha_deterministico_sem_apagar(self) -> None:
+        alvo = self.MARCA.with_name("alvo.txt")
+        alvo.write_bytes(b"nao mexer")
+        self.MARCA.symlink_to(alvo.name)
+        self.assertEqual(self.pedir("retomar"), 0)
+        self.assertTrue(self.MARCA.is_symlink())
+        self.assertEqual(alvo.read_bytes(), b"nao mexer")
+        (resultado,) = self.canal.resultados()
+        self.assertEqual(resultado["estado"], "failed")
+        self.assertEqual(resultado["erro"], "a marca de pausa não é um ficheiro")
+
+    def test_falha_de_disco_e_transitoria_sem_post_e_sem_desfecho(self) -> None:
+        with mock.patch("nucleo.pausa.escrever_atomico",
+                        side_effect=PermissionError("sem escrita")):
+            self.assertEqual(self.pedir("pausar"), 1)
+        self.assertFalse(self.MARCA.exists())
+        self.assertEqual(self.canal.resultados(), [])
+        self.assertIn("sincronizar.falha_transitoria", self.eventos())
+        self.assertIsNone(livro_comandos.obter_efeito(self.ledger(), CMD).desfecho)
+        # A lease viva reentrega a mesma tentativa: agora o disco responde.
+        self.assertEqual(self.pedir("pausar"), 0)
+        self.assertTrue(self.MARCA.is_file())
+
+    def test_o_documento_situacao_1_real_leva_pausada(self) -> None:
+        """Sem dublê do documento: o situacao.py real lê a marca."""
+        self.MARCA.write_bytes(b"pausada\n")
+        self.assertEqual(self.main(), 0)
+        (corpo,) = self.canal.de("POST", "/v1/estado")
+        self.assertIs(corpo["pausada"], True)
+        self.assertLessEqual(set(corpo), _chaves_topo_do_contrato())

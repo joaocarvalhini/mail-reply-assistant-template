@@ -91,6 +91,31 @@ export interface Runtime {
   saude: 'parada' | 'degradada' | 'ok';
   regime: 'ensaio' | 'producao';
   dry_run: boolean;
+  // A marca de pausa lida do disco do host (M2-F). `null`: o host não a
+  // reporta (runtime anterior ao M2-F) — desconhecido, nunca «ativa».
+  pausada: boolean | null;
+}
+
+export type TipoComando = 'pausar' | 'retomar';
+export type EstadoComando = 'pending' | 'running' | 'succeeded' | 'failed' | 'expired';
+
+// Um comando como o control plane o mostra: o estado do TRANSPORTE. Não
+// diz se a loja está pausada — isso é o `runtime`.
+export interface Comando {
+  id: string;
+  tipo: TipoComando;
+  estado: EstadoComando;
+  tentativas: number;
+  erro: string | null;
+  criado_em: string;
+  iniciado_em: string | null;
+  terminado_em: string | null;
+  expira_em: string;
+}
+
+export interface VisaoComandos {
+  runtime: Runtime | null;
+  comandos: Comando[];
 }
 
 export interface Wizard {
@@ -132,6 +157,86 @@ export const trocarConvite = (token: string) =>
 
 export const lerWizardLoja = (storeId: string) =>
   pedir<Wizard>(`/api/lojas/${encodeURIComponent(storeId)}/wizard/loja`);
+
+export const lerComandos = (storeId: string) =>
+  pedir<VisaoComandos>(`/api/lojas/${encodeURIComponent(storeId)}/comandos`);
+
+// `chave`: idempotência do pedido. A mesma chave repetida (um retry depois
+// de uma falha de rede) dá o mesmo comando, nunca um segundo.
+// O id que o control plane dá ao comando de (loja, chave): a MESMA fórmula
+// de `idDoComando()` em src/pausa.js (`cmd-` + os 32 primeiros hex de
+// sha256(loja "\n" chave)). Pública e determinística — o browser só a usa para
+// PROVAR que a resposta é da tentativa que enviou; a autoridade continua a ser
+// o servidor. O teste tests/pausa.test.ts compara as duas implementações.
+export async function idEsperadoDoComando(storeId: string, chave: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(`${storeId}\n${chave}`),
+  ));
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `cmd-${hex.slice(0, 32)}`;
+}
+
+const ESTADOS_DO_COMANDO = new Set(['pending', 'running', 'succeeded', 'failed', 'expired']);
+const eObjeto = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+// Um instante ISO 8601 ESTRITO: data e hora completas, fração de segundo
+// opcional e fuso explícito (Z ou ±HH:MM) — a forma do `toISOString()` que o
+// Worker grava, mais os offsets. Não usa Date.parse(), que aceita «1», «2026»
+// ou «2026-02-30» e normaliza o que devia recusar: a forma valida-se pela
+// regex e a data real pelos componentes.
+const INSTANTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+function diasDoMes(ano: number, mes: number): number {
+  if (mes === 2) return ano % 4 === 0 && (ano % 100 !== 0 || ano % 400 === 0) ? 29 : 28;
+  return [4, 6, 9, 11].includes(mes) ? 30 : 31;
+}
+
+export function eInstante(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  const m = INSTANTE.exec(v);
+  if (!m) return false;
+  const [ano, mes, dia, hora, minuto, segundo] = m.slice(1, 7).map(Number) as [
+    number, number, number, number, number, number,
+  ];
+  if (mes < 1 || mes > 12 || dia < 1 || dia > diasDoMes(ano, mes)) return false;
+  if (hora > 23 || minuto > 59 || segundo > 59) return false;
+  if (m[7] !== undefined && (Number(m[7]) > 23 || Number(m[8]) > 59)) return false;
+  return true;
+}
+const eInstanteOuNulo = (v: unknown) => v === null || eInstante(v);
+
+// Uma resposta 2xx só é um sucesso DEFINITIVO se o comando vier completo e for
+// exatamente o da tentativa enviada (loja, chave, tipo). Qualquer falha é uma
+// resposta ambígua: o servidor pode ter gravado o comando, e a mesma chave tem
+// de poder repetir-se. Devolve o motivo, ou null se a resposta está provada.
+export async function motivoDeRespostaAmbigua(
+  resposta: unknown, storeId: string, tipo: TipoComando, chave: string,
+): Promise<string | null> {
+  if (!eObjeto(resposta)) return 'a resposta não é um objeto';
+  if (typeof resposta.replay !== 'boolean') return 'replay em falta ou fora da forma';
+  const c = resposta.comando;
+  if (!eObjeto(c)) return 'comando em falta';
+  if (c.id !== await idEsperadoDoComando(storeId, chave)) return 'id não corresponde ao pedido';
+  if (c.tipo !== tipo) return 'tipo não corresponde ao pedido';
+  if (typeof c.estado !== 'string' || !ESTADOS_DO_COMANDO.has(c.estado)) return 'estado fora do contrato';
+  if (!Number.isInteger(c.tentativas) || (c.tentativas as number) < 0) return 'tentativas fora da forma';
+  if (c.erro !== null && typeof c.erro !== 'string') return 'erro fora da forma';
+  if (!eInstante(c.criado_em) || !eInstante(c.expira_em)) return 'datas fora da forma';
+  if (!eInstanteOuNulo(c.iniciado_em) || !eInstanteOuNulo(c.terminado_em)) return 'datas fora da forma';
+  return null;
+}
+
+export const pedirComando = async (storeId: string, tipo: TipoComando, chave: string) => {
+  const resposta = await pedir<{ comando: Comando; replay: boolean }>(
+    `/api/lojas/${encodeURIComponent(storeId)}/comandos`,
+    { method: 'POST', body: JSON.stringify({ tipo, chave }) },
+  );
+  // Não é um ErroApi (o servidor não recusou nada): a UI trata-a como
+  // ambígua e mantém a chave (ChaveDoPedido).
+  const motivo = await motivoDeRespostaAmbigua(resposta, storeId, tipo, chave);
+  if (motivo !== null) throw new Error('Resposta inesperada do servidor.');
+  return resposta;
+};
 
 export const submeterWizardLoja = (
   storeId: string,
