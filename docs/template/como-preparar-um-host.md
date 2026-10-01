@@ -864,7 +864,33 @@ journalctl -u 'sincronizar@<slug>.service' --since -15min --no-pager -o short-is
 **Levar o M2-F a um host que já passou o GO é a lacuna L13** (abaixo): o
 runtime deste documento não tem `nucleo/pausa.py` nem os executores, e o
 `preparar-host.sh` recusa correr depois do GO. Nenhum procedimento de
-atualização está aprovado.
+atualização geral está aprovado. **Exceção única:** o `beta-1` foi atualizado a
+2026-10-01 por um procedimento de uma só vez (aprovado por João Carvalho,
+«GO L13 beta-1 v5», âmbito exclusivo a esse host, Worker `12f69b1` e runtime
+`3829e4c`) e o E2E real passou. Não é um mecanismo de release.
+
+### O.1 · Armadilhas ao atualizar o runtime de um host (aprendidas no L13)
+
+Host de referência: Ubuntu 26.04, uutils coreutils 0.10, sudo-rs, systemd 259.
+
+- **EOL do tar:** `git archive` a partir do Windows com `* text=auto` dá CRLF;
+  usar `git -c core.autocrlf=false -c core.eol=lf archive` e comparar o SHA256
+  do tar com o esperado antes de o enviar.
+- **`sha256sum -c` e o diretório corrente:** o manifesto tem caminhos
+  relativos; correr sempre dentro da pasta de evidência.
+- **`sync` (uutils):** `sync FICHEIRO` abre o ficheiro e faz o `sync()` global;
+  não assumir a semântica GNU (`-f`/`-d`). Provar a capacidade em vez de
+  comparar versões.
+- **`systemctl show` rejeita nomes de template** (`sincronizar@.service`) no
+  systemd 259: usar o nome da instância (`sincronizar@<slug>.timer`) e hash do
+  `FragmentPath` e dos `DropInPaths`.
+- **Enablement:** a fonte de verdade é `systemctl is-enabled` (disco; `enabled`
+  e `static` rc 0, `disabled` rc 1). `show -p UnitFileState` fica **stale**
+  depois de `enable`/`disable --no-reload` até haver `daemon-reload`.
+- **sudo-rs** tem diferenças de ambiente e de sintaxe face ao sudo clássico:
+  testar cada forma de invocação com o binário real do host.
+- **Migrations D1:** o procedimento tem de aceitar «já aplicada e validada»
+  como estado de partida (idempotente), não só «por aplicar».
 
 ---
 
@@ -897,7 +923,7 @@ de cada fecho está no
 | L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1. No ensaio, cada SQL manual (revogar um `HOST_TOKEN` pré-GO; passar o job M1 vencido a `expired`, com audit) teve aprovação humana caso a caso |
 | L8 | Pool `beta` partilhado: o host reclama qualquer job `pending` | Um host de ensaio podia provisionar uma loja real | C6 obrigatório (aplicado no ensaio); ou pool dedicado ao ensaio (implica criar o job nesse pool — hoje só `POOL_PADRAO`) |
 | L12 | O `nucleo/livro.py` não tem acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | O G5 lê o ledger em `mode=ro` por fora do dono, e o preflight não o pode verificar | Acrescentar `abrir_para_leitura()` ao dono do ledger |
-| L13 | Não há forma suportada de atualizar o runtime de um host depois do GO: o `preparar-host.sh` é só pré-GO (D.3) | O runtime corre de uma árvore gravável pelo `assistente`, que nenhuma sequência de verificações prova estável; um host em produção fica no código do seu bootstrap. **Bloqueia o E2E real do M2-F** no `beta-1` (secção O) | Pós-beta: releases imutáveis root-owned (uma pasta por release, só leitura para o `assistente`), com publicação e troca controladas (ex.: symlink `current` trocado por root com o runtime parado) — desenho à parte, não aprovado |
+| L13 | Não há forma suportada de atualizar o runtime de um host depois do GO: o `preparar-host.sh` é só pré-GO (D.3) | O runtime corre de uma árvore gravável pelo `assistente`, que nenhuma sequência de verificações prova estável; um host em produção fica no código do seu bootstrap. O E2E real do M2-F no `beta-1` só foi possível por exceção única, a 2026-10-01 (secção O); **a lacuna geral continua aberta** | Pós-beta: releases imutáveis root-owned (uma pasta por release, só leitura para o `assistente`), com publicação e troca controladas (ex.: symlink `current` trocado por root com o runtime parado) — desenho à parte, não aprovado |
 
 ## Related
 

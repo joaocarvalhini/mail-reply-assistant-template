@@ -1365,9 +1365,49 @@ O ledger local do host para comandos (por loja, keyed por `command_id` para o
 efeito e por `(command_id, claim_nonce)` para a tentativa) é M2-E Pass 2,
 depois do freeze de M2-C: `estado/<loja>/comandos.db`
 (`nucleo/livro_comandos.py`), escrito pelo `sincronizar.py`, separado do
-ledger de provisioning do host. Nenhum executor de comando existe ainda
-(`pausar`/`retomar` são M2-F); um tipo sem executor fecha `failed` sem side
+ledger de provisioning do host. Os únicos executores existentes são `pausar`
+e `retomar` (M2-F, abaixo); um tipo sem executor fecha `failed` sem side
 effect.
+
+### 5.1 Pausar e retomar (M2-F)
+
+Implementado em `feat/m2-f-pause-resume` (ainda não em `main`) e **validado
+ponta a ponta no `beta-1` a 2026-10-01** (E2E real, loja `loja-aurora-teste`).
+
+- **Comando.** O dashboard emite `pausar`/`retomar` por `POST
+  /api/lojas/<id>/comandos` (chave de idempotência; audit `comando.emitido`
+  com o ator). O ciclo observado no D1 real foi `pending` → `running` →
+  `succeeded` (`attempts = 1`, `started_at`/`finished_at`, `result` =
+  `{"pausada":true}` ou `{"pausada":false}`; audit `comando.resultado`).
+- **Marca.** O estado no host é uma marca,
+  `estado/<slug>/pausada` (conteúdo `pausada\n`), escrita e removida só pelos
+  executores do `sincronizar@`. `retomar` só remove um ficheiro regular.
+  Pausar não corre `systemctl`, não toca em `env/`, `loja.toml`, bases nem
+  timers.
+- **Relato.** O `situacao/1` traz `pausada`; o runtime reporta logo a seguir a
+  aplicar (journal `sincronizar.confirmado` → `sincronizar.estado`) e o D1
+  guarda `store_runtime_state.pausada` (`NULL` = host anterior ao M2-F,
+  `0`/`1`). Só esse relato é a realidade (regra fundadora de 3.2).
+- **UI.** O botão e o estado «pausado — confirmado pelo servidor da loja» vêm
+  do relato, nunca do pedido; depois de pedir, a UI mostra «à espera do
+  servidor da loja» até o relato chegar.
+- **Trabalho agendado.** `passagem`, `aquecer`, `aprender` e `medir_deriva`
+  saem com 0 enquanto a marca existir (testes automatizados).
+- **Fail-closed e recuperação.** Falha ou incerteza: o procedimento L13 só
+  contém caminho para **parar** (`96-preservar.ps1`, tudo quiescido, estado
+  preservado) e nunca para trás. Esse caminho foi testado em bancada e **não
+  foi exercido** num host real (o E2E não falhou).
+- **Ponto sem rollback automático.** Depois de servir o Worker M2-F não há
+  rollback automático do Worker nem do runtime; a migration 0006 não se
+  reverte (coluna `pausada`, nullable, sem default).
+- **Limites reais.** O `beta-1` é uma loja «0 · Configurada» (só
+  `provisionador` e `sincronizar@`; `estado = nunca-correu`): a marca foi
+  provada escrita, reportada e removida, **não** provada a bloquear trabalho
+  real. «Prova Linux manual B de bloqueio real de trabalho permanece adiada
+  para a primeira loja plenamente configurada.» Atualizar um host depois do
+  GO continua sem mecanismo suportado (L13, em
+  `docs/template/como-preparar-um-host.md`): o `beta-1` foi atualizado uma
+  vez, por exceção explícita.
 
 ---
 
