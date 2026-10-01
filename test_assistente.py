@@ -4838,23 +4838,44 @@ class SituacaoDaLoja(unittest.TestCase):
         """Sem o ALTER TABLE, uma coluna acrescentada depois pode não existir.
         Uma secção que não se consegue ler vale menos do que as outras; um
         traceback faz perder as outras todas -- incluindo o batimento, que é a
-        que diz se a loja está viva."""
-        antiga = Path(self.tmp.name) / "antiga.db"
+        que diz se a loja está viva.
+
+        O relógio é fixo e as datas da base são relativas a ele: a janela de
+        30 dias do instantâneo é medida contra o agora, e uma data literal na
+        fixture deixou de cair na janela quando o calendário avançou (CI de
+        2026-10-01). Dois momentos, em lados opostos de uma viragem de mês.
+        """
+        for n, agora in enumerate((datetime(2026, 9, 30, 23, 0, tzinfo=timezone.utc),
+                                   datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc))):
+            with self.subTest(agora=agora.isoformat()):
+                self._base_antiga_e_lida(f"antiga{n}.db", agora)
+
+    def _base_antiga_e_lida(self, nome: str, agora: datetime) -> None:
+        class RelogioFixo(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return agora
+
+        def marca(**delta) -> str:
+            return (agora - timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        antiga = Path(self.tmp.name) / nome
         con = sqlite3.connect(antiga)
         con.executescript(
             "CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT);"
             "CREATE TABLE processados (message_id TEXT PRIMARY KEY, "
             " conversation_id TEXT, assunto TEXT, acao TEXT, motivo TEXT, "
             " corpo TEXT, em TEXT);"
-            "INSERT INTO meta VALUES ('ultima-passagem', '2026-09-01T10:00:00Z');"
+            f"INSERT INTO meta VALUES ('ultima-passagem', '{marca(hours=1)}');"
             "INSERT INTO processados (message_id, acao, em) "
-            " VALUES ('<a@x>', 'rascunhar', '2026-09-01T09:00:00Z');")
+            f" VALUES ('<a@x>', 'rascunhar', '{marca(days=1)}');")
         con.commit()
         con.close()
         antes = hashlib.sha256(antiga.read_bytes()).hexdigest()
 
-        d = situacao.situacao(cfg(db=antiga, raiz=Path("lojas/prova")))
-        self.assertEqual(d["batimento"]["ultima_passagem"], "2026-09-01T10:00:00Z")
+        with patch.object(situacao, "datetime", RelogioFixo):
+            d = situacao.situacao(cfg(db=antiga, raiz=Path("lojas/prova")))
+        self.assertEqual(d["batimento"]["ultima_passagem"], marca(hours=1))
         self.assertEqual(d["processados"], {"rascunhar": 1})
         # As secções que dependem de colunas mais recentes ficam vazias, e não
         # rebentam.
