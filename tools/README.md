@@ -16,8 +16,9 @@ ficam na árvore de trabalho e a decisão de integrar é sempre humana.
 
 ## Uso
 
-A partir da raiz de uma **worktree dedicada**, numa branch de trabalho e com a
-árvore limpa:
+A partir de uma **worktree dedicada** do Mail Reply Assistant, numa branch de
+trabalho e com a árvore limpa. O supervisor supervisiona sempre a worktree
+onde esta cópia de `tools/` vive:
 
 ```powershell
 .\tools\dev-supervisor.ps1 "Descrição da tarefa"
@@ -49,34 +50,58 @@ APPROVE é a opinião do reviewer mais as guardas, não uma autorização de mer
 
 O preflight falha fechado (saída 30) quando:
 
-- é o checkout principal e não uma worktree ligada;
+- a raiz não tem os marcadores do Mail Reply Assistant, ou é o checkout
+  principal e não uma worktree ligada;
 - a branch é `main`, `master` ou `deploy/*`, ou o HEAD está destacado;
 - a árvore não está limpa, há um merge/rebase/cherry-pick a meio, ou outro run
   tem o trinco da worktree;
-- a worktree tem `.env*` ou `env/` (os testes podiam usar chaves reais);
+- há ficheiros sensíveis na worktree, ignorados incluídos e a qualquer
+  profundidade: `.env`, `.env.*` (menos `.env.example`), `.dev.vars`,
+  `frota.toml`, chaves privadas, bases de dados, casos reais de clientes,
+  `env/`, `logs/`, `backups/`, `entregas/`, `eval/`, `.wrangler/` (a lista do
+  próprio `.gitignore`);
 - o `claude` não está na subscrição claude.ai ou o `codex` não tem sessão ChatGPT;
+- a sandbox dos testes não isola (ver abaixo), ou a baseline não está verde;
 - o supervisor é lançado de dentro de outro run.
 
 Durante o run:
 
-- **Claude** corre com `-p --restricted`, só com `Read, Grep, Glob, Edit,
-  Write, Bash`, sem MCP, com `--permission-prompts none`: o Bash só aceita
-  git de leitura, as suites da CI e o `eval.py --triagem`; commits, push,
-  stash, rede, deploy e outros agentes são negados. `--restricted` ignora as
-  definições e os hooks do utilizador e do projeto, e também não carrega o
-  `CLAUDE.md`: o supervisor põe o `AGENTS.md` dentro da prompt.
-- **Codex** corre com `exec --sandbox read-only --ignore-user-config`, sem
-  plugins, apps, browser nem computer use. A árvore é fotografada antes e
-  depois: se mudou, a decisão é HUMAN.
+- **Ambiente dos filhos** (Claude, Codex, testes): o de quem chamou, menos as
+  variáveis de faturação, tudo com nome de credencial (KEY, TOKEN, SECRET,
+  PASSWORD, AUTH, CREDENTIAL, COOKIE), `GIT_ASKPASS`/`SSH_ASKPASS`/`GIT_SSH*`,
+  a configuração git por ambiente e a sessão do agente que lançou o
+  supervisor (`CLAUDECODE`, `CLAUDE_CODE_*`, `ORCA_*`). Os nomes removidos
+  ficam no `run.json`.
+- **Claude** corre com `-p --restricted --permission-mode dontAsk`, só com
+  `Read, Grep, Glob, Edit, Write, Bash` e sem MCP. Pode ler, escrever dentro
+  da worktree (`Edit(./**)`) e correr git de leitura; o resto é recusado por
+  desenho, incluindo testes, interpretadores, `rm`/`mv`/`cp`, git de escrita,
+  rede e deploy. `--restricted` ignora as definições e os hooks do utilizador
+  e do projeto e não carrega o `CLAUDE.md`: o supervisor põe o `AGENTS.md`
+  dentro da prompt.
 - **Testes**: só uma lista fechada (a da CI, mais suites ligadas aos caminhos
-  alterados); falha nova é a que não existia na baseline.
-- Decisão HUMAN forçada quando o Claude falha, expira, mexe no Git, não altera
-  nada ou diz `BLOQUEADO:`; quando o diff toca em governação, CI, deploy,
-  migrations, dependências, configuração de agentes ou no próprio `tools/`;
-  quando uma linha nova parece um segredo (o diff não sai para o Codex); e
-  quando a revisão é inválida ou incoerente.
-- Timeouts: Claude 30 min, Codex 15 min, cada suite 15 min. Expirar ou Ctrl+C
-  mata a árvore de processos.
+  alterados), corrida pelo supervisor dentro de `codex sandbox -P :workspace`
+  (sandbox do Windows, local, sem quota): sem rede externa, sem escrita no
+  `.git`, escrita só na pasta da suite e no `%TEMP%`. Antes de cada run, uma
+  sonda prova o isolamento e aborta se ele falhar. A baseline tem de estar
+  verde; depois, qualquer falha numa suite com baseline é nova (REVISE) e uma
+  falha numa suite sem baseline é decisão humana.
+- **Depois dos testes**: se mexeram na árvore, no HEAD, na branch ou na ref
+  remota, o run pára com HUMAN e o Codex não corre.
+- **Codex** corre com `exec --sandbox read-only --ignore-user-config`, sem
+  plugins, apps, browser nem computer use. Recebe a tarefa, os testes, os
+  alertas e o diff inteiro (sem deteção de renames, para que a origem de um
+  rename também conte), mais a fotografia exata da árvore para a ler com git.
+  A resposta é lida do stream em memória e só vai para disco redigida.
+- **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, não
+  altera nada ou diz `BLOQUEADO:`; quando o diff toca em governação, CI,
+  deploy, migrations, dependências, configuração de agentes ou no próprio
+  `tools/`; quando há algo com cara de segredo (o Codex não corre); quando o
+  diff vai truncado ou tem binários; e quando a revisão é inválida ou
+  incoerente (APPROVE com razões humanas ou findings P0/P1, REVISE sem
+  findings, HUMAN sem razões, campos vazios).
+- **Timeouts**: Claude 30 min, Codex 15 min, cada suite 15 min. Expirar ou
+  Ctrl+C mata a árvore de processos, dentro da sandbox incluída.
 
 ## Custo
 
@@ -89,7 +114,7 @@ Só as subscrições já autenticadas, nunca API:
 - `claude auth status` tem de dizer `claude.ai`/`firstParty` e
   `codex login status` tem de dizer `ChatGPT`; senão, ABORT.
 - `--ignore-user-config` impede que um fornecedor configurado no
-  `config.toml` do Codex entre no run.
+  `config.toml` do Codex entre no run. A sandbox dos testes não chama modelo.
 - Nunca `--bare` (obriga o Claude a usar chave de API).
 
 O que a ferramenta não consegue ver: o «extra usage» da conta Claude e os
@@ -102,7 +127,13 @@ Cada run grava em `<git-dir da worktree>/dev-supervisor/runs/<id>/` (fora da
 árvore de trabalho: não aparece no `git status` e desaparece com
 `git worktree remove`): `report.md`, `run.json`, a tarefa e as prompts, o
 stream do Claude, `diff.patch`, os logs dos testes, a revisão do Codex. Tudo
-passa por redação de segredos antes de ir para disco.
+passa por redação de segredos antes de ir para disco, chaves PEM inteiras
+incluídas.
+
+A fotografia da árvore (`git add -A` contra um índice temporário e
+`git write-tree`) não é só leitura: escreve blobs e árvores como objetos
+soltos, sem referência, na base de objetos partilhada do repositório. Não
+mexe em HEAD, refs nem no índice real; o `git gc` acaba por apagá-los.
 
 ## Testes da ferramenta
 
@@ -110,16 +141,28 @@ passa por redação de segredos antes de ir para disco.
 python -m unittest discover -s tools
 ```
 
-Sem rede e sem quota: agentes falsos (`testdata/fake_agent.py`) e
-repositórios git temporários. O `-Smoke` é o complemento com os CLIs reais.
+Sem rede e sem quota: agentes e sandbox falsos (`testdata/fake_agent.py`) e
+repositórios git temporários. O `-Smoke` é o complemento com os CLIs reais:
+uma chamada a cada agente para provar as flags, as permissões do Claude
+(Write permitido; `git stash`, `rm` e `python` recusados), a sandbox dos
+testes e a do Codex.
 
 ## Limites da V0
 
 - Uma passagem só; o ciclo REVISE → Claude → Codex fica para depois, com
   número máximo de ciclos e gate humano (o `session_id` do Claude já fica no
   `run.json` para o retomar com `--resume`).
-- O Claude pode correr testes que ele próprio escreveu: é a mesma confiança do
-  fluxo manual; a allowlist não é uma sandbox.
-- Diffs acima de 150 000 caracteres vão truncados para o Codex.
+- O Claude não corre testes: escreve-os, e o supervisor corre-os na sandbox.
+  Um runner sandboxed para o próprio Claude fica para a V1.
+- A sandbox dos testes é a do Codex para Windows (0.159.3, modo elevated):
+  deixa o loopback acessível (serviços locais) e deixa os testes lerem os
+  ficheiros do utilizador e escreverem no `%TEMP%`; o que os testes deixem em
+  ficheiros ignorados não sensíveis não é detetado.
+- A remoção de credenciais do ambiente é por nome, e a lista de ficheiros
+  sensíveis é fechada. O reviewer Codex consegue ler o disco do utilizador,
+  como em qualquer uso do Codex.
+- A partir do PowerShell, 23 testes do `test_assistente` saltam (o `sh` não
+  está no PATH), com ou sem sandbox; alterações em `deploy/` já são decisão
+  humana.
 - Os hooks do utilizador no Claude não foram auditados; o `--restricted`
   desliga-os nos runs.
