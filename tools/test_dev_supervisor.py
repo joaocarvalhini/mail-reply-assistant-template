@@ -63,6 +63,7 @@ def setUpModule() -> None:
     git(principal, "init", "-q", "-b", "main")
     (principal / "a.py").write_text("x = 1\n", encoding="utf-8")
     (principal / ".gitignore").write_text(".env\nenv/\n", encoding="utf-8")
+    (principal / "AGENTS.md").write_text("# Regras de teste\n\nNada de deploy.\n", encoding="utf-8")
     git(principal, "add", "-A")
     git(principal, "commit", "-q", "-m", "base")
     git(principal, "worktree", "add", "-q", "-b", "feat/x", str(MODELO / "wt"))
@@ -342,12 +343,15 @@ class FaseClaude(Run):
         self.assertNotIn("ANTHROPIC_API_KEY", inv["env"])
         self.assertIn(ds.MARCA_ATIVO, inv["env"])
 
-    def test_tarefa_chega_intacta_por_stdin(self) -> None:
+    def test_tarefa_e_agents_md_chegam_intactos_por_stdin(self) -> None:
         tarefa = 'Corrige "isto" — ação com acentos & <símbolos> %PATH%'
         self.correr_run(tarefa=tarefa)
         [inv] = self.invocacoes("claude")
         self.assertIn(tarefa, inv["stdin"])
         self.assertNotIn(tarefa, " ".join(inv["argv"]))
+        # Com --restricted o Claude não carrega o CLAUDE.md: a política vai na prompt.
+        self.assertIn(f"{ds.INICIO_AGENTS}\n# Regras de teste\n\nNada de deploy.\n{ds.FIM_AGENTS}",
+                      inv["stdin"])
 
     def test_evidencia_inclui_ficheiros_novos_sem_tocar_no_indice(self) -> None:
         self.correr_run()
@@ -599,7 +603,7 @@ class Smoke(Run):
     def test_smoke_falha_sem_as_negacoes_esperadas(self) -> None:
         self.env.update(FAKE_CLAUDE="nada", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
-        for falha in ("AGENTS.md carregado", "git status permitido", "git stash negado"):
+        for falha in ("a política do repositório chega", "git status permitido", "git stash negado"):
             self.assertIn(f"FAIL  {falha}", self.saida.getvalue())
 
 

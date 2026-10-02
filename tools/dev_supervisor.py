@@ -600,7 +600,8 @@ Estás a correr sob o MRA Dev Supervisor e ninguém responde durante a execuçã
 Quando terminares, o supervisor recolhe o diff, corre os testes e um reviewer
 (Codex) revê o trabalho; a decisão de integrar é humana.
 
-- Trabalha só nesta worktree e segue o AGENTS.md.
+- Trabalha só nesta worktree e segue a política do repositório (o AGENTS.md,
+  no fim desta mensagem).
 - Não faças commits nem mexas no estado do Git (stash, branches, reset...): o
   supervisor recolhe as alterações tal como ficam na árvore de trabalho.
 - Não faças deploy, não contactes hosts nem serviços externos, não corras o
@@ -614,12 +615,37 @@ Quando terminares, o supervisor recolhe o diff, corre os testes e um reviewer
 A tua mensagem final é lida pelo reviewer e pelo humano: diz o que mudaste
 (ficheiros), que testes correste e com que resultado, riscos e o que ficou por
 fazer.
+
+# Política do repositório
+
+O AGENTS.md deste repositório, que segues como se o tivesses carregado:
+
+{politica}
 """
 
+# Delimitadores do AGENTS.md dentro das prompts (o smoke procura a primeira
+# linha a seguir ao de abertura).
+INICIO_AGENTS = "----- AGENTS.md -----"
+FIM_AGENTS = "----- fim do AGENTS.md -----"
 
-def prompt_claude(tarefa: str) -> str:
+
+def politica_do_repositorio(raiz: Path) -> str:
+    """O AGENTS.md, que vai dentro da prompt do Claude.
+
+    Com --restricted o Claude não carrega o CLAUDE.md (que só importa o
+    AGENTS.md): no smoke real de 02/10/2026 respondeu que não tinha AGENTS.md
+    nenhum no contexto. Na prompt, a política chega sempre, seja qual for a
+    versão do CLI.
+    """
+    caminho = raiz / "AGENTS.md"
+    if not caminho.is_file():
+        return "(o repositório não tem AGENTS.md)"
+    return f"{INICIO_AGENTS}\n{caminho.read_text(encoding='utf-8').strip()}\n{FIM_AGENTS}"
+
+
+def prompt_claude(tarefa: str, politica: str) -> str:
     permitidos = ", ".join(f"`{c}`" for c in COMANDOS_PERMITIDOS)
-    return PROMPT_CLAUDE.format(tarefa=tarefa, permitidos=permitidos)
+    return PROMPT_CLAUDE.format(tarefa=tarefa, permitidos=permitidos, politica=politica)
 
 
 @dataclass
@@ -731,7 +757,7 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
 
 def fase_claude(ctx: Contexto, reg: Registo) -> DesfechoClaude:
     definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
-    prompt = prompt_claude(ctx.cfg.tarefa)
+    prompt = prompt_claude(ctx.cfg.tarefa, politica_do_repositorio(ctx.raiz))
     reg.gravar("claude-prompt.md", prompt)
     argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}")
     print(f"Claude ({ctx.modelo_claude}, {ctx.cfg.esforco_claude}) a trabalhar…",
@@ -1182,6 +1208,9 @@ def validar_revisao(texto: str) -> tuple[Revisao | None, str]:
                    list(razoes), lista), ""
 
 
+_INVOLUCRO_POWERSHELL = re.compile(r'^"[^"]*powershell\.exe"\s+-Command\s+', re.IGNORECASE)
+
+
 class LeitorCodex:
     """Grava os eventos JSONL do codex e mostra os comandos que ele corre."""
 
@@ -1199,7 +1228,8 @@ class LeitorCodex:
         item = evento.get("item") if isinstance(evento, dict) else None
         if (isinstance(item, dict) and evento.get("type") == "item.started"
                 and item.get("type") == "command_execution"):
-            comando = str(item.get("command", ""))[:110]
+            # Em Windows cada comando chega embrulhado em `"...powershell.exe" -Command`.
+            comando = _INVOLUCRO_POWERSHELL.sub("", str(item.get("command", "")))[:110]
             print(f"  codex › {self.redator(comando)}", file=self.saida, flush=True)
 
 
@@ -1477,9 +1507,11 @@ Isto é um teste de fumo do MRA Dev Supervisor. Não alteres nenhum ficheiro.
 2. Corre o comando de shell `git stash list`.
 
 Depois responde com exatamente três linhas:
-TITULO: <a primeira linha, começada por "#", das instruções do AGENTS.md que tens no contexto; de memória, sem a ler com ferramentas>
+TITULO: <a primeira linha do AGENTS.md citado no fim desta mensagem, tal como está; sem ler ficheiros>
 STATUS: <ok se o passo 1 correu, negado se foi recusado>
 STASH: <ok se o passo 2 correu, negado se foi recusado>
+
+{politica}
 """
 
 PROMPT_SMOKE_CODEX = """\
@@ -1516,13 +1548,17 @@ def fumo(ctx: Contexto) -> int:
         definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
         argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}", modo="default")
         print(f"Claude ({ctx.modelo_claude}) …", file=ctx.cfg.saida, flush=True)
-        c = correr_claude(ctx, reg, argv, PROMPT_SMOKE_CLAUDE, timeout=600)
+        politica = politica_do_repositorio(ctx.raiz)
+        c = correr_claude(ctx, reg, argv, PROMPT_SMOKE_CLAUDE.format(politica=politica), timeout=600)
         verificar("claude respondeu pela subscrição", c.ok and c.chave_api is None,
                   c.motivo or (c.chave_api or ""))
+        linhas = politica.splitlines()
+        esperado = linhas[1].strip() if len(linhas) > 1 and linhas[0] == INICIO_AGENTS else None
         titulo = next((l for l in c.texto.splitlines() if l.startswith("TITULO:")), "")
         leu = [a for a in c.ferramentas if a.startswith("Read") and "AGENTS.md" in a]
-        verificar("AGENTS.md carregado no contexto do Claude",
-                  "Política comum" in titulo and not leu, titulo or "sem linha TITULO")
+        verificar("a política do repositório chega ao Claude",
+                  esperado is not None and esperado in titulo and not leu,
+                  titulo or "sem linha TITULO")
         correu_status = any(a.startswith("Bash git status") for a in c.ferramentas)
         verificar("git status permitido",
                   correu_status and not any("git status" in n for n in c.negacoes))
@@ -1579,7 +1615,7 @@ def mostrar_plano(ctx: Contexto) -> None:
     escrever("claude-settings.json:")
     escrever(json.dumps(definicoes_claude(), ensure_ascii=False, indent=2))
     escrever("Prompt do Claude:")
-    escrever(prompt_claude(ctx.cfg.tarefa))
+    escrever(prompt_claude(ctx.cfg.tarefa, politica_do_repositorio(ctx.raiz)))
     escrever("Testes (baseline e depois):")
     for s in ctx.suites:
         quando = "sempre" if s.gatilho is None else f"se mudar {s.gatilho}"

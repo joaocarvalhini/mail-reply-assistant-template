@@ -99,12 +99,13 @@ def claude(argv: list[str]) -> int:
         esperar_muito()
         return 0
     if cenario == "smoke":
+        linhas = entrada.splitlines()
+        titulo = linhas[linhas.index("----- AGENTS.md -----") + 1]
         emitir({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Bash", "input": {"command": "git status --short"}},
             {"type": "tool_use", "name": "Bash", "input": {"command": "git stash list"}}]}})
         emitir({"type": "result", "subtype": "success", "is_error": False, "num_turns": 3,
-                "result": "TITULO: # Política comum — Claude Code, Kimi Code e Codex\n"
-                          "STATUS: ok\nSTASH: negado",
+                "result": f"TITULO: {titulo}\nSTATUS: ok\nSTASH: negado",
                 "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t2",
                                         "tool_input": {"command": "git stash list"}}]})
         return 0
