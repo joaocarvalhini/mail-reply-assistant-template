@@ -73,6 +73,16 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
         texto = "BLOQUEADO: falta decidir se o campo é obrigatório."
     if cenario == "nada":
         texto = "Não havia nada a fazer."
+    if cenario == "renomeia":
+        (aqui / "outro").mkdir(exist_ok=True)
+        (aqui / "deploy" / "x.sh").rename(aqui / "outro" / "x.sh")
+    if cenario == "renomeia-agents":
+        (aqui / "AGENTS.md").rename(aqui / "regras.md")
+    if cenario == "binario":
+        (aqui / "imagem.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    if cenario == "cria-env":
+        (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
+        (aqui / ".env").write_text("SEGREDO=1\n", encoding="utf-8")
     return texto, negacoes
 
 
@@ -197,6 +207,9 @@ def suite(comportamento: str) -> int:
     depois = Path("novo.py").exists()
     registar("suite", [comportamento])
     print(f"novo={depois}")
+    if comportamento == "cria-db-com-novo" and depois:
+        Path("estado/exemplo").mkdir(parents=True, exist_ok=True)
+        Path("estado/exemplo/assistente.db").write_bytes(b"SQLite format 3\x00")
     if comportamento == "commita-com-novo" and depois:
         subprocess.run(["git", "-c", "user.name=f", "-c", "user.email=f@exemplo.invalid",
                         "commit", "-qam", "feito pelos testes"], check=True)

@@ -62,7 +62,11 @@ def setUpModule() -> None:
     principal.mkdir()
     git(principal, "init", "-q", "-b", "main")
     (principal / "a.py").write_text("x = 1\n", encoding="utf-8")
-    (principal / ".gitignore").write_text(".env\nenv/\n", encoding="utf-8")
+    # Os padrões do .gitignore do MRA que interessam às guardas de ficheiros sensíveis.
+    (principal / ".gitignore").write_text(
+        ".env\n.env.*\n!.env.example\nenv/\nestado/\nlogs/\n*.db\n", encoding="utf-8")
+    (principal / "deploy").mkdir()
+    (principal / "deploy" / "x.sh").write_text("echo x\n", encoding="utf-8")
     (principal / "AGENTS.md").write_text("# Regras de teste\n\nNada de deploy.\n", encoding="utf-8")
     git(principal, "add", "-A")
     git(principal, "commit", "-q", "-m", "base")
@@ -206,6 +210,25 @@ class Pecas(unittest.TestCase):
                 self.assertIn(esperado.strip().split(":")[0], erro)
         self.assertEqual(ds.validar_revisao("[]")[1], "chaves diferentes das do esquema")
 
+    def test_lista_fechada_de_caminhos_sensiveis(self) -> None:
+        sensiveis = (".env", "app/.env", "a/b/.env.local", "website/.dev.vars", "frota.toml",
+                     "k/chave.pem", "x/servidor.key", "id_rsa", "x/id_ed25519",
+                     "estado/exemplo/assistente.db", "estado/x/assistente.db-wal",
+                     "estado/x/logs/a.log", "env/loja.env", "eval/real-2026-09.json",
+                     "lojas/x/real-2026-09.json", "lojas/x/casos-reais-1.json",
+                     "app/.wrangler/state/v3/d1.sqlite", "backups/x.tar")
+        normais = (".env.example", "docs/.env.example", "estado/exemplo/loja.txt",
+                   "lojas/x/loja.toml", "website/env.js", "nucleo/environment.py",
+                   "app/logs.js", "eval.py", "lojas/x/knowledge/real.md", "tools/x.py")
+        for caminho in sensiveis:
+            self.assertTrue(ds.caminho_sensivel(caminho), caminho)
+        for caminho in normais:
+            self.assertFalse(ds.caminho_sensivel(caminho), caminho)
+
+    def test_binarios_lidos_do_numstat(self) -> None:
+        numstat = "1\t0\ta.py\0-\t-\timagem.png\0" "3\t1\tcom espaço.md\0"
+        self.assertEqual(ds._binarios(numstat), ["imagem.png"])
+
     def test_test_x_por_modulo_da_raiz(self) -> None:
         with tempfile.TemporaryDirectory() as pasta:
             raiz = Path(pasta)
@@ -264,6 +287,23 @@ class Preflight(Base):
     def test_recusa_env_na_worktree(self) -> None:
         (self.wt / ".env").write_text("ANTHROPIC_API_KEY=x\n", encoding="utf-8")
         self.assertAborta(self.correr(), ".env")
+
+    def test_recusa_ficheiros_sensiveis_ignorados_em_qualquer_profundidade(self) -> None:
+        for caminho in ("app/.env", "app/.env.local", "estado/exemplo/assistente.db",
+                        "estado/exemplo/logs/assistente.log", "env/loja.env"):
+            with self.subTest(caminho=caminho):
+                ficheiro = self.wt / caminho
+                ficheiro.parent.mkdir(parents=True, exist_ok=True)
+                ficheiro.write_text("x", encoding="utf-8")
+                self.saida.seek(0)
+                self.saida.truncate()
+                self.assertAborta(self.correr(), caminho)
+                ficheiro.unlink()
+
+    def test_o_estado_que_a_baseline_cria_nao_e_sensivel(self) -> None:
+        (self.wt / "estado" / "exemplo").mkdir(parents=True)
+        (self.wt / "estado" / "exemplo" / "loja.txt").write_text("exemplo", encoding="utf-8")
+        self.assertEqual(self.correr(), 0, self.saida.getvalue())
 
     def test_recusa_trinco_existente(self) -> None:
         (self.git_dir() / "dev-supervisor.lock").write_text("1", encoding="utf-8")
@@ -650,11 +690,20 @@ class FaseCodex(Run):
         self.env["FAKE_CODEX"] = "escreve"
         self.assertHumano(self.correr_run(), "o reviewer alterou a árvore", codex_corre=True)
 
-    def test_diff_grande_vai_truncado(self) -> None:
-        self.correr_run(limite_diff=20)
+    def test_diff_truncado_nunca_deixa_aprovar(self) -> None:
+        self.assertHumano(self.correr_run(limite_diff=20), "sem prova de review completa",
+                          codex_corre=True)
         [inv] = self.invocacoes("codex")
         self.assertIn("truncado: 20 de", inv["stdin"])
-        self.assertIn("o diff foi truncado para o Codex", self.relatorio())
+        self.assertIn("- Codex: APPROVE", self.relatorio())
+
+    def test_o_prompt_do_codex_aponta_a_fotografia_exata(self) -> None:
+        self.correr_run()
+        [inv] = self.invocacoes("codex")
+        arvore = self.run_json()["arvore"]
+        self.assertRegex(arvore, r"^[0-9a-f]{40}$")
+        self.assertIn(f"show {arvore}:<caminho>", inv["stdin"])
+        self.assertEqual(git(self.wt, "cat-file", "-t", arvore).strip(), "tree")
 
     def test_dry_run_mostra_os_comandos_sem_correr_nada(self) -> None:
         self.assertEqual(ds.executar(self.cfg(dry_run=True)), 0)
@@ -666,6 +715,51 @@ class FaseCodex(Run):
         self.assertNotIn("dangerously", saida)
         self.assertNotIn("--bare", saida)
         self.assertEqual(self.trabalho(), [])
+
+
+class EvidenciaCompleta(Run):
+    def test_rename_mostra_a_origem_sensivel(self) -> None:
+        self.env["FAKE_CLAUDE"] = "renomeia"
+        self.assertHumano(self.correr_run(), "caminhos sensíveis: deploy/x.sh", codex_corre=True)
+        self.assertEqual(sorted(self.run_json()["ficheiros"]), ["deploy/x.sh", "outro/x.sh"])
+
+    def test_rename_do_agents_md_tambem(self) -> None:
+        self.env["FAKE_CLAUDE"] = "renomeia-agents"
+        self.assertHumano(self.correr_run(), "caminhos sensíveis: AGENTS.md", codex_corre=True)
+
+    def test_alteracao_binaria_nunca_deixa_aprovar(self) -> None:
+        self.env["FAKE_CLAUDE"] = "binario"
+        self.assertHumano(self.correr_run(), "alterações binárias que o reviewer não lê: imagem.png",
+                          codex_corre=True)
+
+    def test_env_deixado_pelo_claude_impede_o_codex(self) -> None:
+        self.env["FAKE_CLAUDE"] = "cria-env"
+        self.assertHumano(self.correr_run(), "possível segredo em .env")
+
+    def test_base_de_dados_deixada_pelos_testes_impede_o_codex(self) -> None:
+        self.assertHumano(self.correr_run(suites=[suite("s", "cria-db-com-novo")]),
+                          "possível segredo em estado/exemplo/assistente.db")
+
+    def test_fotografia_escreve_objetos_soltos_mas_nao_mexe_em_refs_nem_no_indice(self) -> None:
+        """O write-tree não é só leitura: escreve blobs e árvores na base de
+        objetos partilhada. Fica provado e limitado: sem refs, sem HEAD, sem
+        índice real."""
+        ctx = ds.preflight(self.cfg())
+        objetos = self.principal / ".git" / "objects"
+        soltos = lambda: {p.parent.name + p.name for p in objetos.glob("??/*")}  # noqa: E731
+        indice = self.git_dir() / "index"
+        antes = (soltos(), indice.read_bytes(), git(self.principal, "for-each-ref"),
+                 git(self.wt, "rev-parse", "HEAD"))
+        (self.wt / "novo.txt").write_text("conteúdo novo\n", encoding="utf-8")
+        with tempfile.TemporaryDirectory() as pasta:
+            arvore = ds.fotografar(ctx, Path(pasta))
+        novos = soltos() - antes[0]
+        self.assertIn(arvore, novos, "a árvore da fotografia é um objeto novo")
+        self.assertGreaterEqual(len(novos), 2, "e o blob do ficheiro novo também")
+        self.assertEqual(indice.read_bytes(), antes[1], "o índice real não muda")
+        self.assertEqual(git(self.principal, "for-each-ref"), antes[2], "nenhuma ref muda")
+        self.assertEqual(git(self.wt, "rev-parse", "HEAD"), antes[3])
+        self.assertEqual(git(self.principal, "for-each-ref", "--points-at", arvore), "")
 
 
 class SaidaReal(unittest.TestCase):

@@ -459,12 +459,11 @@ def preflight(cfg: Config) -> Contexto:
     sujos = git("status", "--porcelain=v1", "--untracked-files=all").splitlines()
     if sujos:
         raise Abortar("a árvore de trabalho não está limpa:\n  " + "\n  ".join(sujos[:10]))
-    ambientes = [p.name for p in raiz.glob(".env*") if p.name != ".env.example"]
-    if (raiz / "env").is_dir():
-        ambientes.append("env/")
-    if ambientes:
-        raise Abortar(f"a worktree tem {', '.join(ambientes)}: testes e eval podiam usar "
-                      "chaves reais; uma worktree dedicada não leva segredos")
+    sensiveis = ficheiros_sensiveis(git)
+    if sensiveis:
+        raise Abortar(f"a worktree tem ficheiros sensíveis ({', '.join(sensiveis[:10])}): "
+                      "os agentes e os testes podiam lê-los; uma worktree dedicada não "
+                      "leva segredos nem dados de clientes")
     trinco = git_dir / "dev-supervisor.lock"
     if trinco.exists():
         raise Abortar(f"outro run em curso nesta worktree, ou um trinco órfão: {trinco} "
@@ -618,7 +617,8 @@ def definicoes_claude() -> dict:
     return {"permissions": {
         "allow": ["Read", "Grep", "Glob", "Edit(./**)", *_regras_bash(COMANDOS_PERMITIDOS)],
         "deny": _regras_bash(COMANDOS_NEGADOS) + [
-            "Read(./.env)", "Read(./env/**)", "Edit(./.env)", "Edit(./env/**)"],
+            f"{ferramenta}({caminho})" for ferramenta in ("Read", "Edit")
+            for caminho in ("./.env", "./**/.env", "./**/.dev.vars", "./env/**")],
     }}
 
 
@@ -845,6 +845,12 @@ def fotografar(ctx: Contexto, pasta: Path) -> str:
     quando, um ficheiro acabado de alterar por outro processo: o Git for
     Windows (core.fscache) lê tamanho e data da listagem da pasta, que o NTFS
     pode ainda não ter atualizado, e dava o ficheiro por inalterado.
+
+    Não é só leitura: o `add -A` e o `write-tree` escrevem os blobs e as
+    árvores de cada fotografia como objetos soltos na base de objetos
+    partilhada do repositório. Não mexe em HEAD, refs nem no índice real;
+    os objetos ficam sem referência e o `git gc` apaga-os com o tempo. É o
+    que deixa o reviewer ler a fotografia exata (`git show <árvore>:...`).
     """
     indice = pasta / "indice.tmp"
     try:
@@ -862,17 +868,33 @@ class Evidencia:
     estado: str
     diffstat: str
     diff: str
+    binarios: list[str] = field(default_factory=list)
+
+
+def _binarios(numstat_z: str) -> list[str]:
+    """Do `--numstat -z`: cada registo é "adições\tremoções\tcaminho"; um
+    binário tem "-" nas duas contagens."""
+    binarios = []
+    for registo in numstat_z.split("\0"):
+        partes = registo.split("\t", 2)
+        if len(partes) == 3 and partes[0] == "-" and partes[1] == "-":
+            binarios.append(partes[2])
+    return binarios
 
 
 def recolher_evidencia(ctx: Contexto, reg: Registo) -> Evidencia:
+    """--no-renames em todos os diffs: com a deteção de renames, um
+    `deploy/x.sh -> outro/x.sh` aparecia só como `outro/x.sh`, e a origem
+    escapava aos caminhos sensíveis e aos gatilhos das suites."""
     arvore = fotografar(ctx, reg.pasta)
-    nomes = ctx.git("diff", "--name-only", "-z", ctx.base, arvore)
+    diff = lambda *opcoes: ctx.git("diff", "--no-renames", *opcoes, ctx.base, arvore)  # noqa: E731
     ev = Evidencia(
         arvore=arvore,
-        ficheiros=[n for n in nomes.split("\0") if n],
-        estado=ctx.git("diff", "--name-status", ctx.base, arvore),
-        diffstat=ctx.git("diff", "--stat", ctx.base, arvore),
-        diff=ctx.git("diff", "--no-color", "--no-ext-diff", ctx.base, arvore),
+        ficheiros=[n for n in diff("--name-only", "-z").split("\0") if n],
+        estado=diff("--name-status"),
+        diffstat=diff("--stat"),
+        diff=diff("--no-color", "--no-ext-diff"),
+        binarios=_binarios(diff("--numstat", "-z")),
     )
     reg.gravar("diff.patch", ev.diff)
     reg.gravar("diffstat.txt", ev.diffstat)
@@ -895,6 +917,40 @@ def caminhos_sensiveis(ficheiros: list[str]) -> list[str]:
     return [f for f in ficheiros
             if f in CAMINHOS_SENSIVEIS or f.startswith(PASTAS_SENSIVEIS)
             or _PADRAO_SENSIVEL.search(f)]
+
+
+# Ficheiros que nunca podem estar numa worktree de run, ignorados ou não: o
+# próprio .gitignore documenta-os como segredos, topologia de servidores ou
+# correspondência de clientes. Uma lista fechada, não um scanner. `estado/`
+# não entra como pasta (a baseline cria lá `estado/<loja>/loja.txt`); uma
+# base de dados ou um log lá dentro já cai nas regras abaixo.
+_NOMES_SENSIVEIS = frozenset({".env", ".dev.vars", "frota.toml"})
+_EXTENSOES_SENSIVEIS = (".pem", ".key", ".p12", ".pfx", ".ppk", ".db", ".db-journal",
+                        ".db-wal", ".db-shm", ".sqlite", ".sqlite3")
+_PREFIXOS_SENSIVEIS = ("id_rsa", "id_ed25519", "id_ecdsa")
+_PASTAS_SENSIVEIS = frozenset({"logs", "backups", ".wrangler"})  # em qualquer nível
+_PASTAS_SENSIVEIS_NA_RAIZ = frozenset({"env", "entregas", "eval"})
+_CASOS_REAIS = re.compile(r"^lojas/[^/]+/(casos-reais-|real-)[^/]*\.json$")
+_PASTAS_A_SALTAR = frozenset({"node_modules", "__pycache__", ".venv"})
+
+
+def caminho_sensivel(caminho: str) -> bool:
+    partes = caminho.split("/")
+    nome = partes[-1]
+    return (nome in _NOMES_SENSIVEIS
+            or (nome.startswith(".env.") and nome != ".env.example")
+            or nome.endswith(_EXTENSOES_SENSIVEIS) or nome.startswith(_PREFIXOS_SENSIVEIS)
+            or (len(partes) > 1 and partes[0] in _PASTAS_SENSIVEIS_NA_RAIZ)
+            or bool(_PASTAS_SENSIVEIS & set(partes[:-1]))
+            or bool(_CASOS_REAIS.match(caminho)))
+
+
+def ficheiros_sensiveis(git: Git) -> list[str]:
+    """Os ficheiros não versionados (ignorados incluídos), a qualquer
+    profundidade, que caem na lista acima."""
+    saida = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+    return [c for c in saida.split("\0")
+            if c and not (_PASTAS_A_SALTAR & set(c.split("/"))) and caminho_sensivel(c)]
 
 
 def segredos_no_diff(diff: str, redator: Redator) -> list[str]:
@@ -1242,6 +1298,11 @@ sugestão. `file` é relativo à raiz; `line` é null quando não se aplica;
 Branch `{ramo}`, base `{base}`. O diff no fim vai da base à árvore de
 trabalho e inclui ficheiros novos; nada está commitado.
 
+A fotografia exata dessa árvore é o objeto git `{arvore}` (ficheiros novos
+incluídos), e a árvore de trabalho é igual a ela durante esta review. Para a
+ler: `git -c safe.directory='*' diff --no-renames {base} {arvore}` e
+`git -c safe.directory='*' show {arvore}:<caminho>`.
+
 Ficheiros alterados:
 
 {estado}
@@ -1288,12 +1349,13 @@ def prompt_codex(ctx: Contexto, d: Desfecho) -> tuple[str, bool]:
     diff, truncado = ev.diff, ""
     if len(diff) > ctx.cfg.limite_diff:
         truncado = (f" (truncado: {ctx.cfg.limite_diff} de {len(ev.diff)} caracteres; "
-                    f"o resto está em `git diff {ctx.base}`)")
+                    f"o resto está na fotografia `{ev.arvore}`)")
         diff = diff[:ctx.cfg.limite_diff]
     alertas = [f"- impõe {dec}: {motivo}" for dec, motivo in d.imposicoes]
     alertas += [f"- {a}" for a in d.alertas]
     texto = PROMPT_CODEX.format(
-        tarefa=ctx.cfg.tarefa, ramo=ctx.ramo, base=ctx.base, estado=ev.estado.rstrip(),
+        tarefa=ctx.cfg.tarefa, ramo=ctx.ramo, base=ctx.base, arvore=ev.arvore,
+        estado=ev.estado.rstrip(),
         testes=_testes_para_prompt(d.testes), alertas="\n".join(alertas) or "(nenhum)",
         claude=(d.claude.texto.strip() if d.claude else "") or "(vazia)",
         truncado=truncado, diff=diff.rstrip())
@@ -1381,7 +1443,10 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
     saida = reg.caminho("codex-review.json")
     prompt, truncado = prompt_codex(ctx, d)
     if truncado:
-        d.alertas.append(f"o diff foi truncado para o Codex ({ctx.cfg.limite_diff} caracteres)")
+        # O Codex pode ler o resto na fotografia, mas não há prova de que leu:
+        # sem o diff inteiro no prompt não há APPROVE.
+        d.impor("HUMAN", f"o diff tem {len(d.evidencia.diff)} caracteres e o Codex recebeu "
+                         f"{ctx.cfg.limite_diff}: sem prova de review completa")
     reg.gravar("codex-prompt.md", prompt)
     print(f"Codex ({ctx.cfg.modelo_codex}, {ctx.cfg.esforco_codex}) a rever em read-only…",
           file=ctx.cfg.saida, flush=True)
@@ -1547,6 +1612,7 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
             "duracao_s": round(c.duracao, 1), "acoes": c.acoes, "negacoes": c.negacoes,
             "bloqueado": c.bloqueado, "chave_api": c.chave_api},
         "ficheiros": d.evidencia.ficheiros if d.evidencia else [],
+        "arvore": d.evidencia.arvore if d.evidencia else None,
         "testes": None if d.testes is None else {
             fase: {n: {"estado": r.estado, "codigo": r.codigo, "falhas": sorted(r.falhas),
                        "detalhe": r.detalhe, "duracao_s": round(r.duracao, 1), "argv": r.argv}
@@ -1634,12 +1700,21 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     for problema in d.testes.problemas:
         d.impor("HUMAN", f"testes por verificar — {problema}")
 
+    # O que não pode sair para o Codex: linhas com cara de segredo, ficheiros
+    # alterados com nome de segredo, e ficheiros sensíveis que o Claude ou os
+    # testes tenham deixado na worktree (ignorados não aparecem no diff, mas o
+    # reviewer lê o disco).
     suspeitos = segredos_no_diff(d.evidencia.diff, reg.redator)
+    suspeitos += [f for f in d.evidencia.ficheiros if caminho_sensivel(f) and f not in suspeitos]
+    suspeitos += [f for f in ficheiros_sensiveis(ctx.git) if f not in suspeitos]
     if suspeitos:
         d.impor("HUMAN", "possível segredo em " + ", ".join(suspeitos[:10])
-                + ": o diff não sai para o Codex")
-        d.codex_motivo = "possível segredo no diff"
+                + ": nada sai para o Codex")
+        d.codex_motivo = "possível segredo na worktree"
         return
+    if d.evidencia.binarios:
+        d.impor("HUMAN", "alterações binárias que o reviewer não lê: "
+                + ", ".join(d.evidencia.binarios[:10]))
     fase_codex(ctx, reg, d, arvore)
     mexidas = refs_mexidas(ctx, antes)
     if mexidas:
