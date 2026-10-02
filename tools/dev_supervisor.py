@@ -1693,6 +1693,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout-testes", type=float, default=900, help="segundos, por suite")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    # Numa consola o Python escreve Unicode diretamente; num pipe usaria a
+    # página de código local e os acentos chegavam partidos. O wrapper já
+    # define PYTHONUTF8=1; isto cobre quem chama o Python sem ele.
+    if not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     tarefa = args.tarefa or ""
     if args.ficheiro_tarefa is not None:
