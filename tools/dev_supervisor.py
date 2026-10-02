@@ -338,17 +338,42 @@ def ramo_protegido(ramo: str) -> bool:
     return ramo in RAMOS_PROTEGIDOS or ramo.startswith(PREFIXOS_PROTEGIDOS)
 
 
+# Variáveis da sessão de agente que lança o supervisor (Claude Code, Orca):
+# tokens e sockets da sessão-mãe, que um filho não tem de herdar.
+_SESSAO_DO_AGENTE = re.compile(r"^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_EFFORT$|CLAUDE_PID$|ORCA_)",
+                               re.IGNORECASE)
+# A configuração git por ambiente sai inteira: um GIT_CONFIG_VALUE_n pode
+# levar um cabeçalho de autorização. O supervisor põe a sua quando precisa.
+_GIT_CONFIG = re.compile(r"^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$", re.IGNORECASE)
+_PROGRAMAS_DE_CREDENCIAIS = ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND")
+_MANTER = ("CLAUDE_CODE_GIT_BASH_PATH",)
+
+
 def ambiente_dos_filhos(base: dict[str, str]) -> tuple[dict[str, str], list[str]]:
-    """O ambiente de quem chamou, menos a faturação, mais a marca. Nada mais:
-    os testes correm aqui, e mudar-lhes o ambiente muda o que eles provam (um
-    PYTHONUTF8=1 aqui partia três testes do test_assistente que leem o stderr
-    de um subprocesso em cp1252)."""
-    env = dict(base)
-    removidas = [nome for nome in VARIAVEIS_DE_FATURACAO if nome in env]
-    for nome in removidas:
-        del env[nome]
+    """O ambiente de quem chamou, menos o que dá acesso a alguma coisa.
+
+    Sai: a faturação, tudo com nome de credencial (KEY, TOKEN, SECRET...), os
+    programas que fornecem credenciais ao git e ao ssh, a configuração git por
+    ambiente e a sessão do agente que lançou o supervisor. Entra a marca e
+    GIT_TERMINAL_PROMPT=0 (o git falha em vez de pedir uma password). Nada
+    mais muda: os testes correm aqui, e mudar-lhes o resto do ambiente muda o
+    que eles provam (um PYTHONUTF8=1 partia três testes do test_assistente).
+    A remoção é por nome: um segredo numa variável de nome inócuo passa.
+    """
+    env: dict[str, str] = {}
+    removidas = []
+    for nome, valor in base.items():
+        sair = nome.upper() not in _MANTER and (
+            nome.upper() in VARIAVEIS_DE_FATURACAO or _NOME_SENSIVEL.search(nome)
+            or _SESSAO_DO_AGENTE.match(nome) or _GIT_CONFIG.match(nome)
+            or nome.upper() in _PROGRAMAS_DE_CREDENCIAIS)
+        if sair:
+            removidas.append(nome)
+        else:
+            env[nome] = valor
     env[MARCA_ATIVO] = "1"
-    return env, removidas
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env, sorted(removidas)
 
 
 def resolver_executavel(nome: str, injetado: list[str] | None, env: dict[str, str]) -> list[str]:
@@ -459,8 +484,12 @@ def preflight(cfg: Config) -> Contexto:
         if versao != VERSOES_VALIDADAS[nome]:
             ctx.alertas.append(f"{nome} {versao} não é a versão validada "
                                f"({VERSOES_VALIDADAS[nome]}): corre --smoke")
-    if removidas:
-        ctx.alertas.append("removidas do ambiente dos agentes: " + ", ".join(removidas))
+    faturacao = [n for n in removidas if n.upper() in VARIAVEIS_DE_FATURACAO]
+    if faturacao:
+        ctx.alertas.append("removidas do ambiente (faturavam a API): " + ", ".join(faturacao))
+    if len(removidas) > len(faturacao):
+        ctx.alertas.append(f"{len(removidas) - len(faturacao)} variáveis de credenciais ou da "
+                           "sessão do agente fora do ambiente dos filhos (nomes no run.json)")
     return ctx
 
 
@@ -782,6 +811,11 @@ def refs_do_ramo(ctx: Contexto) -> dict[str, str]:
         "remota": ctx.git("for-each-ref", "--format=%(refname) %(objectname)",
                           f"refs/remotes/*/{ctx.ramo}"),
     }
+
+
+def refs_mexidas(ctx: Contexto, antes: dict[str, str]) -> list[str]:
+    depois = refs_do_ramo(ctx)
+    return [nome for nome in antes if antes[nome] != depois[nome]]
 
 
 def fotografar(ctx: Contexto, pasta: Path) -> str:
@@ -1452,8 +1486,7 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         d.impor("HUMAN", f"o Claude falhou: {d.claude.motivo}")
         d.codex_motivo = "o Claude não terminou"
         return
-    depois = refs_do_ramo(ctx)
-    mexidas = [nome for nome in antes if antes[nome] != depois[nome]]
+    mexidas = refs_mexidas(ctx, antes)
     if mexidas:
         d.impor("HUMAN", f"o Claude mexeu no Git ({', '.join(mexidas)}); nada foi revisto")
         d.codex_motivo = "estado do Git alterado"
@@ -1478,9 +1511,17 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     print("Testes depois do Claude…", file=ctx.cfg.saida, flush=True)
     depois = correr_suites(ctx, reg, selecionar_suites(ctx, d.evidencia.ficheiros), "depois")
     d.testes = analisar_testes(resultados_baseline, depois)
+    # Os testes correm código que o Claude acabou de escrever. Se mexeram na
+    # árvore ou no Git, o que está no disco já não é o que foi recolhido, e o
+    # reviewer leria o que os testes lá deixaram: pára aqui, sem Codex.
+    mexidas = refs_mexidas(ctx, antes)
     arvore = fotografar(ctx, reg.pasta)
-    if arvore != d.evidencia.arvore:
-        d.impor("HUMAN", "os testes alteraram a árvore de trabalho")
+    if mexidas or arvore != d.evidencia.arvore:
+        o_que = ([f"o Git ({', '.join(mexidas)})"] if mexidas else []) + (
+            ["a árvore de trabalho"] if arvore != d.evidencia.arvore else [])
+        d.impor("HUMAN", "os testes alteraram " + " e ".join(o_que) + "; nada foi revisto")
+        d.codex_motivo = "os testes alteraram o estado"
+        return
     if d.testes.novas:
         total = sum(len(f) for f in d.testes.novas.values())
         d.impor("REVISE", f"{total} falhas novas nos testes ({', '.join(d.testes.novas)})")
@@ -1494,6 +1535,9 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         d.codex_motivo = "possível segredo no diff"
         return
     fase_codex(ctx, reg, d, arvore)
+    mexidas = refs_mexidas(ctx, antes)
+    if mexidas:
+        d.impor("HUMAN", f"o Git mudou durante a review ({', '.join(mexidas)})")
 
 
 # --------------------------------------------------------------------------

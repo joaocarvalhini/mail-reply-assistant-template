@@ -138,12 +138,25 @@ class Pecas(unittest.TestCase):
         for ramo in ("feat/dev-supervisor", "fix/main-menu", "deployar"):
             self.assertFalse(ds.ramo_protegido(ramo), ramo)
 
-    def test_variaveis_de_faturacao_saem_do_ambiente_dos_agentes(self) -> None:
-        env, removidas = ds.ambiente_dos_filhos(
-            {"PATH": "x", "ANTHROPIC_API_KEY": "a", "CODEX_API_KEY": "b", "OPENAI_BASE_URL": "c"})
-        self.assertEqual(sorted(removidas), ["ANTHROPIC_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"])
-        # Só sai a faturação e entra a marca: os testes herdam este ambiente.
-        self.assertEqual(env, {"PATH": "x", ds.MARCA_ATIVO: "1"})
+    def test_ambiente_dos_filhos_sem_faturacao_credenciais_nem_sessao_do_agente(self) -> None:
+        base = {"PATH": "x", "PYTHONUTF8": "1", "CODEX_HOME": "c:/h", "SESSIONNAME": "Console",
+                "ANTHROPIC_API_KEY": "a", "CODEX_API_KEY": "b", "OPENAI_BASE_URL": "c",
+                "GITHUB_TOKEN": "t", "MEU_API_KEY": "k", "AWS_SECRET_ACCESS_KEY": "s",
+                "DB_PASSWORD": "p", "SSH_AUTH_SOCK": "/s", "GIT_ASKPASS": "a.exe",
+                "SSH_ASKPASS": "a.exe", "GIT_SSH_COMMAND": "ssh -i k",
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraHeader",
+                "GIT_CONFIG_VALUE_0": "Authorization: Bearer x", "CLAUDECODE": "1",
+                "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_TOKEN": "m",
+                "CLAUDE_CODE_GIT_BASH_PATH": "C:/Git/bin/bash.exe", "CLAUDE_EFFORT": "xhigh",
+                "ORCA_AGENT_HOOK_ENDPOINT": "http://127.0.0.1:1", "ORCA_WORKSPACE_ID": "w"}
+        env, removidas = ds.ambiente_dos_filhos(base)
+        # Fica o resto tal como está (PYTHONUTF8 incluído: o ambiente dos testes
+        # não muda), mais a marca e o git sem prompts de password.
+        self.assertEqual(env, {"PATH": "x", "PYTHONUTF8": "1", "CODEX_HOME": "c:/h",
+                               "SESSIONNAME": "Console",
+                               "CLAUDE_CODE_GIT_BASH_PATH": "C:/Git/bin/bash.exe",
+                               ds.MARCA_ATIVO: "1", "GIT_TERMINAL_PROMPT": "0"})
+        self.assertEqual(sorted(removidas), sorted(set(base) - set(env)))
 
     def test_falhas_lidas_do_unittest_do_tap_e_do_codigo(self) -> None:
         unittest_saida = ("FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\n"
@@ -397,7 +410,10 @@ class FaseClaude(Run):
         self.assertNotIn("z9y8x7w6v5", self.todo_o_registo())
 
     def test_segredo_do_ambiente_e_redigido_em_disco_e_na_consola(self) -> None:
-        self.env.update(FAKE_CLAUDE="fuga", MRA_TESTE_TOKEN="valor-secreto-do-teste-123")
+        # O MRA_TESTE_TOKEN não chega aos filhos (nome de credencial); o mesmo
+        # valor chega por uma variável de nome inócuo e o agente imprime-o.
+        self.env.update(FAKE_CLAUDE="fuga", MRA_TESTE_TOKEN="valor-secreto-do-teste-123",
+                        FAKE_FUGA="valor-secreto-do-teste-123")
         self.correr_run()
         self.assertNotIn("valor-secreto-do-teste-123", self.todo_o_registo())
         self.assertNotIn("valor-secreto-do-teste-123", self.saida.getvalue())
@@ -458,9 +474,27 @@ class FaseTestes(Run):
         self.assertEqual(self.imposicoes("REVISE"), [])
         self.assertIn("pré-existentes (já na baseline): test_velho", self.relatorio())
 
-    def test_testes_que_alteram_a_arvore(self) -> None:
-        self.correr_run(suites=[suite("s", "suja")])
-        self.assertIn("os testes alteraram a árvore de trabalho", self.imposicoes("HUMAN"))
+    def test_testes_que_alteram_a_arvore_param_antes_do_codex(self) -> None:
+        self.assertHumano(self.correr_run(suites=[suite("s", "suja")]),
+                          "os testes alteraram a árvore de trabalho; nada foi revisto")
+
+    def test_testes_que_fazem_commit_param_antes_do_codex(self) -> None:
+        self.assertHumano(self.correr_run(suites=[suite("s", "commita-com-novo")]),
+                          "os testes alteraram o Git (HEAD); nada foi revisto")
+
+    def test_credenciais_e_sessao_do_agente_nao_chegam_a_nenhum_filho(self) -> None:
+        herdadas = {"GITHUB_TOKEN": "gh-valor-1", "MEU_API_KEY": "valor-2", "GIT_ASKPASS": "a.exe",
+                    "ORCA_AGENT_HOOK_TOKEN": "valor-3", "CLAUDE_CODE_SESSION_ID": "sessao-mae"}
+        self.env.update(herdadas)
+        self.correr_run()
+        invocacoes = self.invocacoes()
+        self.assertEqual({i["papel"] for i in invocacoes}, {"claude", "codex", "suite"})
+        for inv in invocacoes:
+            with self.subTest(papel=inv["papel"]):
+                self.assertEqual(set(herdadas) & set(inv["env"]), set())
+                self.assertIn("PATH", inv["env"])
+                self.assertIn("GIT_TERMINAL_PROMPT", inv["env"])
+        self.assertTrue(set(herdadas) <= set(self.run_json()["removidas_do_ambiente"]))
 
     def test_baseline_que_nao_corre_aborta_antes_do_claude(self) -> None:
         codigo = self.correr_run(suites=[suite("s", "infra")])

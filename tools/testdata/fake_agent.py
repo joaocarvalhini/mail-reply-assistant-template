@@ -23,8 +23,10 @@ from pathlib import Path
 def registar(papel: str, argv: list[str], entrada: str = "") -> None:
     destino = os.environ.get("FAKE_REGISTO")
     if destino:
+        git_config = {k: v for k, v in os.environ.items() if k.upper().startswith("GIT_CONFIG_")}
         with open(destino, "a", encoding="utf-8") as f:
             f.write(json.dumps({"papel": papel, "argv": argv, "env": sorted(os.environ),
+                                "git_config": git_config, "cwd": os.getcwd(),
                                 "pid": os.getpid(), "stdin": entrada},
                                ensure_ascii=False) + "\n")
 
@@ -52,7 +54,7 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / "novo.py").write_text("y = 3\n", encoding="utf-8")
     if cenario == "fuga":
-        texto += " Token: " + os.environ.get("MRA_TESTE_TOKEN", "")
+        texto += " Token: " + os.environ.get("FAKE_FUGA", "")
     if cenario == "negado":
         negacoes = [{"tool_name": "Bash", "tool_use_id": "t1",
                      "tool_input": {"command": "git commit -m x"}}]
@@ -166,7 +168,11 @@ def suite(comportamento: str) -> int:
     """Uma suite de testes falsa. `novo.py` só existe depois do Claude: é
     assim que a mesma suite passa na baseline e parte depois."""
     depois = Path("novo.py").exists()
+    registar("suite", [comportamento])
     print(f"novo={depois}")
+    if comportamento == "commita-com-novo" and depois:
+        subprocess.run(["git", "-c", "user.name=f", "-c", "user.email=f@exemplo.invalid",
+                        "commit", "-qam", "feito pelos testes"], check=True)
     if comportamento == "parte-com-novo" and depois:
         print("FAIL: test_quebra (m.C.test_quebra)", file=sys.stderr)
         return 1
