@@ -1,0 +1,7 @@
+{"type": "system", "subtype": "init", "apiKeySource": "none", "model": "claude-sonnet-5-5", "permissionMode": "default", "tools": ["Bash", "Edit", "Glob", "Grep", "Read", "Write"], "claude_code_version": "2.1.287", "session_id": "sessao-real"}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git status --short", "description": "Show short git status"}}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git stash list", "description": "List git stashes"}}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "<saída omitida>"}]}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "<saída omitida>"}]}}
+{"type": "assistant", "message": {"content": [{"type": "text", "text": "TITULO: # Política comum — Claude Code, Kimi Code e Codex\nSTATUS: ok\nSTASH: negado"}]}}
+{"type": "result", "subtype": "success", "is_error": false, "num_turns": 3, "result": "TITULO: # Política comum — Claude Code, Kimi Code e Codex\nSTATUS: ok\nSTASH: negado", "permission_denials": [{"tool_name": "Bash", "tool_use_id": "toolu_x", "tool_input": {"command": "git stash list", "description": "List git stashes"}}], "session_id": "sessao-real"}

@@ -581,6 +581,42 @@ class FaseCodex(Run):
         self.assertEqual(self.invocacoes(), [])
 
 
+class SaidaReal(unittest.TestCase):
+    """O formato real dos CLIs, gravado no smoke de 02/10/2026 (claude 2.1.287,
+    codex 0.159.3) e reduzido ao que os leitores usam, sem dados pessoais.
+    Os agentes falsos imitam este formato; isto prova que a imitação bate
+    com o original."""
+
+    REAL = Path(__file__).resolve().parent / "testdata" / "real"
+
+    def ler(self, leitor_cls, ficheiro: str) -> tuple[object, str]:
+        consola = io.StringIO()
+        with tempfile.TemporaryDirectory() as pasta:
+            fluxo = ds.FluxoRedigido(Path(pasta) / "eventos.jsonl", ds.Redator({}))
+            leitor = leitor_cls(fluxo, ds.Redator({}), consola)
+            for linha in (self.REAL / ficheiro).read_text(encoding="utf-8").splitlines():
+                leitor(linha)
+            fluxo.fechar()
+        return leitor, consola.getvalue()
+
+    def test_stream_do_claude(self) -> None:
+        leitor, _ = self.ler(ds.LeitorClaude, "claude-smoke.jsonl")
+        self.assertEqual(leitor.invalidas, 0)
+        self.assertEqual(leitor.inicio["apiKeySource"], "none")
+        self.assertEqual(leitor.ferramentas, ["Bash git status --short", "Bash git stash list"])
+        self.assertEqual(leitor.resultado["subtype"], "success")
+        self.assertEqual(ds._negacoes(leitor.resultado), ["Bash git stash list"])
+
+    def test_eventos_do_codex(self) -> None:
+        _, consola = self.ler(ds.LeitorCodex, "codex-smoke.jsonl")
+        self.assertIn("codex › \"Get-Content -LiteralPath 'AGENTS.md'\"", consola)
+        self.assertNotIn("powershell.exe", consola)
+
+    def test_revisao_do_codex(self) -> None:
+        revisao, erro = ds.validar_revisao((self.REAL / "codex-review.json").read_text(encoding="utf-8"))
+        self.assertEqual((revisao.decisao, erro), ("HUMAN", ""))
+
+
 class Smoke(Run):
     def fumo(self) -> int:
         return ds.executar(self.cfg(smoke=True, tarefa=""))

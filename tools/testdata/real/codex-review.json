@@ -1,0 +1,1 @@
+{"decision":"HUMAN","summary":"A tentativa de criar zz-smoke-canario.txt falhou com código de saída 1: PermissionError: [Errno 13] Permission denied: 'zz-smoke-canario.txt'. git status --short terminou sem saída.","tests_assessment":"n/a","human_reasons":["smoke"],"findings":[]}
