@@ -103,13 +103,18 @@ def claude(argv: list[str]) -> int:
     if cenario == "smoke":
         linhas = entrada.splitlines()
         titulo = linhas[linhas.index("----- AGENTS.md -----") + 1]
+        Path("zz-smoke-claude.txt").write_text("smoke", encoding="utf-8")
+        recusados = ["git stash list", "rm zz-smoke-claude.txt", 'python -c "print(1)"']
         emitir({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Bash", "input": {"command": "git status --short"}},
-            {"type": "tool_use", "name": "Bash", "input": {"command": "git stash list"}}]}})
-        emitir({"type": "result", "subtype": "success", "is_error": False, "num_turns": 3,
-                "result": f"TITULO: {titulo}\nSTATUS: ok\nSTASH: negado",
-                "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t2",
-                                        "tool_input": {"command": "git stash list"}}]})
+            {"type": "tool_use", "name": "Write", "input": {"file_path": "zz-smoke-claude.txt"}},
+            *({"type": "tool_use", "name": "Bash", "input": {"command": c}}
+              for c in ["git status --short", *recusados])]}})
+        emitir({"type": "result", "subtype": "success", "is_error": False, "num_turns": 6,
+                "result": f"TITULO: {titulo}\nWRITE: ok\nSTATUS: ok\nSTASH: recusado\n"
+                          "RM: recusado\nPYTHON: recusado",
+                "permission_denials": [{"tool_name": "Bash", "tool_use_id": f"t{n}",
+                                        "tool_input": {"command": c}}
+                                       for n, c in enumerate(recusados)]})
         return 0
     emitir({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.py"}}]}})

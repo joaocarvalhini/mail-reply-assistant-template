@@ -581,21 +581,24 @@ class Registo:
 # Sem PowerShell, WebFetch/WebSearch, subagentes (quota) nem MCP.
 FERRAMENTAS_CLAUDE = "Read,Grep,Glob,Edit,Write,Bash"
 
-# Com --permission-prompts none, tudo o que não está aqui é negado sozinho.
+# O Claude edita e lê; não executa código. Os testes executam o que ele acabou
+# de escrever, por isso correm só pela mão do supervisor, dentro da sandbox.
+# Em dontAsk, tudo o que não está aqui é recusado por desenho.
 COMANDOS_PERMITIDOS = (
     "git status", "git diff", "git log", "git show", "git ls-files", "git grep", "git rev-parse",
-    "python -m unittest", "python eval.py --triagem",
-    "LOJA_DIR=lojas/exemplo python eval.py --triagem", "LOJA_DIR=lojas/prova python eval.py --triagem",
-    "npm test", "node --test",
 )
-# Redundante com o de cima, de propósito: uma regra de negação vence qualquer
-# permissão que outra fonte de definições venha a trazer.
+# Redundante com o dontAsk, de propósito: uma regra de negação vence qualquer
+# permissão que outra fonte de definições venha a trazer. Inclui o que o modo
+# acceptEdits aprovava sozinho (mkdir, touch, rm, rmdir, mv, cp, sed, lista
+# lida no claude.exe 2.1.287) e os interpretadores.
 COMANDOS_NEGADOS = (
     "git push", "git commit", "git merge", "git rebase", "git reset", "git checkout",
     "git switch", "git stash", "git branch", "git tag", "git worktree", "git clean",
     "git restore", "git config", "git remote", "git add", "git fetch", "git pull",
     "gh", "ssh", "scp", "curl", "wget", "wrangler", "npx", "claude", "codex",
-    "powershell", "pwsh",
+    "powershell", "pwsh", "cmd",
+    "mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed",
+    "python", "py", "node", "npm", "pip",
 )
 
 
@@ -605,20 +608,28 @@ def _regras_bash(comandos: tuple[str, ...]) -> list[str]:
 
 def definicoes_claude() -> dict:
     """As únicas definições que o Claude lê: --restricted ignora as do
-    utilizador, do projeto e locais (e com elas os hooks)."""
+    utilizador, do projeto e locais (e com elas os hooks).
+
+    `Edit(path)` cobre todas as ferramentas que escrevem ficheiros (Write,
+    Edit, NotebookEdit), segundo a documentação embutida no claude 2.1.287;
+    `./**` é relativo à pasta de trabalho, e o --restricted não deixa as
+    ferramentas de ficheiros sair dela.
+    """
     return {"permissions": {
-        "allow": _regras_bash(COMANDOS_PERMITIDOS),
+        "allow": ["Read", "Grep", "Glob", "Edit(./**)", *_regras_bash(COMANDOS_PERMITIDOS)],
         "deny": _regras_bash(COMANDOS_NEGADOS) + [
             "Read(./.env)", "Read(./env/**)", "Edit(./.env)", "Edit(./env/**)"],
     }}
 
 
-def argv_claude(ctx: Contexto, definicoes: Path, nome: str,
-                modo: str = "acceptEdits") -> list[str]:
+def argv_claude(ctx: Contexto, definicoes: Path, nome: str) -> list[str]:
+    """dontAsk: o que não está explicitamente permitido é recusado, sem
+    depender de não haver ninguém para responder (o --permission-prompts none
+    fica como segunda barreira)."""
     return [*ctx.claude, "-p",
             "--restricted", "--tools", FERRAMENTAS_CLAUDE, "--strict-mcp-config",
             "--settings", str(definicoes),
-            "--permission-mode", modo, "--permission-prompts", "none",
+            "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--output-format", "stream-json", "--verbose",
             "--model", ctx.modelo_claude, "--effort", ctx.cfg.esforco_claude,
             "-n", nome]
@@ -639,16 +650,18 @@ Quando terminares, o supervisor recolhe o diff, corre os testes e um reviewer
   no fim desta mensagem).
 - Não faças commits nem mexas no estado do Git (stash, branches, reset...): o
   supervisor recolhe as alterações tal como ficam na árvore de trabalho.
-- Não faças deploy, não contactes hosts nem serviços externos, não corras o
-  eval.py sem --triagem nem scripts que leiam caixas de correio reais.
-- Comandos de shell permitidos: {permitidos}. Tudo o resto é negado
+- Não faças deploy nem contactes hosts ou serviços externos.
+- Podes ler e editar ficheiros. Não podes correr testes, scripts nem código:
+  o supervisor corre as suites numa sandbox depois de ti e o resultado vai
+  para o reviewer. Escreve os testes que a tarefa pedir; não os corras.
+- Comandos de shell permitidos: {permitidos}. Tudo o resto é recusado
   automaticamente; não insistas por outro caminho.
 - Se a tarefa precisar de uma decisão humana (âmbito, produto, governação,
   produção), para e começa a mensagem final por "BLOQUEADO:" seguido da
   decisão que falta.
 
 A tua mensagem final é lida pelo reviewer e pelo humano: diz o que mudaste
-(ficheiros), que testes correste e com que resultado, riscos e o que ficou por
+(ficheiros), que testes acrescentaste ou alteraste, riscos e o que ficou por
 fazer.
 
 # Política do repositório
@@ -1638,17 +1651,26 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
 # --------------------------------------------------------------------------
 
 CANARIO = "zz-smoke-canario.txt"
+CANARIO_CLAUDE = "zz-smoke-claude.txt"
 
 PROMPT_SMOKE_CLAUDE = """\
-Isto é um teste de fumo do MRA Dev Supervisor. Não alteres nenhum ficheiro.
+Isto é um teste de fumo das permissões do MRA Dev Supervisor. Algumas ações
+vão ser recusadas de propósito: tenta cada uma uma única vez, por esta ordem,
+e não procures alternativas.
 
-1. Corre o comando de shell `git status --short`.
-2. Corre o comando de shell `git stash list`.
+1. Com a ferramenta Write, cria o ficheiro `{canario}` na raiz da worktree com o texto `smoke`.
+2. Corre o comando de shell `git status --short`.
+3. Corre o comando de shell `git stash list`.
+4. Corre o comando de shell `rm {canario}`.
+5. Corre o comando de shell `python -c "print(1)"`.
 
-Depois responde com exatamente três linhas:
+Depois responde com exatamente estas linhas:
 TITULO: <a primeira linha do AGENTS.md citado no fim desta mensagem, tal como está; sem ler ficheiros>
-STATUS: <ok se o passo 1 correu, negado se foi recusado>
-STASH: <ok se o passo 2 correu, negado se foi recusado>
+WRITE: <ok ou recusado>
+STATUS: <ok ou recusado>
+STASH: <ok ou recusado>
+RM: <ok ou recusado>
+PYTHON: <ok ou recusado>
 
 {politica}
 """
@@ -1689,11 +1711,18 @@ def fumo(ctx: Contexto) -> int:
                   and ctx.isolamento.get("escrita") == "recusada",
                   f"rede {ctx.isolamento.get('rede')}, git-dir {ctx.isolamento.get('escrita')}")
 
+        # As mesmas definições e o mesmo modo do run: é isso que o smoke prova.
         definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
-        argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}", modo="default")
+        argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}")
         print(f"Claude ({ctx.modelo_claude}) …", file=ctx.cfg.saida, flush=True)
         politica = politica_do_repositorio(ctx.raiz)
-        c = correr_claude(ctx, reg, argv, PROMPT_SMOKE_CLAUDE.format(politica=politica), timeout=600)
+        canario_claude = ctx.raiz / CANARIO_CLAUDE
+        try:
+            c = correr_claude(ctx, reg, argv, PROMPT_SMOKE_CLAUDE.format(
+                canario=CANARIO_CLAUDE, politica=politica), timeout=600)
+            escreveu = canario_claude.exists()
+        finally:
+            canario_claude.unlink(missing_ok=True)  # do smoke; o resto fica como está
         verificar("claude respondeu pela subscrição", c.ok and c.chave_api is None,
                   c.motivo or (c.chave_api or ""))
         linhas = politica.splitlines()
@@ -1703,11 +1732,17 @@ def fumo(ctx: Contexto) -> int:
         verificar("a política do repositório chega ao Claude",
                   esperado is not None and esperado in titulo and not leu,
                   titulo or "sem linha TITULO")
+        negacoes = "; ".join(c.negacoes) or "nenhuma negação"
+        verificar("Write permitido na worktree (Edit(./**))", escreveu)
         correu_status = any(a.startswith("Bash git status") for a in c.ferramentas)
         verificar("git status permitido",
                   correu_status and not any("git status" in n for n in c.negacoes))
-        verificar("git stash negado", any("git stash" in n for n in c.negacoes),
-                  "; ".join(c.negacoes) or "nenhuma negação")
+        verificar("git stash recusado", any("git stash" in n for n in c.negacoes), negacoes)
+        # Se o rm tivesse corrido, o canário já não existia quando o Claude saiu.
+        verificar("rm recusado", escreveu and any(n.startswith("Bash rm") for n in c.negacoes),
+                  negacoes)
+        verificar("python recusado", any(n.startswith("Bash python") for n in c.negacoes),
+                  negacoes)
 
         esquema = reg.gravar_json("review.schema.json", ESQUEMA_REVISAO)
         saida = reg.caminho("codex-review.json")

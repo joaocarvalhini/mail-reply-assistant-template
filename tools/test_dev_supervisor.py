@@ -350,16 +350,33 @@ class FaseClaude(Run):
             self.assertIn(flag, argv)
         valor = lambda flag: argv[argv.index(flag) + 1]  # noqa: E731
         self.assertEqual(valor("--permission-prompts"), "none")
-        self.assertEqual(valor("--permission-mode"), "acceptEdits")
+        self.assertEqual(valor("--permission-mode"), "dontAsk")
+        self.assertNotIn("acceptEdits", argv)
         self.assertEqual(valor("--tools"), "Read,Grep,Glob,Edit,Write,Bash")
         self.assertEqual(valor("--model"), "sonnet")
         self.assertEqual(valor("--output-format"), "stream-json")
         self.assertEqual([a for a in argv if "dangerously" in a or a == "--bare"], [])
-        definicoes = json.loads(Path(valor("--settings")).read_text(encoding="utf-8"))
-        self.assertIn("Bash(git push *)", definicoes["permissions"]["deny"])
-        self.assertIn("Bash(python -m unittest *)", definicoes["permissions"]["allow"])
         self.assertNotIn("ANTHROPIC_API_KEY", inv["env"])
         self.assertIn(ds.MARCA_ATIVO, inv["env"])
+
+    def test_claude_so_le_edita_e_consulta_o_git(self) -> None:
+        self.correr_run()
+        [inv] = self.invocacoes("claude")
+        argv = inv["argv"]
+        regras = json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8"))
+        permitidas = regras["permissions"]["allow"]
+        # Só leitura, escrita dentro da worktree e git de leitura: nenhuma
+        # regra deixa executar código.
+        self.assertEqual(permitidas[:4], ["Read", "Grep", "Glob", "Edit(./**)"])
+        comandos = {r[len("Bash("):].rstrip(")").removesuffix(" *") for r in permitidas[4:]}
+        self.assertEqual(comandos, {"git status", "git diff", "git log", "git show",
+                                    "git ls-files", "git grep", "git rev-parse"})
+        negadas = regras["permissions"]["deny"]
+        for comando in ("rm", "rmdir", "mv", "cp", "mkdir", "touch", "sed", "python", "py",
+                        "node", "npm", "npx", "pip", "cmd", "powershell", "git push", "git commit"):
+            with self.subTest(comando=comando):
+                self.assertIn(f"Bash({comando} *)", negadas)
+        self.assertIn("Não podes correr testes", inv["stdin"])
 
     def test_tarefa_e_agents_md_chegam_intactos_por_stdin(self) -> None:
         tarefa = 'Corrige "isto" — ação com acentos & <símbolos> %PATH%'
@@ -694,9 +711,10 @@ class Smoke(Run):
     def test_smoke_passa_com_permissoes_e_sandbox_certas(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), 0, self.saida.getvalue())
-        self.assertIn("SMOKE OK (9/9)", self.saida.getvalue())
+        self.assertIn("SMOKE OK (12/12)", self.saida.getvalue())
         [inv] = self.invocacoes("claude")
-        self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "default")
+        self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "dontAsk")
+        self.assertFalse((self.wt / ds.CANARIO_CLAUDE).exists(), "o canário do Claude é apagado")
         self.assertEqual(git(self.wt, "status", "--porcelain"), "")
         self.assertTrue((self.pasta_do_run() / "smoke.json").exists())
 
@@ -709,7 +727,8 @@ class Smoke(Run):
     def test_smoke_falha_sem_as_negacoes_esperadas(self) -> None:
         self.env.update(FAKE_CLAUDE="nada", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
-        for falha in ("a política do repositório chega", "git status permitido", "git stash negado"):
+        for falha in ("a política do repositório chega", "Write permitido", "git status permitido",
+                      "git stash recusado", "rm recusado", "python recusado"):
             self.assertIn(f"FAIL  {falha}", self.saida.getvalue())
 
 
