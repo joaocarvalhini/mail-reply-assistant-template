@@ -178,13 +178,43 @@ class Pecas(unittest.TestCase):
         self.assertEqual(ds.falhas_na_saida("codigo", "", 1), {"saiu com 1"})
         self.assertEqual(ds.falhas_na_saida("codigo", "", 0), set())
 
-    def test_falhas_sem_baseline_contam_todas(self) -> None:
+    def test_com_baseline_verde_toda_a_falha_e_nova_e_sem_baseline_e_humana(self) -> None:
         depois = {"s": ds.ResultadoSuite("s", "falhou", 1, {"t1", "t2"}),
-                  "g": ds.ResultadoSuite("g", "falhou", 1, {"t3"})}
-        baseline = {"s": ds.ResultadoSuite("s", "falhou", 1, {"t1"})}
+                  "g": ds.ResultadoSuite("g", "falhou", 1, {"t3"}),
+                  "v": ds.ResultadoSuite("v", "ok", 0)}
+        baseline = {"s": ds.ResultadoSuite("s", "ok", 0), "v": ds.ResultadoSuite("v", "ok", 0)}
         a = ds.analisar_testes(baseline, depois)
-        self.assertEqual(a.novas, {"s": {"t2"}, "g": {"t3"}})
-        self.assertEqual(a.preexistentes, {"s": {"t1"}})
+        self.assertEqual(a.novas, {"s": {"t1", "t2"}})
+        self.assertEqual(a.problemas, ["g: 1 falhas sem baseline para comparar"])
+
+    def test_incoerencias_da_revisao(self) -> None:
+        achado = ds.Achado("P2", "a.py", 3, "t", "d")
+        base = dict(decisao="APPROVE", resumo="ok", testes="verdes", razoes_humanas=[],
+                    achados=[])
+        self.assertEqual(ds.incoerencias(ds.Revisao(**base)), [])
+        self.assertEqual(ds.incoerencias(ds.Revisao(**dict(base, achados=[achado]))), [])
+        self.assertEqual(ds.incoerencias(ds.Revisao(**dict(
+            base, decisao="REVISE", achados=[achado]))), [])
+        self.assertEqual(ds.incoerencias(ds.Revisao(**dict(
+            base, decisao="HUMAN", razoes_humanas=["decisão de produto"]))), [])
+        casos = {
+            "APPROVE com human_reasons": dict(base, razoes_humanas=["x"]),
+            "APPROVE com findings P0/P1": dict(base, achados=[ds.Achado("P1", "a.py", 1, "t", "d")]),
+            "REVISE sem findings": dict(base, decisao="REVISE"),
+            "REVISE com human_reasons": dict(base, decisao="REVISE", achados=[achado],
+                                             razoes_humanas=["x"]),
+            "HUMAN sem human_reasons": dict(base, decisao="HUMAN"),
+            "human_reasons com entradas vazias": dict(base, decisao="HUMAN", razoes_humanas=["  "]),
+            "summary vazio": dict(base, resumo=" "),
+            "tests_assessment vazio": dict(base, testes=""),
+            "finding sem título ou detalhe (a.py)": dict(
+                base, decisao="REVISE", achados=[ds.Achado("P2", "a.py", 1, " ", "d")]),
+            "finding com line 0 (a.py)": dict(
+                base, decisao="REVISE", achados=[ds.Achado("P2", "a.py", 0, "t", "d")]),
+        }
+        for motivo, campos in casos.items():
+            with self.subTest(motivo=motivo):
+                self.assertIn(motivo, ds.incoerencias(ds.Revisao(**campos)))
 
     def test_validacao_da_revisao_segue_o_esquema_a_letra(self) -> None:
         achado = {"severity": "P2", "file": "a.py", "line": 3, "title": "t", "detail": "d"}
@@ -565,10 +595,19 @@ class FaseTestes(Run):
         self.correr_run(suites=[suite("t", "tap-parte", formato="tap")])
         self.assertEqual(self.imposicoes("REVISE"), ["1 falhas novas nos testes (t)"])
 
-    def test_falha_pre_existente_nao_conta_como_nova(self) -> None:
-        self.correr_run(suites=[suite("s", "falha-velha")])
+    def test_baseline_vermelha_aborta_antes_do_claude(self) -> None:
+        codigo = self.correr_run(suites=[suite("s", "falha-velha")])
+        self.assertEqual(codigo, ds.SAIDA_ABORT, self.saida.getvalue())
+        self.assertIn("a baseline não está verde", self.saida.getvalue())
+        self.assertIn("test_velho", self.saida.getvalue())
+        self.assertEqual(self.invocacoes("claude"), [])
+
+    def test_falha_numa_suite_sem_baseline_e_decisao_humana(self) -> None:
+        self.correr_run(suites=[suite("s", "verde"),
+                                suite("g", "parte-com-novo", gatilho=r"^novo")])
         self.assertEqual(self.imposicoes("REVISE"), [])
-        self.assertIn("pré-existentes (já na baseline): test_velho", self.relatorio())
+        self.assertIn("testes por verificar — g: 1 falhas sem baseline para comparar",
+                      self.imposicoes("HUMAN"))
 
     def test_testes_que_alteram_a_arvore_param_antes_do_codex(self) -> None:
         self.assertHumano(self.correr_run(suites=[suite("s", "suja")]),
@@ -625,7 +664,8 @@ class FaseTestes(Run):
     def test_baseline_que_nao_corre_aborta_antes_do_claude(self) -> None:
         codigo = self.correr_run(suites=[suite("s", "infra")])
         self.assertEqual(codigo, ds.SAIDA_ABORT, self.saida.getvalue())
-        self.assertIn("a baseline não corre", self.saida.getvalue())
+        self.assertIn("a baseline não está verde", self.saida.getvalue())
+        self.assertIn("s: erro (saiu com 2", self.saida.getvalue())
         self.assertEqual(self.invocacoes("claude"), [])
         self.assertFalse((self.git_dir() / "dev-supervisor.lock").exists())
 
@@ -694,7 +734,7 @@ class FaseCodex(Run):
         self.assertHumano(self.correr_run(), "- Codex: APPROVE", codex_corre=True)
 
     def test_respostas_incoerentes_ou_invalidas_ficam_humanas(self) -> None:
-        casos = {"approve-p1": "aprovou com findings P0/P1",
+        casos = {"approve-p1": "revisão incoerente: APPROVE com findings P0/P1",
                  "revise-vazio": "REVISE sem findings",
                  "invalido": "a resposta não é JSON",
                  "sem-resposta": "não devolveu a revisão",

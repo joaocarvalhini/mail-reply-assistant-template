@@ -1183,25 +1183,25 @@ class AnaliseTestes:
     baseline: dict[str, ResultadoSuite]
     depois: dict[str, ResultadoSuite]
     novas: dict[str, set[str]] = field(default_factory=dict)
-    preexistentes: dict[str, set[str]] = field(default_factory=dict)
     problemas: list[str] = field(default_factory=list)
 
 
 def analisar_testes(baseline: dict[str, ResultadoSuite],
                     depois: dict[str, ResultadoSuite]) -> AnaliseTestes:
-    """Falha nova = falha agora e não falhava na baseline. Uma suite sem
-    baseline utilizável (só corre por gatilho) conta todas as falhas."""
+    """A baseline está sempre verde (senão o run abortou antes do Claude), por
+    isso qualquer falha numa suite com baseline é nova. Comparar falhas pelo
+    identificador escondia uma regressão diferente num teste que já falhava.
+
+    Uma suite que só corre por gatilho não tem baseline: uma falha nela pode
+    ser antiga, e não se atribui ao Claude. Fica para decisão humana."""
     a = AnaliseTestes(baseline, depois)
     for nome, r in depois.items():
         if r.estado in ("erro", "timeout", "por-verificar"):
             a.problemas.append(f"{nome}: {r.estado} ({r.detalhe})")
-            continue
-        b = baseline.get(nome)
-        antes = b.falhas if b is not None and b.estado in ("ok", "falhou") else set()
-        if r.falhas - antes:
-            a.novas[nome] = r.falhas - antes
-        if r.falhas & antes:
-            a.preexistentes[nome] = r.falhas & antes
+        elif r.falhas and nome in baseline:
+            a.novas[nome] = set(r.falhas)
+        elif r.falhas:
+            a.problemas.append(f"{nome}: {len(r.falhas)} falhas sem baseline para comparar")
     return a
 
 
@@ -1350,8 +1350,7 @@ def _testes_para_prompt(t: AnaliseTestes | None) -> str:
                       f"{_estado_suite(b) if b else 'sem baseline'})")
     for nome, novas in t.novas.items():
         linhas.append(f"- falhas novas em {nome}: " + "; ".join(sorted(novas)[:20]))
-    for nome, velhas in t.preexistentes.items():
-        linhas.append(f"- falhas pré-existentes em {nome}: " + "; ".join(sorted(velhas)[:20]))
+    linhas += [f"- por verificar: {problema}" for problema in t.problemas]
     return "\n".join(linhas)
 
 
@@ -1389,6 +1388,35 @@ class Revisao:
     testes: str
     razoes_humanas: list[str]
     achados: list[Achado]
+
+
+def incoerencias(r: Revisao) -> list[str]:
+    """O que o esquema deixa passar mas não faz sentido. Cada motivo impõe
+    HUMAN: uma revisão contraditória não decide nada."""
+    motivos = []
+    if not r.resumo.strip():
+        motivos.append("summary vazio")
+    if not r.testes.strip():
+        motivos.append("tests_assessment vazio")
+    if any(not razao.strip() for razao in r.razoes_humanas):
+        motivos.append("human_reasons com entradas vazias")
+    graves = any(a.severidade in ("P0", "P1") for a in r.achados)
+    if r.decisao == "APPROVE" and r.razoes_humanas:
+        motivos.append("APPROVE com human_reasons")
+    if r.decisao == "APPROVE" and graves:
+        motivos.append("APPROVE com findings P0/P1")
+    if r.decisao == "REVISE" and not r.achados:
+        motivos.append("REVISE sem findings")
+    if r.decisao == "REVISE" and r.razoes_humanas:
+        motivos.append("REVISE com human_reasons")
+    if r.decisao == "HUMAN" and not [x for x in r.razoes_humanas if x.strip()]:
+        motivos.append("HUMAN sem human_reasons")
+    for a in r.achados:
+        if not a.titulo.strip() or not a.detalhe.strip():
+            motivos.append(f"finding sem título ou detalhe ({a.ficheiro or 'sem ficheiro'})")
+        if a.linha is not None and a.linha < 1:
+            motivos.append(f"finding com line {a.linha} ({a.ficheiro or 'sem ficheiro'})")
+    return motivos
 
 
 def validar_revisao(texto: str) -> tuple[Revisao | None, str]:
@@ -1499,11 +1527,8 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
         d.codex_motivo = "revisão inválida"
         return
     d.revisao = revisao
-    graves = [a for a in revisao.achados if a.severidade in ("P0", "P1")]
-    if revisao.decisao == "APPROVE" and graves:
-        d.impor("HUMAN", "o Codex aprovou com findings P0/P1")
-    if revisao.decisao == "REVISE" and not revisao.achados:
-        d.impor("HUMAN", "o Codex pediu REVISE sem findings")
+    for motivo in incoerencias(revisao):
+        d.impor("HUMAN", f"revisão incoerente: {motivo}")
 
 
 # --------------------------------------------------------------------------
@@ -1586,9 +1611,6 @@ def relatorio(ctx: Contexto, reg: Registo, d: Desfecho) -> str:
                           f"{_estado_suite(r)} |")
         for nome, novas in t.novas.items():
             linhas.append(f"- {nome}, falhas novas: " + "; ".join(sorted(novas)[:10]))
-        for nome, velhas in t.preexistentes.items():
-            linhas.append(f"- {nome}, falhas pré-existentes (já na baseline): "
-                          + "; ".join(sorted(velhas)[:10]))
 
     r = d.revisao
     if r is not None:
@@ -1652,15 +1674,16 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
 # --------------------------------------------------------------------------
 
 def baseline(ctx: Contexto, reg: Registo) -> dict[str, ResultadoSuite]:
-    """As suites de sempre, antes do Claude. Também prova que o ambiente
-    corre: uma suite que nem arranca aborta antes de gastar quota."""
+    """As suites de sempre, antes do Claude, e têm de passar todas: uma
+    baseline vermelha não deixa provar que o trabalho do Claude não partiu
+    nada, e aborta antes de gastar quota (tal como uma suite que nem arranca)."""
     print("Testes de baseline…", file=ctx.cfg.saida, flush=True)
     resultados = correr_suites(ctx, reg, [s for s in ctx.suites if s.gatilho is None], "baseline")
-    partidas = [f"{n}: {r.estado} ({r.detalhe})" for n, r in resultados.items()
-                if r.estado in ("erro", "timeout")]
+    partidas = [f"{n}: {r.estado} ({r.detalhe or ', '.join(sorted(r.falhas)[:3])})"
+                for n, r in resultados.items() if r.estado != "ok"]
     if partidas:
-        raise Abortar("a baseline não corre; corrige o ambiente antes de gastar quota: "
-                      + "; ".join(partidas))
+        raise Abortar("a baseline não está verde; corrige-a ou integra a correção antes de "
+                      "gastar quota: " + "; ".join(partidas))
     if fotografar(ctx, reg.pasta) != ctx.git("rev-parse", f"{ctx.base}^{{tree}}").strip():
         raise Abortar("os testes de baseline alteraram a árvore de trabalho")
     return resultados
