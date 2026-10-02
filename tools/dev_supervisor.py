@@ -74,6 +74,11 @@ VARIAVEIS_DE_FATURACAO = (
     "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL",
 )
 
+# A V0 é do Mail Reply Assistant e de mais nenhum repositório: a pasta tools/
+# desta cópia decide a worktree supervisionada, e a raiz dela tem de ter isto.
+REPO_DA_FERRAMENTA = Path(__file__).resolve().parent
+MARCADORES_MRA = ("AGENTS.md", "assistente.py", "nucleo/protocolos.py", "tools/dev_supervisor.py")
+
 RAMOS_PROTEGIDOS = ("main", "master")
 PREFIXOS_PROTEGIDOS = ("deploy/",)
 
@@ -297,7 +302,7 @@ class Git:
 
 @dataclass
 class Config:
-    repo: Path
+    repo: Path  # na linha de comando, sempre REPO_DA_FERRAMENTA; os testes injetam outro
     ambiente: dict[str, str]
     tarefa: str = ""
     dry_run: bool = False
@@ -449,6 +454,10 @@ def preflight(cfg: Config) -> Contexto:
         raise Abortar(f"{cfg.repo} não está num repositório git com commits")
     raiz_txt, git_dir_txt, comum_txt, base = caminhos.splitlines()
     raiz = Path(raiz_txt).resolve()
+    faltam = [m for m in MARCADORES_MRA if not (raiz / m).is_file()]
+    if faltam:
+        raise Abortar(f"{raiz} não é uma worktree do Mail Reply Assistant (falta "
+                      f"{', '.join(faltam)}); o supervisor só supervisiona a worktree onde vive")
     git = Git(raiz, env)
     git_dir, comum = Path(git_dir_txt).resolve(), Path(comum_txt).resolve()
     if git_dir == comum:
@@ -1990,7 +1999,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout-claude", type=float, default=1800, help="segundos")
     parser.add_argument("--timeout-codex", type=float, default=900, help="segundos")
     parser.add_argument("--timeout-testes", type=float, default=900, help="segundos, por suite")
-    parser.add_argument("--repo", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     # Numa consola o Python escreve Unicode diretamente; num pipe usaria a
     # página de código local e os acentos chegavam partidos. Só a saída do
@@ -2003,7 +2011,8 @@ def main(argv: list[str] | None = None) -> int:
         tarefa = args.ficheiro_tarefa.read_text(encoding="utf-8-sig")
     if not args.smoke and not tarefa.strip():
         parser.error("a tarefa está vazia")
-    cfg = Config(repo=args.repo, ambiente=dict(os.environ), tarefa=tarefa.strip(),
+    # Sem --repo: o supervisor supervisiona a worktree onde esta cópia vive.
+    cfg = Config(repo=REPO_DA_FERRAMENTA, ambiente=dict(os.environ), tarefa=tarefa.strip(),
                  dry_run=args.dry_run, smoke=args.smoke, complexa=args.complexa,
                  modelo_claude=args.modelo_claude, esforco_claude=args.esforco_claude,
                  modelo_codex=args.modelo_codex, esforco_codex=args.esforco_codex,

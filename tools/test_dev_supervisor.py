@@ -11,6 +11,7 @@ atual sem a marca do supervisor: estes testes também correm dentro de um run
 from __future__ import annotations
 
 import _thread
+import contextlib
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -67,6 +69,10 @@ def setUpModule() -> None:
         ".env\n.env.*\n!.env.example\nenv/\nestado/\nlogs/\n*.db\n", encoding="utf-8")
     (principal / "deploy").mkdir()
     (principal / "deploy" / "x.sh").write_text("echo x\n", encoding="utf-8")
+    # Os marcadores que o preflight exige numa worktree do Mail Reply Assistant.
+    for marcador in ("assistente.py", "nucleo/protocolos.py", "tools/dev_supervisor.py"):
+        (principal / marcador).parent.mkdir(parents=True, exist_ok=True)
+        (principal / marcador).write_text("# marcador\n", encoding="utf-8")
     (principal / "AGENTS.md").write_text("# Regras de teste\n\nNada de deploy.\n", encoding="utf-8")
     git(principal, "add", "-A")
     git(principal, "commit", "-q", "-m", "base")
@@ -313,6 +319,23 @@ class Preflight(Base):
         self.assertIn("DRY-RUN", self.saida.getvalue())
         self.assertEqual(self.trabalho(), [])
         self.assertFalse((self.git_dir() / "dev-supervisor").exists())
+
+    def test_recusa_repositorio_que_nao_e_o_mra(self) -> None:
+        (self.wt / "nucleo" / "protocolos.py").unlink()
+        self.assertAborta(self.correr(), "não é uma worktree do Mail Reply Assistant "
+                                         "(falta nucleo/protocolos.py)")
+
+    def test_a_linha_de_comando_nao_aceita_repo(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as erro:
+            ds.main(["--tarefa", "x", "--dry-run", "--repo", str(self.wt)])
+        self.assertEqual(erro.exception.code, 2)
+        self.assertEqual(self.trabalho(), [])
+
+    def test_a_linha_de_comando_supervisiona_a_worktree_onde_a_ferramenta_vive(self) -> None:
+        recebidas = []
+        with mock.patch.object(ds, "executar", lambda cfg: recebidas.append(cfg) or 0):
+            ds.main(["--tarefa", "x", "--dry-run"])
+        self.assertEqual(recebidas[0].repo, Path(ds.__file__).resolve().parent)
 
     def test_recusa_o_checkout_principal(self) -> None:
         self.assertAborta(self.correr(repo=self.principal), "checkout principal")
