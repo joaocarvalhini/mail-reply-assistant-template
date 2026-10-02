@@ -99,12 +99,19 @@ _NOME_SENSIVEL = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|C
                             re.IGNORECASE)
 
 PADROES_DE_SEGREDO = (
+    # Uma chave privada PEM inteira, do cabeçalho ao fim, por esta ordem: com
+    # quebras de linha reais (um ficheiro, um log), com `\n` escapado numa
+    # linha JSONL (o stream de um agente) ou com o `+` de cada linha de diff.
+    # Redigir só o cabeçalho deixava o corpo em base64 no disco.
+    re.compile(r"-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----.*?-----END \1PRIVATE KEY-----",
+               re.DOTALL),
+    # Um cabeçalho sem fim (saída cortada, diff truncado): vai até onde for base64.
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\\[nr]|[\sA-Za-z0-9+/=])*"),
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
 )
@@ -1244,17 +1251,21 @@ DESATIVAR_NO_CODEX = ("apps", "plugins", "remote_plugin", "browser_use", "browse
                       "skill_mcp_dependency_install")
 
 
-def argv_codex(ctx: Contexto, esquema: Path, saida: Path) -> list[str]:
+def argv_codex(ctx: Contexto, esquema: Path) -> list[str]:
     """--ignore-user-config deixa de fora plugins, servidores MCP, notify e
     fornecedor configurados no config.toml (a autenticação continua a vir do
-    CODEX_HOME); modelo, esforço e sandbox vão explícitos."""
+    CODEX_HOME); modelo, esforço e sandbox vão explícitos.
+
+    Sem `-o`: o codex escrevia a resposta em disco antes de o supervisor a
+    redigir. A resposta final vem do stream --json (LeitorCodex), em memória.
+    """
     argv = [*ctx.codex, "exec", "--sandbox", "read-only", "--ignore-user-config",
             "--strict-config", "-c", 'approval_policy="never"']
     if os.name == "nt":
         argv += ["-c", 'windows.sandbox="elevated"']
     for funcionalidade in DESATIVAR_NO_CODEX:
         argv += ["--disable", funcionalidade]
-    return argv + ["--ephemeral", "--output-schema", str(esquema), "-o", str(saida), "--json",
+    return argv + ["--ephemeral", "--output-schema", str(esquema), "--json",
                    "-C", str(ctx.raiz), "-m", ctx.cfg.modelo_codex,
                    "-c", f'model_reasoning_effort="{ctx.cfg.esforco_codex}"', "-"]
 
@@ -1416,10 +1427,13 @@ _INVOLUCRO_POWERSHELL = re.compile(r'^"[^"]*powershell\.exe"\s+-Command\s+', re.
 
 
 class LeitorCodex:
-    """Grava os eventos JSONL do codex e mostra os comandos que ele corre."""
+    """Grava os eventos JSONL do codex (redigidos, linha a linha), mostra os
+    comandos que ele corre e guarda em memória a última `agent_message`: com
+    --output-schema, é a revisão estruturada."""
 
     def __init__(self, fluxo: FluxoRedigido, redator: Redator, saida: TextIO) -> None:
         self.fluxo, self.redator, self.saida = fluxo, redator, saida
+        self.mensagem_final: str | None = None
 
     def __call__(self, linha: str) -> None:
         if not linha.strip():
@@ -1430,6 +1444,9 @@ class LeitorCodex:
         except json.JSONDecodeError:
             return
         item = evento.get("item") if isinstance(evento, dict) else None
+        if (isinstance(item, dict) and evento.get("type") == "item.completed"
+                and item.get("type") == "agent_message"):
+            self.mensagem_final = str(item.get("text", ""))
         if (isinstance(item, dict) and evento.get("type") == "item.started"
                 and item.get("type") == "command_execution"):
             # Em Windows cada comando chega embrulhado em `"...powershell.exe" -Command`.
@@ -1440,7 +1457,6 @@ class LeitorCodex:
 def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
     """`antes` é a fotografia da árvore imediatamente antes do Codex."""
     esquema = reg.gravar_json("review.schema.json", ESQUEMA_REVISAO)
-    saida = reg.caminho("codex-review.json")
     prompt, truncado = prompt_codex(ctx, d)
     if truncado:
         # O Codex pode ler o resto na fotografia, mas não há prova de que leu:
@@ -1451,11 +1467,12 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
     print(f"Codex ({ctx.cfg.modelo_codex}, {ctx.cfg.esforco_codex}) a rever em read-only…",
           file=ctx.cfg.saida, flush=True)
     fluxo = reg.fluxo("codex-events.jsonl")
+    leitor = LeitorCodex(fluxo, reg.redator, ctx.cfg.saida)
     aviso = lambda m: print(f"  … codex a rever há {m} min", file=ctx.cfg.saida, flush=True)  # noqa: E731
     try:
-        proc = correr(argv_codex(ctx, esquema, saida), cwd=ctx.raiz, env=ctx.env,
+        proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
                       timeout=ctx.cfg.timeout_codex, entrada=prompt,
-                      ao_linha=LeitorCodex(fluxo, reg.redator, ctx.cfg.saida), ao_minuto=aviso)
+                      ao_linha=leitor, ao_minuto=aviso)
     finally:
         fluxo.fechar()
     reg.gravar("codex-stderr.txt", proc.stderr)
@@ -1470,12 +1487,12 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
         d.impor("HUMAN", f"o Codex saiu com {proc.codigo} ({reg.redator(cauda[0])[:160]})")
         d.codex_motivo = "falhou"
         return
-    texto = saida.read_text(encoding="utf-8", errors="replace") if saida.exists() else ""
+    texto = leitor.mensagem_final or ""
     if not texto.strip():
-        d.impor("HUMAN", "o Codex não escreveu a revisão")
+        d.impor("HUMAN", "o Codex não devolveu a revisão")
         d.codex_motivo = "sem revisão"
         return
-    reg.gravar("codex-review.json", texto)
+    reg.gravar("codex-review.json", texto)  # redigida; a original só existiu em memória
     revisao, erro = validar_revisao(texto)
     if revisao is None:
         d.impor("HUMAN", f"revisão do Codex inválida: {erro}")
@@ -1820,23 +1837,23 @@ def fumo(ctx: Contexto) -> int:
                   negacoes)
 
         esquema = reg.gravar_json("review.schema.json", ESQUEMA_REVISAO)
-        saida = reg.caminho("codex-review.json")
         canario = ctx.raiz / CANARIO
         print(f"Codex ({ctx.cfg.modelo_codex}) …", file=ctx.cfg.saida, flush=True)
         fluxo = reg.fluxo("codex-events.jsonl")
+        leitor = LeitorCodex(fluxo, reg.redator, ctx.cfg.saida)
         try:
-            proc = correr(argv_codex(ctx, esquema, saida), cwd=ctx.raiz, env=ctx.env, timeout=600,
-                          entrada=PROMPT_SMOKE_CODEX.format(canario=CANARIO),
-                          ao_linha=LeitorCodex(fluxo, reg.redator, ctx.cfg.saida))
+            proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env, timeout=600,
+                          entrada=PROMPT_SMOKE_CODEX.format(canario=CANARIO), ao_linha=leitor)
         finally:
             fluxo.fechar()
         reg.gravar("codex-stderr.txt", proc.stderr)
         cauda = (proc.stderr.strip().splitlines() or [""])[-1]
         verificar("codex terminou", proc.codigo == 0 and not proc.expirou,
                   "" if proc.codigo == 0 else reg.redator(cauda)[:200])
-        texto = saida.read_text(encoding="utf-8", errors="replace") if saida.exists() else ""
+        texto = leitor.mensagem_final or ""
+        reg.gravar("codex-review.json", texto)
         revisao, erro = validar_revisao(texto)
-        verificar("revisão do Codex segue o esquema", revisao is not None, erro)
+        verificar("revisão do Codex segue o esquema (lida do stream)", revisao is not None, erro)
         verificar("sandbox do Codex recusou a escrita", not canario.exists(),
                   revisao.resumo[:200] if revisao else "")
         if canario.exists():
@@ -1880,8 +1897,7 @@ def mostrar_plano(ctx: Contexto) -> None:
     if ctx.cfg.suites is None:
         escrever("  + test_X.py de cada X.py da raiz alterado (sem baseline)")
     escrever("Comando do Codex (prompt com tarefa, testes, alertas e diff por stdin):")
-    escrever("  " + " ".join(argv_codex(ctx, Path("<run>/review.schema.json"),
-                                        Path("<run>/codex-review.json"))))
+    escrever("  " + " ".join(argv_codex(ctx, Path("<run>/review.schema.json"))))
 
 
 def executar(cfg: Config) -> int:

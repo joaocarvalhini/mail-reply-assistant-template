@@ -39,7 +39,7 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def suite(nome: str, comportamento: str, **kw) -> ds.Suite:
-    return ds.Suite(nome, [sys.executable, str(FAKE), "suite", comportamento], **kw)
+    return ds.Suite(nome, [sys.executable, "-S", str(FAKE), "suite", comportamento], **kw)
 
 
 def apagar(caminho: Path) -> None:
@@ -100,8 +100,8 @@ class Base(unittest.TestCase):
 
     def cfg(self, **kw) -> ds.Config:
         opcoes = dict(repo=self.wt, ambiente=self.env, tarefa="Tarefa de teste", saida=self.saida,
-                      claude_cmd=[sys.executable, str(FAKE), "claude"],
-                      codex_cmd=[sys.executable, str(FAKE), "codex"],
+                      claude_cmd=[sys.executable, "-S", str(FAKE), "claude"],
+                      codex_cmd=[sys.executable, "-S", str(FAKE), "codex"],
                       suites=[suite("verde", "verde")])
         opcoes.update(kw)
         return ds.Config(**opcoes)
@@ -238,6 +238,27 @@ class Pecas(unittest.TestCase):
                 ["sincronizar.py", "assistente.py", "nucleo/x.py", "test_sincronizar.py", "sem.py"],
                 raiz, "python")
         self.assertEqual([s.nome for s in suites], ["test_sincronizar"])
+
+    def test_redator_apaga_o_bloco_pem_inteiro(self) -> None:
+        corpo = [f"MIIEpAIBAAKCAQEA{n:02d}" + "Zx9" * 14 for n in range(4)]
+        pem = "\n".join(["-----BEGIN RSA PRIVATE KEY-----", *corpo, "-----END RSA PRIVATE KEY-----"])
+        redator = ds.Redator({})
+        formas = {
+            "quebras reais": f"antes\n{pem}\ndepois",
+            "jsonl escapado": json.dumps({"texto": f"antes {pem} depois"}),
+            "diff": "\n".join("+" + linha for linha in pem.splitlines()),
+            "sem fim": "-----BEGIN PRIVATE KEY-----\n" + "\n".join(corpo[:2]),
+            "openssh": pem.replace("RSA ", "OPENSSH "),
+        }
+        for forma, texto in formas.items():
+            with self.subTest(forma=forma):
+                redigido = redator(texto)
+                self.assertIn(ds.REDIGIDO, redigido)
+                for linha in corpo:
+                    self.assertNotIn(linha, redigido)
+                self.assertTrue(redator.encontra(texto))
+        self.assertIn("antes", redator(formas["quebras reais"]))
+        self.assertIn("depois", redator(formas["quebras reais"]))
 
     def test_redator_tira_valores_do_ambiente_e_formatos_de_chave(self) -> None:
         chave = "sk-" + "ant-" + "a1b2c3d4e5" * 3
@@ -482,6 +503,18 @@ class FaseClaude(Run):
         self.assertNotIn("valor-secreto-do-teste-123", self.saida.getvalue())
         self.assertIn(ds.REDIGIDO, self.relatorio())
 
+    def test_chave_pem_escrita_pelo_claude_nao_fica_no_registo(self) -> None:
+        corpo = [f"MIIEowIBAAKCAQEA{n:02d}" + "Kp7" * 14 for n in range(4)]
+        pem = self.tmp / "chave.txt"
+        pem.write_text("\n".join(["-----BEGIN PRIVATE KEY-----", *corpo,
+                                   "-----END PRIVATE KEY-----", ""]), encoding="utf-8")
+        self.env.update(FAKE_CLAUDE="chave-pem", FAKE_PEM=str(pem))
+        self.assertHumano(self.correr_run(), "possível segredo em chave.pem")
+        registo = self.todo_o_registo()
+        for linha in corpo:
+            self.assertNotIn(linha, registo)
+            self.assertNotIn(linha, self.saida.getvalue())
+
     def test_chave_de_api_no_arranque_do_claude(self) -> None:
         self.env["FAKE_CLAUDE"] = "chave-api"
         self.assertHumano(self.correr_run(), "chave de API (ANTHROPIC_API_KEY)", codex_corre=True)
@@ -556,7 +589,7 @@ class FaseTestes(Run):
             self.assertEqual(Path(argv[argv.index("-C") + 1]).resolve(), raiz)
             if os.name == "nt":
                 self.assertIn('windows.sandbox="elevated"', argv)
-            self.assertEqual(argv[argv.index("--") + 1:][2:4], ["suite", "verde"])
+            self.assertEqual(argv[argv.index("--") + 1:][-2:], ["suite", "verde"])
         for inv in self.invocacoes("suite"):
             self.assertEqual(Path(inv["cwd"]).resolve(), raiz)
             self.assertEqual(inv["git_config"], {"GIT_CONFIG_COUNT": "1",
@@ -630,6 +663,7 @@ class FaseCodex(Run):
         self.assertIn('model_reasoning_effort="high"', argv)
         self.assertIn("computer_use", argv)
         self.assertEqual(argv[-1], "-")
+        self.assertNotIn("-o", argv, "a resposta não pode ir para disco antes da redação")
         self.assertEqual([a for a in argv if "dangerously" in a or "full-access" in a], [])
         self.assertNotIn("OPENAI_API_KEY", inv["env"])
         self.assertIn("Tarefa de teste", inv["stdin"])
@@ -663,7 +697,7 @@ class FaseCodex(Run):
         casos = {"approve-p1": "aprovou com findings P0/P1",
                  "revise-vazio": "REVISE sem findings",
                  "invalido": "a resposta não é JSON",
-                 "sem-ficheiro": "não escreveu a revisão",
+                 "sem-resposta": "não devolveu a revisão",
                  "falha": "o Codex saiu com 1 (erro: modelo indisponível)"}
         for cenario, texto in casos.items():
             with self.subTest(cenario=cenario):
@@ -684,6 +718,29 @@ class FaseCodex(Run):
         batimento = self.tmp / "batimento"
         self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
         self.assertHumano(self.correr_run(timeout_codex=1), "o Codex expirou", codex_corre=True)
+        self.assertParou(batimento)
+
+    def test_resposta_do_codex_so_chega_ao_disco_redigida(self) -> None:
+        self.env["FAKE_CODEX"] = "approve-com-segredo"
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertNotIn("q1w2e3r4t5", self.todo_o_registo())
+        self.assertNotIn("q1w2e3r4t5", self.saida.getvalue())
+        self.assertIn(ds.REDIGIDO, (self.pasta_do_run() / "codex-review.json").read_text(encoding="utf-8"))
+
+    def test_ctrl_c_durante_a_review_nao_deixa_resposta_em_bruto(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CODEX="lento-com-segredo", FAKE_BATIMENTO=str(batimento))
+
+        def interromper_quando_o_codex_bater() -> None:
+            for _ in range(600):
+                if batimento.exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=interromper_quando_o_codex_bater, daemon=True).start()
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
+        self.assertNotIn("q1w2e3r4t5", self.todo_o_registo())
+        self.assertFalse((self.pasta_do_run() / "codex-review.json").exists())
         self.assertParou(batimento)
 
     def test_reviewer_que_escreve_na_arvore(self) -> None:
@@ -789,9 +846,12 @@ class SaidaReal(unittest.TestCase):
         self.assertEqual(ds._negacoes(leitor.resultado), ["Bash git stash list"])
 
     def test_eventos_do_codex(self) -> None:
-        _, consola = self.ler(ds.LeitorCodex, "codex-smoke.jsonl")
+        leitor, consola = self.ler(ds.LeitorCodex, "codex-smoke.jsonl")
         self.assertIn("codex › \"Get-Content -LiteralPath 'AGENTS.md'\"", consola)
         self.assertNotIn("powershell.exe", consola)
+        # A revisão vem da última agent_message do stream, sem `-o`.
+        revisao, erro = ds.validar_revisao(leitor.mensagem_final)
+        self.assertEqual((revisao.decisao, erro), ("HUMAN", ""))
 
     def test_revisao_do_codex(self) -> None:
         revisao, erro = ds.validar_revisao((self.REAL / "codex-review.json").read_text(encoding="utf-8"))

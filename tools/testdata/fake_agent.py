@@ -80,6 +80,9 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
         (aqui / "AGENTS.md").rename(aqui / "regras.md")
     if cenario == "binario":
         (aqui / "imagem.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    if cenario == "chave-pem":
+        (aqui / "chave.pem").write_text(Path(os.environ["FAKE_PEM"]).read_text(encoding="utf-8"),
+                                        encoding="utf-8")
     if cenario == "cria-env":
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / ".env").write_text("SEGREDO=1\n", encoding="utf-8")
@@ -171,9 +174,18 @@ def codex(argv: list[str]) -> int:
         return 0
     entrada = sys.stdin.read()
     registar("codex", argv, entrada)
+    emitir({"type": "thread.started"})
+    if cenario != "sem-resposta":
+        emitir({"type": "item.completed", "item": {"type": "agent_message",
+                                                   "text": "Vou ler o diff."}})
     emitir({"type": "item.started", "item": {"type": "command_execution",
                                              "command": "git diff --stat"}})
-    if cenario == "lento":
+    # Uma chave que o redator conhece, montada aqui para não estar no código.
+    segredo = "sk-" + "ant-" + "q1w2e3r4t5" * 3
+    if cenario == "lento-com-segredo":
+        emitir({"type": "item.completed", "item": {"type": "agent_message",
+                                                   "text": f"rascunho com {segredo}"}})
+    if cenario in ("lento", "lento-com-segredo"):
         esperar_muito()
         return 0
     if cenario == "falha":
@@ -195,9 +207,12 @@ def codex(argv: list[str]) -> int:
         revisao.update(findings=[dict(achado, severity="P1")])
     elif cenario == "revise-vazio":
         revisao.update(decision="REVISE")
-    if cenario != "sem-ficheiro":
+    elif cenario == "approve-com-segredo":
+        revisao.update(summary=f"Cumpre a tarefa; vi {segredo} num ficheiro.")
+    if cenario != "sem-resposta":
         texto = "isto não é json" if cenario == "invalido" else json.dumps(revisao, ensure_ascii=False)
-        Path(argv[argv.index("-o") + 1]).write_text(texto, encoding="utf-8")
+        emitir({"type": "item.completed", "item": {"type": "agent_message", "text": texto}})
+    emitir({"type": "turn.completed"})
     return 0
 
 
