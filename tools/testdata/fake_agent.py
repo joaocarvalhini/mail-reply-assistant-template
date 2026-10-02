@@ -123,8 +123,30 @@ def claude(argv: list[str]) -> int:
     return 1 if erro else 0
 
 
+def sandbox(argv: list[str]) -> int:
+    """`codex sandbox ... -C <pasta> -- <comando>`, sem isolamento nenhum: regista
+    a invocação e corre o comando. À sonda de isolamento responde conforme
+    FAKE_SANDBOX: "isola" (omissão) ou "sem-isolamento" (e escreve o ficheiro
+    da sonda, como faria um processo sem sandbox)."""
+    corte = argv.index("--")
+    opcoes, comando = argv[:corte], argv[corte + 1:]
+    pasta = opcoes[opcoes.index("-C") + 1]
+    registar("sandbox", argv)
+    if any("MRA_SONDA_ISOLAMENTO" in parte for parte in comando):
+        if os.environ.get("FAKE_SANDBOX", "isola") == "isola":
+            print(json.dumps({"rede": 10013, "escrita": "recusada"}))
+        else:
+            Path(comando[-1]).write_text("sonda", encoding="utf-8")
+            print(json.dumps({"rede": "TimeoutError", "escrita": "permitida"}))
+        return 0
+    sys.stdout.flush()
+    return subprocess.run(comando, cwd=pasta).returncode
+
+
 def codex(argv: list[str]) -> int:
     cenario = os.environ.get("FAKE_CODEX", "approve")
+    if argv[:1] == ["sandbox"]:
+        return sandbox(argv[1:])
     if argv == ["--version"]:
         print("codex-cli 0.159.3")
         return 0

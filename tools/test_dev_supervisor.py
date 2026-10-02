@@ -108,6 +108,12 @@ class Base(unittest.TestCase):
         linhas = [json.loads(l) for l in self.registo.read_text(encoding="utf-8").splitlines()]
         return [l for l in linhas if papel is None or l["papel"] == papel]
 
+    def trabalho(self) -> list[dict]:
+        """As invocações que fazem trabalho: tudo menos a sonda de isolamento
+        do preflight."""
+        return [i for i in self.invocacoes()
+                if not any("MRA_SONDA_ISOLAMENTO" in parte for parte in i["argv"])]
+
     def git_dir(self) -> Path:
         return Path(git(self.wt, "rev-parse", "--absolute-git-dir").strip())
 
@@ -231,7 +237,7 @@ class Preflight(Base):
     def test_dry_run_numa_worktree_limpa_nao_chama_agentes(self) -> None:
         self.assertEqual(self.correr(), 0, self.saida.getvalue())
         self.assertIn("DRY-RUN", self.saida.getvalue())
-        self.assertEqual(self.invocacoes(), [])
+        self.assertEqual(self.trabalho(), [])
         self.assertFalse((self.git_dir() / "dev-supervisor").exists())
 
     def test_recusa_o_checkout_principal(self) -> None:
@@ -482,13 +488,43 @@ class FaseTestes(Run):
         self.assertHumano(self.correr_run(suites=[suite("s", "commita-com-novo")]),
                           "os testes alteraram o Git (HEAD); nada foi revisto")
 
+    def test_suites_correm_na_sandbox_de_workspace_com_safe_directory(self) -> None:
+        self.correr_run(suites=[suite("s", "verde")])
+        raiz = self.wt.resolve()
+        pelas_suites = [i["argv"] for i in self.invocacoes("sandbox")
+                        if not any("MRA_SONDA_ISOLAMENTO" in a for a in i["argv"])]
+        self.assertEqual(len(pelas_suites), 2, "baseline e depois")
+        for argv in pelas_suites:
+            self.assertEqual(argv[:2], ["-P", ":workspace"])
+            self.assertEqual(Path(argv[argv.index("-C") + 1]).resolve(), raiz)
+            if os.name == "nt":
+                self.assertIn('windows.sandbox="elevated"', argv)
+            self.assertEqual(argv[argv.index("--") + 1:][2:4], ["suite", "verde"])
+        for inv in self.invocacoes("suite"):
+            self.assertEqual(Path(inv["cwd"]).resolve(), raiz)
+            self.assertEqual(inv["git_config"], {"GIT_CONFIG_COUNT": "1",
+                                                 "GIT_CONFIG_KEY_0": "safe.directory",
+                                                 "GIT_CONFIG_VALUE_0": raiz.as_posix()})
+        argv_gravado = self.run_json()["testes"]["depois"]["s"]["argv"]
+        self.assertIn("sandbox", argv_gravado)
+
+    def test_sandbox_que_nao_isola_aborta_antes_de_gastar_quota(self) -> None:
+        self.env["FAKE_SANDBOX"] = "sem-isolamento"
+        codigo = self.correr_run()
+        self.assertEqual(codigo, ds.SAIDA_ABORT, self.saida.getvalue())
+        self.assertIn("a sandbox dos testes não isola (rede: TimeoutError; escrita no git-dir: feita)",
+                      self.saida.getvalue())
+        self.assertEqual(self.invocacoes("claude"), [])
+        self.assertEqual(list(self.git_dir().glob("dev-supervisor-sonda-*")), [],
+                         "o ficheiro escrito pela sonda tem de ser apagado")
+
     def test_credenciais_e_sessao_do_agente_nao_chegam_a_nenhum_filho(self) -> None:
         herdadas = {"GITHUB_TOKEN": "gh-valor-1", "MEU_API_KEY": "valor-2", "GIT_ASKPASS": "a.exe",
                     "ORCA_AGENT_HOOK_TOKEN": "valor-3", "CLAUDE_CODE_SESSION_ID": "sessao-mae"}
         self.env.update(herdadas)
         self.correr_run()
         invocacoes = self.invocacoes()
-        self.assertEqual({i["papel"] for i in invocacoes}, {"claude", "codex", "suite"})
+        self.assertEqual({i["papel"] for i in invocacoes}, {"claude", "codex", "suite", "sandbox"})
         for inv in invocacoes:
             with self.subTest(papel=inv["papel"]):
                 self.assertEqual(set(herdadas) & set(inv["env"]), set())
@@ -607,11 +643,12 @@ class FaseCodex(Run):
         self.assertEqual(ds.executar(self.cfg(dry_run=True)), 0)
         saida = self.saida.getvalue()
         for esperado in ("--restricted", "--permission-prompts none", "--sandbox read-only",
-                         "--ignore-user-config", "Prompt do Claude:", "verde:"):
+                         "--ignore-user-config", "Prompt do Claude:", "verde:",
+                         "isolamento verificado: rede 10013, escrita no git-dir recusada"):
             self.assertIn(esperado, saida)
         self.assertNotIn("dangerously", saida)
         self.assertNotIn("--bare", saida)
-        self.assertEqual(self.invocacoes(), [])
+        self.assertEqual(self.trabalho(), [])
 
 
 class SaidaReal(unittest.TestCase):
@@ -657,7 +694,7 @@ class Smoke(Run):
     def test_smoke_passa_com_permissoes_e_sandbox_certas(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), 0, self.saida.getvalue())
-        self.assertIn("SMOKE OK (8/8)", self.saida.getvalue())
+        self.assertIn("SMOKE OK (9/9)", self.saida.getvalue())
         [inv] = self.invocacoes("claude")
         self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "default")
         self.assertEqual(git(self.wt, "status", "--porcelain"), "")

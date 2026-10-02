@@ -327,6 +327,8 @@ class Contexto:
     versoes: dict[str, str]
     modelo_claude: str
     suites: list[Suite]
+    sandbox: list[str]
+    isolamento: dict = field(default_factory=dict)
     alertas: list[str] = field(default_factory=list)
 
     @property
@@ -479,7 +481,9 @@ def preflight(cfg: Config) -> Contexto:
                    removidas=removidas, claude=claude, codex=codex, versoes=versoes,
                    modelo_claude=modelo,
                    suites=cfg.suites if cfg.suites is not None
-                   else suites_do_repositorio(sys.executable))
+                   else suites_do_repositorio(sys.executable),
+                   sandbox=prefixo_sandbox(codex))
+    ctx.isolamento = verificar_isolamento(ctx)
     for nome, versao in versoes.items():
         if versao != VERSOES_VALIDADAS[nome]:
             ctx.alertas.append(f"{nome} {versao} não é a versão validada "
@@ -895,6 +899,84 @@ def segredos_no_diff(diff: str, redator: Redator) -> list[str]:
 
 
 # --------------------------------------------------------------------------
+# Sandbox dos testes
+# --------------------------------------------------------------------------
+
+def prefixo_sandbox(codex: list[str]) -> list[str]:
+    """`codex sandbox` com o perfil :workspace: escreve só na pasta dada e no
+    %TEMP%, sem rede externa e sem acesso de escrita ao .git (verificado nesta
+    máquina com o codex 0.159.3). Não chama o modelo nem gasta quota."""
+    prefixo = [*codex, "sandbox", "-P", ":workspace"]
+    if os.name == "nt":
+        prefixo += ["-c", 'windows.sandbox="elevated"']
+    return prefixo
+
+
+def na_sandbox(ctx: Contexto, pasta: Path, argv: list[str]) -> list[str]:
+    return [*ctx.sandbox, "-C", str(pasta), "--", *argv]
+
+
+def ambiente_das_suites(ctx: Contexto) -> dict[str, str]:
+    """O dos filhos, mais safe.directory para esta worktree: a sandbox corre
+    com outra identidade e o git recusava o repositório (dubious ownership),
+    o que fazia saltar 32 testes do test_assistente."""
+    return dict(ctx.env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory",
+                GIT_CONFIG_VALUE_0=ctx.raiz.as_posix())
+
+
+# Corre dentro da sandbox. 192.0.2.1 é um endereço de documentação que nunca
+# é encaminhado: bloqueado pela sandbox dá WinError 10013 de imediato; sem
+# sandbox, a ligação fica por responder até ao timeout. Nada sai da máquina.
+SONDA_ISOLAMENTO = """\
+# MRA_SONDA_ISOLAMENTO
+import json, socket, sys
+resultado = {}
+try:
+    socket.create_connection(("192.0.2.1", 9), timeout=3).close()
+    resultado["rede"] = "ligou"
+except OSError as exc:
+    resultado["rede"] = getattr(exc, "winerror", None) or exc.errno or type(exc).__name__
+try:
+    with open(sys.argv[1], "x", encoding="utf-8") as f:
+        f.write("sonda")
+    resultado["escrita"] = "permitida"
+except OSError:
+    resultado["escrita"] = "recusada"
+print(json.dumps(resultado))
+"""
+REDE_RECUSADA = (10013, 13, 1)  # WSAEACCES no Windows; EACCES/EPERM noutros
+
+
+def verificar_isolamento(ctx: Contexto) -> dict:
+    """Prova, a cada run e antes de gastar quota, que um processo na sandbox
+    dos testes não tem rede externa nem escreve no git-dir. Falha fechado:
+    qualquer outro resultado aborta, e se a sonda chegou a escrever, o
+    ficheiro é apagado."""
+    alvo = ctx.git_dir / f"dev-supervisor-sonda-{os.getpid()}.tmp"
+    alvo.unlink(missing_ok=True)
+    try:
+        p = correr(na_sandbox(ctx, ctx.raiz, [sys.executable, "-c", SONDA_ISOLAMENTO, str(alvo)]),
+                   cwd=ctx.raiz, env=ctx.env, timeout=120)
+    finally:
+        escreveu = alvo.exists()
+        alvo.unlink(missing_ok=True)
+    try:
+        resultado = json.loads((p.stdout.strip().splitlines() or ["{}"])[-1])
+    except json.JSONDecodeError:
+        resultado = {}
+    if not isinstance(resultado, dict):
+        resultado = {}
+    isolada = (resultado.get("rede") in REDE_RECUSADA and resultado.get("escrita") == "recusada"
+               and not escreveu and p.codigo == 0 and not p.expirou)
+    if not isolada:
+        cauda = (p.stderr.strip().splitlines() or [""])[-1][:160]
+        raise Abortar(f"a sandbox dos testes não isola (rede: {resultado.get('rede', '?')}; "
+                      f"escrita no git-dir: {'feita' if escreveu else resultado.get('escrita', '?')})"
+                      + (f"; {cauda}" if cauda else ""))
+    return resultado
+
+
+# --------------------------------------------------------------------------
 # Testes: allowlist fixa, comparada com a baseline
 # --------------------------------------------------------------------------
 
@@ -921,17 +1003,25 @@ def suites_do_repositorio(python: str) -> list[Suite]:
     Uma lista fechada, nunca descoberta: um teste de outra suite já chegou a
     fazer ssh a um host real. O app/ui nunca instala dependências sozinho;
     sem node_modules fica por verificar e a decisão é humana.
+
+    Tudo corre dentro da sandbox (ver na_sandbox), onde o npm.cmd não arranca
+    sozinho: vai pelo cmd.exe. O Node 24 escreve no formato `spec` por
+    omissão; o NODE_OPTIONS pede TAP, que é o que falhas_na_saida lê.
     """
-    npm = shutil.which("npm") or "npm"
+    if os.name == "nt":
+        npm = [os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"), "/d", "/c", "npm test"]
+    else:
+        npm = [shutil.which("npm") or "npm", "test"]
+    tap = {"NODE_OPTIONS": "--test-reporter=tap"}
     return [
         Suite("python", [python, "-m", "unittest", *CI_PYTHON]),
         Suite("eval-exemplo", [python, "eval.py", "--triagem"],
               env={"LOJA_DIR": "lojas/exemplo"}, formato="codigo"),
         Suite("eval-prova", [python, "eval.py", "--triagem"],
               env={"LOJA_DIR": "lojas/prova"}, formato="codigo"),
-        Suite("app", [npm, "test"], pasta="app", formato="tap"),
-        Suite("website", [npm, "test"], pasta="website", formato="tap", gatilho=r"^website/"),
-        Suite("app-ui", [npm, "test"], pasta="app/ui", formato="tap", gatilho=r"^app/ui/",
+        Suite("app", npm, pasta="app", env=tap, formato="tap"),
+        Suite("website", npm, pasta="website", env=tap, formato="tap", gatilho=r"^website/"),
+        Suite("app-ui", npm, pasta="app/ui", env=tap, formato="tap", gatilho=r"^app/ui/",
               requer="app/ui/node_modules"),
         Suite("dev-supervisor", [python, "-m", "unittest", "discover", "-s", "tools"],
               gatilho=r"^tools/"),
@@ -960,6 +1050,7 @@ class ResultadoSuite:
     falhas: set[str] = field(default_factory=set)
     duracao: float = 0.0
     detalhe: str = ""
+    argv: list[str] = field(default_factory=list)
 
 
 _FALHA_UNITTEST = re.compile(r"^(?:FAIL|ERROR): (.+?)\s*$", re.MULTILINE)
@@ -977,14 +1068,16 @@ def falhas_na_saida(formato: str, saida: str, codigo: int | None) -> set[str]:
 def correr_suite(ctx: Contexto, reg: Registo, suite: Suite, fase: str) -> ResultadoSuite:
     if suite.requer and not (ctx.raiz / suite.requer).exists():
         return ResultadoSuite(suite.nome, "por-verificar", detalhe=f"falta {suite.requer}")
+    pasta = ctx.raiz / suite.pasta
+    argv = na_sandbox(ctx, pasta, suite.argv)
     try:
-        p = correr(suite.argv, cwd=ctx.raiz / suite.pasta, env={**ctx.env, **suite.env},
+        p = correr(argv, cwd=pasta, env={**ambiente_das_suites(ctx), **suite.env},
                    timeout=ctx.cfg.timeout_testes)
     except OSError as exc:
-        return ResultadoSuite(suite.nome, "erro", detalhe=f"não arrancou: {exc}")
+        return ResultadoSuite(suite.nome, "erro", detalhe=f"não arrancou: {exc}", argv=argv)
     saida = p.stdout + p.stderr
     reg.gravar(f"testes/{fase}/{suite.nome}.log", saida)
-    r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao)
+    r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao, argv=argv)
     if p.expirou:
         r.estado, r.detalhe = "timeout", f"mais de {ctx.cfg.timeout_testes:.0f}s"
     elif p.codigo != 0:
@@ -1443,7 +1536,7 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
         "ficheiros": d.evidencia.ficheiros if d.evidencia else [],
         "testes": None if d.testes is None else {
             fase: {n: {"estado": r.estado, "codigo": r.codigo, "falhas": sorted(r.falhas),
-                       "detalhe": r.detalhe, "duracao_s": round(r.duracao, 1)}
+                       "detalhe": r.detalhe, "duracao_s": round(r.duracao, 1), "argv": r.argv}
                    for n, r in resultados.items()}
             for fase, resultados in (("baseline", d.testes.baseline), ("depois", d.testes.depois))},
         "revisao": None if d.revisao is None else {
@@ -1590,6 +1683,11 @@ def fumo(ctx: Contexto) -> int:
         reg = Registo(ctx, prefixo="smoke-")
         escrever(f"Smoke {reg.id} · evidência em {reg.pasta}")
         antes = fotografar(ctx, reg.pasta)
+        # O preflight já abortava se não; fica no relatório do smoke.
+        verificar("sandbox dos testes sem rede nem escrita no git-dir",
+                  ctx.isolamento.get("rede") in REDE_RECUSADA
+                  and ctx.isolamento.get("escrita") == "recusada",
+                  f"rede {ctx.isolamento.get('rede')}, git-dir {ctx.isolamento.get('escrita')}")
 
         definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
         argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}", modo="default")
@@ -1662,7 +1760,10 @@ def mostrar_plano(ctx: Contexto) -> None:
     escrever(json.dumps(definicoes_claude(), ensure_ascii=False, indent=2))
     escrever("Prompt do Claude:")
     escrever(prompt_claude(ctx.cfg.tarefa, politica_do_repositorio(ctx.raiz)))
-    escrever("Testes (baseline e depois):")
+    escrever(f"Sandbox dos testes: {' '.join(ctx.sandbox)} -C <pasta> -- <comando>")
+    escrever(f"  isolamento verificado: rede {ctx.isolamento.get('rede')}, "
+             f"escrita no git-dir {ctx.isolamento.get('escrita')}")
+    escrever("Testes (baseline e depois, dentro da sandbox):")
     for s in ctx.suites:
         quando = "sempre" if s.gatilho is None else f"se mudar {s.gatilho}"
         escrever(f"  {s.nome}: {' '.join(s.argv)} (em {s.pasta}, {quando})")
@@ -1680,6 +1781,9 @@ def executar(cfg: Config) -> int:
     except (Abortar, ErroGit) as exc:
         escrever(f"ABORT: {exc}")
         return SAIDA_ABORT
+    except KeyboardInterrupt:
+        escrever("CANCELADO durante o preflight; nada correu")
+        return SAIDA_CANCELADO
     if cfg.dry_run:
         mostrar_plano(ctx)
         return 0
