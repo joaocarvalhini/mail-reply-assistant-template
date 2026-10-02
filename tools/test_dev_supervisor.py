@@ -49,23 +49,43 @@ def apagar(caminho: Path) -> None:
     shutil.rmtree(caminho, onexc=tratar)
 
 
+MODELO = Path()
+
+
+def setUpModule() -> None:
+    """O repositório de partida, feito uma vez: cada teste copia-o e religa a
+    worktree (ver Base.setUp), em vez de pagar cinco processos git por teste."""
+    global MODELO
+    MODELO = Path(tempfile.mkdtemp(prefix="mra-sup-modelo-"))
+    unittest.addModuleCleanup(apagar, MODELO)
+    principal = MODELO / "principal"
+    principal.mkdir()
+    git(principal, "init", "-q", "-b", "main")
+    (principal / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (principal / ".gitignore").write_text(".env\nenv/\n", encoding="utf-8")
+    git(principal, "add", "-A")
+    git(principal, "commit", "-q", "-m", "base")
+    git(principal, "worktree", "add", "-q", "-b", "feat/x", str(MODELO / "wt"))
+
+
 class Base(unittest.TestCase):
     """Repositório `principal` (branch main) com a worktree `wt` em feat/x."""
-
-    ramo = "feat/x"
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="mra-sup-"))
         self.addCleanup(apagar, self.tmp)
-        self.principal = self.tmp / "principal"
-        self.principal.mkdir()
-        git(self.principal, "init", "-q", "-b", "main")
-        (self.principal / "a.py").write_text("x = 1\n", encoding="utf-8")
-        (self.principal / ".gitignore").write_text(".env\nenv/\n", encoding="utf-8")
-        git(self.principal, "add", "-A")
-        git(self.principal, "commit", "-q", "-m", "base")
-        self.wt = self.tmp / "wt"
-        git(self.principal, "worktree", "add", "-q", "-b", self.ramo, str(self.wt))
+        shutil.copytree(MODELO, self.tmp, dirs_exist_ok=True)
+        self.principal, self.wt = self.tmp / "principal", self.tmp / "wt"
+        # Os dois ponteiros absolutos entre a worktree e o repositório. O `git
+        # worktree repair` não serve: corrido na cópia, segue o ponteiro
+        # antigo e repara o modelo.
+        # O .git da worktree é oculto no Windows, e um ficheiro oculto não
+        # abre em modo "w": apaga-se primeiro.
+        ligacao = self.principal / ".git" / "worktrees" / "wt"
+        (self.wt / ".git").unlink()
+        (self.wt / ".git").write_text(f"gitdir: {ligacao.as_posix()}\n", encoding="utf-8")
+        (ligacao / "gitdir").write_text(f"{(self.wt / '.git').as_posix()}\n", encoding="utf-8")
+        self.assertEqual(self.git_dir(), ligacao.resolve())
         self.registo = self.tmp / "registo.jsonl"
         self.saida = io.StringIO()
         self.env = {k: v for k, v in os.environ.items()
@@ -99,11 +119,11 @@ class AllowlistDoGit(Base):
             with self.subTest(sub=sub), self.assertRaises(ds.ErroInterno):
                 g(sub)
 
-    def test_add_e_write_tree_so_com_indice_temporario(self) -> None:
+    def test_read_tree_add_e_write_tree_so_com_indice_temporario(self) -> None:
         g = ds.Git(self.wt, self.env)
-        for sub in ("add", "write-tree"):
+        for sub in ("read-tree", "add", "write-tree"):
             with self.subTest(sub=sub), self.assertRaises(ds.ErroInterno):
-                g(sub, "-A") if sub == "add" else g(sub)
+                g(sub, "-A")
 
     def test_leitura_corre(self) -> None:
         self.assertEqual(ds.Git(self.wt, self.env)("symbolic-ref", "--short", "HEAD").strip(),
@@ -142,6 +162,30 @@ class Pecas(unittest.TestCase):
         a = ds.analisar_testes(baseline, depois)
         self.assertEqual(a.novas, {"s": {"t2"}, "g": {"t3"}})
         self.assertEqual(a.preexistentes, {"s": {"t1"}})
+
+    def test_validacao_da_revisao_segue_o_esquema_a_letra(self) -> None:
+        achado = {"severity": "P2", "file": "a.py", "line": 3, "title": "t", "detail": "d"}
+        boa = {"decision": "REVISE", "summary": "s", "tests_assessment": "t",
+               "human_reasons": [], "findings": [achado]}
+        revisao, erro = ds.validar_revisao(json.dumps(boa))
+        self.assertEqual((revisao.decisao, revisao.achados[0].linha, erro), ("REVISE", 3, ""))
+        self.assertEqual(ds.validar_revisao(json.dumps(dict(boa, findings=[dict(achado, line=None)])))[1], "")
+        mas = {
+            "decisão desconhecida": dict(boa, decision="MAYBE"),
+            "decisão desconhecida: ['APPROVE']": dict(boa, decision=["APPROVE"]),
+            "chaves diferentes": dict(boa, extra=1),
+            "tipos diferentes": dict(boa, findings={}),
+            "não segue o esquema": dict(boa, findings=[dict(achado, cor="azul")]),
+            "valores fora do esquema": dict(boa, findings=[dict(achado, line="3")]),
+            "valores fora do esquema ": dict(boa, findings=[dict(achado, line=True)]),
+            "valores fora do esquema  ": dict(boa, findings=[dict(achado, severity="P9")]),
+        }
+        for esperado, dados in mas.items():
+            with self.subTest(esperado=esperado):
+                revisao, erro = ds.validar_revisao(json.dumps(dados))
+                self.assertIsNone(revisao)
+                self.assertIn(esperado.strip().split(":")[0], erro)
+        self.assertEqual(ds.validar_revisao("[]")[1], "chaves diferentes das do esquema")
 
     def test_test_x_por_modulo_da_raiz(self) -> None:
         with tempfile.TemporaryDirectory() as pasta:
@@ -325,7 +369,7 @@ class FaseClaude(Run):
     def test_claude_lento_expira_e_morre(self) -> None:
         batimento = self.tmp / "batimento"
         self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
-        self.assertHumano(self.correr_run(timeout_claude=2), "timeout")
+        self.assertHumano(self.correr_run(timeout_claude=1), "timeout")
         self.assertParou(batimento)
 
     def test_claude_que_faz_commit(self) -> None:
@@ -428,7 +472,7 @@ class FaseTestes(Run):
         self.assertEqual(self.invocacoes("claude"), [])
 
     def test_timeout_de_uma_suite(self) -> None:
-        self.correr_run(suites=[suite("s", "lento-com-novo")], timeout_testes=2)
+        self.correr_run(suites=[suite("s", "lento-com-novo")], timeout_testes=1)
         self.assertEqual(len([m for m in self.imposicoes("HUMAN") if "s: timeout" in m]), 1)
 
     def test_gatilhos_e_suites_por_verificar(self) -> None:
@@ -438,6 +482,99 @@ class FaseTestes(Run):
         self.assertFalse((self.pasta_do_run() / "testes/depois/docs.log").exists())
         self.assertIn("testes por verificar — ui: por-verificar (falta nao-existe)",
                       self.imposicoes("HUMAN"))
+
+
+class FaseCodex(Run):
+    def test_aprovacao_completa(self) -> None:
+        self.env["OPENAI_API_KEY"] = "chave-openai-falsa-123"
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertIn("**Decisão final: APPROVE**", self.relatorio())
+        self.assertEqual(self.run_json()["decisao"], "APPROVE")
+        [inv] = self.invocacoes("codex")
+        argv = inv["argv"]
+        valor = lambda flag: argv[argv.index(flag) + 1]  # noqa: E731
+        self.assertEqual(valor("--sandbox"), "read-only")
+        self.assertEqual(valor("-m"), "gpt-6-sol")
+        for flag in ("exec", "--ignore-user-config", "--strict-config", "--ephemeral", "--json"):
+            self.assertIn(flag, argv)
+        self.assertIn('model_reasoning_effort="high"', argv)
+        self.assertIn("computer_use", argv)
+        self.assertEqual(argv[-1], "-")
+        self.assertEqual([a for a in argv if "dangerously" in a or "full-access" in a], [])
+        self.assertNotIn("OPENAI_API_KEY", inv["env"])
+        self.assertIn("Tarefa de teste", inv["stdin"])
+        self.assertIn("+x = 2", inv["stdin"])
+        self.assertIn("afirmação não verificada", inv["stdin"])
+        self.assertIn("verde: ok", inv["stdin"])
+        esquema = json.loads(Path(valor("--output-schema")).read_text(encoding="utf-8"))
+        self.assertEqual(esquema["properties"]["decision"]["enum"], ["APPROVE", "REVISE", "HUMAN"])
+        self.assertIn("codex › git diff --stat", self.saida.getvalue())
+
+    def test_revise_sai_com_10_e_mostra_findings(self) -> None:
+        self.env["FAKE_CODEX"] = "revise"
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["REVISE"])
+        self.assertIn("[P2] `a.py:1` — Nome pouco claro", self.relatorio())
+
+    def test_human_sai_com_20_e_mostra_razoes(self) -> None:
+        self.env["FAKE_CODEX"] = "human"
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["HUMAN"])
+        self.assertIn("Muda o contrato com o cliente.", self.relatorio())
+
+    def test_aprovacao_com_falha_nova_nos_testes_fica_revise(self) -> None:
+        codigo = self.correr_run(suites=[suite("s", "parte-com-novo")])
+        self.assertEqual(codigo, ds.CODIGOS_SAIDA["REVISE"])
+        self.assertIn("- Codex: APPROVE", self.relatorio())
+
+    def test_aprovacao_com_caminho_sensivel_fica_humana(self) -> None:
+        self.env["FAKE_CLAUDE"] = "sensivel"
+        self.assertHumano(self.correr_run(), "- Codex: APPROVE", codex_corre=True)
+
+    def test_respostas_incoerentes_ou_invalidas_ficam_humanas(self) -> None:
+        casos = {"approve-p1": "aprovou com findings P0/P1",
+                 "revise-vazio": "REVISE sem findings",
+                 "invalido": "a resposta não é JSON",
+                 "sem-ficheiro": "não escreveu a revisão",
+                 "falha": "o Codex saiu com 1 (erro: modelo indisponível)"}
+        for cenario, texto in casos.items():
+            with self.subTest(cenario=cenario):
+                self.tearDown_parcial()
+                self.env["FAKE_CODEX"] = cenario
+                self.assertHumano(self.correr_run(), texto, codex_corre=True)
+
+    def tearDown_parcial(self) -> None:
+        """Repõe a worktree e apaga os runs anteriores, para o subteste seguinte."""
+        git(self.wt, "checkout", "-q", "--", ".")
+        git(self.wt, "clean", "-qfd")
+        runs = self.git_dir() / "dev-supervisor"
+        if runs.exists():
+            apagar(runs)
+        self.registo.unlink(missing_ok=True)
+
+    def test_codex_lento_expira_e_morre(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.assertHumano(self.correr_run(timeout_codex=1), "o Codex expirou", codex_corre=True)
+        self.assertParou(batimento)
+
+    def test_reviewer_que_escreve_na_arvore(self) -> None:
+        self.env["FAKE_CODEX"] = "escreve"
+        self.assertHumano(self.correr_run(), "o reviewer alterou a árvore", codex_corre=True)
+
+    def test_diff_grande_vai_truncado(self) -> None:
+        self.correr_run(limite_diff=20)
+        [inv] = self.invocacoes("codex")
+        self.assertIn("truncado: 20 de", inv["stdin"])
+        self.assertIn("o diff foi truncado para o Codex", self.relatorio())
+
+    def test_dry_run_mostra_os_comandos_sem_correr_nada(self) -> None:
+        self.assertEqual(ds.executar(self.cfg(dry_run=True)), 0)
+        saida = self.saida.getvalue()
+        for esperado in ("--restricted", "--permission-prompts none", "--sandbox read-only",
+                         "--ignore-user-config", "Prompt do Claude:", "verde:"):
+            self.assertIn(esperado, saida)
+        self.assertNotIn("dangerously", saida)
+        self.assertNotIn("--bare", saida)
+        self.assertEqual(self.invocacoes(), [])
 
 
 if __name__ == "__main__":

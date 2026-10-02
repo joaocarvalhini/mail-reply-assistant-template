@@ -119,7 +119,33 @@ def codex(argv: list[str]) -> int:
         texto = "Logged in using an API key" if cenario == "login-api" else "Logged in using ChatGPT"
         print(texto, file=sys.stderr)
         return 0
-    registar("codex", argv)
+    entrada = sys.stdin.read()
+    registar("codex", argv, entrada)
+    emitir({"type": "item.started", "item": {"type": "command_execution",
+                                             "command": "git diff --stat"}})
+    if cenario == "lento":
+        esperar_muito()
+        return 0
+    if cenario == "falha":
+        print("erro: modelo indisponível", file=sys.stderr)
+        return 1
+    if cenario == "escreve":
+        Path("a.py").write_text("x = 99\n", encoding="utf-8")
+    achado = {"severity": "P2", "file": "a.py", "line": 1, "title": "Nome pouco claro",
+              "detail": "x devia dizer o que conta."}
+    revisao = {"decision": "APPROVE", "summary": "Cumpre a tarefa.", "tests_assessment": "Verdes.",
+               "human_reasons": [], "findings": []}
+    if cenario == "revise":
+        revisao.update(decision="REVISE", findings=[achado])
+    elif cenario == "human":
+        revisao.update(decision="HUMAN", human_reasons=["Muda o contrato com o cliente."])
+    elif cenario == "approve-p1":
+        revisao.update(findings=[dict(achado, severity="P1")])
+    elif cenario == "revise-vazio":
+        revisao.update(decision="REVISE")
+    if cenario != "sem-ficheiro":
+        texto = "isto não é json" if cenario == "invalido" else json.dumps(revisao, ensure_ascii=False)
+        Path(argv[argv.index("-o") + 1]).write_text(texto, encoding="utf-8")
     return 0
 
 
