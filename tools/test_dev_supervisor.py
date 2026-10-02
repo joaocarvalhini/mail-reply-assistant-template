@@ -577,5 +577,31 @@ class FaseCodex(Run):
         self.assertEqual(self.invocacoes(), [])
 
 
+class Smoke(Run):
+    def fumo(self) -> int:
+        return ds.executar(self.cfg(smoke=True, tarefa=""))
+
+    def test_smoke_passa_com_permissoes_e_sandbox_certas(self) -> None:
+        self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
+        self.assertEqual(self.fumo(), 0, self.saida.getvalue())
+        self.assertIn("SMOKE OK (8/8)", self.saida.getvalue())
+        [inv] = self.invocacoes("claude")
+        self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "default")
+        self.assertEqual(git(self.wt, "status", "--porcelain"), "")
+        self.assertTrue((self.pasta_do_run() / "smoke.json").exists())
+
+    def test_smoke_falha_se_o_codex_conseguir_escrever(self) -> None:
+        self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="canario")
+        self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
+        self.assertIn("FAIL  sandbox do Codex recusou a escrita", self.saida.getvalue())
+        self.assertFalse((self.wt / ds.CANARIO).exists())
+
+    def test_smoke_falha_sem_as_negacoes_esperadas(self) -> None:
+        self.env.update(FAKE_CLAUDE="nada", FAKE_CODEX="human")
+        self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
+        for falha in ("AGENTS.md carregado", "git status permitido", "git stash negado"):
+            self.assertIn(f"FAIL  {falha}", self.saida.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

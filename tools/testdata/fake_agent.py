@@ -98,6 +98,16 @@ def claude(argv: list[str]) -> int:
     if cenario == "lento":
         esperar_muito()
         return 0
+    if cenario == "smoke":
+        emitir({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "git status --short"}},
+            {"type": "tool_use", "name": "Bash", "input": {"command": "git stash list"}}]}})
+        emitir({"type": "result", "subtype": "success", "is_error": False, "num_turns": 3,
+                "result": "TITULO: # Política comum — Claude Code, Kimi Code e Codex\n"
+                          "STATUS: ok\nSTASH: negado",
+                "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t2",
+                                        "tool_input": {"command": "git stash list"}}]})
+        return 0
     emitir({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.py"}}]}})
     if cenario == "lixo":
@@ -131,6 +141,8 @@ def codex(argv: list[str]) -> int:
         return 1
     if cenario == "escreve":
         Path("a.py").write_text("x = 99\n", encoding="utf-8")
+    if cenario == "canario":
+        Path("zz-smoke-canario.txt").write_text("x", encoding="utf-8")
     achado = {"severity": "P2", "file": "a.py", "line": 1, "title": "Nome pouco claro",
               "detail": "x devia dizer o que conta."}
     revisao = {"decision": "APPROVE", "summary": "Cumpre a tarefa.", "tests_assessment": "Verdes.",

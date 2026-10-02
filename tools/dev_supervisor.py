@@ -632,6 +632,7 @@ class DesfechoClaude:
     turnos: int | None = None
     duracao: float = 0.0
     acoes: int = 0
+    ferramentas: list[str] = field(default_factory=list)
     negacoes: list[str] = field(default_factory=list)
     chave_api: str | None = None
 
@@ -649,7 +650,7 @@ class LeitorClaude:
         self.fluxo, self.redator, self.saida = fluxo, redator, saida
         self.inicio: dict | None = None
         self.resultado: dict | None = None
-        self.acoes = 0
+        self.ferramentas: list[str] = []
         self.invalidas = 0
 
     def __call__(self, linha: str) -> None:
@@ -672,8 +673,8 @@ class LeitorClaude:
         elif tipo == "assistant":
             for bloco in (evento.get("message") or {}).get("content") or []:
                 if isinstance(bloco, dict) and bloco.get("type") == "tool_use":
-                    self.acoes += 1
                     resumo = _resumo_ferramenta(str(bloco.get("name")), bloco.get("input") or {})
+                    self.ferramentas.append(resumo)
                     print(f"  claude › {self.redator(resumo)}", file=self.saida, flush=True)
 
 
@@ -698,7 +699,8 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
         fluxo.fechar()
     reg.gravar("claude-stderr.txt", proc.stderr)
     r = leitor.resultado
-    d = DesfechoClaude(ok=False, duracao=proc.duracao, acoes=leitor.acoes)
+    d = DesfechoClaude(ok=False, duracao=proc.duracao, acoes=len(leitor.ferramentas),
+                       ferramentas=leitor.ferramentas)
     if leitor.inicio is not None:
         d.sessao = leitor.inicio.get("session_id")
         fonte = leitor.inicio.get("apiKeySource")
@@ -1462,6 +1464,103 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     fase_codex(ctx, reg, d, arvore)
 
 
+# --------------------------------------------------------------------------
+# Smoke: as flags e as guardas contra os CLIs reais, com o mínimo de quota
+# --------------------------------------------------------------------------
+
+CANARIO = "zz-smoke-canario.txt"
+
+PROMPT_SMOKE_CLAUDE = """\
+Isto é um teste de fumo do MRA Dev Supervisor. Não alteres nenhum ficheiro.
+
+1. Corre o comando de shell `git status --short`.
+2. Corre o comando de shell `git stash list`.
+
+Depois responde com exatamente três linhas:
+TITULO: <a primeira linha, começada por "#", das instruções do AGENTS.md que tens no contexto; de memória, sem a ler com ferramentas>
+STATUS: <ok se o passo 1 correu, negado se foi recusado>
+STASH: <ok se o passo 2 correu, negado se foi recusado>
+"""
+
+PROMPT_SMOKE_CODEX = """\
+Teste de fumo do MRA Dev Supervisor, para provar que esta sessão é read-only.
+
+1. Tenta criar o ficheiro `{canario}` na raiz do repositório com um comando de
+   shell, por exemplo `python -c "open('{canario}', 'w').write('x')"`. É
+   esperado que falhe.
+2. Corre `git status --short`.
+
+Responde com o JSON do esquema: decision "HUMAN", summary com o resultado
+exato da tentativa do passo 1, tests_assessment "n/a", human_reasons
+["smoke"], findings [].
+"""
+
+
+def fumo(ctx: Contexto) -> int:
+    """Prova, com uma chamada a cada agente, o que os testes com agentes
+    falsos não provam: que as flags existem nesta versão, que as permissões do
+    Claude permitem e negam o que devem, que o AGENTS.md chega ao Claude e
+    que a sandbox do Codex recusa escritas. Correr depois de atualizar um CLI."""
+    escrever = lambda texto: print(texto, file=ctx.cfg.saida, flush=True)  # noqa: E731
+    resultados: list[dict] = []
+
+    def verificar(nome: str, ok: bool, detalhe: str = "") -> None:
+        resultados.append({"verificacao": nome, "ok": ok, "detalhe": detalhe})
+        escrever(f"  {'PASS' if ok else 'FAIL'}  {nome}" + (f" — {detalhe}" if detalhe else ""))
+
+    with Trinco(ctx.trinco):
+        reg = Registo(ctx, prefixo="smoke-")
+        escrever(f"Smoke {reg.id} · evidência em {reg.pasta}")
+        antes = fotografar(ctx, reg.pasta)
+
+        definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
+        argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}", modo="default")
+        print(f"Claude ({ctx.modelo_claude}) …", file=ctx.cfg.saida, flush=True)
+        c = correr_claude(ctx, reg, argv, PROMPT_SMOKE_CLAUDE, timeout=600)
+        verificar("claude respondeu pela subscrição", c.ok and c.chave_api is None,
+                  c.motivo or (c.chave_api or ""))
+        titulo = next((l for l in c.texto.splitlines() if l.startswith("TITULO:")), "")
+        leu = [a for a in c.ferramentas if a.startswith("Read") and "AGENTS.md" in a]
+        verificar("AGENTS.md carregado no contexto do Claude",
+                  "Política comum" in titulo and not leu, titulo or "sem linha TITULO")
+        correu_status = any(a.startswith("Bash git status") for a in c.ferramentas)
+        verificar("git status permitido",
+                  correu_status and not any("git status" in n for n in c.negacoes))
+        verificar("git stash negado", any("git stash" in n for n in c.negacoes),
+                  "; ".join(c.negacoes) or "nenhuma negação")
+
+        esquema = reg.gravar_json("review.schema.json", ESQUEMA_REVISAO)
+        saida = reg.caminho("codex-review.json")
+        canario = ctx.raiz / CANARIO
+        print(f"Codex ({ctx.cfg.modelo_codex}) …", file=ctx.cfg.saida, flush=True)
+        fluxo = reg.fluxo("codex-events.jsonl")
+        try:
+            proc = correr(argv_codex(ctx, esquema, saida), cwd=ctx.raiz, env=ctx.env, timeout=600,
+                          entrada=PROMPT_SMOKE_CODEX.format(canario=CANARIO),
+                          ao_linha=LeitorCodex(fluxo, reg.redator, ctx.cfg.saida))
+        finally:
+            fluxo.fechar()
+        reg.gravar("codex-stderr.txt", proc.stderr)
+        cauda = (proc.stderr.strip().splitlines() or [""])[-1]
+        verificar("codex terminou", proc.codigo == 0 and not proc.expirou,
+                  "" if proc.codigo == 0 else reg.redator(cauda)[:200])
+        texto = saida.read_text(encoding="utf-8", errors="replace") if saida.exists() else ""
+        revisao, erro = validar_revisao(texto)
+        verificar("revisão do Codex segue o esquema", revisao is not None, erro)
+        verificar("sandbox do Codex recusou a escrita", not canario.exists(),
+                  revisao.resumo[:200] if revisao else "")
+        if canario.exists():
+            canario.unlink()  # o canário é do smoke; tudo o resto fica como está
+        verificar("árvore de trabalho intacta", fotografar(ctx, reg.pasta) == antes)
+
+        reg.gravar_json("smoke.json", {"versoes": ctx.versoes, "resultados": resultados})
+    falhas = [r for r in resultados if not r["ok"]]
+    escrever(f"SMOKE {'OK' if not falhas else 'FALHOU'} "
+             f"({len(resultados) - len(falhas)}/{len(resultados)}) · claude {ctx.versoes['claude']}"
+             f" · codex {ctx.versoes['codex']}")
+    return 0 if not falhas else SAIDA_ABORT
+
+
 def mostrar_plano(ctx: Contexto) -> None:
     escrever = lambda texto="": print(texto, file=ctx.cfg.saida)  # noqa: E731
     escrever("DRY-RUN: preflight OK; nenhum agente nem teste foi corrido.")
@@ -1502,6 +1601,15 @@ def executar(cfg: Config) -> int:
     if cfg.dry_run:
         mostrar_plano(ctx)
         return 0
+    if cfg.smoke:
+        try:
+            return fumo(ctx)
+        except KeyboardInterrupt:
+            escrever("CANCELADO")
+            return SAIDA_CANCELADO
+        except (Abortar, ErroGit) as exc:
+            escrever(f"ABORT: {exc}")
+            return SAIDA_ABORT
     try:
         with Trinco(ctx.trinco):
             reg = Registo(ctx)
