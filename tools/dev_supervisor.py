@@ -471,8 +471,485 @@ class Trinco:
 
 
 # --------------------------------------------------------------------------
-# Dry-run e ponto de entrada
+# Registo do run
 # --------------------------------------------------------------------------
+
+class FluxoRedigido:
+    """Um ficheiro escrito linha a linha, já redigido: fica evidência mesmo
+    que o run seja cancelado ou expire a meio."""
+
+    def __init__(self, caminho: Path, redator: Redator) -> None:
+        self.ficheiro = open(caminho, "a", encoding="utf-8", newline="\n")
+        self.redator = redator
+
+    def escrever(self, linha: str) -> None:
+        self.ficheiro.write(self.redator(linha) + "\n")
+        self.ficheiro.flush()
+
+    def fechar(self) -> None:
+        self.ficheiro.close()
+
+
+class Registo:
+    """A pasta do run, no git-dir da worktree.
+
+    Fora da árvore de trabalho: não aparece no git status, nunca entra num
+    commit, fica fora do alcance das ferramentas de ficheiros do Claude e
+    desaparece com `git worktree remove`. Tudo passa pelo Redator.
+    """
+
+    def __init__(self, ctx: Contexto, prefixo: str = "") -> None:
+        carimbo = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        ramo = re.sub(r"[^A-Za-z0-9._-]+", "-", ctx.ramo).strip("-")
+        raiz = ctx.git_dir / "dev-supervisor" / "runs"
+        raiz.mkdir(parents=True, exist_ok=True)
+        for n in range(100):
+            self.id = f"{carimbo}-{prefixo}{ramo}" + (f"-{n}" if n else "")
+            self.pasta = raiz / self.id
+            try:
+                self.pasta.mkdir()
+                break
+            except FileExistsError:
+                continue
+        self.redator = Redator(ctx.cfg.ambiente)
+
+    def caminho(self, nome: str) -> Path:
+        return self.pasta / nome
+
+    def gravar(self, nome: str, texto: str) -> Path:
+        destino = self.pasta / nome
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        destino.write_text(self.redator(texto), encoding="utf-8", newline="\n")
+        return destino
+
+    def gravar_json(self, nome: str, dados: object) -> Path:
+        return self.gravar(nome, json.dumps(dados, ensure_ascii=False, indent=2) + "\n")
+
+    def fluxo(self, nome: str) -> FluxoRedigido:
+        return FluxoRedigido(self.pasta / nome, self.redator)
+
+
+# --------------------------------------------------------------------------
+# Claude: implementação, em modo restrito e não interativo
+# --------------------------------------------------------------------------
+
+# Sem PowerShell, WebFetch/WebSearch, subagentes (quota) nem MCP.
+FERRAMENTAS_CLAUDE = "Read,Grep,Glob,Edit,Write,Bash"
+
+# Com --permission-prompts none, tudo o que não está aqui é negado sozinho.
+COMANDOS_PERMITIDOS = (
+    "git status", "git diff", "git log", "git show", "git ls-files", "git grep", "git rev-parse",
+    "python -m unittest", "python eval.py --triagem",
+    "LOJA_DIR=lojas/exemplo python eval.py --triagem", "LOJA_DIR=lojas/prova python eval.py --triagem",
+    "npm test", "node --test",
+)
+# Redundante com o de cima, de propósito: uma regra de negação vence qualquer
+# permissão que outra fonte de definições venha a trazer.
+COMANDOS_NEGADOS = (
+    "git push", "git commit", "git merge", "git rebase", "git reset", "git checkout",
+    "git switch", "git stash", "git branch", "git tag", "git worktree", "git clean",
+    "git restore", "git config", "git remote", "git add", "git fetch", "git pull",
+    "gh", "ssh", "scp", "curl", "wget", "wrangler", "npx", "claude", "codex",
+    "powershell", "pwsh",
+)
+
+
+def _regras_bash(comandos: tuple[str, ...]) -> list[str]:
+    return [regra for c in comandos for regra in (f"Bash({c})", f"Bash({c} *)")]
+
+
+def definicoes_claude() -> dict:
+    """As únicas definições que o Claude lê: --restricted ignora as do
+    utilizador, do projeto e locais (e com elas os hooks)."""
+    return {"permissions": {
+        "allow": _regras_bash(COMANDOS_PERMITIDOS),
+        "deny": _regras_bash(COMANDOS_NEGADOS) + [
+            "Read(./.env)", "Read(./env/**)", "Edit(./.env)", "Edit(./env/**)"],
+    }}
+
+
+def argv_claude(ctx: Contexto, definicoes: Path, nome: str,
+                modo: str = "acceptEdits") -> list[str]:
+    return [*ctx.claude, "-p",
+            "--restricted", "--tools", FERRAMENTAS_CLAUDE, "--strict-mcp-config",
+            "--settings", str(definicoes),
+            "--permission-mode", modo, "--permission-prompts", "none",
+            "--output-format", "stream-json", "--verbose",
+            "--model", ctx.modelo_claude, "--effort", ctx.cfg.esforco_claude,
+            "-n", nome]
+
+
+PROMPT_CLAUDE = """\
+# Tarefa
+
+{tarefa}
+
+# Como esta execução funciona
+
+Estás a correr sob o MRA Dev Supervisor e ninguém responde durante a execução.
+Quando terminares, o supervisor recolhe o diff, corre os testes e um reviewer
+(Codex) revê o trabalho; a decisão de integrar é humana.
+
+- Trabalha só nesta worktree e segue o AGENTS.md.
+- Não faças commits nem mexas no estado do Git (stash, branches, reset...): o
+  supervisor recolhe as alterações tal como ficam na árvore de trabalho.
+- Não faças deploy, não contactes hosts nem serviços externos, não corras o
+  eval.py sem --triagem nem scripts que leiam caixas de correio reais.
+- Comandos de shell permitidos: {permitidos}. Tudo o resto é negado
+  automaticamente; não insistas por outro caminho.
+- Se a tarefa precisar de uma decisão humana (âmbito, produto, governação,
+  produção), para e começa a mensagem final por "BLOQUEADO:" seguido da
+  decisão que falta.
+
+A tua mensagem final é lida pelo reviewer e pelo humano: diz o que mudaste
+(ficheiros), que testes correste e com que resultado, riscos e o que ficou por
+fazer.
+"""
+
+
+def prompt_claude(tarefa: str) -> str:
+    permitidos = ", ".join(f"`{c}`" for c in COMANDOS_PERMITIDOS)
+    return PROMPT_CLAUDE.format(tarefa=tarefa, permitidos=permitidos)
+
+
+@dataclass
+class DesfechoClaude:
+    ok: bool
+    motivo: str = ""
+    texto: str = ""
+    bloqueado: bool = False
+    sessao: str | None = None
+    turnos: int | None = None
+    duracao: float = 0.0
+    acoes: int = 0
+    negacoes: list[str] = field(default_factory=list)
+    chave_api: str | None = None
+
+
+def _resumo_ferramenta(nome: str, entrada: dict) -> str:
+    detalhe = (entrada.get("command") or entrada.get("file_path") or entrada.get("pattern")
+               or entrada.get("path") or "")
+    return f"{nome} {detalhe}".strip()[:110]
+
+
+class LeitorClaude:
+    """Lê o stream-json do claude: grava cada evento e guarda o que conta."""
+
+    def __init__(self, fluxo: FluxoRedigido, redator: Redator, saida: TextIO) -> None:
+        self.fluxo, self.redator, self.saida = fluxo, redator, saida
+        self.inicio: dict | None = None
+        self.resultado: dict | None = None
+        self.acoes = 0
+        self.invalidas = 0
+
+    def __call__(self, linha: str) -> None:
+        if not linha.strip():
+            return
+        self.fluxo.escrever(linha)
+        try:
+            evento = json.loads(linha)
+        except json.JSONDecodeError:
+            self.invalidas += 1
+            return
+        if not isinstance(evento, dict):
+            self.invalidas += 1
+            return
+        tipo = evento.get("type")
+        if tipo == "system" and evento.get("subtype") == "init":
+            self.inicio = evento
+        elif tipo == "result":
+            self.resultado = evento
+        elif tipo == "assistant":
+            for bloco in (evento.get("message") or {}).get("content") or []:
+                if isinstance(bloco, dict) and bloco.get("type") == "tool_use":
+                    self.acoes += 1
+                    resumo = _resumo_ferramenta(str(bloco.get("name")), bloco.get("input") or {})
+                    print(f"  claude › {self.redator(resumo)}", file=self.saida, flush=True)
+
+
+def _negacoes(resultado: dict) -> list[str]:
+    negacoes = []
+    for item in resultado.get("permission_denials") or []:
+        if isinstance(item, dict):
+            negacoes.append(_resumo_ferramenta(str(item.get("tool_name")),
+                                               item.get("tool_input") or {}))
+    return negacoes
+
+
+def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
+                  timeout: float) -> DesfechoClaude:
+    fluxo = reg.fluxo("claude-events.jsonl")
+    leitor = LeitorClaude(fluxo, reg.redator, ctx.cfg.saida)
+    aviso = lambda m: print(f"  … claude a trabalhar há {m} min", file=ctx.cfg.saida, flush=True)  # noqa: E731
+    try:
+        proc = correr(argv, cwd=ctx.raiz, env=ctx.env, timeout=timeout, entrada=prompt,
+                      ao_linha=leitor, ao_minuto=aviso)
+    finally:
+        fluxo.fechar()
+    reg.gravar("claude-stderr.txt", proc.stderr)
+    r = leitor.resultado
+    d = DesfechoClaude(ok=False, duracao=proc.duracao, acoes=leitor.acoes)
+    if leitor.inicio is not None:
+        d.sessao = leitor.inicio.get("session_id")
+        fonte = leitor.inicio.get("apiKeySource")
+        if fonte not in (None, "none"):
+            d.chave_api = str(fonte)
+    if r is not None:
+        d.texto = str(r.get("result") or "")
+        d.sessao = r.get("session_id") or d.sessao
+        d.turnos = r.get("num_turns")
+        d.negacoes = _negacoes(r)
+        reg.gravar_json("claude-result.json", r)
+    if proc.expirou:
+        d.motivo = f"timeout ao fim de {timeout / 60:.0f} min"
+    elif r is None:
+        cauda = proc.stderr.strip().splitlines()[-1:] or ["sem stderr"]
+        d.motivo = f"saiu com {proc.codigo} sem resultado ({reg.redator(cauda[0])[:160]})"
+    elif r.get("is_error") or r.get("subtype") != "success":
+        d.motivo = f"terminou com erro ({r.get('subtype')})"
+    elif proc.codigo != 0:
+        d.motivo = f"saiu com {proc.codigo}"
+    else:
+        d.ok = True
+        d.bloqueado = d.texto.lstrip().startswith("BLOQUEADO:")
+    if leitor.invalidas:
+        d.motivo = (d.motivo + "; " if d.motivo else "") + f"{leitor.invalidas} linhas inválidas"
+    return d
+
+
+def fase_claude(ctx: Contexto, reg: Registo) -> DesfechoClaude:
+    definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
+    prompt = prompt_claude(ctx.cfg.tarefa)
+    reg.gravar("claude-prompt.md", prompt)
+    argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}")
+    print(f"Claude ({ctx.modelo_claude}, {ctx.cfg.esforco_claude}) a trabalhar…",
+          file=ctx.cfg.saida, flush=True)
+    return correr_claude(ctx, reg, argv, prompt, ctx.cfg.timeout_claude)
+
+
+# --------------------------------------------------------------------------
+# Guardas e evidência depois do Claude
+# --------------------------------------------------------------------------
+
+def refs_do_ramo(ctx: Contexto) -> dict[str, str]:
+    """HEAD, branch e remote-tracking da própria branch: um commit, uma troca
+    de branch ou um push mudam pelo menos um. Só estas: outras worktrees e
+    outras sessões mexem nas restantes refs (e no stash) ao mesmo tempo."""
+    return {
+        "HEAD": ctx.git("rev-parse", "HEAD").strip(),
+        "branch": (ctx.git("symbolic-ref", "--quiet", "--short", "HEAD",
+                           aceitar_falha=True) or "").strip(),
+        "remota": ctx.git("for-each-ref", "--format=%(refname) %(objectname)",
+                          f"refs/remotes/*/{ctx.ramo}"),
+    }
+
+
+def fotografar(ctx: Contexto, pasta: Path) -> str:
+    """O SHA da árvore de trabalho inteira, ficheiros novos incluídos e
+    ignorados de fora, sem tocar no índice real: `git add -A` contra uma
+    cópia do índice e `git write-tree`."""
+    indice = pasta / "indice.tmp"
+    real = ctx.git_dir / "index"
+    try:
+        if real.exists():
+            shutil.copyfile(real, indice)
+        ctx.git("add", "-A", indice=indice)
+        return ctx.git("write-tree", indice=indice).strip()
+    finally:
+        indice.unlink(missing_ok=True)
+
+
+@dataclass
+class Evidencia:
+    arvore: str
+    ficheiros: list[str]
+    estado: str
+    diffstat: str
+    diff: str
+
+
+def recolher_evidencia(ctx: Contexto, reg: Registo) -> Evidencia:
+    arvore = fotografar(ctx, reg.pasta)
+    nomes = ctx.git("diff", "--name-only", "-z", ctx.base, arvore)
+    ev = Evidencia(
+        arvore=arvore,
+        ficheiros=[n for n in nomes.split("\0") if n],
+        estado=ctx.git("diff", "--name-status", ctx.base, arvore),
+        diffstat=ctx.git("diff", "--stat", ctx.base, arvore),
+        diff=ctx.git("diff", "--no-color", "--no-ext-diff", ctx.base, arvore),
+    )
+    reg.gravar("diff.patch", ev.diff)
+    reg.gravar("diffstat.txt", ev.diffstat)
+    reg.gravar("status.txt", ctx.git("status", "--porcelain=v1", "--untracked-files=all"))
+    return ev
+
+
+# Mexer aqui é decisão humana mesmo com APPROVE: governação (AGENTS.md exige
+# aprovação registável para regras normativas), CI, deploy, migrations (porta
+# de sentido único), dependências, configuração dos agentes e o próprio
+# supervisor.
+CAMINHOS_SENSIVEIS = ("AGENTS.md", "CLAUDE.md", "docs/project-memory/ROADMAP.md",
+                      ".gitattributes", ".gitignore", "requirements.txt")
+PASTAS_SENSIVEIS = ("docs/decisoes/", ".github/", "deploy/", ".claude/", ".codex/",
+                    ".agents/", "tools/")
+_PADRAO_SENSIVEL = re.compile(r"(^|/)(migrations/|package(-lock)?\.json$)")
+
+
+def caminhos_sensiveis(ficheiros: list[str]) -> list[str]:
+    return [f for f in ficheiros
+            if f in CAMINHOS_SENSIVEIS or f.startswith(PASTAS_SENSIVEIS)
+            or _PADRAO_SENSIVEL.search(f)]
+
+
+def segredos_no_diff(diff: str, redator: Redator) -> list[str]:
+    """Ficheiros com linhas acrescentadas que parecem segredo. Um falso
+    positivo custa uma decisão humana; um verdadeiro não pode sair para o
+    Codex."""
+    achados: list[str] = []
+    ficheiro = "?"
+    for linha in diff.splitlines():
+        if linha.startswith("+++ "):
+            ficheiro = linha[6:] if linha.startswith("+++ b/") else linha[4:]
+        elif linha.startswith("+") and redator.encontra(linha) and ficheiro not in achados:
+            achados.append(ficheiro)
+    return achados
+
+
+# --------------------------------------------------------------------------
+# Decisão e relatório
+# --------------------------------------------------------------------------
+
+@dataclass
+class Desfecho:
+    """O que o run apurou. O supervisor só agrava: a decisão final é a mais
+    grave entre as que impôs e a do reviewer, e sem review não há APPROVE."""
+
+    imposicoes: list[tuple[str, str]] = field(default_factory=list)
+    alertas: list[str] = field(default_factory=list)
+    claude: DesfechoClaude | None = None
+    evidencia: Evidencia | None = None
+    codex_motivo: str = ""
+    cancelado: bool = False
+    inicio: float = field(default_factory=time.monotonic)
+
+    def impor(self, decisao: str, motivo: str) -> None:
+        self.imposicoes.append((decisao, motivo))
+
+    def decisao(self) -> str:
+        decisoes = [d for d, _ in self.imposicoes]
+        decisoes.append("HUMAN")
+        return max(decisoes, key=ORDEM.__getitem__)
+
+
+def _duracao(segundos: float) -> str:
+    minutos, seg = divmod(int(segundos), 60)
+    return f"{minutos}m{seg:02d}s"
+
+
+def relatorio(ctx: Contexto, reg: Registo, d: Desfecho) -> str:
+    final = "CANCELADO" if d.cancelado else d.decisao()
+    linhas = [f"# MRA Dev Supervisor — {reg.id}", "", f"**Decisão final: {final}**", ""]
+    for decisao, motivo in d.imposicoes:
+        linhas.append(f"- supervisor → {decisao}: {motivo}")
+    linhas.append(f"- Codex: não corrido ({d.codex_motivo or 'run interrompido'})")
+    linhas += ["", f"Branch `{ctx.ramo}` · base `{ctx.base[:12]}` · "
+                   f"duração {_duracao(time.monotonic() - d.inicio)}"]
+
+    c = d.claude
+    linhas += ["", f"## Claude ({ctx.modelo_claude}, {ctx.cfg.esforco_claude})", ""]
+    if c is None:
+        linhas.append("Não chegou a correr.")
+    else:
+        estado = "concluído" if c.ok else f"falhou: {c.motivo}"
+        linhas.append(f"{estado} · {_duracao(c.duracao)} · {c.turnos or '?'} turnos · "
+                      f"{c.acoes} ações · {len(c.negacoes)} negadas")
+        for negacao in c.negacoes[:15]:
+            linhas.append(f"- negado: `{negacao}`")
+        if c.texto:
+            linhas += ["", "Mensagem final (afirmação do implementador, não verificada):", ""]
+            linhas += [f"> {l}" for l in c.texto.strip()[:3000].splitlines()]
+
+    ev = d.evidencia
+    if ev is not None:
+        linhas += ["", f"## Alterações ({len(ev.ficheiros)} ficheiros)", "", "```",
+                   ev.estado.rstrip(), "", ev.diffstat.rstrip(), "```"]
+
+    if d.alertas:
+        linhas += ["", "## Alertas", ""] + [f"- {a}" for a in d.alertas]
+
+    linhas += ["", "## Próximo passo", "",
+               "Nada foi commitado, enviado, integrado ou publicado. A decisão é tua.",
+               "As alterações do Claude ficam na árvore de trabalho; o supervisor nunca as reverte.",
+               "", f"Evidência: {reg.pasta}"]
+    return "\n".join(linhas) + "\n"
+
+
+def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
+    texto = relatorio(ctx, reg, d)
+    reg.gravar("report.md", texto)
+    final = "CANCELADO" if d.cancelado else d.decisao()
+    c = d.claude
+    reg.gravar_json("run.json", {
+        "id": reg.id, "worktree": str(ctx.raiz), "branch": ctx.ramo, "base": ctx.base,
+        "versoes": ctx.versoes, "removidas_do_ambiente": ctx.removidas,
+        "modelos": {"claude": ctx.modelo_claude, "esforco_claude": ctx.cfg.esforco_claude,
+                    "codex": ctx.cfg.modelo_codex, "esforco_codex": ctx.cfg.esforco_codex,
+                    "complexa": ctx.cfg.complexa},
+        "claude": None if c is None else {
+            "ok": c.ok, "motivo": c.motivo, "sessao": c.sessao, "turnos": c.turnos,
+            "duracao_s": round(c.duracao, 1), "acoes": c.acoes, "negacoes": c.negacoes,
+            "bloqueado": c.bloqueado, "chave_api": c.chave_api},
+        "ficheiros": d.evidencia.ficheiros if d.evidencia else [],
+        "imposicoes": d.imposicoes, "alertas": d.alertas, "codex_motivo": d.codex_motivo,
+        "decisao": final,
+    })
+    print("", file=ctx.cfg.saida)
+    print(reg.redator(texto), file=ctx.cfg.saida, flush=True)
+    return SAIDA_CANCELADO if d.cancelado else CODIGOS_SAIDA[final]
+
+
+# --------------------------------------------------------------------------
+# O run
+# --------------------------------------------------------------------------
+
+def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
+    reg.gravar("task.md", ctx.cfg.tarefa + "\n")
+    antes = refs_do_ramo(ctx)
+    d.claude = fase_claude(ctx, reg)
+    if not d.claude.ok:
+        d.impor("HUMAN", f"o Claude falhou: {d.claude.motivo}")
+        d.codex_motivo = "o Claude não terminou"
+        return
+    depois = refs_do_ramo(ctx)
+    mexidas = [nome for nome in antes if antes[nome] != depois[nome]]
+    if mexidas:
+        d.impor("HUMAN", f"o Claude mexeu no Git ({', '.join(mexidas)}); nada foi revisto")
+        d.codex_motivo = "estado do Git alterado"
+        return
+    if d.claude.motivo:
+        d.alertas.append(f"stream do Claude: {d.claude.motivo}")
+    if d.claude.chave_api:
+        d.impor("HUMAN", f"o Claude autenticou-se por chave de API ({d.claude.chave_api})")
+    d.evidencia = recolher_evidencia(ctx, reg)
+    if not d.evidencia.ficheiros:
+        d.impor("HUMAN", "o Claude não alterou nenhum ficheiro")
+        d.codex_motivo = "sem alterações"
+        return
+    if d.claude.bloqueado:
+        d.impor("HUMAN", "o Claude parou à espera de uma decisão humana (BLOQUEADO)")
+        d.codex_motivo = "tarefa bloqueada"
+        return
+    sensiveis = caminhos_sensiveis(d.evidencia.ficheiros)
+    if sensiveis:
+        d.impor("HUMAN", "toca em caminhos sensíveis: " + ", ".join(sensiveis[:10]))
+    suspeitos = segredos_no_diff(d.evidencia.diff, reg.redator)
+    if suspeitos:
+        d.impor("HUMAN", "possível segredo em " + ", ".join(suspeitos[:10])
+                + ": o diff não sai para o Codex")
+        d.codex_motivo = "possível segredo no diff"
+        return
+    d.codex_motivo = "review ainda não ligada nesta versão"
+
 
 def mostrar_plano(ctx: Contexto) -> None:
     escrever = lambda texto="": print(texto, file=ctx.cfg.saida)  # noqa: E731
@@ -485,6 +962,14 @@ def mostrar_plano(ctx: Contexto) -> None:
              f"modelo {ctx.cfg.modelo_codex}, esforço {ctx.cfg.esforco_codex}")
     for alerta in ctx.alertas:
         escrever(f"  alerta:   {alerta}")
+    escrever("")
+    escrever("Comando do Claude (prompt por stdin):")
+    escrever("  " + " ".join(argv_claude(ctx, Path("<run>/claude-settings.json"),
+                                         "mra-supervisor <run>")))
+    escrever("claude-settings.json:")
+    escrever(json.dumps(definicoes_claude(), ensure_ascii=False, indent=2))
+    escrever("Prompt do Claude:")
+    escrever(prompt_claude(ctx.cfg.tarefa))
 
 
 def executar(cfg: Config) -> int:
@@ -497,8 +982,23 @@ def executar(cfg: Config) -> int:
     if cfg.dry_run:
         mostrar_plano(ctx)
         return 0
-    escrever("Nesta versão só existe --dry-run.")
-    return SAIDA_USO
+    try:
+        with Trinco(ctx.trinco):
+            reg = Registo(ctx)
+            d = Desfecho(alertas=list(ctx.alertas))
+            escrever(f"Run {reg.id} · evidência em {reg.pasta}")
+            try:
+                fluxo(ctx, reg, d)
+            except KeyboardInterrupt:
+                d.cancelado = True
+            except Exception as exc:  # defeito do supervisor: decide um humano
+                d.impor("HUMAN", f"erro interno do supervisor: {exc!r}")
+                if not d.codex_motivo:
+                    d.codex_motivo = "erro interno"
+            return terminar(ctx, reg, d)
+    except Abortar as exc:
+        escrever(f"ABORT: {exc}")
+        return SAIDA_ABORT
 
 
 def main(argv: list[str] | None = None) -> int:

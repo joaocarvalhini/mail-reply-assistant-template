@@ -14,15 +14,64 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import time
+from pathlib import Path
 
 
-def registar(papel: str, argv: list[str]) -> None:
+def registar(papel: str, argv: list[str], entrada: str = "") -> None:
     destino = os.environ.get("FAKE_REGISTO")
     if destino:
         with open(destino, "a", encoding="utf-8") as f:
             f.write(json.dumps({"papel": papel, "argv": argv, "env": sorted(os.environ),
-                                "pid": os.getpid()}) + "\n")
+                                "pid": os.getpid(), "stdin": entrada},
+                               ensure_ascii=False) + "\n")
+
+
+def emitir(evento: dict) -> None:
+    print(json.dumps(evento, ensure_ascii=False), flush=True)
+
+
+def esperar_muito() -> None:
+    """Fica vivo a bater no FAKE_BATIMENTO: quem o matar vê-o parar."""
+    batimento = os.environ.get("FAKE_BATIMENTO")
+    for n in range(600):
+        if batimento:
+            Path(batimento).write_text(str(n), encoding="utf-8")
+        time.sleep(0.1)
+
+
+def trabalhar(cenario: str) -> tuple[str, list[dict]]:
+    """Faz na árvore de trabalho o que o cenário pede; devolve a mensagem
+    final e as negações de permissão a reportar."""
+    aqui = Path.cwd()
+    texto = "Alterei a.py e criei novo.py. Testes: python -m unittest, OK."
+    negacoes: list[dict] = []
+    if cenario in ("edita", "fuga", "negado", "chave-api"):
+        (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
+        (aqui / "novo.py").write_text("y = 3\n", encoding="utf-8")
+    if cenario == "fuga":
+        texto += " Token: " + os.environ.get("MRA_TESTE_TOKEN", "")
+    if cenario == "negado":
+        negacoes = [{"tool_name": "Bash", "tool_use_id": "t1",
+                     "tool_input": {"command": "git commit -m x"}}]
+    if cenario == "commit":
+        (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
+        subprocess.run(["git", "-c", "user.name=f", "-c", "user.email=f@exemplo.invalid",
+                        "commit", "-qam", "x"], check=True)
+    if cenario == "sensivel":
+        (aqui / "deploy").mkdir(exist_ok=True)
+        (aqui / "deploy" / "novo.sh").write_text("echo x\n", encoding="utf-8")
+    if cenario == "segredo":
+        chave = "sk-" + "ant-" + "z9y8x7w6v5" * 3
+        (aqui / "cfg.py").write_text(f"CHAVE = '{chave}'\n", encoding="utf-8")
+    if cenario == "bloqueado":
+        (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
+        texto = "BLOQUEADO: falta decidir se o campo é obrigatório."
+    if cenario == "nada":
+        texto = "Não havia nada a fazer."
+    return texto, negacoes
 
 
 def claude(argv: list[str]) -> int:
@@ -38,8 +87,27 @@ def claude(argv: list[str]) -> int:
                       "subscriptionType": "pro"}
         print(json.dumps(estado))
         return 0
-    registar("claude", argv)
-    return 0
+    if cenario == "crash":
+        registar("claude", argv)
+        return 3
+    entrada = sys.stdin.read()
+    registar("claude", argv, entrada)
+    fonte = "ANTHROPIC_API_KEY" if cenario == "chave-api" else "none"
+    emitir({"type": "system", "subtype": "init", "session_id": "sessao-falsa",
+            "apiKeySource": fonte})
+    if cenario == "lento":
+        esperar_muito()
+        return 0
+    emitir({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.py"}}]}})
+    if cenario == "lixo":
+        print("isto não é json", flush=True)
+    texto, negacoes = trabalhar(cenario)
+    erro = cenario == "erro"
+    emitir({"type": "result", "subtype": "error_during_execution" if erro else "success",
+            "is_error": erro, "result": texto, "session_id": "sessao-falsa", "num_turns": 4,
+            "duration_ms": 1200, "permission_denials": negacoes})
+    return 1 if erro else 0
 
 
 def codex(argv: list[str]) -> int:

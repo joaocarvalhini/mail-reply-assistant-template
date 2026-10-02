@@ -10,6 +10,7 @@ atual sem a marca do supervisor: estes testes também correm dentro de um run
 
 from __future__ import annotations
 
+import _thread
 import io
 import json
 import os
@@ -18,6 +19,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -205,6 +208,150 @@ class Preflight(Base):
         (pasta / "codex.cmd").write_text("@echo off\n", encoding="utf-8")
         with self.assertRaises(ds.Abortar):
             ds.resolver_executavel("codex", None, {"PATH": str(pasta), "PATHEXT": ".EXE;.CMD"})
+
+
+class Run(Base):
+    """Runs completos contra agentes falsos."""
+
+    def correr_run(self, **kw) -> int:
+        return ds.executar(self.cfg(**kw))
+
+    def pasta_do_run(self) -> Path:
+        runs = list((self.git_dir() / "dev-supervisor" / "runs").iterdir())
+        self.assertEqual(len(runs), 1)
+        return runs[0]
+
+    def relatorio(self) -> str:
+        return (self.pasta_do_run() / "report.md").read_text(encoding="utf-8")
+
+    def run_json(self) -> dict:
+        return json.loads((self.pasta_do_run() / "run.json").read_text(encoding="utf-8"))
+
+    def todo_o_registo(self) -> str:
+        return "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                         for p in self.pasta_do_run().rglob("*") if p.is_file())
+
+    def assertHumano(self, codigo: int, texto: str, codex_corre: bool = False) -> None:
+        self.assertEqual(codigo, ds.CODIGOS_SAIDA["HUMAN"], self.saida.getvalue())
+        self.assertIn(texto, self.relatorio())
+        if not codex_corre:
+            self.assertEqual(self.invocacoes("codex"), [], "o Codex não podia ter corrido")
+        self.assertFalse((self.git_dir() / "dev-supervisor.lock").exists())
+
+    def assertParou(self, batimento: Path) -> None:
+        antes = batimento.read_text(encoding="utf-8")
+        time.sleep(0.6)
+        self.assertEqual(batimento.read_text(encoding="utf-8"), antes, "o agente ficou vivo")
+
+
+class FaseClaude(Run):
+    def test_flags_restritas_definicoes_e_ambiente(self) -> None:
+        self.env["ANTHROPIC_API_KEY"] = "chave-falsa-123456"
+        self.correr_run()
+        [inv] = self.invocacoes("claude")
+        argv = inv["argv"]
+        for flag in ("-p", "--restricted", "--strict-mcp-config", "--verbose"):
+            self.assertIn(flag, argv)
+        valor = lambda flag: argv[argv.index(flag) + 1]  # noqa: E731
+        self.assertEqual(valor("--permission-prompts"), "none")
+        self.assertEqual(valor("--permission-mode"), "acceptEdits")
+        self.assertEqual(valor("--tools"), "Read,Grep,Glob,Edit,Write,Bash")
+        self.assertEqual(valor("--model"), "sonnet")
+        self.assertEqual(valor("--output-format"), "stream-json")
+        self.assertEqual([a for a in argv if "dangerously" in a or a == "--bare"], [])
+        definicoes = json.loads(Path(valor("--settings")).read_text(encoding="utf-8"))
+        self.assertIn("Bash(git push *)", definicoes["permissions"]["deny"])
+        self.assertIn("Bash(python -m unittest *)", definicoes["permissions"]["allow"])
+        self.assertNotIn("ANTHROPIC_API_KEY", inv["env"])
+        self.assertIn(ds.MARCA_ATIVO, inv["env"])
+
+    def test_tarefa_chega_intacta_por_stdin(self) -> None:
+        tarefa = 'Corrige "isto" — ação com acentos & <símbolos> %PATH%'
+        self.correr_run(tarefa=tarefa)
+        [inv] = self.invocacoes("claude")
+        self.assertIn(tarefa, inv["stdin"])
+        self.assertNotIn(tarefa, " ".join(inv["argv"]))
+
+    def test_evidencia_inclui_ficheiros_novos_sem_tocar_no_indice(self) -> None:
+        self.correr_run()
+        self.assertEqual(git(self.wt, "status", "--porcelain").splitlines(),
+                         [" M a.py", "?? novo.py"])
+        diff = (self.pasta_do_run() / "diff.patch").read_text(encoding="utf-8")
+        self.assertIn("+x = 2", diff)
+        self.assertIn("+y = 3", diff)
+        self.assertEqual(self.run_json()["ficheiros"], ["a.py", "novo.py"])
+
+    def test_claude_com_erro(self) -> None:
+        self.env["FAKE_CLAUDE"] = "erro"
+        self.assertHumano(self.correr_run(), "o Claude falhou")
+
+    def test_claude_que_rebenta_sem_resultado(self) -> None:
+        self.env["FAKE_CLAUDE"] = "crash"
+        self.assertHumano(self.correr_run(), "saiu com 3 sem resultado")
+
+    def test_claude_lento_expira_e_morre(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+        self.assertHumano(self.correr_run(timeout_claude=2), "timeout")
+        self.assertParou(batimento)
+
+    def test_claude_que_faz_commit(self) -> None:
+        self.env["FAKE_CLAUDE"] = "commit"
+        self.assertHumano(self.correr_run(), "mexeu no Git (HEAD)")
+
+    def test_sem_alteracoes(self) -> None:
+        self.env["FAKE_CLAUDE"] = "nada"
+        self.assertHumano(self.correr_run(), "não alterou nenhum ficheiro")
+
+    def test_bloqueado(self) -> None:
+        self.env["FAKE_CLAUDE"] = "bloqueado"
+        self.assertHumano(self.correr_run(), "BLOQUEADO")
+
+    def test_caminho_sensivel_obriga_a_decisao_humana(self) -> None:
+        self.env["FAKE_CLAUDE"] = "sensivel"
+        self.assertHumano(self.correr_run(), "caminhos sensíveis: deploy/novo.sh", codex_corre=True)
+
+    def test_segredo_no_diff_nao_sai_nem_fica_no_registo(self) -> None:
+        self.env["FAKE_CLAUDE"] = "segredo"
+        self.assertHumano(self.correr_run(), "possível segredo em cfg.py")
+        self.assertNotIn("z9y8x7w6v5", self.todo_o_registo())
+
+    def test_segredo_do_ambiente_e_redigido_em_disco_e_na_consola(self) -> None:
+        self.env.update(FAKE_CLAUDE="fuga", MRA_TESTE_TOKEN="valor-secreto-do-teste-123")
+        self.correr_run()
+        self.assertNotIn("valor-secreto-do-teste-123", self.todo_o_registo())
+        self.assertNotIn("valor-secreto-do-teste-123", self.saida.getvalue())
+        self.assertIn(ds.REDIGIDO, self.relatorio())
+
+    def test_chave_de_api_no_arranque_do_claude(self) -> None:
+        self.env["FAKE_CLAUDE"] = "chave-api"
+        self.assertHumano(self.correr_run(), "chave de API (ANTHROPIC_API_KEY)", codex_corre=True)
+
+    def test_negacoes_aparecem_no_relatorio(self) -> None:
+        self.env["FAKE_CLAUDE"] = "negado"
+        self.correr_run()
+        self.assertIn("negado: `Bash git commit -m x`", self.relatorio())
+
+    def test_linhas_invalidas_no_stream_ficam_como_alerta(self) -> None:
+        self.env["FAKE_CLAUDE"] = "lixo"
+        self.correr_run()
+        self.assertIn("1 linhas inválidas", self.relatorio())
+
+    def test_ctrl_c_mata_o_claude_e_liberta_o_trinco(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+
+        def interromper_quando_o_claude_bater() -> None:
+            for _ in range(300):
+                if batimento.exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=interromper_quando_o_claude_bater, daemon=True).start()
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
+        self.assertIn("CANCELADO", self.relatorio())
+        self.assertFalse((self.git_dir() / "dev-supervisor.lock").exists())
+        self.assertParou(batimento)
 
 
 if __name__ == "__main__":
