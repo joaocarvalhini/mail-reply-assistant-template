@@ -123,6 +123,34 @@ def codex(argv: list[str]) -> int:
     return 0
 
 
+def suite(comportamento: str) -> int:
+    """Uma suite de testes falsa. `novo.py` só existe depois do Claude: é
+    assim que a mesma suite passa na baseline e parte depois."""
+    depois = Path("novo.py").exists()
+    print(f"novo={depois}")
+    if comportamento == "parte-com-novo" and depois:
+        print("FAIL: test_quebra (m.C.test_quebra)", file=sys.stderr)
+        return 1
+    if comportamento == "falha-velha":
+        print("FAIL: test_velho (m.C.test_velho)", file=sys.stderr)
+        return 1
+    if comportamento == "tap-parte":
+        print("TAP version 13")
+        print("not ok 1 - quebra" if depois else "ok 1 - quebra")
+        return 1 if depois else 0
+    if (comportamento == "suja" and depois) or comportamento == "suja-sempre":
+        Path("lixo.txt").write_text("x", encoding="utf-8")
+    if comportamento == "infra":
+        print("Traceback (most recent call last): ImportError", file=sys.stderr)
+        return 2
+    if comportamento == "lento-com-novo" and depois:
+        esperar_muito()
+    print("OK")
+    return 0
+
+
 if __name__ == "__main__":
     papel, resto = sys.argv[1], sys.argv[2:]
+    if papel == "suite":
+        sys.exit(suite(resto[0]))
     sys.exit(claude(resto) if papel == "claude" else codex(resto))

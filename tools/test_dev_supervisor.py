@@ -38,6 +38,10 @@ def git(cwd: Path, *args: str) -> str:
     return p.stdout
 
 
+def suite(nome: str, comportamento: str, **kw) -> ds.Suite:
+    return ds.Suite(nome, [sys.executable, str(FAKE), "suite", comportamento], **kw)
+
+
 def apagar(caminho: Path) -> None:
     def tratar(funcao, alvo, _exc) -> None:
         os.chmod(alvo, stat.S_IWRITE)
@@ -72,7 +76,8 @@ class Base(unittest.TestCase):
     def cfg(self, **kw) -> ds.Config:
         opcoes = dict(repo=self.wt, ambiente=self.env, tarefa="Tarefa de teste", saida=self.saida,
                       claude_cmd=[sys.executable, str(FAKE), "claude"],
-                      codex_cmd=[sys.executable, str(FAKE), "codex"])
+                      codex_cmd=[sys.executable, str(FAKE), "codex"],
+                      suites=[suite("verde", "verde")])
         opcoes.update(kw)
         return ds.Config(**opcoes)
 
@@ -119,6 +124,34 @@ class Pecas(unittest.TestCase):
         for nome in ds.VARIAVEIS_DE_FATURACAO:
             self.assertNotIn(nome, env)
         self.assertEqual(env[ds.MARCA_ATIVO], "1")
+
+    def test_falhas_lidas_do_unittest_do_tap_e_do_codigo(self) -> None:
+        unittest_saida = ("FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\n"
+                          "Ran 2 tests\nFAILED (failures=1, errors=1)\n")
+        self.assertEqual(ds.falhas_na_saida("unittest", unittest_saida, 1),
+                         {"test_a (m.C.test_a)", "test_b (m.C.test_b)"})
+        tap = "TAP version 13\nok 1 - passa\n    not ok 1 - sub\nnot ok 2 - parte # duração\n"
+        self.assertEqual(ds.falhas_na_saida("tap", tap, 1), {"sub", "parte # duração"})
+        self.assertEqual(ds.falhas_na_saida("codigo", "", 1), {"saiu com 1"})
+        self.assertEqual(ds.falhas_na_saida("codigo", "", 0), set())
+
+    def test_falhas_sem_baseline_contam_todas(self) -> None:
+        depois = {"s": ds.ResultadoSuite("s", "falhou", 1, {"t1", "t2"}),
+                  "g": ds.ResultadoSuite("g", "falhou", 1, {"t3"})}
+        baseline = {"s": ds.ResultadoSuite("s", "falhou", 1, {"t1"})}
+        a = ds.analisar_testes(baseline, depois)
+        self.assertEqual(a.novas, {"s": {"t2"}, "g": {"t3"}})
+        self.assertEqual(a.preexistentes, {"s": {"t1"}})
+
+    def test_test_x_por_modulo_da_raiz(self) -> None:
+        with tempfile.TemporaryDirectory() as pasta:
+            raiz = Path(pasta)
+            for nome in ("test_sincronizar.py", "test_assistente.py"):
+                (raiz / nome).write_text("", encoding="utf-8")
+            suites = ds.suites_por_modulo(
+                ["sincronizar.py", "assistente.py", "nucleo/x.py", "test_sincronizar.py", "sem.py"],
+                raiz, "python")
+        self.assertEqual([s.nome for s in suites], ["test_sincronizar"])
 
     def test_redator_tira_valores_do_ambiente_e_formatos_de_chave(self) -> None:
         chave = "sk-" + "ant-" + "a1b2c3d4e5" * 3
@@ -352,6 +385,59 @@ class FaseClaude(Run):
         self.assertIn("CANCELADO", self.relatorio())
         self.assertFalse((self.git_dir() / "dev-supervisor.lock").exists())
         self.assertParou(batimento)
+
+
+class FaseTestes(Run):
+    def imposicoes(self, decisao: str) -> list[str]:
+        return [motivo for d, motivo in self.run_json()["imposicoes"] if d == decisao]
+
+    def test_baseline_corre_antes_do_claude_e_depois_outra_vez(self) -> None:
+        self.correr_run(suites=[suite("s", "verde")])
+        pasta = self.pasta_do_run()
+        self.assertIn("novo=False", (pasta / "testes/baseline/s.log").read_text(encoding="utf-8"))
+        self.assertIn("novo=True", (pasta / "testes/depois/s.log").read_text(encoding="utf-8"))
+
+    def test_falha_nova_impoe_revise(self) -> None:
+        self.correr_run(suites=[suite("s", "parte-com-novo")])
+        self.assertEqual(self.imposicoes("REVISE"), ["1 falhas novas nos testes (s)"])
+        self.assertIn("falhas novas: test_quebra (m.C.test_quebra)", self.relatorio())
+
+    def test_falha_tap_nova_impoe_revise(self) -> None:
+        self.correr_run(suites=[suite("t", "tap-parte", formato="tap")])
+        self.assertEqual(self.imposicoes("REVISE"), ["1 falhas novas nos testes (t)"])
+
+    def test_falha_pre_existente_nao_conta_como_nova(self) -> None:
+        self.correr_run(suites=[suite("s", "falha-velha")])
+        self.assertEqual(self.imposicoes("REVISE"), [])
+        self.assertIn("pré-existentes (já na baseline): test_velho", self.relatorio())
+
+    def test_testes_que_alteram_a_arvore(self) -> None:
+        self.correr_run(suites=[suite("s", "suja")])
+        self.assertIn("os testes alteraram a árvore de trabalho", self.imposicoes("HUMAN"))
+
+    def test_baseline_que_nao_corre_aborta_antes_do_claude(self) -> None:
+        codigo = self.correr_run(suites=[suite("s", "infra")])
+        self.assertEqual(codigo, ds.SAIDA_ABORT, self.saida.getvalue())
+        self.assertIn("a baseline não corre", self.saida.getvalue())
+        self.assertEqual(self.invocacoes("claude"), [])
+        self.assertFalse((self.git_dir() / "dev-supervisor.lock").exists())
+
+    def test_baseline_que_suja_a_arvore_aborta(self) -> None:
+        self.assertEqual(self.correr_run(suites=[suite("s", "suja-sempre")]), ds.SAIDA_ABORT)
+        self.assertIn("baseline alteraram", self.saida.getvalue())
+        self.assertEqual(self.invocacoes("claude"), [])
+
+    def test_timeout_de_uma_suite(self) -> None:
+        self.correr_run(suites=[suite("s", "lento-com-novo")], timeout_testes=2)
+        self.assertEqual(len([m for m in self.imposicoes("HUMAN") if "s: timeout" in m]), 1)
+
+    def test_gatilhos_e_suites_por_verificar(self) -> None:
+        self.correr_run(suites=[suite("s", "verde"),
+                                suite("docs", "verde", gatilho=r"^docs/"),
+                                suite("ui", "verde", gatilho=r"^novo", requer="nao-existe")])
+        self.assertFalse((self.pasta_do_run() / "testes/depois/docs.log").exists())
+        self.assertIn("testes por verificar — ui: por-verificar (falta nao-existe)",
+                      self.imposicoes("HUMAN"))
 
 
 if __name__ == "__main__":

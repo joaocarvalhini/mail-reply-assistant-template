@@ -300,9 +300,11 @@ class Config:
     timeout_claude: float = 1800
     timeout_codex: float = 900
     timeout_testes: float = 900
-    # Injeção para testes: comandos dos agentes (None = resolver no PATH).
+    # Injeção para testes: comandos dos agentes (None = resolver no PATH) e
+    # suites (None = as do repositório, mais test_X.py por módulo alterado).
     claude_cmd: list[str] | None = None
     codex_cmd: list[str] | None = None
+    suites: list[Suite] | None = None
     saida: TextIO = field(default_factory=lambda: sys.stdout)
 
 
@@ -320,6 +322,7 @@ class Contexto:
     codex: list[str]
     versoes: dict[str, str]
     modelo_claude: str
+    suites: list[Suite]
     alertas: list[str] = field(default_factory=list)
 
     @property
@@ -442,7 +445,9 @@ def preflight(cfg: Config) -> Contexto:
     ctx = Contexto(cfg=cfg, raiz=raiz, git_dir=git_dir, ramo=ramo,
                    base=git("rev-parse", "HEAD").strip(), git=git, env=env,
                    removidas=removidas, claude=claude, codex=codex, versoes=versoes,
-                   modelo_claude=modelo)
+                   modelo_claude=modelo,
+                   suites=cfg.suites if cfg.suites is not None
+                   else suites_do_repositorio(sys.executable))
     for nome, versao in versoes.items():
         if versao != VERSOES_VALIDADAS[nome]:
             ctx.alertas.append(f"{nome} {versao} não é a versão validada "
@@ -816,6 +821,156 @@ def segredos_no_diff(diff: str, redator: Redator) -> list[str]:
 
 
 # --------------------------------------------------------------------------
+# Testes: allowlist fixa, comparada com a baseline
+# --------------------------------------------------------------------------
+
+@dataclass
+class Suite:
+    nome: str
+    argv: list[str]
+    pasta: str = "."            # relativa à raiz da worktree
+    env: dict[str, str] = field(default_factory=dict)
+    formato: str = "unittest"   # unittest | tap | codigo (só o código de saída)
+    gatilho: str | None = None  # regex sobre os caminhos alterados; None = corre sempre
+    requer: str | None = None   # sem este caminho, a suite fica por verificar
+
+
+# As suites Python da CI (.github/workflows/testes.yml): sem rede nem
+# credenciais, desenhadas para correr em qualquer lado.
+CI_PYTHON = ("test_assistente", "test_shopify", "test_descoberta")
+
+
+def suites_do_repositorio(python: str) -> list[Suite]:
+    """O que a CI corre (menos o build do app/ui, que pede `npm ci`), mais
+    suites que só correm quando os seus caminhos mudam.
+
+    Uma lista fechada, nunca descoberta: um teste de outra suite já chegou a
+    fazer ssh a um host real. O app/ui nunca instala dependências sozinho;
+    sem node_modules fica por verificar e a decisão é humana.
+    """
+    npm = shutil.which("npm") or "npm"
+    return [
+        Suite("python", [python, "-m", "unittest", *CI_PYTHON]),
+        Suite("eval-exemplo", [python, "eval.py", "--triagem"],
+              env={"LOJA_DIR": "lojas/exemplo"}, formato="codigo"),
+        Suite("eval-prova", [python, "eval.py", "--triagem"],
+              env={"LOJA_DIR": "lojas/prova"}, formato="codigo"),
+        Suite("app", [npm, "test"], pasta="app", formato="tap"),
+        Suite("website", [npm, "test"], pasta="website", formato="tap", gatilho=r"^website/"),
+        Suite("app-ui", [npm, "test"], pasta="app/ui", formato="tap", gatilho=r"^app/ui/",
+              requer="app/ui/node_modules"),
+        Suite("dev-supervisor", [python, "-m", "unittest", "discover", "-s", "tools"],
+              gatilho=r"^tools/"),
+    ]
+
+
+def suites_por_modulo(ficheiros: list[str], raiz: Path, python: str) -> list[Suite]:
+    """Um X.py da raiz alterado traz o seu test_X.py, se existir e a CI não o
+    correr já."""
+    modulos: list[str] = []
+    for f in ficheiros:
+        if "/" in f or not f.endswith(".py"):
+            continue
+        nome = f[:-3]
+        modulo = nome if nome.startswith("test_") else f"test_{nome}"
+        if modulo not in CI_PYTHON and modulo not in modulos and (raiz / f"{modulo}.py").is_file():
+            modulos.append(modulo)
+    return [Suite(m, [python, "-m", "unittest", m], gatilho=r"$^") for m in modulos]
+
+
+@dataclass
+class ResultadoSuite:
+    nome: str
+    estado: str  # ok | falhou | erro | timeout | por-verificar
+    codigo: int | None = None
+    falhas: set[str] = field(default_factory=set)
+    duracao: float = 0.0
+    detalhe: str = ""
+
+
+_FALHA_UNITTEST = re.compile(r"^(?:FAIL|ERROR): (.+?)\s*$", re.MULTILINE)
+_FALHA_TAP = re.compile(r"^\s*not ok \d+ - (.+?)\s*$", re.MULTILINE)
+
+
+def falhas_na_saida(formato: str, saida: str, codigo: int | None) -> set[str]:
+    if formato == "unittest":
+        return set(_FALHA_UNITTEST.findall(saida))
+    if formato == "tap":
+        return set(_FALHA_TAP.findall(saida))
+    return {f"saiu com {codigo}"} if codigo else set()
+
+
+def correr_suite(ctx: Contexto, reg: Registo, suite: Suite, fase: str) -> ResultadoSuite:
+    if suite.requer and not (ctx.raiz / suite.requer).exists():
+        return ResultadoSuite(suite.nome, "por-verificar", detalhe=f"falta {suite.requer}")
+    try:
+        p = correr(suite.argv, cwd=ctx.raiz / suite.pasta, env={**ctx.env, **suite.env},
+                   timeout=ctx.cfg.timeout_testes)
+    except OSError as exc:
+        return ResultadoSuite(suite.nome, "erro", detalhe=f"não arrancou: {exc}")
+    saida = p.stdout + p.stderr
+    reg.gravar(f"testes/{fase}/{suite.nome}.log", saida)
+    r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao)
+    if p.expirou:
+        r.estado, r.detalhe = "timeout", f"mais de {ctx.cfg.timeout_testes:.0f}s"
+    elif p.codigo != 0:
+        r.falhas = falhas_na_saida(suite.formato, saida, p.codigo)
+        if r.falhas:
+            r.estado = "falhou"
+        else:
+            cauda = saida.strip().splitlines()[-1:] or ["sem saída"]
+            r.estado, r.detalhe = "erro", f"saiu com {p.codigo}: {reg.redator(cauda[0])[:160]}"
+    return r
+
+
+def correr_suites(ctx: Contexto, reg: Registo, suites: list[Suite],
+                  fase: str) -> dict[str, ResultadoSuite]:
+    resultados = {}
+    for suite in suites:
+        print(f"  testes › {suite.nome} ({fase})…", file=ctx.cfg.saida, flush=True)
+        r = correr_suite(ctx, reg, suite, fase)
+        resultados[suite.nome] = r
+        resumo = r.estado + (f": {len(r.falhas)} falhas" if r.falhas else "")
+        print(f"            {resumo} ({_duracao(r.duracao)})", file=ctx.cfg.saida, flush=True)
+    return resultados
+
+
+@dataclass
+class AnaliseTestes:
+    baseline: dict[str, ResultadoSuite]
+    depois: dict[str, ResultadoSuite]
+    novas: dict[str, set[str]] = field(default_factory=dict)
+    preexistentes: dict[str, set[str]] = field(default_factory=dict)
+    problemas: list[str] = field(default_factory=list)
+
+
+def analisar_testes(baseline: dict[str, ResultadoSuite],
+                    depois: dict[str, ResultadoSuite]) -> AnaliseTestes:
+    """Falha nova = falha agora e não falhava na baseline. Uma suite sem
+    baseline utilizável (só corre por gatilho) conta todas as falhas."""
+    a = AnaliseTestes(baseline, depois)
+    for nome, r in depois.items():
+        if r.estado in ("erro", "timeout", "por-verificar"):
+            a.problemas.append(f"{nome}: {r.estado} ({r.detalhe})")
+            continue
+        b = baseline.get(nome)
+        antes = b.falhas if b is not None and b.estado in ("ok", "falhou") else set()
+        if r.falhas - antes:
+            a.novas[nome] = r.falhas - antes
+        if r.falhas & antes:
+            a.preexistentes[nome] = r.falhas & antes
+    return a
+
+
+def selecionar_suites(ctx: Contexto, ficheiros: list[str]) -> list[Suite]:
+    escolhidas = [s for s in ctx.suites
+                  if s.gatilho is None or any(re.search(s.gatilho, f) for f in ficheiros)]
+    if ctx.cfg.suites is None:
+        escolhidas += suites_por_modulo(ficheiros, ctx.raiz, sys.executable)
+    return escolhidas
+
+
+# --------------------------------------------------------------------------
 # Decisão e relatório
 # --------------------------------------------------------------------------
 
@@ -828,6 +983,7 @@ class Desfecho:
     alertas: list[str] = field(default_factory=list)
     claude: DesfechoClaude | None = None
     evidencia: Evidencia | None = None
+    testes: AnaliseTestes | None = None
     codex_motivo: str = ""
     cancelado: bool = False
     inicio: float = field(default_factory=time.monotonic)
@@ -844,6 +1000,12 @@ class Desfecho:
 def _duracao(segundos: float) -> str:
     minutos, seg = divmod(int(segundos), 60)
     return f"{minutos}m{seg:02d}s"
+
+
+def _estado_suite(r: ResultadoSuite) -> str:
+    if r.estado == "falhou":
+        return f"falhou ({len(r.falhas)})"
+    return r.estado + (f" ({r.detalhe})" if r.detalhe else "")
 
 
 def relatorio(ctx: Contexto, reg: Registo, d: Desfecho) -> str:
@@ -874,6 +1036,20 @@ def relatorio(ctx: Contexto, reg: Registo, d: Desfecho) -> str:
         linhas += ["", f"## Alterações ({len(ev.ficheiros)} ficheiros)", "", "```",
                    ev.estado.rstrip(), "", ev.diffstat.rstrip(), "```"]
 
+    t = d.testes
+    if t is not None:
+        linhas += ["", "## Testes (corridos pelo supervisor)", "",
+                   "| suite | baseline | depois |", "|---|---|---|"]
+        for nome, r in t.depois.items():
+            b = t.baseline.get(nome)
+            linhas.append(f"| {nome} | {_estado_suite(b) if b else 'sem baseline'} | "
+                          f"{_estado_suite(r)} |")
+        for nome, novas in t.novas.items():
+            linhas.append(f"- {nome}, falhas novas: " + "; ".join(sorted(novas)[:10]))
+        for nome, velhas in t.preexistentes.items():
+            linhas.append(f"- {nome}, falhas pré-existentes (já na baseline): "
+                          + "; ".join(sorted(velhas)[:10]))
+
     if d.alertas:
         linhas += ["", "## Alertas", ""] + [f"- {a}" for a in d.alertas]
 
@@ -900,6 +1076,11 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
             "duracao_s": round(c.duracao, 1), "acoes": c.acoes, "negacoes": c.negacoes,
             "bloqueado": c.bloqueado, "chave_api": c.chave_api},
         "ficheiros": d.evidencia.ficheiros if d.evidencia else [],
+        "testes": None if d.testes is None else {
+            fase: {n: {"estado": r.estado, "codigo": r.codigo, "falhas": sorted(r.falhas),
+                       "detalhe": r.detalhe, "duracao_s": round(r.duracao, 1)}
+                   for n, r in resultados.items()}
+            for fase, resultados in (("baseline", d.testes.baseline), ("depois", d.testes.depois))},
         "imposicoes": d.imposicoes, "alertas": d.alertas, "codex_motivo": d.codex_motivo,
         "decisao": final,
     })
@@ -912,8 +1093,24 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
 # O run
 # --------------------------------------------------------------------------
 
+def baseline(ctx: Contexto, reg: Registo) -> dict[str, ResultadoSuite]:
+    """As suites de sempre, antes do Claude. Também prova que o ambiente
+    corre: uma suite que nem arranca aborta antes de gastar quota."""
+    print("Testes de baseline…", file=ctx.cfg.saida, flush=True)
+    resultados = correr_suites(ctx, reg, [s for s in ctx.suites if s.gatilho is None], "baseline")
+    partidas = [f"{n}: {r.estado} ({r.detalhe})" for n, r in resultados.items()
+                if r.estado in ("erro", "timeout")]
+    if partidas:
+        raise Abortar("a baseline não corre; corrige o ambiente antes de gastar quota: "
+                      + "; ".join(partidas))
+    if fotografar(ctx, reg.pasta) != ctx.git("rev-parse", f"{ctx.base}^{{tree}}").strip():
+        raise Abortar("os testes de baseline alteraram a árvore de trabalho")
+    return resultados
+
+
 def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     reg.gravar("task.md", ctx.cfg.tarefa + "\n")
+    resultados_baseline = baseline(ctx, reg)
     antes = refs_do_ramo(ctx)
     d.claude = fase_claude(ctx, reg)
     if not d.claude.ok:
@@ -942,6 +1139,18 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     sensiveis = caminhos_sensiveis(d.evidencia.ficheiros)
     if sensiveis:
         d.impor("HUMAN", "toca em caminhos sensíveis: " + ", ".join(sensiveis[:10]))
+
+    print("Testes depois do Claude…", file=ctx.cfg.saida, flush=True)
+    depois = correr_suites(ctx, reg, selecionar_suites(ctx, d.evidencia.ficheiros), "depois")
+    d.testes = analisar_testes(resultados_baseline, depois)
+    if fotografar(ctx, reg.pasta) != d.evidencia.arvore:
+        d.impor("HUMAN", "os testes alteraram a árvore de trabalho")
+    if d.testes.novas:
+        total = sum(len(f) for f in d.testes.novas.values())
+        d.impor("REVISE", f"{total} falhas novas nos testes ({', '.join(d.testes.novas)})")
+    for problema in d.testes.problemas:
+        d.impor("HUMAN", f"testes por verificar — {problema}")
+
     suspeitos = segredos_no_diff(d.evidencia.diff, reg.redator)
     if suspeitos:
         d.impor("HUMAN", "possível segredo em " + ", ".join(suspeitos[:10])
@@ -970,6 +1179,12 @@ def mostrar_plano(ctx: Contexto) -> None:
     escrever(json.dumps(definicoes_claude(), ensure_ascii=False, indent=2))
     escrever("Prompt do Claude:")
     escrever(prompt_claude(ctx.cfg.tarefa))
+    escrever("Testes (baseline e depois):")
+    for s in ctx.suites:
+        quando = "sempre" if s.gatilho is None else f"se mudar {s.gatilho}"
+        escrever(f"  {s.nome}: {' '.join(s.argv)} (em {s.pasta}, {quando})")
+    if ctx.cfg.suites is None:
+        escrever("  + test_X.py de cada X.py da raiz alterado (sem baseline)")
 
 
 def executar(cfg: Config) -> int:
@@ -991,6 +1206,10 @@ def executar(cfg: Config) -> int:
                 fluxo(ctx, reg, d)
             except KeyboardInterrupt:
                 d.cancelado = True
+            except Abortar as exc:
+                reg.gravar("abort.txt", f"{exc}\n")
+                escrever(f"ABORT: {exc}")
+                return SAIDA_ABORT
             except Exception as exc:  # defeito do supervisor: decide um humano
                 d.impor("HUMAN", f"erro interno do supervisor: {exc!r}")
                 if not d.codex_motivo:
