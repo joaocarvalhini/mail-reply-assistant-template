@@ -142,9 +142,8 @@ class Pecas(unittest.TestCase):
         env, removidas = ds.ambiente_dos_filhos(
             {"PATH": "x", "ANTHROPIC_API_KEY": "a", "CODEX_API_KEY": "b", "OPENAI_BASE_URL": "c"})
         self.assertEqual(sorted(removidas), ["ANTHROPIC_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"])
-        for nome in ds.VARIAVEIS_DE_FATURACAO:
-            self.assertNotIn(nome, env)
-        self.assertEqual(env[ds.MARCA_ATIVO], "1")
+        # Só sai a faturação e entra a marca: os testes herdam este ambiente.
+        self.assertEqual(env, {"PATH": "x", ds.MARCA_ATIVO: "1"})
 
     def test_falhas_lidas_do_unittest_do_tap_e_do_codigo(self) -> None:
         unittest_saida = ("FAIL: test_a (m.C.test_a)\nERROR: test_b (m.C.test_b)\n"

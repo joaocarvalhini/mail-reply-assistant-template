@@ -189,6 +189,10 @@ def suite(comportamento: str) -> int:
 
 
 if __name__ == "__main__":
+    # Os CLIs reais falam UTF-8 em stdin/stdout/stderr; um Python no Windows
+    # usaria a página de código local.
+    for fluxo in (sys.stdin, sys.stdout, sys.stderr):
+        fluxo.reconfigure(encoding="utf-8")
     papel, resto = sys.argv[1], sys.argv[2:]
     if papel == "suite":
         sys.exit(suite(resto[0]))

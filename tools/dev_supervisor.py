@@ -339,13 +339,15 @@ def ramo_protegido(ramo: str) -> bool:
 
 
 def ambiente_dos_filhos(base: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """O ambiente de quem chamou, menos a faturação, mais a marca. Nada mais:
+    os testes correm aqui, e mudar-lhes o ambiente muda o que eles provam (um
+    PYTHONUTF8=1 aqui partia três testes do test_assistente que leem o stderr
+    de um subprocesso em cp1252)."""
     env = dict(base)
     removidas = [nome for nome in VARIAVEIS_DE_FATURACAO if nome in env]
     for nome in removidas:
         del env[nome]
     env[MARCA_ATIVO] = "1"
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
     return env, removidas
 
 
@@ -1694,8 +1696,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     # Numa consola o Python escreve Unicode diretamente; num pipe usaria a
-    # página de código local e os acentos chegavam partidos. O wrapper já
-    # define PYTHONUTF8=1; isto cobre quem chama o Python sem ele.
+    # página de código local e os acentos chegavam partidos. Só a saída do
+    # supervisor: o ambiente (PYTHONUTF8 incluído) passa intacto aos testes.
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 

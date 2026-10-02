@@ -70,7 +70,8 @@ try {
     if ($EsforcoCodex) { $argumentos += @("--esforco-codex", $EsforcoCodex) }
     if ($TimeoutClaude) { $argumentos += @("--timeout-claude", $TimeoutClaude) }
 
-    $env:PYTHONUTF8 = "1"
+    # Sem mexer no ambiente (nem PYTHONUTF8): as suites que o supervisor corre
+    # herdam-no e têm de correr como correriam à mão.
     & $python @argumentos
     $codigo = $LASTEXITCODE
 } finally {
