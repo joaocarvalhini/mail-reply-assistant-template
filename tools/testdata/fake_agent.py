@@ -245,6 +245,27 @@ def codex(argv: list[str]) -> int:
     return 0
 
 
+def batimento(caminho: str) -> None:
+    """Grava o pid em `caminho`.pid e bate em `caminho` até ser morto."""
+    Path(caminho + ".pid").write_text(str(os.getpid()), encoding="utf-8")
+    for n in range(600):
+        Path(caminho).write_text(str(n), encoding="utf-8")
+        time.sleep(0.1)
+
+
+def arvore(pai: str, filho: str, orfao: bool) -> int:
+    """Um processo com um neto, como o claude com os seus shells. O neto
+    herda os pipes do pai. Com `orfao`, o pai sai assim que o neto arranca."""
+    subprocess.Popen([sys.executable, "-S", str(Path(__file__).resolve()), "folha", filho])
+    while not Path(filho + ".pid").exists():
+        time.sleep(0.02)
+    if orfao:
+        Path(pai + ".pid").write_text(str(os.getpid()), encoding="utf-8")
+        return 0
+    batimento(pai)
+    return 0
+
+
 def suite(comportamento: str) -> int:
     """Uma suite de testes falsa. `novo.py` só existe depois do Claude: é
     assim que a mesma suite passa na baseline e parte depois."""
@@ -286,4 +307,8 @@ if __name__ == "__main__":
     papel, resto = sys.argv[1], sys.argv[2:]
     if papel == "suite":
         sys.exit(suite(resto[0]))
+    if papel == "folha":
+        sys.exit(batimento(resto[0]))
+    if papel == "arvore":
+        sys.exit(arvore(resto[0], resto[1], "orfao" in resto[2:]))
     sys.exit(claude(resto) if papel == "claude" else codex(resto))

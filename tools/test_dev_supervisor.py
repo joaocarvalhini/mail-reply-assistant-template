@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import _thread
 import contextlib
+import gc
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -145,6 +147,144 @@ class AllowlistDoGit(Base):
     def test_leitura_corre(self) -> None:
         self.assertEqual(ds.Git(self.wt, self.env)("symbolic-ref", "--short", "HEAD").strip(),
                          "feat/x")
+
+
+def vivo(pid: int) -> bool:
+    """Se o processo ainda não terminou (um pid que já não existe não conta)."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return False
+        try:
+            return k32.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0: terminou
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def sem_resource_warning(caso: unittest.TestCase):
+    """Falha o teste se, ao sair, o gc ainda encontrar um processo por recolher
+    ou um pipe por fechar."""
+    with warnings.catch_warnings(record=True) as avisos:
+        warnings.simplefilter("always")
+        yield
+        gc.collect()
+    caso.assertEqual([str(a.message) for a in avisos
+                      if issubclass(a.category, ResourceWarning)], [])
+
+
+class MorteDosProcessos(Base):
+    """`correr` só devolve (ou propaga o Ctrl+C) com o filho e todos os
+    descendentes mortos: vivos, seguravam a worktree (WinError 32 ao limpar)."""
+
+    def arvore(self, *extra: str) -> tuple[list[str], str, str]:
+        pai, filho = str(self.tmp / "pai"), str(self.tmp / "filho")
+        return [sys.executable, "-S", str(FAKE), "arvore", pai, filho, *extra], pai, filho
+
+    def pids(self, *caminhos: str) -> list[int]:
+        return [int(Path(c + ".pid").read_text(encoding="utf-8")) for c in caminhos]
+
+    def assertMortos(self, *pids: int) -> None:
+        for pid in pids:
+            self.assertFalse(vivo(pid), f"o processo {pid} ainda está vivo")
+
+    def test_timeout_mata_o_filho_e_o_neto(self) -> None:
+        argv, pai, filho = self.arvore()
+        with sem_resource_warning(self):
+            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=1.5, entrada="x")
+        self.assertTrue(r.expirou)
+        self.assertMortos(*self.pids(pai, filho))  # sem esperar: já morreram à saída
+
+    def test_ctrl_c_mata_o_filho_e_o_neto_antes_de_propagar(self) -> None:
+        argv, pai, filho = self.arvore()
+
+        def interromper() -> None:
+            for _ in range(300):
+                if Path(pai + ".pid").exists() and Path(filho + ".pid").exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=interromper, daemon=True).start()
+        with sem_resource_warning(self), self.assertRaises(KeyboardInterrupt):
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60)
+        self.assertMortos(*self.pids(pai, filho))
+
+    def test_saida_normal_nao_deixa_o_neto_em_segundo_plano(self) -> None:
+        argv, pai, filho = self.arvore("orfao")
+        with sem_resource_warning(self):
+            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+        self.assertEqual((r.codigo, r.expirou), (0, False))
+        self.assertMortos(*self.pids(pai, filho))
+
+    def test_filho_que_sai_sem_ler_o_stdin_nao_deixa_pipes_abertos(self) -> None:
+        with sem_resource_warning(self):
+            r = ds.correr([sys.executable, "-S", "-c", "pass"], cwd=self.wt, env=self.env,
+                          timeout=30, entrada="x" * 5_000_000)
+        self.assertEqual(r.codigo, 0)
+
+    @unittest.skipUnless(os.name == "nt", "o taskkill só existe em Windows")
+    def test_taskkill_que_falha_nao_deixa_a_arvore_viva(self) -> None:
+        argv, pai, filho = self.arvore()
+        falhado = subprocess.CompletedProcess([], 1)
+        with sem_resource_warning(self), mock.patch.object(ds.subprocess, "run",
+                                                           return_value=falhado):
+            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=1.5)
+        self.assertTrue(r.expirou)
+        self.assertMortos(*self.pids(pai, filho))
+
+    def test_filho_que_sobrevive_ao_kill_levanta_erro_interno(self) -> None:
+        class Teimoso:
+            pid, returncode = 4_000_000, None
+            mortes = 0
+
+            def poll(self) -> None:
+                return None
+
+            def wait(self, timeout: float | None = None) -> int:
+                raise subprocess.TimeoutExpired("teimoso", timeout)
+
+            def kill(self) -> None:
+                Teimoso.mortes += 1
+
+        teimoso = Teimoso()
+        # Nada de taskkill/killpg a sério sobre um pid inventado.
+        with mock.patch.object(ds.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
+                mock.patch.object(ds.os, "killpg", create=True), \
+                self.assertRaisesRegex(ds.ErroInterno, "sobreviveu ao kill"):
+            ds.matar_arvore(teimoso, espera=0.01)
+        self.assertEqual(Teimoso.mortes, 1, "kill direto, e só depois a falha")
+
+    def test_descendentes_que_sobrevivem_levantam_erro_interno(self) -> None:
+        class Morto:
+            pid = 4_000_000
+
+            def poll(self) -> int:
+                return 0
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+        class GrupoTeimoso:
+            def terminar(self) -> None:
+                pass
+
+            def esperar_vazio(self, espera: float) -> bool:
+                return False
+
+        with self.assertRaisesRegex(ds.ErroInterno, "descendentes"):
+            ds.matar_arvore(Morto(), GrupoTeimoso(), espera=0.01)
 
 
 class Pecas(unittest.TestCase):
@@ -818,8 +958,14 @@ class FaseTestes(Run):
         self.assertEqual(self.invocacoes("claude"), [])
 
     def test_timeout_de_uma_suite(self) -> None:
-        self.correr_run(suites=[suite("s", "lento-com-novo")], timeout_testes=1)
+        with sem_resource_warning(self):
+            self.correr_run(suites=[suite("s", "lento-com-novo")], timeout_testes=1)
         self.assertEqual(len([m for m in self.imposicoes("HUMAN") if "s: timeout" in m]), 1)
+        # A sandbox falsa e a suite que ela lançou: nenhuma pode ter ficado viva.
+        pids = [i["pid"] for i in self.invocacoes() if i["papel"] in ("sandbox", "suite")]
+        self.assertGreaterEqual(len(pids), 4)  # baseline e depois, uma e outra
+        for pid in pids:
+            self.assertFalse(vivo(pid), f"o processo {pid} ainda está vivo")
 
     def test_gatilhos_e_suites_por_verificar(self) -> None:
         self.correr_run(suites=[suite("s", "verde"),

@@ -161,22 +161,189 @@ class Processo:
     expirou: bool = False
 
 
-def matar_arvore(proc: subprocess.Popen) -> None:
-    """Mata o filho e os netos: o claude e o codex lançam shells e testes."""
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-    else:
+ESPERA_DA_MORTE = 10.0  # segundos, para o filho e para cada descendente
+
+
+class GrupoDeProcessos:
+    """O filho e todos os seus descendentes, para os poder matar e contar.
+
+    O `taskkill /T` e o `killpg` só chegam a quem ainda é descendente na hora
+    do kill, e não dizem se resultou. Em Windows o filho vai para um Job Object
+    (o kill apanha também quem já ficou órfão, e `ativos` conta o que resta);
+    noutros sistemas o grupo de processos do próprio filho faz o mesmo papel.
+    """
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc = proc
+        self.job = None
+        if os.name == "nt":
+            try:
+                self.job = _job_windows(proc.pid)
+            except OSError as exc:
+                matar_arvore(proc)
+                raise ErroInterno(f"não consegui agrupar o processo {proc.pid} para o poder "
+                                  f"matar com os descendentes: {exc}") from exc
+
+    def terminar(self) -> None:
+        if self.job is not None:
+            self.job.terminar()
+        elif os.name != "nt":
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def ativos(self) -> int:
+        if self.job is not None:
+            return self.job.ativos()
+        if os.name == "nt":
+            return 0 if self.proc.poll() is not None else 1
+        self.proc.poll()  # um líder morto mas não recolhido ainda conta como grupo
+        try:
+            os.killpg(self.proc.pid, 0)
+        except ProcessLookupError:
+            return 0
+        except PermissionError:  # o grupo existe, já com outro dono
+            pass
+        return 1
+
+    def esperar_vazio(self, espera: float = ESPERA_DA_MORTE) -> bool:
+        fim = time.monotonic() + espera
+        while self.ativos():
+            if time.monotonic() > fim:
+                return False
+            time.sleep(0.02)
+        return True
+
+    def fechar(self) -> None:
+        """Mata o que sobrar e liberta o grupo. Não devolve com descendentes
+        vivos: seguravam a pasta e os pipes do run."""
+        self.terminar()
+        vazio = self.esperar_vazio()
+        if self.job is not None:
+            self.job.fechar()
+            self.job = None
+        if not vazio:
+            raise ErroInterno(f"descendentes de {self.proc.pid} sobreviveram ao kill")
+
+
+def _job_windows(pid: int):
+    """Cria um Job Object (que mata tudo ao fechar) e põe lá o processo `pid`."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Contagem(ctypes.Structure):
+        _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                    ("ThisPeriodTotalUserTime", ctypes.c_int64),
+                    ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                    ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                    ("ActiveProcesses", wintypes.DWORD),
+                    ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+    class LimiteBasico(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD), ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+    class LimiteExtendido(ctypes.Structure):
+        _fields_ = [("Basic", LimiteBasico), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+    k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                            wintypes.DWORD)
+    k32.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                              wintypes.DWORD, wintypes.LPVOID)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    def verificar(ok: int) -> None:
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    class Job:
+        def __init__(self) -> None:
+            self.handle = k32.CreateJobObjectW(None, None)
+            if not self.handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        def terminar(self) -> None:
+            verificar(k32.TerminateJobObject(self.handle, 1))
+
+        def ativos(self) -> int:
+            info = Contagem()
+            verificar(k32.QueryInformationJobObject(self.handle, 1, ctypes.byref(info),
+                                                    ctypes.sizeof(info), None))
+            return info.ActiveProcesses
+
+        def fechar(self) -> None:
+            k32.CloseHandle(self.handle)
+
+    job = Job()
+    try:
+        limite = LimiteExtendido()
+        limite.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        verificar(k32.SetInformationJobObject(job.handle, 9, ctypes.byref(limite),
+                                              ctypes.sizeof(limite)))
+        processo = k32.OpenProcess(0x0100 | 0x0001, False, pid)  # SET_QUOTA | TERMINATE
+        if not processo:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            verificar(k32.AssignProcessToJobObject(job.handle, processo))
+        finally:
+            k32.CloseHandle(processo)
+    except OSError:
+        job.fechar()
+        raise
+    return job
+
+
+def matar_arvore(proc: subprocess.Popen, grupo: GrupoDeProcessos | None = None,
+                 espera: float = ESPERA_DA_MORTE) -> None:
+    """Mata o filho e os descendentes (o claude e o codex lançam shells e
+    testes) e só devolve depois de verificar que morreram.
+
+    Levanta ErroInterno se o filho ou algum descendente sobreviver: devolver
+    com um processo vivo deixava-o a segurar a worktree e os pipes.
+    """
+    if grupo is not None:
+        grupo.terminar()
+    if os.name == "nt" and proc.poll() is None:
+        # Segunda via, e a única sem grupo. 0 = morto; 128 = já não existia.
+        # Qualquer outro resultado não prova nada: cai no kill direto.
+        try:
+            r = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            falhou = r.returncode not in (0, 128)
+        except (subprocess.TimeoutExpired, OSError):
+            falhou = True
+        if falhou:
+            proc.kill()
+    elif os.name != "nt" and grupo is None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
     try:
-        proc.wait(timeout=10)
+        proc.wait(timeout=espera)
     except subprocess.TimeoutExpired:
         proc.kill()
+        try:
+            proc.wait(timeout=espera)
+        except subprocess.TimeoutExpired:
+            raise ErroInterno(f"o processo {proc.pid} sobreviveu ao kill") from None
+    if grupo is not None and not grupo.esperar_vazio(espera):
+        raise ErroInterno(f"descendentes do processo {proc.pid} sobreviveram ao kill")
 
 
 def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
@@ -198,51 +365,73 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
     proc = subprocess.Popen(argv, cwd=cwd, env=env,
                             stdin=subprocess.PIPE if entrada is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **opcoes)
+    try:
+        grupo = GrupoDeProcessos(proc)
+    except ErroInterno:  # o filho já morreu; os pipes é que ficaram abertos
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+        raise
     saida: list[str] = []
     erros: list[str] = []
 
     def ler(fluxo, destino: list[str], callback) -> None:
-        for bruto in iter(fluxo.readline, b""):
-            linha = bruto.decode("utf-8", errors="replace")
-            destino.append(linha)
-            if callback is not None:
-                callback(linha.rstrip("\r\n"))
-        fluxo.close()
+        try:
+            for bruto in iter(fluxo.readline, b""):
+                linha = bruto.decode("utf-8", errors="replace")
+                destino.append(linha)
+                if callback is not None:
+                    callback(linha.rstrip("\r\n"))
+        finally:
+            fluxo.close()
 
-    leitores = [threading.Thread(target=ler, args=(proc.stdout, saida, ao_linha), daemon=True),
-                threading.Thread(target=ler, args=(proc.stderr, erros, None), daemon=True)]
-    for leitor in leitores:
-        leitor.start()
+    threads = [threading.Thread(target=ler, args=(proc.stdout, saida, ao_linha), daemon=True),
+               threading.Thread(target=ler, args=(proc.stderr, erros, None), daemon=True)]
     if entrada is not None:
         def escrever() -> None:
             try:
                 proc.stdin.write(entrada.encode("utf-8"))
-                proc.stdin.close()
-            except OSError:
+            except OSError:  # o filho saiu antes de ler tudo
                 pass
-        threading.Thread(target=escrever, daemon=True).start()
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        threads.append(threading.Thread(target=escrever, daemon=True))
+    for t in threads:
+        t.start()
 
     resultado = Processo(argv=list(argv))
     minutos = 0
     try:
-        while True:
-            try:
-                proc.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                decorrido = time.monotonic() - inicio
-                if decorrido > timeout:
-                    resultado.expirou = True
-                    matar_arvore(proc)
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=0.2)
                     break
-                if ao_minuto is not None and int(decorrido // 60) > minutos:
-                    minutos = int(decorrido // 60)
-                    ao_minuto(minutos)
-    except KeyboardInterrupt:
-        matar_arvore(proc)
-        raise
-    for leitor in leitores:
-        leitor.join(timeout=10)
+                except subprocess.TimeoutExpired:
+                    decorrido = time.monotonic() - inicio
+                    if decorrido > timeout:
+                        resultado.expirou = True
+                        matar_arvore(proc, grupo)
+                        break
+                    if ao_minuto is not None and int(decorrido // 60) > minutos:
+                        minutos = int(decorrido // 60)
+                        ao_minuto(minutos)
+        except KeyboardInterrupt:
+            matar_arvore(proc, grupo)
+            raise
+    finally:
+        # Mesmo com o filho a sair bem, o que ele deixou em segundo plano
+        # morre aqui: seguraria a pasta e os pipes depois de devolvermos.
+        # Os leitores acabam quando os pipes fecham, isto é, quando morre o
+        # último descendente; só depois é seguro devolver ou propagar.
+        try:
+            grupo.fechar()
+        finally:
+            for t in threads:
+                t.join(timeout=ESPERA_DA_MORTE)
     resultado.codigo = proc.returncode
     resultado.stdout = "".join(saida)
     resultado.stderr = "".join(erros)
