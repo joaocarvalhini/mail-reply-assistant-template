@@ -74,13 +74,13 @@ Durante o run:
   supervisor (`CLAUDECODE`, `CLAUDE_CODE_*`, `ORCA_*`). Os nomes removidos
   ficam no `run.json`.
 - **Claude** corre com `-p --restricted --permission-mode dontAsk`, só com
-  `Read, Grep, Glob, Edit, Write, Bash` e sem MCP. Pode ler, escrever dentro
-  da worktree (`Edit(./**)`) e correr git de leitura, só em linhas de comando
-  exatas (`git status`, `git status --short`, `git diff`, `git diff --stat`,
-  `git diff --name-only`, `git log --oneline`, `git ls-files`,
-  `git rev-parse HEAD`): um padrão com argumentos livres deixava passar
-  `git diff --output=<ficheiro>`. O resto é recusado por desenho, incluindo
-  testes, interpretadores, `rm`/`mv`/`cp`, git de escrita, rede e deploy. `--restricted` ignora as definições e os hooks do utilizador
+  `Read, Grep, Glob, Edit, Write` e sem MCP. Pode ler, procurar e escrever
+  dentro da worktree (`Edit(./**)`); não tem shell (Bash): nem Git, nem
+  interpretadores, nem testes, nem qualquer outro processo. Mesmo o git de
+  leitura ficou de fora: `git diff` corre o `diff.external`, um textconv ou o
+  fsmonitor configurados, e `--output` escreve onde quiser. Na V0 o Claude
+  edita e o supervisor executa; a branch e o commit de base chegam-lhe na
+  prompt. `--restricted` ignora as definições e os hooks do utilizador
   e do projeto e não carrega o `CLAUDE.md`: o supervisor põe o `AGENTS.md`
   dentro da prompt.
 - **Testes**: só uma lista fechada (a da CI, mais suites ligadas aos caminhos
@@ -155,7 +155,7 @@ python -m unittest discover -s tools
 Sem rede e sem quota: agentes e sandbox falsos (`testdata/fake_agent.py`) e
 repositórios git temporários. O `-Smoke` é o complemento com os CLIs reais:
 uma chamada a cada agente para provar as flags, as permissões do Claude
-(Write permitido; `git stash`, `rm` e `python` recusados), a sandbox dos
+(Write permitido; sem ferramenta de shell, e nenhum comando corre), a sandbox dos
 testes e a do Codex.
 
 ## Limites da V0

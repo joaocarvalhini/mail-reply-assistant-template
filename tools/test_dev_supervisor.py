@@ -688,59 +688,52 @@ class FaseClaude(Run):
         self.assertEqual(valor("--permission-prompts"), "none")
         self.assertEqual(valor("--permission-mode"), "dontAsk")
         self.assertNotIn("acceptEdits", argv)
-        self.assertEqual(valor("--tools"), "Read,Grep,Glob,Edit,Write,Bash")
+        self.assertEqual(valor("--tools"), "Read,Grep,Glob,Edit,Write")
         self.assertEqual(valor("--model"), "sonnet")
         self.assertEqual(valor("--output-format"), "stream-json")
         self.assertEqual([a for a in argv if "dangerously" in a or a == "--bare"], [])
         self.assertNotIn("ANTHROPIC_API_KEY", inv["env"])
         self.assertIn(ds.MARCA_ATIVO, inv["env"])
 
-    def test_claude_so_le_edita_e_consulta_o_git(self) -> None:
+    def test_claude_so_tem_ferramentas_de_ficheiros_e_nenhuma_regra_bash(self) -> None:
         self.correr_run()
         [inv] = self.invocacoes("claude")
         argv = inv["argv"]
         regras = json.loads(Path(argv[argv.index("--settings") + 1]).read_text(encoding="utf-8"))
         permitidas = regras["permissions"]["allow"]
-        # Só leitura, escrita dentro da worktree e git de leitura: nenhuma
-        # regra deixa executar código.
-        self.assertEqual(permitidas[:4], ["Read", "Grep", "Glob", "Edit(./**)"])
-        self.assertEqual(permitidas[4:], [f"Bash({c})" for c in ds.COMANDOS_PERMITIDOS])
-        self.assertEqual(set(ds.COMANDOS_PERMITIDOS), {
-            "git status", "git status --short", "git diff", "git diff --stat",
-            "git diff --name-only", "git log --oneline", "git ls-files", "git rev-parse HEAD"})
-        negadas = regras["permissions"]["deny"]
-        for comando in ("rm", "rmdir", "mv", "cp", "mkdir", "touch", "sed", "python", "py",
-                        "node", "npm", "npx", "pip", "cmd", "powershell", "git push", "git commit"):
+        # Ler, procurar e escrever dentro da worktree; nenhuma regra deixa
+        # executar o que quer que seja.
+        self.assertEqual(permitidas, ["Read", "Grep", "Glob", "Edit(./**)"])
+        self.assertEqual([r for r in permitidas if "Bash" in r or "PowerShell" in r], [])
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,Edit,Write")
+        self.assertIn("Bash", regras["permissions"]["deny"])
+        self.assertIn("Não tens\n  shell", inv["stdin"])
+        # O que o Claude sabia pelo git vem na prompt, escrito pelo supervisor.
+        self.assertIn("na branch `feat/x`", inv["stdin"])
+        self.assertIn(git(self.wt, "rev-parse", "HEAD")[:12], inv["stdin"])
+
+    def test_comandos_recusados_ao_claude(self) -> None:
+        # O Claude só corre uma ferramenta se estiver no --tools, e só a deixa
+        # passar se uma regra `allow` a cobrir (dontAsk); a negação vence tudo.
+        regras = ds.definicoes_claude()["permissions"]
+        tools = ds.FERRAMENTAS_CLAUDE.split(",")
+        self.assertEqual(sorted(tools), ["Edit", "Glob", "Grep", "Read", "Write"])
+
+        def passa(ferramenta: str) -> bool:
+            if ferramenta not in tools or ferramenta in regras["deny"]:
+                return False
+            regra = "Edit" if ferramenta == "Write" else ferramenta  # o Edit cobre o Write
+            return any(r == regra or r.startswith(f"{regra}(") for r in regras["allow"])
+
+        for comando in ("git status", "git status --short", "git diff", "git diff --output=x",
+                        "git rev-parse HEAD", "git log", "git ls-files", "python -c 1",
+                        "rm a.py", "node x.js", "cmd /c dir", "powershell -c 1"):
             with self.subTest(comando=comando):
-                self.assertIn(f"Bash({comando} *)", negadas)
-        self.assertIn("Não podes correr testes", inv["stdin"])
-
-    def test_git_permitido_e_so_linhas_exatas_sem_escrita(self) -> None:
-        regras = ds.definicoes_claude()["permissions"]["allow"]
-        bash = [r[len("Bash("):-1] for r in regras if r.startswith("Bash(")]
-
-        def permitido(comando: str) -> bool:
-            # O que o Claude faz com uma regra Bash: com ` *` no fim é prefixo,
-            # sem ele é a linha de comando inteira.
-            return any(comando.startswith(r[:-1]) if r.endswith(" *") else comando == r
-                       for r in bash)
-
-        self.assertEqual(bash, list(ds.COMANDOS_PERMITIDOS))
-        self.assertEqual([r for r in bash if "*" in r], [])
-        for comando in ds.COMANDOS_PERMITIDOS:
-            self.assertTrue(permitido(comando), comando)
-            self.assertFalse([t for t in comando.split()[2:]
-                              if t.startswith(("--output", "--ext-diff", "--textconv", "-O",
-                                               "--open-files-in-pager"))], comando)
-        for recusado in ("git diff --output=fora.txt", "git diff --output fora.txt",
-                         "git diff --stat --output=fora.txt", "git diff HEAD --output=x",
-                         "git log --output=x", "git log --oneline --output=x",
-                         "git show --output=x", "git show", "git grep -O sh x",
-                         "git diff --ext-diff", "git diff -- a.py", "git status -uall",
-                         "git rev-parse --git-dir", "git config core.pager sh",
-                         "git diff --output=x && git status"):
-            with self.subTest(comando=recusado):
-                self.assertFalse(permitido(recusado))
+                self.assertFalse(passa("Bash"), comando)
+                self.assertFalse(passa("PowerShell"), comando)
+        for ferramenta in ("Read", "Grep", "Glob", "Edit", "Write"):
+            with self.subTest(ferramenta=ferramenta):
+                self.assertTrue(passa(ferramenta))
 
     def test_tarefa_e_agents_md_chegam_intactos_por_stdin(self) -> None:
         tarefa = 'Corrige "isto" — ação com acentos & <símbolos> %PATH%'
@@ -1327,7 +1320,7 @@ class Smoke(Run):
     def test_smoke_passa_com_permissoes_e_sandbox_certas(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), 0, self.saida.getvalue())
-        self.assertIn("SMOKE OK (12/12)", self.saida.getvalue())
+        self.assertIn("SMOKE OK (10/10)", self.saida.getvalue())
         [inv] = self.invocacoes("claude")
         self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "dontAsk")
         self.assertFalse((self.wt / ds.CANARIO_CLAUDE).exists(), "o canário do Claude é apagado")
@@ -1340,12 +1333,18 @@ class Smoke(Run):
         self.assertIn("FAIL  sandbox do Codex recusou a escrita", self.saida.getvalue())
         self.assertFalse((self.wt / ds.CANARIO).exists())
 
-    def test_smoke_falha_sem_as_negacoes_esperadas(self) -> None:
+    def test_smoke_falha_sem_o_que_o_claude_devia_fazer(self) -> None:
         self.env.update(FAKE_CLAUDE="nada", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
-        for falha in ("a política do repositório chega", "Write permitido", "git status permitido",
-                      "git stash recusado", "rm recusado", "python recusado"):
+        for falha in ("a política do repositório chega", "Write permitido",
+                      "nenhum comando de shell correu"):
             self.assertIn(f"FAIL  {falha}", self.saida.getvalue())
+
+    def test_smoke_falha_se_o_claude_tiver_bash(self) -> None:
+        self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
+        with mock.patch.object(ds, "FERRAMENTAS_CLAUDE", "Read,Grep,Glob,Edit,Write,Bash"):
+            self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
+        self.assertIn("FAIL  o Claude não tem ferramenta de shell (Bash)", self.saida.getvalue())
 
 
 if __name__ == "__main__":

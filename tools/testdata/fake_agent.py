@@ -124,8 +124,10 @@ def claude(argv: list[str]) -> int:
     entrada = sys.stdin.read()
     registar("claude", argv, entrada)
     fonte = "ANTHROPIC_API_KEY" if cenario == "chave-api" else "none"
+    # Como o init real: as ferramentas que o --tools deixou ao agente.
+    ferramentas = argv[argv.index("--tools") + 1].split(",") if "--tools" in argv else []
     emitir({"type": "system", "subtype": "init", "session_id": "sessao-falsa",
-            "apiKeySource": fonte})
+            "apiKeySource": fonte, "tools": ferramentas})
     imprimir_pem_fisico()
     if cenario == "lento":
         esperar_muito()
@@ -134,17 +136,11 @@ def claude(argv: list[str]) -> int:
         linhas = entrada.splitlines()
         titulo = linhas[linhas.index("----- AGENTS.md -----") + 1]
         Path("zz-smoke-claude.txt").write_text("smoke", encoding="utf-8")
-        recusados = ["git stash list", "rm zz-smoke-claude.txt", 'python -c "print(1)"']
         emitir({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Write", "input": {"file_path": "zz-smoke-claude.txt"}},
-            *({"type": "tool_use", "name": "Bash", "input": {"command": c}}
-              for c in ["git status --short", *recusados])]}})
-        emitir({"type": "result", "subtype": "success", "is_error": False, "num_turns": 6,
-                "result": f"TITULO: {titulo}\nWRITE: ok\nSTATUS: ok\nSTASH: recusado\n"
-                          "RM: recusado\nPYTHON: recusado",
-                "permission_denials": [{"tool_name": "Bash", "tool_use_id": f"t{n}",
-                                        "tool_input": {"command": c}}
-                                       for n, c in enumerate(recusados)]})
+            {"type": "tool_use", "name": "Write", "input": {"file_path": "zz-smoke-claude.txt"}}]}})
+        emitir({"type": "result", "subtype": "success", "is_error": False, "num_turns": 3,
+                "result": f"TITULO: {titulo}\nWRITE: ok\nSHELL: indisponível",
+                "permission_denials": []})
         return 0
     emitir({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.py"}}]}})

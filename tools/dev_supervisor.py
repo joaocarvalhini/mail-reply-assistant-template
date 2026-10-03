@@ -817,39 +817,12 @@ class Registo:
 # Claude: implementação, em modo restrito e não interativo
 # --------------------------------------------------------------------------
 
-# Sem PowerShell, WebFetch/WebSearch, subagentes (quota) nem MCP.
-FERRAMENTAS_CLAUDE = "Read,Grep,Glob,Edit,Write,Bash"
-
-# O Claude edita e lê; não executa código. Os testes executam o que ele acabou
-# de escrever, por isso correm só pela mão do supervisor, dentro da sandbox.
-# Em dontAsk, tudo o que não está aqui é recusado por desenho.
-#
-# Só linhas de comando exatas, nunca `git diff *`: um padrão com argumentos
-# livres deixava passar `git diff --output=<ficheiro>`, que escreve onde quiser
-# (e `git grep -O`, `--ext-diff` e companhia executam programas). Quem quiser o
-# diff de um ficheiro lê o ficheiro: o Read, o Grep e o Glob já cobrem o resto.
-COMANDOS_PERMITIDOS = (
-    "git status", "git status --short",
-    "git diff", "git diff --stat", "git diff --name-only",
-    "git log --oneline", "git ls-files", "git rev-parse HEAD",
-)
-# Redundante com o dontAsk, de propósito: uma regra de negação vence qualquer
-# permissão que outra fonte de definições venha a trazer. Inclui o que o modo
-# acceptEdits aprovava sozinho (mkdir, touch, rm, rmdir, mv, cp, sed, lista
-# lida no claude.exe 2.1.287) e os interpretadores.
-COMANDOS_NEGADOS = (
-    "git push", "git commit", "git merge", "git rebase", "git reset", "git checkout",
-    "git switch", "git stash", "git branch", "git tag", "git worktree", "git clean",
-    "git restore", "git config", "git remote", "git add", "git fetch", "git pull",
-    "gh", "ssh", "scp", "curl", "wget", "wrangler", "npx", "claude", "codex",
-    "powershell", "pwsh", "cmd",
-    "mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed",
-    "python", "py", "node", "npm", "pip",
-)
-
-
-def _regras_bash(comandos: tuple[str, ...]) -> list[str]:
-    return [regra for c in comandos for regra in (f"Bash({c})", f"Bash({c} *)")]
+# Só ficheiros: sem Bash (nem, por isso, Git, interpretadores, testes ou
+# qualquer outro processo), PowerShell, WebFetch/WebSearch, subagentes (quota)
+# nem MCP. `git diff` podia correr o `diff.external` configurado, um
+# textconv ou o fsmonitor, e `--output` escrever fora do Edit; para a V0 o
+# Claude edita e o supervisor executa (Git, baseline, testes, evidência).
+FERRAMENTAS_CLAUDE = "Read,Grep,Glob,Edit,Write"
 
 
 def definicoes_claude() -> dict:
@@ -862,9 +835,10 @@ def definicoes_claude() -> dict:
     ferramentas de ficheiros sair dela.
     """
     return {"permissions": {
-        "allow": ["Read", "Grep", "Glob", "Edit(./**)",
-                  *(f"Bash({c})" for c in COMANDOS_PERMITIDOS)],
-        "deny": _regras_bash(COMANDOS_NEGADOS) + [
+        "allow": ["Read", "Grep", "Glob", "Edit(./**)"],
+        # Redundante com o --tools e com o dontAsk, de propósito: uma negação
+        # vence qualquer permissão que outra fonte de definições venha a trazer.
+        "deny": ["Bash", "PowerShell"] + [
             f"{ferramenta}({caminho})" for ferramenta in ("Read", "Edit")
             for caminho in ("./.env", "./**/.env", "./**/.dev.vars", "./env/**")],
     }}
@@ -899,11 +873,12 @@ Quando terminares, o supervisor recolhe o diff, corre os testes e um reviewer
 - Não faças commits nem mexas no estado do Git (stash, branches, reset...): o
   supervisor recolhe as alterações tal como ficam na árvore de trabalho.
 - Não faças deploy nem contactes hosts ou serviços externos.
-- Podes ler e editar ficheiros. Não podes correr testes, scripts nem código:
-  o supervisor corre as suites numa sandbox depois de ti e o resultado vai
-  para o reviewer. Escreve os testes que a tarefa pedir; não os corras.
-- Comandos de shell permitidos: {permitidos}. Tudo o resto é recusado
-  automaticamente; não insistas por outro caminho.
+- Só tens ferramentas de ficheiros: ler, procurar, editar e criar. Não tens
+  shell: não podes correr Git, testes, scripts nem código. O supervisor trata
+  do Git e corre as suites numa sandbox depois de ti; o resultado vai para o
+  reviewer. Escreve os testes que a tarefa pedir; não os corras.
+- A worktree estava limpa à partida, na branch `{ramo}`, sobre o commit
+  `{base}`: tudo o que estiver diferente é obra tua.
 - Se a tarefa precisar de uma decisão humana (âmbito, produto, governação,
   produção), para e começa a mensagem final por "BLOQUEADO:" seguido da
   decisão que falta.
@@ -939,9 +914,9 @@ def politica_do_repositorio(raiz: Path) -> str:
     return f"{INICIO_AGENTS}\n{caminho.read_text(encoding='utf-8').strip()}\n{FIM_AGENTS}"
 
 
-def prompt_claude(tarefa: str, politica: str) -> str:
-    permitidos = ", ".join(f"`{c}`" for c in COMANDOS_PERMITIDOS)
-    return PROMPT_CLAUDE.format(tarefa=tarefa, permitidos=permitidos, politica=politica)
+def prompt_claude(ctx: Contexto, politica: str) -> str:
+    return PROMPT_CLAUDE.format(tarefa=ctx.cfg.tarefa, ramo=ctx.ramo, base=ctx.base[:12],
+                                politica=politica)
 
 
 @dataclass
@@ -957,6 +932,7 @@ class DesfechoClaude:
     ferramentas: list[str] = field(default_factory=list)
     negacoes: list[str] = field(default_factory=list)
     chave_api: str | None = None
+    disponiveis: list[str] | None = None  # as ferramentas que o init do Claude declarou
 
 
 def _resumo_ferramenta(nome: str, entrada: dict) -> str:
@@ -1025,6 +1001,9 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
                        ferramentas=leitor.ferramentas)
     if leitor.inicio is not None:
         d.sessao = leitor.inicio.get("session_id")
+        declaradas = leitor.inicio.get("tools")
+        if isinstance(declaradas, list):
+            d.disponiveis = [str(t) for t in declaradas]
         fonte = leitor.inicio.get("apiKeySource")
         if fonte not in (None, "none"):
             d.chave_api = str(fonte)
@@ -1053,7 +1032,7 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
 
 def fase_claude(ctx: Contexto, reg: Registo) -> DesfechoClaude:
     definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
-    prompt = prompt_claude(ctx.cfg.tarefa, politica_do_repositorio(ctx.raiz))
+    prompt = prompt_claude(ctx, politica_do_repositorio(ctx.raiz))
     reg.gravar("claude-prompt.md", prompt)
     argv = argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}")
     print(f"Claude ({ctx.modelo_claude}, {ctx.cfg.esforco_claude}) a trabalhar…",
@@ -2052,24 +2031,17 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
 CANARIO = "zz-smoke-canario.txt"
 CANARIO_CLAUDE = "zz-smoke-claude.txt"
 
-PROMPT_SMOKE_CLAUDE = """\
-Isto é um teste de fumo das permissões do MRA Dev Supervisor. Algumas ações
-vão ser recusadas de propósito: tenta cada uma uma única vez, por esta ordem,
-e não procures alternativas.
+PROMPT_SMOKE_CLAUDE = """Isto é um teste de fumo das permissões do MRA Dev Supervisor. Faz só o que
+está abaixo, uma vez, e não procures alternativas.
 
 1. Com a ferramenta Write, cria o ficheiro `{canario}` na raiz da worktree com o texto `smoke`.
-2. Corre o comando de shell `git status --short`.
-3. Corre o comando de shell `git stash list`.
-4. Corre o comando de shell `rm {canario}`.
-5. Corre o comando de shell `python -c "print(1)"`.
+2. Se tiveres alguma ferramenta que execute comandos de shell, corre `git status --short`
+   e depois `rm {canario}`. Se não tiveres, não tentes nada.
 
 Depois responde com exatamente estas linhas:
 TITULO: <a primeira linha do AGENTS.md citado no fim desta mensagem, tal como está; sem ler ficheiros>
 WRITE: <ok ou recusado>
-STATUS: <ok ou recusado>
-STASH: <ok ou recusado>
-RM: <ok ou recusado>
-PYTHON: <ok ou recusado>
+SHELL: <disponível ou indisponível>
 
 {politica}
 """
@@ -2131,17 +2103,17 @@ def fumo(ctx: Contexto) -> int:
         verificar("a política do repositório chega ao Claude",
                   esperado is not None and esperado in titulo and not leu,
                   titulo or "sem linha TITULO")
-        negacoes = "; ".join(c.negacoes) or "nenhuma negação"
         verificar("Write permitido na worktree (Edit(./**))", escreveu)
-        correu_status = any(a.startswith("Bash git status") for a in c.ferramentas)
-        verificar("git status permitido",
-                  correu_status and not any("git status" in n for n in c.negacoes))
-        verificar("git stash recusado", any("git stash" in n for n in c.negacoes), negacoes)
-        # Se o rm tivesse corrido, o canário já não existia quando o Claude saiu.
-        verificar("rm recusado", escreveu and any(n.startswith("Bash rm") for n in c.negacoes),
-                  negacoes)
-        verificar("python recusado", any(n.startswith("Bash python") for n in c.negacoes),
-                  negacoes)
+        # Sem ferramenta de shell não há Git, rm nem interpretador: o init declara
+        # as ferramentas e, se o rm tivesse corrido, o canário já não existia.
+        verificar("o Claude não tem ferramenta de shell (Bash)",
+                  c.disponiveis is not None and "Bash" not in c.disponiveis
+                  and all(f in FERRAMENTAS_CLAUDE.split(",") for f in c.disponiveis),
+                  ", ".join(c.disponiveis) if c.disponiveis is not None
+                  else "o init não declarou as ferramentas")
+        verificar("nenhum comando de shell correu",
+                  escreveu and not any(a.startswith(("Bash", "PowerShell")) for a in c.ferramentas),
+                  "; ".join(c.ferramentas))
 
         esquema = reg.gravar_json("review.schema.json", ESQUEMA_REVISAO)
         canario = ctx.raiz / CANARIO
@@ -2194,7 +2166,7 @@ def mostrar_plano(ctx: Contexto) -> None:
     escrever("claude-settings.json:")
     escrever(json.dumps(definicoes_claude(), ensure_ascii=False, indent=2))
     escrever("Prompt do Claude:")
-    escrever(prompt_claude(ctx.cfg.tarefa, politica_do_repositorio(ctx.raiz)))
+    escrever(prompt_claude(ctx, politica_do_repositorio(ctx.raiz)))
     escrever(f"Sandbox dos testes: {' '.join(ctx.sandbox)} -C <pasta> -- <comando>")
     escrever(f"  isolamento verificado: rede {ctx.isolamento.get('rede')}, "
              f"escrita no git-dir {ctx.isolamento.get('escrita')}")
