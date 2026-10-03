@@ -70,9 +70,14 @@ Durante o run:
 - **Ambiente dos filhos** (Claude, Codex, testes): o de quem chamou, menos as
   variáveis de faturação, tudo com nome de credencial (KEY, TOKEN, SECRET,
   PASSWORD, AUTH, CREDENTIAL, COOKIE), `GIT_ASKPASS`/`SSH_ASKPASS`/`GIT_SSH*`,
-  a configuração git por ambiente e a sessão do agente que lançou o
-  supervisor (`CLAUDECODE`, `CLAUDE_CODE_*`, `ORCA_*`). Os nomes removidos
-  ficam no `run.json`.
+  a configuração git por ambiente, os seletores de repositório do git
+  (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`,
+  `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+  `GIT_NAMESPACE`) e a sessão do agente que lançou o supervisor
+  (`CLAUDECODE`, `CLAUDE_CODE_*`, `ORCA_*`). Os nomes removidos ficam no
+  `run.json`. Se esses seletores apontarem para outro repositório, árvore ou
+  índice, o preflight aborta; e a worktree que o git resolve tem de ser a que
+  contém esta cópia de `tools/dev_supervisor.py`, ligada ao seu git-dir.
 - **Claude** corre com `-p --restricted --permission-mode dontAsk`, só com
   `Read, Grep, Glob, Edit, Write` e sem MCP. Pode ler, procurar e escrever
   dentro da worktree (`Edit(./**)`); não tem shell (Bash): nem Git, nem

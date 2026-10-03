@@ -74,9 +74,10 @@ VARIAVEIS_DE_FATURACAO = (
     "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL",
 )
 
-# A V0 é do Mail Reply Assistant e de mais nenhum repositório: a pasta tools/
-# desta cópia decide a worktree supervisionada, e a raiz dela tem de ter isto.
-REPO_DA_FERRAMENTA = Path(__file__).resolve().parent
+# A V0 é do Mail Reply Assistant e de mais nenhum repositório: a worktree que
+# contém esta cópia (<raiz>/tools/dev_supervisor.py) é a supervisionada, e a
+# raiz dela tem de ter isto.
+REPO_DA_FERRAMENTA = Path(__file__).resolve().parent.parent
 MARCADORES_MRA = ("AGENTS.md", "assistente.py", "nucleo/protocolos.py", "tools/dev_supervisor.py")
 
 RAMOS_PROTEGIDOS = ("main", "master")
@@ -549,6 +550,13 @@ _SESSAO_DO_AGENTE = re.compile(r"^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_EFFORT$|CLAUD
 # levar um cabeçalho de autorização. O supervisor põe a sua quando precisa.
 _GIT_CONFIG = re.compile(r"^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$", re.IGNORECASE)
 _PROGRAMAS_DE_CREDENCIAIS = ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND")
+# As que escolhem outro repositório, outra árvore de trabalho, outro índice
+# ou outra base de objetos/refs (git(1), "The Git Repository", git 2.44): com
+# elas, um `git` corrido nesta worktree trabalhava noutra. Só estas; o resto
+# do ambiente git não muda o alvo. O supervisor põe o seu GIT_INDEX_FILE
+# (índice temporário) e o safe.directory onde precisa.
+SELETORES_GIT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
 _MANTER = ("CLAUDE_CODE_GIT_BASH_PATH",)
 
 
@@ -557,7 +565,8 @@ def ambiente_dos_filhos(base: dict[str, str]) -> tuple[dict[str, str], list[str]
 
     Sai: a faturação, tudo com nome de credencial (KEY, TOKEN, SECRET...), os
     programas que fornecem credenciais ao git e ao ssh, a configuração git por
-    ambiente e a sessão do agente que lançou o supervisor. Entra a marca e
+    ambiente, os seletores de repositório do git e a sessão do agente que
+    lançou o supervisor. Entra a marca e
     GIT_TERMINAL_PROMPT=0 (o git falha em vez de pedir uma password). Nada
     mais muda: os testes correm aqui, e mudar-lhes o resto do ambiente muda o
     que eles provam (um PYTHONUTF8=1 partia três testes do test_assistente).
@@ -569,7 +578,7 @@ def ambiente_dos_filhos(base: dict[str, str]) -> tuple[dict[str, str], list[str]
         sair = nome.upper() not in _MANTER and (
             nome.upper() in VARIAVEIS_DE_FATURACAO or _NOME_SENSIVEL.search(nome)
             or _SESSAO_DO_AGENTE.match(nome) or _GIT_CONFIG.match(nome)
-            or nome.upper() in _PROGRAMAS_DE_CREDENCIAIS)
+            or nome.upper() in _PROGRAMAS_DE_CREDENCIAIS or nome.upper() in SELETORES_GIT)
         if sair:
             removidas.append(nome)
         else:
@@ -631,6 +640,34 @@ def verificar_auth_codex(cmd: list[str], raiz: Path, env: dict[str, str]) -> Non
                       "recuso faturar a API")
 
 
+def alvos_git(pasta: Path, env: dict[str, str],
+              seletores: dict[str, str] | None = None) -> str | None:
+    """Onde o git trabalha a partir de `pasta`: raiz, git-dir, base comum,
+    índice, objetos e refs (None se o git falhar). Com `seletores`, os
+    SELETORES_GIT que lá estiverem voltam a entrar no ambiente, para comparar
+    com o alvo limpo. Um GIT_NAMESPACE não muda nenhum destes caminhos: esse
+    só sai do ambiente."""
+    if seletores is not None:
+        env = dict(env, **{n: v for n, v in seletores.items() if n.upper() in SELETORES_GIT})
+    return Git(pasta, env)("rev-parse", "--path-format=absolute", "--show-toplevel",
+                           "--absolute-git-dir", "--git-common-dir", "--git-path", "index",
+                           "--git-path", "objects", "--git-path", "refs", aceitar_falha=True)
+
+
+def worktree_ligada_ao_git_dir(raiz: Path, git_dir: Path) -> bool:
+    """O `.git` de uma worktree ligada é um ficheiro `gitdir: <git-dir>`."""
+    ponteiro = raiz / ".git"
+    if not ponteiro.is_file():
+        return False
+    linha = ponteiro.read_text(encoding="utf-8", errors="replace").strip()
+    if not linha.startswith("gitdir:"):
+        return False
+    alvo = Path(linha[len("gitdir:"):].strip())
+    if not alvo.is_absolute():
+        alvo = raiz / alvo
+    return os.path.normcase(alvo.resolve()) == os.path.normcase(git_dir)
+
+
 def preflight(cfg: Config) -> Contexto:
     """Tudo o que tem de ser verdade antes de gastar quota. Falha fechado."""
     if cfg.ambiente.get(MARCA_ATIVO):
@@ -643,6 +680,14 @@ def preflight(cfg: Config) -> Contexto:
         raise Abortar(f"{cfg.repo} não está num repositório git com commits")
     raiz_txt, git_dir_txt, comum_txt, base = caminhos.splitlines()
     raiz = Path(raiz_txt).resolve()
+    esperada = cfg.repo.resolve()
+    if os.path.normcase(raiz) != os.path.normcase(esperada):
+        raise Abortar(f"o git resolveu {raiz}, que não é a worktree desta cópia do supervisor "
+                      f"({esperada})")
+    redirecionam = sorted(n for n in cfg.ambiente if n.upper() in SELETORES_GIT)
+    if redirecionam and alvos_git(cfg.repo, env, cfg.ambiente) != alvos_git(cfg.repo, env):
+        raise Abortar(f"o ambiente redireciona o git ({', '.join(redirecionam)}) para outro "
+                      "repositório, árvore ou índice; corre o supervisor sem essas variáveis")
     faltam = [m for m in MARCADORES_MRA if not (raiz / m).is_file()]
     if faltam:
         raise Abortar(f"{raiz} não é uma worktree do Mail Reply Assistant (falta "
@@ -652,6 +697,9 @@ def preflight(cfg: Config) -> Contexto:
     if git_dir == comum:
         raise Abortar("isto é o checkout principal; corre o supervisor numa worktree dedicada "
                       "(git worktree add ../<nome> -b <branch>)")
+    if not worktree_ligada_ao_git_dir(raiz, git_dir):
+        raise Abortar(f"o .git de {raiz} não aponta para {git_dir}: a worktree e o git-dir "
+                      "resolvidos não são o mesmo par")
     ramo = git("symbolic-ref", "--quiet", "--short", "HEAD", aceitar_falha=True)
     if not ramo:
         raise Abortar("HEAD destacado: o supervisor precisa de uma branch")

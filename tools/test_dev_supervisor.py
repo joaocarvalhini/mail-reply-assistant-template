@@ -304,7 +304,10 @@ class Pecas(unittest.TestCase):
                 "GIT_CONFIG_VALUE_0": "Authorization: Bearer x", "CLAUDECODE": "1",
                 "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_TOKEN": "m",
                 "CLAUDE_CODE_GIT_BASH_PATH": "C:/Git/bin/bash.exe", "CLAUDE_EFFORT": "xhigh",
-                "ORCA_AGENT_HOOK_ENDPOINT": "http://127.0.0.1:1", "ORCA_WORKSPACE_ID": "w"}
+                "ORCA_AGENT_HOOK_ENDPOINT": "http://127.0.0.1:1", "ORCA_WORKSPACE_ID": "w",
+                "GIT_DIR": "c:/outro/.git", "git_work_tree": "c:/outro", "GIT_INDEX_FILE": "i",
+                "GIT_COMMON_DIR": "c", "GIT_OBJECT_DIRECTORY": "o",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": "a", "GIT_NAMESPACE": "n"}
         env, removidas = ds.ambiente_dos_filhos(base)
         # Fica o resto tal como está (PYTHONUTF8 incluído: o ambiente dos testes
         # não muda), mais a marca e o git sem prompts de password.
@@ -543,7 +546,45 @@ class Preflight(Base):
         recebidas = []
         with mock.patch.object(ds, "executar", lambda cfg: recebidas.append(cfg) or 0):
             ds.main(["--tarefa", "x", "--dry-run"])
-        self.assertEqual(recebidas[0].repo, Path(ds.__file__).resolve().parent)
+        # A raiz da worktree que contém esta cópia: <raiz>/tools/dev_supervisor.py.
+        self.assertEqual(recebidas[0].repo, Path(ds.__file__).resolve().parent.parent)
+        self.assertTrue((recebidas[0].repo / "tools" / "dev_supervisor.py").samefile(ds.__file__))
+
+    def outra_worktree(self) -> tuple[Path, Path]:
+        outra = self.tmp / "outra"
+        git(self.principal, "worktree", "add", "-q", "-b", "feat/outra", str(outra))
+        return outra, Path(git(outra, "rev-parse", "--absolute-git-dir").strip())
+
+    def test_recusa_ambiente_que_redireciona_o_git(self) -> None:
+        outra, git_dir_outra = self.outra_worktree()
+        indice = self.tmp / "indice-alternativo"
+        shutil.copyfile(self.git_dir() / "index", indice)
+        casos = {
+            "GIT_DIR": {"GIT_DIR": str(git_dir_outra)},
+            "GIT_WORK_TREE": {"GIT_WORK_TREE": str(outra)},
+            "GIT_INDEX_FILE": {"GIT_INDEX_FILE": str(indice)},
+            "GIT_DIR + GIT_WORK_TREE": {"GIT_DIR": str(git_dir_outra), "GIT_WORK_TREE": str(outra)},
+            "GIT_COMMON_DIR": {"GIT_COMMON_DIR": str(self.tmp / "nao-existe")},
+        }
+        for nome, variaveis in casos.items():
+            with self.subTest(nome):
+                self.saida.seek(0)
+                self.saida.truncate()
+                env = dict(self.env, **variaveis)
+                self.assertAborta(self.correr(ambiente=env), "o ambiente redireciona o git")
+                self.assertIn(sorted(variaveis)[0], self.saida.getvalue())
+                self.assertEqual(self.trabalho(), [])
+        # A outra worktree não foi tocada.
+        self.assertEqual(git(outra, "status", "--porcelain"), "")
+
+    def test_seletores_que_apontam_para_esta_worktree_saem_sem_abortar(self) -> None:
+        env = dict(self.env, GIT_DIR=str(self.git_dir()), GIT_WORK_TREE=str(self.wt),
+                   GIT_INDEX_FILE=str(self.git_dir() / "index"), GIT_NAMESPACE="ns")
+        self.assertEqual(self.correr(ambiente=env), 0, self.saida.getvalue())
+
+    def test_recusa_pasta_que_nao_e_a_raiz_da_worktree_da_ferramenta(self) -> None:
+        self.assertAborta(self.correr(repo=self.wt / "nucleo"),
+                          "não é a worktree desta cópia do supervisor")
 
     def test_recusa_o_checkout_principal(self) -> None:
         self.assertAborta(self.correr(repo=self.principal), "checkout principal")
@@ -734,6 +775,21 @@ class FaseClaude(Run):
         for ferramenta in ("Read", "Grep", "Glob", "Edit", "Write"):
             with self.subTest(ferramenta=ferramenta):
                 self.assertTrue(passa(ferramenta))
+
+    def test_seletores_git_nao_chegam_a_nenhum_filho(self) -> None:
+        # Apontam para esta própria worktree: o run segue, mas sem eles.
+        self.env.update(GIT_DIR=str(self.git_dir()), GIT_WORK_TREE=str(self.wt),
+                        GIT_NAMESPACE="ns", GIT_OBJECT_DIRECTORY=str(self.git_dir().parent.parent
+                                                                     / "objects"))
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        papeis = {i["papel"] for i in self.invocacoes()}
+        self.assertTrue({"claude", "codex", "sandbox", "suite"} <= papeis, papeis)
+        for inv in self.invocacoes():
+            with self.subTest(papel=inv["papel"]):
+                self.assertEqual([n for n in inv["env"] if n.upper() in ds.SELETORES_GIT], [])
+        removidas = self.run_json()["removidas_do_ambiente"]
+        for nome in ("GIT_DIR", "GIT_WORK_TREE", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY"):
+            self.assertIn(nome, removidas)
 
     def test_tarefa_e_agents_md_chegam_intactos_por_stdin(self) -> None:
         tarefa = 'Corrige "isto" — ação com acentos & <símbolos> %PATH%'
