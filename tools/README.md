@@ -59,7 +59,8 @@ O preflight falha fechado (saída 30) quando:
   profundidade: `.env`, `.env.*` (menos `.env.example`), `.dev.vars`,
   `frota.toml`, chaves privadas, bases de dados, casos reais de clientes,
   `env/`, `logs/`, `backups/`, `entregas/`, `eval/`, `.wrangler/` (a lista do
-  próprio `.gitignore`);
+  próprio `.gitignore`); nomes e pastas comparam-se sem distinguir maiúsculas
+  (`.ENV` é o `.env` no Windows), tal como os caminhos protegidos do diff;
 - o `claude` não está na subscrição claude.ai ou o `codex` não tem sessão ChatGPT;
 - a sandbox dos testes não isola (ver abaixo), ou a baseline não está verde;
 - o supervisor é lançado de dentro de outro run.
@@ -74,9 +75,12 @@ Durante o run:
   ficam no `run.json`.
 - **Claude** corre com `-p --restricted --permission-mode dontAsk`, só com
   `Read, Grep, Glob, Edit, Write, Bash` e sem MCP. Pode ler, escrever dentro
-  da worktree (`Edit(./**)`) e correr git de leitura; o resto é recusado por
-  desenho, incluindo testes, interpretadores, `rm`/`mv`/`cp`, git de escrita,
-  rede e deploy. `--restricted` ignora as definições e os hooks do utilizador
+  da worktree (`Edit(./**)`) e correr git de leitura, só em linhas de comando
+  exatas (`git status`, `git status --short`, `git diff`, `git diff --stat`,
+  `git diff --name-only`, `git log --oneline`, `git ls-files`,
+  `git rev-parse HEAD`): um padrão com argumentos livres deixava passar
+  `git diff --output=<ficheiro>`. O resto é recusado por desenho, incluindo
+  testes, interpretadores, `rm`/`mv`/`cp`, git de escrita, rede e deploy. `--restricted` ignora as definições e os hooks do utilizador
   e do projeto e não carrega o `CLAUDE.md`: o supervisor põe o `AGENTS.md`
   dentro da prompt.
 - **Testes**: só uma lista fechada (a da CI, mais suites ligadas aos caminhos
@@ -92,7 +96,10 @@ Durante o run:
   plugins, apps, browser nem computer use. Recebe a tarefa, os testes, os
   alertas e o diff inteiro (sem deteção de renames, para que a origem de um
   rename também conte), mais a fotografia exata da árvore para a ler com git.
-  A resposta é lida do stream em memória e só vai para disco redigida.
+  A resposta é lida do stream em memória e só vai para disco redigida. O
+  stream falha fechado: uma linha que não é um evento JSON, um `turn.failed`
+  ou um turno sem exatamente um `turn.completed` tiram a aprovação (HUMAN),
+  mesmo com uma revisão APPROVE válida.
 - **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, não
   altera nada ou diz `BLOQUEADO:`; quando o diff toca em governação, CI,
   deploy, migrations, dependências, configuração de agentes ou no próprio
@@ -101,7 +108,10 @@ Durante o run:
   incoerente (APPROVE com razões humanas ou findings P0/P1, REVISE sem
   findings, HUMAN sem razões, campos vazios).
 - **Timeouts**: Claude 30 min, Codex 15 min, cada suite 15 min. Expirar ou
-  Ctrl+C mata a árvore de processos, dentro da sandbox incluída.
+  Ctrl+C mata a árvore de processos, dentro da sandbox incluída, e só voltam
+  depois de verificado que o filho e os descendentes morreram (em Windows,
+  um Job Object conta-os; um descendente que sobreviva é erro interno, HUMAN).
+  O que um filho deixe em segundo plano ao sair morre também.
 
 ## Custo
 
@@ -128,7 +138,8 @@ Cada run grava em `<git-dir da worktree>/dev-supervisor/runs/<id>/` (fora da
 `git worktree remove`): `report.md`, `run.json`, a tarefa e as prompts, o
 stream do Claude, `diff.patch`, os logs dos testes, a revisão do Codex. Tudo
 passa por redação de segredos antes de ir para disco, chaves PEM inteiras
-incluídas.
+incluídas (também em linhas reais no stdout dos agentes: nos streams só ficam
+eventos JSON, e o resto é uma marca `linha_invalida` sem o texto).
 
 A fotografia da árvore (`git add -A` contra um índice temporário e
 `git write-tree`) não é só leitura: escreve blobs e árvores como objetos
