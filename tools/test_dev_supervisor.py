@@ -888,6 +888,28 @@ class FaseCodex(Run):
                 self.env["FAKE_CODEX"] = cenario
                 self.assertHumano(self.correr_run(), texto, codex_corre=True)
 
+    def test_stream_do_codex_fora_do_protocolo_nunca_aprova(self) -> None:
+        # Todos devolvem uma revisão APPROVE válida e saem com 0.
+        casos = {"linha-invalida": "1 linhas que não são eventos JSON",
+                 "falha-depois": "1 turn.failed; sem turn.completed",
+                 "falha-antes": "1 turn.failed",
+                 "sem-conclusao": "sem turn.completed",
+                 "duas-conclusoes": "2 turn.completed"}
+        for cenario, texto in casos.items():
+            with self.subTest(cenario=cenario):
+                self.tearDown_parcial()
+                self.env["FAKE_CODEX"] = cenario
+                self.assertHumano(self.correr_run(), f"stream do Codex fora do protocolo ({texto})",
+                                  codex_corre=True)
+                self.assertEqual(self.run_json()["decisao"], "HUMAN")
+                self.assertIn("sem decisão (protocolo inválido)", self.relatorio())
+                self.assertFalse((self.pasta_do_run() / "codex-review.json").exists())
+
+    def test_stream_valido_do_codex_continua_a_aprovar(self) -> None:
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertEqual(self.run_json()["decisao"], "APPROVE")
+        self.assertTrue((self.pasta_do_run() / "codex-review.json").exists())
+
     def tearDown_parcial(self) -> None:
         """Repõe a worktree e apaga os runs anteriores, para o subteste seguinte."""
         git(self.wt, "checkout", "-q", "--", ".")
@@ -986,9 +1008,13 @@ class ChavePemFisicaNoStream(Run):
         self.assertNotIn(self.corpo[0], self.saida.getvalue())
 
     def test_em_sucesso_sem_perder_o_resultado(self) -> None:
-        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        # O Claude termina bem; as linhas fora do JSON no stream do Codex
+        # tiram-lhe a aprovação (protocolo), mas não a revisão do disco.
+        self.assertHumano(self.correr_run(), "stream do Codex fora do protocolo",
+                          codex_corre=True)
         self.assertStreamLimpo("claude-events.jsonl", eventos_esperados=3)
         self.assertStreamLimpo("codex-events.jsonl", eventos_esperados=3)
+        self.assertEqual(self.run_json()["claude"]["ok"], True)
 
     def test_em_erro(self) -> None:
         self.env["FAKE_CLAUDE"] = "erro"
@@ -1118,6 +1144,30 @@ class SaidaReal(unittest.TestCase):
         # A revisão vem da última agent_message do stream, sem `-o`.
         revisao, erro = ds.validar_revisao(leitor.mensagem_final)
         self.assertEqual((revisao.decisao, erro), ("HUMAN", ""))
+        self.assertEqual(leitor.problemas, [])  # o stream real cumpre o protocolo
+
+    def test_leitor_do_codex_regista_o_protocolo(self) -> None:
+        aprova = json.dumps({"type": "item.completed", "item": {
+            "type": "agent_message", "text": "{}"}})
+        concluido, falhado = '{"type": "turn.completed"}', '{"type": "turn.failed"}'
+        casos = {
+            "normal": ([aprova, concluido], []),
+            "linha inválida": (["lixo", aprova, concluido], ["1 linhas que não são eventos JSON"]),
+            "JSON que não é evento": (["12345", "[]", aprova, concluido],
+                                      ["2 linhas que não são eventos JSON"]),
+            "turn.failed": ([aprova, falhado, concluido], ["1 turn.failed"]),
+            "mensagem depois da falha": ([falhado, aprova], ["1 turn.failed", "sem turn.completed"]),
+            "sem conclusão": ([aprova], ["sem turn.completed"]),
+            "duas conclusões": ([aprova, concluido, concluido], ["2 turn.completed"]),
+        }
+        for nome, (linhas, problemas) in casos.items():
+            with self.subTest(nome), tempfile.TemporaryDirectory() as pasta:
+                fluxo = ds.FluxoRedigido(Path(pasta) / "eventos.jsonl", ds.Redator({}))
+                leitor = ds.LeitorCodex(fluxo, ds.Redator({}), io.StringIO())
+                for linha in linhas:
+                    leitor(linha)
+                fluxo.fechar()
+                self.assertEqual(leitor.problemas, problemas)
 
     def test_revisao_do_codex(self) -> None:
         revisao, erro = ds.validar_revisao((self.REAL / "codex-review.json").read_text(encoding="utf-8"))

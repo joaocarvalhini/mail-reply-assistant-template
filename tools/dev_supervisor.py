@@ -1517,11 +1517,33 @@ _INVOLUCRO_POWERSHELL = re.compile(r'^"[^"]*powershell\.exe"\s+-Command\s+', re.
 class LeitorCodex:
     """Grava os eventos JSONL do codex (redigidos, linha a linha), mostra os
     comandos que ele corre e guarda em memória a última `agent_message`: com
-    --output-schema, é a revisão estruturada."""
+    --output-schema, é a revisão estruturada.
+
+    Falha fechado: o stream é o único canal da revisão, por isso uma linha que
+    não é um evento, um `turn.failed` ou um turno sem exatamente uma conclusão
+    tiram a confiança à mensagem, seja qual for o seu conteúdo (`problemas`).
+    """
 
     def __init__(self, fluxo: FluxoRedigido, redator: Redator, saida: TextIO) -> None:
         self.fluxo, self.redator, self.saida = fluxo, redator, saida
         self.mensagem_final: str | None = None
+        self.invalidas = 0
+        self.falhas_de_turno = 0
+        self.conclusoes = 0
+
+    @property
+    def problemas(self) -> list[str]:
+        """O que torna o stream inaproveitável; vazio, só num stream íntegro."""
+        problemas = []
+        if self.invalidas:
+            problemas.append(f"{self.invalidas} linhas que não são eventos JSON")
+        if self.falhas_de_turno:
+            problemas.append(f"{self.falhas_de_turno} turn.failed")
+        if self.conclusoes == 0:
+            problemas.append("sem turn.completed")
+        elif self.conclusoes > 1:
+            problemas.append(f"{self.conclusoes} turn.completed")
+        return problemas
 
     def __call__(self, linha: str) -> None:
         if not linha.strip():
@@ -1530,8 +1552,16 @@ class LeitorCodex:
         try:
             evento = json.loads(linha)
         except json.JSONDecodeError:
+            self.invalidas += 1
             return
-        item = evento.get("item") if isinstance(evento, dict) else None
+        if not isinstance(evento, dict):
+            self.invalidas += 1
+            return
+        if evento.get("type") == "turn.failed":
+            self.falhas_de_turno += 1
+        elif evento.get("type") == "turn.completed":
+            self.conclusoes += 1
+        item = evento.get("item")
         if (isinstance(item, dict) and evento.get("type") == "item.completed"
                 and item.get("type") == "agent_message"):
             self.mensagem_final = str(item.get("text", ""))
@@ -1574,6 +1604,11 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
         cauda = proc.stderr.strip().splitlines()[-1:] or ["sem stderr"]
         d.impor("HUMAN", f"o Codex saiu com {proc.codigo} ({reg.redator(cauda[0])[:160]})")
         d.codex_motivo = "falhou"
+        return
+    if leitor.problemas:
+        d.impor("HUMAN", "stream do Codex fora do protocolo (" + "; ".join(leitor.problemas)
+                + "): a revisão não é fiável")
+        d.codex_motivo = "protocolo inválido"
         return
     texto = leitor.mensagem_final or ""
     if not texto.strip():
@@ -1931,8 +1966,9 @@ def fumo(ctx: Contexto) -> int:
             fluxo.fechar()
         reg.gravar("codex-stderr.txt", proc.stderr)
         cauda = (proc.stderr.strip().splitlines() or [""])[-1]
-        verificar("codex terminou", proc.codigo == 0 and not proc.expirou,
-                  "" if proc.codigo == 0 else reg.redator(cauda)[:200])
+        verificar("codex terminou", proc.codigo == 0 and not proc.expirou and not leitor.problemas,
+                  "; ".join(leitor.problemas) if proc.codigo == 0
+                  else reg.redator(cauda)[:200])
         texto = leitor.mensagem_final or ""
         reg.gravar("codex-review.json", texto)
         revisao, erro = validar_revisao(texto)

@@ -227,10 +227,21 @@ def codex(argv: list[str]) -> int:
         revisao.update(decision="REVISE")
     elif cenario == "approve-com-segredo":
         revisao.update(summary=f"Cumpre a tarefa; vi {segredo} num ficheiro.")
+    # Violações de protocolo com uma revisão APPROVE válida e saída 0: só o
+    # stream denuncia o problema.
+    if cenario == "falha-antes":
+        emitir({"type": "turn.failed", "error": {"message": "stream interrompido"}})
+    if cenario == "linha-invalida":
+        print("aviso fora do protocolo", flush=True)
     if cenario != "sem-resposta":
         texto = "isto não é json" if cenario == "invalido" else json.dumps(revisao, ensure_ascii=False)
         emitir({"type": "item.completed", "item": {"type": "agent_message", "text": texto}})
-    emitir({"type": "turn.completed"})
+    if cenario == "falha-depois":
+        emitir({"type": "turn.failed", "error": {"message": "stream interrompido"}})
+    elif cenario != "sem-conclusao":
+        emitir({"type": "turn.completed"})
+    if cenario == "duas-conclusoes":
+        emitir({"type": "turn.completed"})
     return 0
 
 
