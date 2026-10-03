@@ -83,6 +83,13 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
     if cenario == "chave-pem":
         (aqui / "chave.pem").write_text(Path(os.environ["FAKE_PEM"]).read_text(encoding="utf-8"),
                                         encoding="utf-8")
+    if cenario == "sensivel-caixa":
+        # Os mesmos caminhos sensíveis com outra caixa: iguais no Windows.
+        for caminho in ("Docs/Decisoes/nota.md", "Cfg/KEY.PEM", "estado/x/.ENV",
+                        "estado/x/.Env.local", "ESTADO/x/Assistente.DB"):
+            destino = aqui / caminho
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_text("x\n", encoding="utf-8")
     if cenario == "cria-env":
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / ".env").write_text("SEGREDO=1\n", encoding="utf-8")

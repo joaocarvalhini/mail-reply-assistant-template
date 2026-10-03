@@ -934,12 +934,19 @@ CAMINHOS_SENSIVEIS = ("AGENTS.md", "CLAUDE.md", "docs/project-memory/ROADMAP.md"
                       ".gitattributes", ".gitignore", "requirements.txt")
 PASTAS_SENSIVEIS = ("docs/decisoes/", ".github/", "deploy/", ".claude/", ".codex/",
                     ".agents/", "tools/")
-_PADRAO_SENSIVEL = re.compile(r"(^|/)(migrations/|package(-lock)?\.json$)")
+_PADRAO_SENSIVEL = re.compile(r"(^|/)(migrations/|package(-lock)?\.json$)", re.IGNORECASE)
+
+# Tudo o que decide sobre caminhos compara em casefold: no Windows (e no macOS)
+# `.ENV`, `Key.PEM` e `DEPLOY/` são os mesmos ficheiros que `.env`, `key.pem` e
+# `deploy/`.
+_CAMINHOS_SENSIVEIS_CF = frozenset(c.casefold() for c in CAMINHOS_SENSIVEIS)
+_PASTAS_SENSIVEIS_CF = tuple(p.casefold() for p in PASTAS_SENSIVEIS)
 
 
 def caminhos_sensiveis(ficheiros: list[str]) -> list[str]:
     return [f for f in ficheiros
-            if f in CAMINHOS_SENSIVEIS or f.startswith(PASTAS_SENSIVEIS)
+            if f.casefold() in _CAMINHOS_SENSIVEIS_CF
+            or f.casefold().startswith(_PASTAS_SENSIVEIS_CF)
             or _PADRAO_SENSIVEL.search(f)]
 
 
@@ -954,12 +961,12 @@ _EXTENSOES_SENSIVEIS = (".pem", ".key", ".p12", ".pfx", ".ppk", ".db", ".db-jour
 _PREFIXOS_SENSIVEIS = ("id_rsa", "id_ed25519", "id_ecdsa")
 _PASTAS_SENSIVEIS = frozenset({"logs", "backups", ".wrangler"})  # em qualquer nível
 _PASTAS_SENSIVEIS_NA_RAIZ = frozenset({"env", "entregas", "eval"})
-_CASOS_REAIS = re.compile(r"^lojas/[^/]+/(casos-reais-|real-)[^/]*\.json$")
+_CASOS_REAIS = re.compile(r"^lojas/[^/]+/(casos-reais-|real-)[^/]*\.json$", re.IGNORECASE)
 _PASTAS_A_SALTAR = frozenset({"node_modules", "__pycache__", ".venv"})
 
 
 def caminho_sensivel(caminho: str) -> bool:
-    partes = caminho.split("/")
+    partes = caminho.casefold().split("/")
     nome = partes[-1]
     return (nome in _NOMES_SENSIVEIS
             or (nome.startswith(".env.") and nome != ".env.example")
@@ -974,7 +981,8 @@ def ficheiros_sensiveis(git: Git) -> list[str]:
     profundidade, que caem na lista acima."""
     saida = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
     return [c for c in saida.split("\0")
-            if c and not (_PASTAS_A_SALTAR & set(c.split("/"))) and caminho_sensivel(c)]
+            if c and not (_PASTAS_A_SALTAR & set(c.casefold().split("/")))
+            and caminho_sensivel(c)]
 
 
 def segredos_no_diff(diff: str, redator: Redator) -> list[str]:

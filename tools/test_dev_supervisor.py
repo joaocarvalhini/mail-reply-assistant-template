@@ -261,6 +261,27 @@ class Pecas(unittest.TestCase):
         for caminho in normais:
             self.assertFalse(ds.caminho_sensivel(caminho), caminho)
 
+    def test_caminhos_sensiveis_comparam_sem_distinguir_caixa(self) -> None:
+        # No Windows `.ENV` é o `.env`: a política não pode depender da caixa.
+        sensiveis = (".ENV", ".Env.local", "app/.ENV.PRODUCTION", "Website/.DEV.VARS",
+                     "FROTA.TOML", "k/KEY.PEM", "x/Servidor.Key", "ID_RSA", "x/Id_Ed25519.pub",
+                     "estado/x/Assistente.DB", "Estado/x/LOGS/a.log", "ENV/loja.env",
+                     "Eval/Real-2026-09.json", "Lojas/x/CASOS-REAIS-1.JSON",
+                     "app/.Wrangler/state/d1.SQLITE", "BACKUPS/x.tar")
+        normais = (".ENV.EXAMPLE", "Docs/.Env.Example", "Website/Env.js", "Nucleo/Environment.py")
+        for caminho in sensiveis:
+            self.assertTrue(ds.caminho_sensivel(caminho), caminho)
+        for caminho in normais:
+            self.assertFalse(ds.caminho_sensivel(caminho), caminho)
+
+    def test_caminhos_protegidos_comparam_sem_distinguir_caixa(self) -> None:
+        protegidos = ("agents.md", "Claude.MD", "DOCS/Project-Memory/Roadmap.md",
+                      ".GitHub/workflows/ci.yml", "Deploy/x.sh", "DOCS/DECISOES/0001.md",
+                      ".Claude/settings.json", "TOOLS/dev_supervisor.py", ".GITIGNORE",
+                      "Requirements.TXT", "Web/Package-Lock.JSON", "app/MIGRATIONS/001.sql")
+        ficheiros = [*protegidos, "src/app.py", "docs/guia.md"]
+        self.assertEqual(ds.caminhos_sensiveis(ficheiros), list(protegidos))
+
     def test_binarios_lidos_do_numstat(self) -> None:
         numstat = "1\t0\ta.py\0-\t-\timagem.png\0" "3\t1\tcom espaço.md\0"
         self.assertEqual(ds._binarios(numstat), ["imagem.png"])
@@ -372,6 +393,20 @@ class Preflight(Base):
                 self.saida.seek(0)
                 self.saida.truncate()
                 self.assertAborta(self.correr(), caminho)
+                ficheiro.unlink()
+
+    def test_recusa_ficheiros_sensiveis_ignorados_com_outra_caixa(self) -> None:
+        # Dentro de pastas ignoradas, onde o git status não os vê.
+        for caminho in ("estado/x/.ENV", "estado/x/.Env.local", "estado/x/KEY.PEM",
+                        "estado/x/Assistente.DB", "estado/x/LOGS/a.log", "estado/x/ID_RSA"):
+            with self.subTest(caminho=caminho):
+                ficheiro = self.wt / caminho
+                ficheiro.parent.mkdir(parents=True, exist_ok=True)
+                ficheiro.write_text("x", encoding="utf-8")
+                self.saida.seek(0)
+                self.saida.truncate()
+                self.assertAborta(self.correr(), "ficheiros sensíveis")
+                self.assertIn(caminho, self.saida.getvalue())
                 ficheiro.unlink()
 
     def test_o_estado_que_a_baseline_cria_nao_e_sensivel(self) -> None:
@@ -568,6 +603,16 @@ class FaseClaude(Run):
     def test_caminho_sensivel_obriga_a_decisao_humana(self) -> None:
         self.env["FAKE_CLAUDE"] = "sensivel"
         self.assertHumano(self.correr_run(), "caminhos sensíveis: deploy/novo.sh", codex_corre=True)
+
+    def test_caminhos_sensiveis_com_outra_caixa_travam_antes_do_codex(self) -> None:
+        self.env["FAKE_CLAUDE"] = "sensivel-caixa"
+        self.assertHumano(self.correr_run(), "caminhos sensíveis: Docs/Decisoes/nota.md")
+        relatorio = self.relatorio()
+        for ficheiro in ("Cfg/KEY.PEM", "estado/x/.ENV", "estado/x/.Env.local",
+                         "Assistente.DB"):
+            with self.subTest(ficheiro=ficheiro):
+                self.assertIn(ficheiro, relatorio)
+        self.assertIn("possível segredo em", relatorio)
 
     def test_segredo_no_diff_nao_sai_nem_fica_no_registo(self) -> None:
         self.env["FAKE_CLAUDE"] = "segredo"
