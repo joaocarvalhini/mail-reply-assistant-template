@@ -482,15 +482,43 @@ class FaseClaude(Run):
         # Só leitura, escrita dentro da worktree e git de leitura: nenhuma
         # regra deixa executar código.
         self.assertEqual(permitidas[:4], ["Read", "Grep", "Glob", "Edit(./**)"])
-        comandos = {r[len("Bash("):].rstrip(")").removesuffix(" *") for r in permitidas[4:]}
-        self.assertEqual(comandos, {"git status", "git diff", "git log", "git show",
-                                    "git ls-files", "git grep", "git rev-parse"})
+        self.assertEqual(permitidas[4:], [f"Bash({c})" for c in ds.COMANDOS_PERMITIDOS])
+        self.assertEqual(set(ds.COMANDOS_PERMITIDOS), {
+            "git status", "git status --short", "git diff", "git diff --stat",
+            "git diff --name-only", "git log --oneline", "git ls-files", "git rev-parse HEAD"})
         negadas = regras["permissions"]["deny"]
         for comando in ("rm", "rmdir", "mv", "cp", "mkdir", "touch", "sed", "python", "py",
                         "node", "npm", "npx", "pip", "cmd", "powershell", "git push", "git commit"):
             with self.subTest(comando=comando):
                 self.assertIn(f"Bash({comando} *)", negadas)
         self.assertIn("Não podes correr testes", inv["stdin"])
+
+    def test_git_permitido_e_so_linhas_exatas_sem_escrita(self) -> None:
+        regras = ds.definicoes_claude()["permissions"]["allow"]
+        bash = [r[len("Bash("):-1] for r in regras if r.startswith("Bash(")]
+
+        def permitido(comando: str) -> bool:
+            # O que o Claude faz com uma regra Bash: com ` *` no fim é prefixo,
+            # sem ele é a linha de comando inteira.
+            return any(comando.startswith(r[:-1]) if r.endswith(" *") else comando == r
+                       for r in bash)
+
+        self.assertEqual(bash, list(ds.COMANDOS_PERMITIDOS))
+        self.assertEqual([r for r in bash if "*" in r], [])
+        for comando in ds.COMANDOS_PERMITIDOS:
+            self.assertTrue(permitido(comando), comando)
+            self.assertFalse([t for t in comando.split()[2:]
+                              if t.startswith(("--output", "--ext-diff", "--textconv", "-O",
+                                               "--open-files-in-pager"))], comando)
+        for recusado in ("git diff --output=fora.txt", "git diff --output fora.txt",
+                         "git diff --stat --output=fora.txt", "git diff HEAD --output=x",
+                         "git log --output=x", "git log --oneline --output=x",
+                         "git show --output=x", "git show", "git grep -O sh x",
+                         "git diff --ext-diff", "git diff -- a.py", "git status -uall",
+                         "git rev-parse --git-dir", "git config core.pager sh",
+                         "git diff --output=x && git status"):
+            with self.subTest(comando=recusado):
+                self.assertFalse(permitido(recusado))
 
     def test_tarefa_e_agents_md_chegam_intactos_por_stdin(self) -> None:
         tarefa = 'Corrige "isto" — ação com acentos & <símbolos> %PATH%'

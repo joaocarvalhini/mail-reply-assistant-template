@@ -599,8 +599,15 @@ FERRAMENTAS_CLAUDE = "Read,Grep,Glob,Edit,Write,Bash"
 # O Claude edita e lê; não executa código. Os testes executam o que ele acabou
 # de escrever, por isso correm só pela mão do supervisor, dentro da sandbox.
 # Em dontAsk, tudo o que não está aqui é recusado por desenho.
+#
+# Só linhas de comando exatas, nunca `git diff *`: um padrão com argumentos
+# livres deixava passar `git diff --output=<ficheiro>`, que escreve onde quiser
+# (e `git grep -O`, `--ext-diff` e companhia executam programas). Quem quiser o
+# diff de um ficheiro lê o ficheiro: o Read, o Grep e o Glob já cobrem o resto.
 COMANDOS_PERMITIDOS = (
-    "git status", "git diff", "git log", "git show", "git ls-files", "git grep", "git rev-parse",
+    "git status", "git status --short",
+    "git diff", "git diff --stat", "git diff --name-only",
+    "git log --oneline", "git ls-files", "git rev-parse HEAD",
 )
 # Redundante com o dontAsk, de propósito: uma regra de negação vence qualquer
 # permissão que outra fonte de definições venha a trazer. Inclui o que o modo
@@ -631,7 +638,8 @@ def definicoes_claude() -> dict:
     ferramentas de ficheiros sair dela.
     """
     return {"permissions": {
-        "allow": ["Read", "Grep", "Glob", "Edit(./**)", *_regras_bash(COMANDOS_PERMITIDOS)],
+        "allow": ["Read", "Grep", "Glob", "Edit(./**)",
+                  *(f"Bash({c})" for c in COMANDOS_PERMITIDOS)],
         "deny": _regras_bash(COMANDOS_NEGADOS) + [
             f"{ferramenta}({caminho})" for ferramenta in ("Read", "Edit")
             for caminho in ("./.env", "./**/.env", "./**/.dev.vars", "./env/**")],
