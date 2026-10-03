@@ -282,6 +282,53 @@ class Pecas(unittest.TestCase):
         ficheiros = [*protegidos, "src/app.py", "docs/guia.md"]
         self.assertEqual(ds.caminhos_sensiveis(ficheiros), list(protegidos))
 
+    def test_fluxo_redigido_apaga_a_chave_pem_entre_linhas(self) -> None:
+        corpo = [f"MIIEvQIBADANBgkq{n:02d}" + "Jt5" * 14 for n in range(4)]
+        evento = json.dumps({"type": "result", "result": "feito"})
+        cenarios = {
+            "completa": ["antes", "-----BEGIN RSA PRIVATE KEY-----", *corpo,
+                         "-----END RSA PRIVATE KEY-----", "depois"],
+            "sem fim, seguida de um evento": ["-----BEGIN PRIVATE KEY-----", *corpo[:2], evento],
+            "cabeçalho a meio da linha": ["log: -----BEGIN OPENSSH PRIVATE KEY-----", *corpo,
+                                          "-----END OPENSSH PRIVATE KEY-----"],
+            "duas chaves": ["-----BEGIN PRIVATE KEY-----", *corpo[:2], "-----END PRIVATE KEY-----",
+                            "-----BEGIN PRIVATE KEY-----", *corpo[2:], "-----END PRIVATE KEY-----"],
+        }
+        for nome, linhas in cenarios.items():
+            with self.subTest(nome), tempfile.TemporaryDirectory() as pasta:
+                caminho = Path(pasta) / "eventos.jsonl"
+                fluxo = ds.FluxoRedigido(caminho, ds.Redator({}))
+                fluxo.escrever(evento)
+                for linha in linhas:
+                    fluxo.escrever(linha)
+                fluxo.escrever(evento)  # depois do terminador volta tudo ao normal
+                fluxo.fechar()
+                texto = caminho.read_text(encoding="utf-8")
+                for linha in corpo:
+                    self.assertNotIn(linha, texto)
+                self.assertNotIn("PRIVATE KEY", texto.replace("chave privada PEM", ""))
+                objetos = [json.loads(linha) for linha in texto.splitlines()]
+                self.assertEqual(objetos[0], json.loads(evento))
+                self.assertEqual(objetos[-1], json.loads(evento))
+                self.assertNotIn("depois", texto)
+
+    def test_fluxo_redigido_so_grava_eventos_json(self) -> None:
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "eventos.jsonl"
+            fluxo = ds.FluxoRedigido(caminho, ds.Redator({"MEU_TOKEN": "valor-do-token-123"}))
+            fluxo.escrever(json.dumps({"texto": "usa valor-do-token-123 e sk-ant-abcdefghij12345"}))
+            fluxo.escrever("isto não é json: ghp_" + "a1b2c3d4e5" * 4)
+            fluxo.escrever("12345")  # JSON válido, mas não é um evento
+            fluxo.escrever("[1, 2]")
+            fluxo.fechar()
+            texto = caminho.read_text(encoding="utf-8")
+        for bruto in ("valor-do-token-123", "sk-ant-abcdefghij12345", "ghp_", "isto não é", "12345",
+                      "[1, 2]"):
+            self.assertNotIn(bruto, texto)
+        linhas = [json.loads(linha) for linha in texto.splitlines()]
+        self.assertEqual(linhas[0], {"texto": f"usa {ds.REDIGIDO} e {ds.REDIGIDO}"})
+        self.assertEqual(linhas[1:], [{"linha_invalida": True, "motivo": "não é JSON"}] * 3)
+
     def test_binarios_lidos_do_numstat(self) -> None:
         numstat = "1\t0\ta.py\0-\t-\timagem.png\0" "3\t1\tcom espaço.md\0"
         self.assertEqual(ds._binarios(numstat), ["imagem.png"])
@@ -908,6 +955,89 @@ class FaseCodex(Run):
         self.assertNotIn("dangerously", saida)
         self.assertNotIn("--bare", saida)
         self.assertEqual(self.trabalho(), [])
+
+
+class ChavePemFisicaNoStream(Run):
+    """Uma chave PEM em linhas reais no stdout dos agentes (não dentro de um
+    evento JSON) não pode chegar ao disco, em nenhum desfecho do run."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.corpo = [f"MIIEvQIBADANBgkqhkiG{n:02d}" + "Qm4" * 14 for n in range(5)]
+        pem = self.tmp / "stdout-pem.txt"
+        pem.write_text("\n".join(["-----BEGIN PRIVATE KEY-----", *self.corpo,
+                                  "-----END PRIVATE KEY-----", ""]), encoding="utf-8")
+        self.env["FAKE_PEM_STDOUT"] = str(pem)
+
+    def assertStreamLimpo(self, nome: str, eventos_esperados: int = 1) -> None:
+        # Os ficheiros efetivamente gravados, não a memória do leitor.
+        for ficheiro in self.pasta_do_run().rglob("*"):
+            if ficheiro.is_file():
+                texto = ficheiro.read_text(encoding="utf-8", errors="replace")
+                for linha in self.corpo:
+                    self.assertNotIn(linha, texto, ficheiro.name)
+                self.assertNotIn("BEGIN PRIVATE KEY", texto, ficheiro.name)
+        linhas = (self.pasta_do_run() / nome).read_text(encoding="utf-8").splitlines()
+        objetos = [json.loads(linha) for linha in linhas]  # tudo JSON válido
+        self.assertTrue(all(isinstance(o, dict) for o in objetos))
+        self.assertIn({"linha_invalida": True, "motivo": "chave privada PEM"}, objetos)
+        self.assertGreaterEqual(len([o for o in objetos if "linha_invalida" not in o]),
+                                eventos_esperados)
+        self.assertNotIn(self.corpo[0], self.saida.getvalue())
+
+    def test_em_sucesso_sem_perder_o_resultado(self) -> None:
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertStreamLimpo("claude-events.jsonl", eventos_esperados=3)
+        self.assertStreamLimpo("codex-events.jsonl", eventos_esperados=3)
+
+    def test_em_erro(self) -> None:
+        self.env["FAKE_CLAUDE"] = "erro"
+        self.assertHumano(self.correr_run(), "o Claude falhou")
+        self.assertStreamLimpo("claude-events.jsonl", eventos_esperados=2)
+
+    def test_em_timeout_do_claude(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+        self.assertHumano(self.correr_run(timeout_claude=1), "timeout")
+        self.assertStreamLimpo("claude-events.jsonl")
+        self.assertParou(batimento)
+
+    def test_em_ctrl_c_durante_o_claude(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+
+        def interromper() -> None:
+            for _ in range(300):
+                if batimento.exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=interromper, daemon=True).start()
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
+        self.assertStreamLimpo("claude-events.jsonl")
+        self.assertParou(batimento)
+
+    def test_em_timeout_do_codex(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.assertHumano(self.correr_run(timeout_codex=1), "o Codex expirou", codex_corre=True)
+        self.assertStreamLimpo("codex-events.jsonl")
+        self.assertParou(batimento)
+
+    def test_em_ctrl_c_durante_o_codex(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+
+        def interromper() -> None:
+            for _ in range(600):
+                if batimento.exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=interromper, daemon=True).start()
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
+        self.assertStreamLimpo("codex-events.jsonl")
+        self.assertParou(batimento)
 
 
 class EvidenciaCompleta(Run):

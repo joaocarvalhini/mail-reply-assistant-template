@@ -35,6 +35,15 @@ def emitir(evento: dict) -> None:
     print(json.dumps(evento, ensure_ascii=False), flush=True)
 
 
+def imprimir_pem_fisico() -> None:
+    """Se FAKE_PEM_STDOUT apontar para um ficheiro, despeja-o no stdout, linha
+    a linha e fora de qualquer JSON: o que um `cat` de uma chave faria."""
+    origem = os.environ.get("FAKE_PEM_STDOUT")
+    if origem:
+        for linha in Path(origem).read_text(encoding="utf-8").splitlines():
+            print(linha, flush=True)
+
+
 def esperar_muito() -> None:
     """Fica vivo a bater no FAKE_BATIMENTO: quem o matar vê-o parar."""
     batimento = os.environ.get("FAKE_BATIMENTO")
@@ -117,6 +126,7 @@ def claude(argv: list[str]) -> int:
     fonte = "ANTHROPIC_API_KEY" if cenario == "chave-api" else "none"
     emitir({"type": "system", "subtype": "init", "session_id": "sessao-falsa",
             "apiKeySource": fonte})
+    imprimir_pem_fisico()
     if cenario == "lento":
         esperar_muito()
         return 0
@@ -182,6 +192,7 @@ def codex(argv: list[str]) -> int:
     entrada = sys.stdin.read()
     registar("codex", argv, entrada)
     emitir({"type": "thread.started"})
+    imprimir_pem_fisico()
     if cenario != "sem-resposta":
         emitir({"type": "item.completed", "item": {"type": "agent_message",
                                                    "text": "Vou ler o diff."}})

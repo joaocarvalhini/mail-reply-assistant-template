@@ -534,16 +534,51 @@ class Trinco:
 # Registo do run
 # --------------------------------------------------------------------------
 
+_INICIO_CHAVE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+_FIM_CHAVE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+
+
+def _evento_json(linha: str) -> bool:
+    try:
+        return isinstance(json.loads(linha), dict)
+    except ValueError:
+        return False
+
+
 class FluxoRedigido:
-    """Um ficheiro escrito linha a linha, já redigido: fica evidência mesmo
-    que o run seja cancelado ou expire a meio."""
+    """Um JSONL escrito linha a linha, já redigido: fica evidência mesmo que o
+    run seja cancelado ou expire a meio.
+
+    Cada linha chega sozinha, por isso uma chave PEM com quebras de linha reais
+    (o `cat` de um ficheiro, o log de um teste) escapava ao redator: o
+    cabeçalho era redigido e o corpo em base64 ficava no disco. Daí o estado
+    entre linhas. Só os eventos JSON (um objeto por linha) chegam ao disco; o
+    que não for JSON é substituído por uma marca, sem o texto, e um cabeçalho
+    PEM apaga tudo até ao terminador (ou até ao próximo evento JSON, para uma
+    chave truncada não engolir o resultado final).
+    """
 
     def __init__(self, caminho: Path, redator: Redator) -> None:
         self.ficheiro = open(caminho, "a", encoding="utf-8", newline="\n")
         self.redator = redator
+        self.em_chave = False
 
     def escrever(self, linha: str) -> None:
-        self.ficheiro.write(self.redator(linha) + "\n")
+        evento = _evento_json(linha)
+        if self.em_chave and not evento:
+            self.em_chave = not _FIM_CHAVE.search(linha)
+            return
+        self.em_chave = False
+        if evento:
+            self._gravar(self.redator(linha))
+            return
+        inicio = _INICIO_CHAVE.search(linha)
+        self.em_chave = bool(inicio and not _FIM_CHAVE.search(linha, inicio.end()))
+        self._gravar(json.dumps({"linha_invalida": True,
+                                 "motivo": "chave privada PEM" if inicio else "não é JSON"}))
+
+    def _gravar(self, texto: str) -> None:
+        self.ficheiro.write(texto + "\n")
         self.ficheiro.flush()
 
     def fechar(self) -> None:
