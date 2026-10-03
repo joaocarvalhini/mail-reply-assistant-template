@@ -163,6 +163,9 @@ class Processo:
 
 
 ESPERA_DA_MORTE = 10.0  # segundos, para o filho e para cada descendente
+# CreateProcess (processthreadsapi.h): a thread principal nasce parada e
+# nenhum código do filho corre até ao ResumeThread.
+CREATE_SUSPENDED = 0x00000004
 
 
 class GrupoDeProcessos:
@@ -172,6 +175,11 @@ class GrupoDeProcessos:
     do kill, e não dizem se resultou. Em Windows o filho vai para um Job Object
     (o kill apanha também quem já ficou órfão, e `ativos` conta o que resta);
     noutros sistemas o grupo de processos do próprio filho faz o mesmo papel.
+
+    Em Windows o filho tem de ter nascido com CREATE_SUSPENDED (ver correr):
+    só um processo no job passa o job aos filhos que cria, e um neto lançado
+    antes da associação ficava fora dele. Aqui o filho entra no job ainda
+    parado e só depois é retomado.
     """
 
     def __init__(self, proc: subprocess.Popen) -> None:
@@ -180,7 +188,11 @@ class GrupoDeProcessos:
         if os.name == "nt":
             try:
                 self.job = _job_windows(proc.pid)
+                self.job.retomar(proc.pid)
             except OSError as exc:
+                if self.job is not None:
+                    self.job.fechar()  # KILL_ON_JOB_CLOSE: mata-o, parado ou não
+                    self.job = None
                 matar_arvore(proc)
                 raise ErroInterno(f"não consegui agrupar o processo {proc.pid} para o poder "
                                   f"matar com os descendentes: {exc}") from exc
@@ -255,6 +267,12 @@ def _job_windows(pid: int):
                     ("PeakProcessMemoryUsed", ctypes.c_size_t),
                     ("PeakJobMemoryUsed", ctypes.c_size_t)]
 
+    class EntradaDeThread(ctypes.Structure):  # THREADENTRY32 (tlhelp32.h)
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ThreadID", wintypes.DWORD), ("th32OwnerProcessID", wintypes.DWORD),
+                    ("tpBasePri", wintypes.LONG), ("tpDeltaPri", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD)]
+
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateJobObjectW.restype = wintypes.HANDLE
     k32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
@@ -267,6 +285,14 @@ def _job_windows(pid: int):
     k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
     k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    k32.Thread32First.argtypes = (wintypes.HANDLE, ctypes.POINTER(EntradaDeThread))
+    k32.Thread32Next.argtypes = (wintypes.HANDLE, ctypes.POINTER(EntradaDeThread))
+    k32.OpenThread.restype = wintypes.HANDLE
+    k32.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.ResumeThread.restype = wintypes.DWORD
+    k32.ResumeThread.argtypes = (wintypes.HANDLE,)
 
     def verificar(ok: int) -> None:
         if not ok:
@@ -289,6 +315,41 @@ def _job_windows(pid: int):
 
         def fechar(self) -> None:
             k32.CloseHandle(self.handle)
+
+        def retomar(self, pid: int) -> None:
+            """Retoma a thread principal de um filho criado com CREATE_SUSPENDED.
+
+            O Popen fecha o handle da thread e esquece o id, por isso ela é
+            encontrada pelo Toolhelp: um processo acabado de criar parado tem
+            uma thread só, e é essa que tem de sair de suspensa (contagem 1).
+            """
+            foto = k32.CreateToolhelp32Snapshot(0x00000004, 0)  # TH32CS_SNAPTHREAD
+            if foto in (None, wintypes.HANDLE(-1).value):
+                raise ctypes.WinError(ctypes.get_last_error())
+            threads = []
+            try:
+                entrada = EntradaDeThread(dwSize=ctypes.sizeof(EntradaDeThread))
+                existe = k32.Thread32First(foto, ctypes.byref(entrada))
+                while existe:
+                    if entrada.th32OwnerProcessID == pid:
+                        threads.append(entrada.th32ThreadID)
+                    existe = k32.Thread32Next(foto, ctypes.byref(entrada))
+            finally:
+                k32.CloseHandle(foto)
+            if len(threads) != 1:
+                raise OSError(f"o processo {pid} devia ter uma thread parada e tem {len(threads)}")
+            thread = k32.OpenThread(0x0002, False, threads[0])  # THREAD_SUSPEND_RESUME
+            if not thread:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                anterior = k32.ResumeThread(thread)
+            finally:
+                k32.CloseHandle(thread)
+            if anterior == 0xFFFFFFFF:
+                raise ctypes.WinError(ctypes.get_last_error())
+            if anterior != 1:
+                raise OSError(f"a thread do processo {pid} não estava parada uma vez "
+                              f"(contagem {anterior})")
 
     job = Job()
     try:
@@ -359,7 +420,8 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
     """
     opcoes: dict = {}
     if os.name == "nt":
-        opcoes["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        # Parado até estar no Job Object (ver GrupoDeProcessos).
+        opcoes["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
     else:
         opcoes["start_new_session"] = True
     inicio = time.monotonic()

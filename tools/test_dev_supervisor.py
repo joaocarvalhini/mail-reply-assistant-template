@@ -234,6 +234,97 @@ class MorteDosProcessos(Base):
                           timeout=30, entrada="x" * 5_000_000)
         self.assertEqual(r.codigo, 0)
 
+    def com_janela_alargada(self, filho: str, observado: dict) -> mock._patch:
+        """Abre à força a janela entre o arranque do filho e a sua entrada no
+        job: a associação só acontece depois de o neto existir (o que antes
+        da correção acontecia sempre) ou de passarem 3 s sem ele aparecer.
+        Guarda se o neto nasceu nessa janela e o job criado."""
+        verdadeiro = ds._job_windows
+
+        def atrasado(pid: int):
+            fim = time.monotonic() + 3
+            while time.monotonic() < fim and not Path(filho + ".pid").exists():
+                time.sleep(0.02)
+            observado["neto_antes_do_job"] = Path(filho + ".pid").exists()
+            observado["job"] = verdadeiro(pid)
+            return observado["job"]
+        return mock.patch.object(ds, "_job_windows", atrasado)
+
+    @staticmethod
+    def no_job(pid: int, job) -> bool:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE,
+                                       ctypes.POINTER(wintypes.BOOL))
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        processo = k32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        assert processo, ctypes.WinError(ctypes.get_last_error())
+        try:
+            dentro = wintypes.BOOL()
+            assert k32.IsProcessInJob(processo, job.handle, ctypes.byref(dentro))
+            return bool(dentro.value)
+        finally:
+            k32.CloseHandle(processo)
+
+    @unittest.skipUnless(os.name == "nt", "Job Objects só existem em Windows")
+    def test_neto_lancado_ao_arrancar_nasce_dentro_do_job_e_morre_no_timeout(self) -> None:
+        # O pai lança o neto como primeira coisa que faz (fake_agent arvore).
+        argv, pai, filho = self.arvore()
+        observado: dict = {}
+        pertence: list[bool] = []
+
+        def verificar_neto() -> None:
+            for _ in range(400):
+                if Path(filho + ".pid").exists() and "job" in observado:
+                    pertence.append(self.no_job(self.pids(filho)[0], observado["job"]))
+                    return
+                time.sleep(0.02)
+        vigia = threading.Thread(target=verificar_neto)
+        vigia.start()
+        with sem_resource_warning(self), self.com_janela_alargada(filho, observado):
+            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=5)
+        vigia.join()
+        self.assertFalse(observado["neto_antes_do_job"],
+                         "o filho correu código antes de entrar no job")
+        self.assertEqual(pertence, [True], "o neto ficou fora do job")
+        self.assertTrue(r.expirou)
+        self.assertMortos(*self.pids(pai, filho))
+
+    @unittest.skipUnless(os.name == "nt", "Job Objects só existem em Windows")
+    def test_neto_de_um_pai_que_sai_logo_morre_mesmo_orfao(self) -> None:
+        # O pai sai assim que o neto arranca: o taskkill /T já não o encontra
+        # pela árvore; só o job o apanha.
+        argv, pai, filho = self.arvore("orfao")
+        observado: dict = {}
+        with sem_resource_warning(self), self.com_janela_alargada(filho, observado):
+            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+        self.assertFalse(observado["neto_antes_do_job"])
+        self.assertEqual((r.codigo, r.expirou), (0, False))
+        self.assertMortos(*self.pids(pai, filho))
+
+    @unittest.skipUnless(os.name == "nt", "Job Objects só existem em Windows")
+    def test_falha_ao_retomar_mata_o_filho_parado(self) -> None:
+        argv, pai, filho = self.arvore()
+        verdadeiro = ds._job_windows
+        criados = []
+
+        def sem_retoma(pid: int):
+            job = verdadeiro(pid)
+            criados.append(pid)
+
+            def falhar(_pid: int) -> None:
+                raise OSError("retoma recusada")
+            job.retomar = falhar
+            return job
+        with sem_resource_warning(self), mock.patch.object(ds, "_job_windows", sem_retoma), \
+                self.assertRaisesRegex(ds.ErroInterno, "retoma recusada"):
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+        self.assertMortos(*criados)
+        self.assertFalse(Path(pai + ".pid").exists(), "o filho nunca podia ter corrido")
+
     @unittest.skipUnless(os.name == "nt", "o taskkill só existe em Windows")
     def test_taskkill_que_falha_nao_deixa_a_arvore_viva(self) -> None:
         argv, pai, filho = self.arvore()
@@ -822,6 +913,30 @@ class FaseClaude(Run):
         batimento = self.tmp / "batimento"
         self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
         self.assertHumano(self.correr_run(timeout_claude=1), "timeout")
+        self.assertParou(batimento)
+
+    def test_trinco_so_sai_depois_de_o_neto_do_claude_morrer(self) -> None:
+        neto, batimento = self.tmp / "neto", self.tmp / "batimento"
+        self.env.update(FAKE_CLAUDE="lento-com-neto", FAKE_NETO=str(neto),
+                        FAKE_BATIMENTO=str(batimento))
+        trinco = self.git_dir() / "dev-supervisor.lock"
+        vivo_ao_sair: list[bool] = []
+
+        def vigiar() -> None:
+            for _ in range(1500):
+                if Path(str(neto) + ".pid").exists():
+                    break
+                time.sleep(0.01)
+            pid = int(Path(str(neto) + ".pid").read_text(encoding="utf-8"))
+            while trinco.exists():
+                time.sleep(0.005)
+            vivo_ao_sair.append(vivo(pid))  # no instante em que o trinco sai
+        vigia = threading.Thread(target=vigiar)
+        vigia.start()
+        with sem_resource_warning(self):
+            self.assertHumano(self.correr_run(timeout_claude=2), "timeout")
+        vigia.join(timeout=30)
+        self.assertEqual(vivo_ao_sair, [False], "o trinco saiu com o neto vivo")
         self.assertParou(batimento)
 
     def test_claude_que_faz_commit(self) -> None:

@@ -129,7 +129,11 @@ def claude(argv: list[str]) -> int:
     emitir({"type": "system", "subtype": "init", "session_id": "sessao-falsa",
             "apiKeySource": fonte, "tools": ferramentas})
     imprimir_pem_fisico()
-    if cenario == "lento":
+    if cenario == "lento-com-neto":
+        # Um neto que bate até ser morto, como um shell lançado pelo claude.
+        subprocess.Popen([sys.executable, "-S", str(Path(__file__).resolve()), "folha",
+                          os.environ["FAKE_NETO"]])
+    if cenario in ("lento", "lento-com-neto"):
         esperar_muito()
         return 0
     if cenario == "smoke":

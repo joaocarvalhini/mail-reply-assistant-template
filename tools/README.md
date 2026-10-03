@@ -115,7 +115,9 @@ Durante o run:
 - **Timeouts**: Claude 30 min, Codex 15 min, cada suite 15 min. Expirar ou
   Ctrl+C mata a árvore de processos, dentro da sandbox incluída, e só voltam
   depois de verificado que o filho e os descendentes morreram (em Windows,
-  um Job Object conta-os; um descendente que sobreviva é erro interno, HUMAN).
+  um Job Object conta-os: o filho nasce parado, entra no job e só então
+  arranca, por isso nenhum neto nasce fora dele; um descendente que
+  sobreviva é erro interno, HUMAN).
   O que um filho deixe em segundo plano ao sair morre também.
 
 ## Custo
