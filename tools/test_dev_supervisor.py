@@ -1668,13 +1668,13 @@ class Smoke(Run):
 
     def test_smoke_falha_se_um_neto_da_sandbox_sobreviver(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
-        mortos: list[int] = []
+        sinais: list[int] = []
         with mock.patch.object(ds, "processo_vivo", return_value=True), \
-                mock.patch.object(ds, "ESPERA_DA_MORTE", 0.2), \
-                mock.patch.object(ds.os, "kill", lambda pid, _sinal: mortos.append(pid)):
+                mock.patch.object(ds.os, "kill", lambda pid, _sinal: sinais.append(pid)):
             self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
         self.assertIn("FAIL  a sandbox dos testes não deixa descendentes vivos", self.saida.getvalue())
-        self.assertEqual(len(mortos), 2, "os sobreviventes morrem à mão")
+        # Um pid pode já ser de outro processo: o supervisor não manda sinais por pid.
+        self.assertEqual(sinais, [])
 
     def test_smoke_falha_se_o_codex_conseguir_escrever(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="canario")

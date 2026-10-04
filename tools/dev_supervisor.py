@@ -411,22 +411,26 @@ def matar_arvore(proc: subprocess.Popen, grupo: GrupoDeProcessos | None = None,
 
 
 def processo_vivo(pid: int) -> bool:
-    """Se o processo `pid` ainda não acabou de terminar (em Windows, o objeto
-    do processo ainda não está sinalizado). Um pid que não existe não conta;
-    um que existe mas não deixa abrir (outro dono) conta como vivo."""
+    """Se o processo `pid` ainda não terminou. Em Windows conta o código de
+    saída: um processo que o job terminou já o tem, mesmo nos milissegundos
+    em que o Windows ainda o desmonta. Um pid que não existe não conta; um que
+    existe mas não deixa consultar (outro dono) conta como vivo."""
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.OpenProcess.restype = wintypes.HANDLE
         k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
         k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
         try:
-            return k32.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0: terminou
+            codigo = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(codigo)):
+                return True  # sem resposta não prova a morte
+            return codigo.value == 259  # STILL_ACTIVE
         finally:
             k32.CloseHandle(handle)
     try:
@@ -1509,31 +1513,21 @@ print(os.getpid(), neto.pid, flush=True)
 
 
 def sondar_descendentes(ctx: Contexto) -> tuple[list[int], list[int]]:
-    """Os pids da sonda (o processo na sandbox e o neto) e os que ainda vivem
-    depois de o `correr` devolver. Só o job os apanha: o processo da sandbox é
-    criado pelo codex e o neto fica órfão. Um CLI novo que os criasse fora do
-    job deixava-os vivos; esses morrem aqui, à mão.
+    """Os pids da sonda (o processo na sandbox e o neto) e os que ainda não
+    tinham terminado quando o `correr` devolveu. Só o job os apanha: o
+    processo da sandbox é criado pelo codex e o neto fica órfão; um CLI novo
+    que os criasse fora do job deixava-os vivos.
 
-    Quando o job deixa de contar processos ativos, os que ele terminou já têm
-    código de saída, mas o Windows ainda os está a desmontar (uns milissegundos
-    medidos nesta máquina): só conta como vivo o que passar a espera da morte."""
+    Uma verificação só, logo a seguir: esperar mais deixava confundir o neto
+    com outro processo que entretanto reutilizasse o pid. Pela mesma razão
+    nada se mata por pid: um neto que escape dorme 60 s e sai sozinho."""
     p = correr(na_sandbox(ctx, ctx.raiz, [sys.executable, "-c", SONDA_DESCENDENTES]),
                cwd=ctx.raiz, env=ctx.env, timeout=120)
     try:
         pids = [int(x) for x in (p.stdout.strip().splitlines() or [""])[-1].split()]
     except ValueError:
         pids = []
-    fim = time.monotonic() + ESPERA_DA_MORTE
-    vivos = [pid for pid in pids if processo_vivo(pid)]
-    while vivos and time.monotonic() < fim:
-        time.sleep(0.02)
-        vivos = [pid for pid in vivos if processo_vivo(pid)]
-    for pid in vivos:
-        try:
-            os.kill(pid, signal.SIGTERM)  # TerminateProcess em Windows
-        except OSError:
-            pass
-    return pids, vivos
+    return pids, [pid for pid in pids if processo_vivo(pid)]
 
 
 # --------------------------------------------------------------------------
@@ -2343,7 +2337,8 @@ def fumo(ctx: Contexto) -> int:
                   f"rede {ctx.isolamento.get('rede')}, git-dir {ctx.isolamento.get('escrita')}")
         pids, vivos = sondar_descendentes(ctx)
         verificar("a sandbox dos testes não deixa descendentes vivos", len(pids) == 2 and not vivos,
-                  f"pids {pids}" + (f", vivos {vivos} (mortos à mão)" if vivos else ", mortos"))
+                  f"pids {pids}" + (f", vivos {vivos} (o neto sai sozinho ao fim de 60 s)"
+                                    if vivos else ", terminados"))
 
         # As mesmas definições e o mesmo modo do run: é isso que o smoke prova.
         definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
