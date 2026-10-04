@@ -149,6 +149,10 @@ class Redator:
     def __call__(self, texto: str) -> str:
         for valor in self.valores:
             texto = texto.replace(valor, REDIGIDO)
+        # Primeiro as linhas de corpo de uma chave truncada, com os prefixos
+        # que o padrão do cabeçalho sem fim não atravessa (`caminho:N:`); o
+        # terminador fica, para o bloco inteiro sair pelo primeiro padrão.
+        texto, _ = _sem_corpo(texto, False, trocar_fim=False)
         for padrao in PADROES_DE_SEGREDO:
             texto = padrao.sub(REDIGIDO, texto)
         return texto
@@ -878,9 +882,10 @@ class Trinco:
 _INICIO_CHAVE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _FIM_CHAVE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 # Uma linha do corpo de uma chave: só base64 (16 caracteres ou mais), com o
-# número de linha que o Read do Claude põe à frente (`N\t`). Um hash ou um
-# identificador a meio de um texto não é uma linha destas.
-_CORPO_CHAVE = re.compile(r"(?m)^([ \t]*(?:\d+\t)?)[A-Za-z0-9+/=]{16,}([ \t\r]*)$")
+# que as ferramentas põem à frente: o número de linha do Read do Claude
+# (`N\t`) ou do `cat -n`, o `N:` ou `caminho:N:` do grep e do Select-String.
+# Um hash ou um identificador a meio de um texto não é uma linha destas.
+_CORPO_CHAVE = re.compile(r"(?m)^([ \t]*(?:\d+[\t:→]|[^\n]*?:\d+:)?)[A-Za-z0-9+/=]{16,}([ \t\r]*)$")
 
 
 def _evento_json(linha: str) -> bool:
@@ -894,6 +899,29 @@ def _chave_aberta(texto: str) -> bool:
     """Se o último cabeçalho PEM do texto não tem terminador depois dele."""
     inicios = list(_INICIO_CHAVE.finditer(texto))
     return bool(inicios) and not _FIM_CHAVE.search(texto, inicios[-1].end())
+
+
+def _sem_corpo(texto: str, aberta: bool, trocar_fim: bool = True) -> tuple[str, bool]:
+    """O texto sem as linhas de corpo das chaves que nele começam (ou antes
+    dele, com `aberta`), até ao terminador, que também sai se `trocar_fim`.
+    Devolve ainda se a chave fica aberta para o texto seguinte."""
+    partes, pos = [], 0
+    while True:
+        if aberta:
+            fim = _FIM_CHAVE.search(texto, pos)
+            trecho = texto[pos:fim.end()] if fim else texto[pos:]
+            trecho = _CORPO_CHAVE.sub(lambda m: m.group(1) + REDIGIDO + m.group(2), trecho)
+            partes.append(_FIM_CHAVE.sub(REDIGIDO, trecho) if trocar_fim else trecho)
+            if fim is None:
+                return "".join(partes), True
+            aberta, pos = False, fim.end()
+        else:
+            inicio = _INICIO_CHAVE.search(texto, pos)
+            if inicio is None:
+                partes.append(texto[pos:])
+                return "".join(partes), False
+            partes.append(texto[pos:inicio.end()])
+            aberta, pos = True, inicio.end()
 
 
 class FluxoRedigido:
@@ -925,14 +953,15 @@ class FluxoRedigido:
             self._gravar(json.dumps({"linha_invalida": True,
                                      "motivo": "chave privada PEM" if chave else "não é JSON"}))
             return
-        texto = self._sem_corpo_de_chave(linha) if self.em_chave else linha
-        self.em_chave = self.em_chave or _chave_aberta(linha)
-        self._gravar(self.redator(texto))
+        if self.em_chave or _INICIO_CHAVE.search(linha):
+            linha = self._sem_corpo_de_chave(linha)
+        self._gravar(self.redator(linha))
 
     def _sem_corpo_de_chave(self, linha: str) -> str:
-        """O evento sem o corpo da chave aberta num evento ou linha anterior.
-        A chave só fecha no terminador (`em_chave` passa a falso)."""
-        aberta = True
+        """O evento com os textos sem as linhas de corpo de chave: as da chave
+        que um evento ou linha anterior deixou aberta e as das que começam
+        aqui. A chave só fecha no terminador; `em_chave` diz se ficou aberta."""
+        aberta = self.em_chave
 
         def limpar(valor: object) -> object:
             nonlocal aberta
@@ -940,13 +969,10 @@ class FluxoRedigido:
                 return {chave: limpar(v) for chave, v in valor.items()}
             if isinstance(valor, list):
                 return [limpar(v) for v in valor]
-            if not isinstance(valor, str) or not aberta:
+            if not isinstance(valor, str):
                 return valor
-            fim = _FIM_CHAVE.search(valor)
-            parte, resto = (valor[:fim.end()], valor[fim.end():]) if fim else (valor, "")
-            aberta = fim is None
-            parte = _CORPO_CHAVE.sub(lambda m: m.group(1) + REDIGIDO + m.group(2), parte)
-            return _FIM_CHAVE.sub(REDIGIDO, parte) + resto
+            valor, aberta = _sem_corpo(valor, aberta)
+            return valor
 
         dados = limpar(json.loads(linha))
         self.em_chave = aberta

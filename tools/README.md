@@ -163,7 +163,8 @@ passa por redação de segredos antes de ir para disco, chaves privadas
 inteiras incluídas (PEM e PGP): também em linhas reais no stdout dos agentes
 (nos streams só ficam eventos JSON, e o resto é uma marca `linha_invalida`
 sem o texto), truncadas ou repartidas por vários eventos (uma leitura em
-duas partes, com outros eventos de permeio).
+duas partes, com outros eventos de permeio), com os números de linha ou o
+`caminho:N:` que as ferramentas põem à frente.
 
 A fotografia da árvore (`git add -A` contra um índice temporário e
 `git write-tree`) não é só leitura: escreve blobs e árvores como objetos

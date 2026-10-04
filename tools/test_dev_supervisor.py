@@ -631,6 +631,15 @@ class Pecas(unittest.TestCase):
                 pedido,
                 json.dumps({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 50}),
                 leitura(f"3\t{corpo[1]}\n4\t{corpo[2]}\n5\t{corpo[3]}\n6\t-----END RSA PRIVATE KEY-----")],
+            # Um Select-String em duas partes, com `caminho:N:` à frente.
+            "Select-String em duas partes": [
+                comando(f"k.pem:1:-----BEGIN PRIVATE KEY-----\nk.pem:2:{corpo[0]}\n"),
+                comando(f"k.pem:3:{corpo[1]}\nk.pem:4:{corpo[2]}\nk.pem:5:{corpo[3]}\n"
+                        "k.pem:6:-----END PRIVATE KEY-----\n")],
+            # Truncada num só evento, com o mesmo prefixo.
+            "Select-String truncado": [
+                comando("\n".join([r"C:\k\k.pem:1:-----BEGIN RSA PRIVATE KEY-----",
+                                   *(rf"C:\k\k.pem:{n}:{c}" for n, c in enumerate(corpo, 2))]))],
             # Uma chave PGP lida em duas partes, com os cabeçalhos da armadura.
             "PGP em duas partes": [
                 comando(f"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n{corpo[0]}\n"),
@@ -709,6 +718,11 @@ class Pecas(unittest.TestCase):
                               *corpo, "=Ab1c", "-----END PGP PRIVATE KEY BLOCK-----"]),
             "pgp sem fim, em jsonl": json.dumps({"texto": "\n".join([
                 "-----BEGIN PGP PRIVATE KEY BLOCK-----", "Version: GnuPG v2", "", *corpo[:2]])}),
+            # O grep -n e o Select-String põem `caminho:N:` à frente de cada linha.
+            "grep sem fim": "\n".join([r"C:\k\k.pem:1:-----BEGIN RSA PRIVATE KEY-----",
+                                       *(rf"C:\k\k.pem:{n}:{c}" for n, c in enumerate(corpo[:3], 2))]),
+            "grep -n sem fim, sem caminho": "\n".join(
+                ["1:-----BEGIN PRIVATE KEY-----", *(f"{n}:{c}" for n, c in enumerate(corpo, 2))]),
         }
         for forma, texto in formas.items():
             with self.subTest(forma=forma):
