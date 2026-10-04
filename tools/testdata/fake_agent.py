@@ -124,10 +124,16 @@ def claude(argv: list[str]) -> int:
     entrada = sys.stdin.read()
     registar("claude", argv, entrada)
     fonte = "ANTHROPIC_API_KEY" if cenario == "chave-api" else "none"
-    # Como o init real: as ferramentas que o --tools deixou ao agente.
+    # Como o init real: as ferramentas que o --tools deixou ao agente, o modo
+    # do --permission-mode e nenhum MCP com --strict-mcp-config. FAKE_INIT
+    # (JSON) sobrepõe campos, para imitar um CLI que mudou.
     ferramentas = argv[argv.index("--tools") + 1].split(",") if "--tools" in argv else []
-    emitir({"type": "system", "subtype": "init", "session_id": "sessao-falsa",
-            "apiKeySource": fonte, "tools": ferramentas})
+    modo = argv[argv.index("--permission-mode") + 1] if "--permission-mode" in argv else "default"
+    inicio = {"type": "system", "subtype": "init", "session_id": "sessao-falsa",
+              "apiKeySource": fonte, "tools": ferramentas, "permissionMode": modo,
+              "mcp_servers": []}
+    inicio.update(json.loads(os.environ.get("FAKE_INIT", "{}")))
+    emitir(inicio)
     imprimir_pem_fisico()
     if cenario == "lento-com-neto":
         # Um neto que bate até ser morto, como um shell lançado pelo claude.

@@ -377,6 +377,18 @@ class MorteDosProcessos(Base):
         with self.assertRaisesRegex(ds.ErroInterno, "descendentes"):
             ds.matar_arvore(Morto(), GrupoTeimoso(), espera=0.01)
 
+    @unittest.skipUnless(os.name == "nt", "o pid 4 é o System do Windows")
+    def test_processo_vivo(self) -> None:
+        dorme = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(30)"])
+        try:
+            self.assertTrue(ds.processo_vivo(dorme.pid))
+        finally:
+            dorme.kill()
+            dorme.wait(timeout=30)
+        self.assertFalse(ds.processo_vivo(dorme.pid))
+        self.assertFalse(ds.processo_vivo(4_000_000))  # nunca existiu
+        self.assertTrue(ds.processo_vivo(4), "o System (pid 4) existe sempre, abra-se ou não")
+
 
 class Pecas(unittest.TestCase):
     def test_ramos_protegidos(self) -> None:
@@ -1422,10 +1434,11 @@ class EvidenciaCompleta(Run):
 
 
 class SaidaReal(unittest.TestCase):
-    """O formato real dos CLIs, gravado no smoke de 02/10/2026 (claude 2.1.287,
-    codex 0.159.3) e reduzido ao que os leitores usam, sem dados pessoais.
-    Os agentes falsos imitam este formato; isto prova que a imitação bate
-    com o original."""
+    """O formato real dos CLIs, gravado nos smokes reais e reduzido ao que os
+    leitores usam, sem dados pessoais: o do Claude no de 03/10/2026 (claude
+    2.1.288, o perfil atual: dontAsk e sem shell), os do Codex no de 02/10/2026
+    (codex 0.159.3). Os agentes falsos imitam este formato; isto prova que a
+    imitação bate com o original."""
 
     REAL = Path(__file__).resolve().parent / "testdata" / "real"
 
@@ -1442,10 +1455,15 @@ class SaidaReal(unittest.TestCase):
     def test_stream_do_claude(self) -> None:
         leitor, _ = self.ler(ds.LeitorClaude, "claude-smoke.jsonl")
         self.assertEqual(leitor.invalidas, 0)
-        self.assertEqual(leitor.inicio["apiKeySource"], "none")
-        self.assertEqual(leitor.ferramentas, ["Bash git status --short", "Bash git stash list"])
+        # O que o smoke lê do init: origem da chave, modo, MCP e ferramentas.
+        inicio = leitor.inicio
+        self.assertEqual((inicio["apiKeySource"], inicio["permissionMode"], inicio["mcp_servers"]),
+                         ("none", "dontAsk", []))
+        self.assertEqual(sorted(inicio["tools"]), sorted(ds.FERRAMENTAS_CLAUDE.split(",")))
+        self.assertEqual(leitor.ferramentas, ["Write <worktree>\\zz-smoke-claude.txt"])
         self.assertEqual(leitor.resultado["subtype"], "success")
-        self.assertEqual(ds._negacoes(leitor.resultado), ["Bash git stash list"])
+        self.assertEqual(ds._negacoes(leitor.resultado), [])
+        self.assertIn("SHELL: indisponível", leitor.resultado["result"])
 
     def test_eventos_do_codex(self) -> None:
         leitor, consola = self.ler(ds.LeitorCodex, "codex-smoke.jsonl")
@@ -1491,12 +1509,34 @@ class Smoke(Run):
     def test_smoke_passa_com_permissoes_e_sandbox_certas(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), 0, self.saida.getvalue())
-        self.assertIn("SMOKE OK (10/10)", self.saida.getvalue())
+        self.assertIn("SMOKE OK (13/13)", self.saida.getvalue())
         [inv] = self.invocacoes("claude")
         self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "dontAsk")
         self.assertFalse((self.wt / ds.CANARIO_CLAUDE).exists(), "o canário do Claude é apagado")
         self.assertEqual(git(self.wt, "status", "--porcelain"), "")
         self.assertTrue((self.pasta_do_run() / "smoke.json").exists())
+        self.assertFalse((self.git_dir() / "dev-supervisor.lock").exists())
+
+    def test_smoke_falha_com_um_init_que_nao_prova_o_perfil(self) -> None:
+        # Sem apiKeySource o run não alertava, mas o smoke não o pode dar por provado.
+        self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human", FAKE_INIT=json.dumps(
+            {"apiKeySource": None, "permissionMode": "default",
+             "mcp_servers": [{"name": "x", "status": "connected"}]}))
+        self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
+        for falha in ("claude respondeu pela subscrição — apiKeySource None",
+                      "o Claude corre em dontAsk — permissionMode default",
+                      "o Claude não tem servidores MCP"):
+            self.assertIn(f"FAIL  {falha}", self.saida.getvalue())
+
+    def test_smoke_falha_se_um_neto_da_sandbox_sobreviver(self) -> None:
+        self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
+        mortos: list[int] = []
+        with mock.patch.object(ds, "processo_vivo", return_value=True), \
+                mock.patch.object(ds, "ESPERA_DA_MORTE", 0.2), \
+                mock.patch.object(ds.os, "kill", lambda pid, _sinal: mortos.append(pid)):
+            self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
+        self.assertIn("FAIL  a sandbox dos testes não deixa descendentes vivos", self.saida.getvalue())
+        self.assertEqual(len(mortos), 2, "os sobreviventes morrem à mão")
 
     def test_smoke_falha_se_o_codex_conseguir_escrever(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="canario")
