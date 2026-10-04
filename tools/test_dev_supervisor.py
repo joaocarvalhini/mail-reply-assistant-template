@@ -540,6 +540,35 @@ class Pecas(unittest.TestCase):
                    "docs/project-memory/work-logs/2026-10-04-x.md", "tools-extra/x.py")
         self.assertEqual(ds.caminhos_sensiveis([*protegidos, *normais]), list(protegidos))
 
+    def test_desvios_do_perfil_do_claude(self) -> None:
+        ferramentas = ds.FERRAMENTAS_CLAUDE.split(",")
+        inicio = {"apiKeySource": "none", "permissionMode": "dontAsk", "mcp_servers": [],
+                  "tools": ferramentas}
+
+        def desvios(inicio=inicio, inicios=1, disponiveis=ferramentas,
+                    usadas=("Read a.py", "Edit a.py")) -> list[str]:
+            return ds.desvios_do_perfil(ds.DesfechoClaude(
+                ok=True, inicio=inicio, inicios=inicios, disponiveis=disponiveis,
+                ferramentas=list(usadas)))
+        self.assertEqual(desvios(), [])
+        casos = {
+            "o stream não trouxe o evento init": dict(inicio=None, inicios=0),
+            "2 eventos init": dict(inicios=2),
+            "apiKeySource": dict(inicio={k: v for k, v in inicio.items() if k != "apiKeySource"}),
+            "permissionMode default": dict(inicio=dict(inicio, permissionMode="default")),
+            "permissionMode None": dict(inicio={k: v for k, v in inicio.items()
+                                                if k != "permissionMode"}),
+            "mcp_servers [{'name': 'x'}]": dict(inicio=dict(inicio, mcp_servers=[{"name": "x"}])),
+            "mcp_servers None": dict(inicio={k: v for k, v in inicio.items() if k != "mcp_servers"}),
+            "o init não declarou as ferramentas": dict(disponiveis=None),
+            "ferramentas fora da lista: Bash, mcp__x__y": dict(
+                disponiveis=[*ferramentas, "mcp__x__y", "Bash"]),
+            "usou Bash, WebFetch": dict(usadas=("Bash git status", "Read a.py", "WebFetch x")),
+        }
+        for esperado, campos in casos.items():
+            with self.subTest(esperado):
+                self.assertTrue(any(esperado in d for d in desvios(**campos)), desvios(**campos))
+
     def test_fluxo_redigido_apaga_a_chave_pem_entre_linhas(self) -> None:
         corpo = [f"MIIEvQIBADANBgkq{n:02d}" + "Jt5" * 14 for n in range(4)]
         evento = json.dumps({"type": "result", "result": "feito"})
@@ -1034,6 +1063,24 @@ class FaseClaude(Run):
         for linha in corpo:
             self.assertNotIn(linha, registo)
             self.assertNotIn(linha, self.saida.getvalue())
+
+    def test_claude_fora_do_perfil_nunca_aprova(self) -> None:
+        # Um CLI atualizado que ignorasse o --permission-mode e o --tools: o
+        # Codex aprova, mas o run não, mesmo sem smoke.
+        self.env["FAKE_INIT"] = json.dumps({"permissionMode": "default",
+                                            "tools": ["Bash", *ds.FERRAMENTAS_CLAUDE.split(",")]})
+        self.assertHumano(self.correr_run(), "fora do perfil restrito: permissionMode default",
+                          codex_corre=True)
+        self.assertIn("fora do perfil restrito: ferramentas fora da lista: Bash", self.relatorio())
+        self.assertEqual(self.run_json()["revisao"]["decisao"], "APPROVE")
+
+    def test_claude_que_usa_a_shell_nunca_aprova(self) -> None:
+        self.env["FAKE_CLAUDE"] = "usa-bash"
+        self.assertHumano(self.correr_run(), "fora do perfil restrito: usou Bash", codex_corre=True)
+
+    def test_stream_do_claude_sem_init_nunca_aprova(self) -> None:
+        self.env["FAKE_INIT"] = "null"
+        self.assertHumano(self.correr_run(), "o stream não trouxe o evento init", codex_corre=True)
 
     def test_chave_de_api_no_arranque_do_claude(self) -> None:
         self.env["FAKE_CLAUDE"] = "chave-api"

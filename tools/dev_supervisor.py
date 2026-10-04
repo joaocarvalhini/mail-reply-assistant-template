@@ -1071,7 +1071,8 @@ class DesfechoClaude:
     negacoes: list[str] = field(default_factory=list)
     chave_api: str | None = None
     disponiveis: list[str] | None = None  # as ferramentas que o init do Claude declarou
-    inicio: dict | None = None  # o evento init inteiro (modo, MCP, origem da chave)
+    inicio: dict | None = None  # o último evento init (modo, MCP, origem da chave)
+    inicios: int = 0  # quantos eventos init o stream trouxe
 
 
 def _resumo_ferramenta(nome: str, entrada: dict) -> str:
@@ -1086,6 +1087,7 @@ class LeitorClaude:
     def __init__(self, fluxo: FluxoRedigido, redator: Redator, saida: TextIO) -> None:
         self.fluxo, self.redator, self.saida = fluxo, redator, saida
         self.inicio: dict | None = None
+        self.inicios = 0
         self.resultado: dict | None = None
         self.ferramentas: list[str] = []
         self.invalidas = 0
@@ -1105,6 +1107,7 @@ class LeitorClaude:
         tipo = evento.get("type")
         if tipo == "system" and evento.get("subtype") == "init":
             self.inicio = evento
+            self.inicios += 1
         elif tipo == "result":
             self.resultado = evento
         elif tipo == "assistant":
@@ -1138,6 +1141,7 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
     r = leitor.resultado
     d = DesfechoClaude(ok=False, duracao=proc.duracao, acoes=len(leitor.ferramentas),
                        ferramentas=leitor.ferramentas)
+    d.inicios = leitor.inicios
     if leitor.inicio is not None:
         d.inicio = leitor.inicio
         d.sessao = leitor.inicio.get("session_id")
@@ -1168,6 +1172,33 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
     if leitor.invalidas:
         d.motivo = (d.motivo + "; " if d.motivo else "") + f"{leitor.invalidas} linhas inválidas"
     return d
+
+
+def desvios_do_perfil(c: DesfechoClaude) -> list[str]:
+    """O que o stream do Claude mostra fora do perfil do run: um init só, com a
+    origem da autenticação, dontAsk, sem servidores MCP e só as ferramentas de
+    ficheiros, declaradas e usadas. O smoke prova as flags quando o CLI muda;
+    isto verifica-as em cada run, porque o CLI atualiza-se sozinho e uma flag
+    ignorada não dá erro nenhum. Uma chave de API tem imposição própria
+    (`chave_api`)."""
+    if c.inicio is None:
+        return ["o stream não trouxe o evento init"]
+    permitidas = set(FERRAMENTAS_CLAUDE.split(","))
+    desvios = [] if c.inicios == 1 else [f"{c.inicios} eventos init"]
+    if c.inicio.get("apiKeySource") is None:
+        desvios.append("o init não diz de onde vem a autenticação (apiKeySource)")
+    if c.inicio.get("permissionMode") != "dontAsk":
+        desvios.append(f"permissionMode {c.inicio.get('permissionMode')}")
+    if c.inicio.get("mcp_servers") != []:
+        desvios.append(f"mcp_servers {c.inicio.get('mcp_servers')}")
+    if c.disponiveis is None:
+        desvios.append("o init não declarou as ferramentas")
+    elif set(c.disponiveis) - permitidas:
+        desvios.append("ferramentas fora da lista: " + ", ".join(sorted(set(c.disponiveis) - permitidas)))
+    usadas = sorted({f.split(" ", 1)[0] for f in c.ferramentas} - permitidas)
+    if usadas:
+        desvios.append("usou " + ", ".join(usadas))
+    return desvios
 
 
 def fase_claude(ctx: Contexto, reg: Registo) -> DesfechoClaude:
@@ -2152,6 +2183,8 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         d.alertas.append(f"stream do Claude: {d.claude.motivo}")
     if d.claude.chave_api:
         d.impor("HUMAN", f"o Claude autenticou-se por chave de API ({d.claude.chave_api})")
+    for desvio in desvios_do_perfil(d.claude):
+        d.impor("HUMAN", f"o Claude correu fora do perfil restrito: {desvio}")
     d.evidencia = recolher_evidencia(ctx, reg)
     if not d.evidencia.ficheiros:
         d.impor("HUMAN", "o Claude não alterou nenhum ficheiro")

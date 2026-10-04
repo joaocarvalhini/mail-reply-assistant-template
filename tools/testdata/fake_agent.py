@@ -59,7 +59,7 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
     aqui = Path.cwd()
     texto = "Alterei a.py e criei novo.py. Testes: python -m unittest, OK."
     negacoes: list[dict] = []
-    if cenario in ("edita", "fuga", "negado", "chave-api"):
+    if cenario in ("edita", "fuga", "negado", "chave-api", "usa-bash"):
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / "novo.py").write_text("y = 3\n", encoding="utf-8")
     if cenario == "fuga":
@@ -133,14 +133,16 @@ def claude(argv: list[str]) -> int:
     fonte = "ANTHROPIC_API_KEY" if cenario == "chave-api" else "none"
     # Como o init real: as ferramentas que o --tools deixou ao agente, o modo
     # do --permission-mode e nenhum MCP com --strict-mcp-config. FAKE_INIT
-    # (JSON) sobrepõe campos, para imitar um CLI que mudou.
+    # (JSON) sobrepõe campos, para imitar um CLI que mudou; `null` tira o init.
     ferramentas = argv[argv.index("--tools") + 1].split(",") if "--tools" in argv else []
     modo = argv[argv.index("--permission-mode") + 1] if "--permission-mode" in argv else "default"
     inicio = {"type": "system", "subtype": "init", "session_id": "sessao-falsa",
               "apiKeySource": fonte, "tools": ferramentas, "permissionMode": modo,
               "mcp_servers": []}
-    inicio.update(json.loads(os.environ.get("FAKE_INIT", "{}")))
-    emitir(inicio)
+    extra = json.loads(os.environ.get("FAKE_INIT", "{}"))
+    if extra is not None:
+        inicio.update(extra)
+        emitir(inicio)
     imprimir_pem_fisico()
     if cenario == "lento-com-neto":
         # Um neto que bate até ser morto, como um shell lançado pelo claude.
@@ -159,6 +161,10 @@ def claude(argv: list[str]) -> int:
                 "result": f"TITULO: {titulo}\nWRITE: ok\nSHELL: indisponível",
                 "permission_denials": []})
         return 0
+    if cenario == "usa-bash":
+        # Um CLI que deixou de respeitar o --tools: a shell aparece e é usada.
+        emitir({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "git status"}}]}})
     emitir({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.py"}}]}})
     if cenario == "lixo":

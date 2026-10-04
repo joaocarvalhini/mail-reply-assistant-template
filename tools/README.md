@@ -91,7 +91,10 @@ Durante o run:
   edita e o supervisor executa; a branch e o commit de base chegam-lhe na
   prompt. `--restricted` ignora as definições e os hooks do utilizador
   e do projeto e não carrega o `CLAUDE.md`: o supervisor põe o `AGENTS.md`
-  dentro da prompt.
+  dentro da prompt. Cada run confirma o perfil no stream (o CLI atualiza-se
+  sozinho e uma flag ignorada não dá erro): um init só, com `apiKeySource`,
+  `dontAsk`, sem servidores MCP e só aquelas ferramentas, declaradas e usadas;
+  qualquer desvio é decisão humana.
 - **Testes**: só uma lista fechada (a da CI, mais suites ligadas aos caminhos
   alterados), corrida pelo supervisor dentro de `codex sandbox -P :workspace`
   (sandbox do Windows, local, sem quota): sem rede externa, sem escrita no

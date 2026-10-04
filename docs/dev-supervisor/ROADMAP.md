@@ -190,7 +190,9 @@ Factos verificados no fecho da V0, 2026-10-04. O registo da validação final
   uma sandbox que não isole (sonda de rede e de escrita no git-dir em cada run).
   A baseline tem de estar verde.
 - **Claude:** `-p --restricted --permission-mode dontAsk`, só `Read, Grep, Glob,
-  Edit, Write`, sem MCP e sem shell. O `AGENTS.md` vai injetado na prompt.
+  Edit, Write`, sem MCP e sem shell. O `AGENTS.md` vai injetado na prompt. Cada
+  run confirma esse perfil no stream do Claude (init e ferramentas usadas); um
+  desvio dá HUMAN, mesmo sem smoke.
 - **Testes:** uma allowlist fechada (a da CI mais suites por gatilho), corrida
   pelo Supervisor dentro de `codex sandbox -P :workspace`. A deteção de
   alterações ao estado depois dos testes resulta em HUMAN.
