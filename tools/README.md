@@ -4,6 +4,10 @@ Ferramenta interna de desenvolvimento: tira o transporte manual entre Claude
 Code, testes, Git e Codex. Não é produto e nunca chega a um servidor (o
 `deploy/enviar.sh` envia uma allowlist que não inclui `tools/`).
 
+Fases, princípios e gates: o [roadmap do Dev Supervisor](../docs/dev-supervisor/ROADMAP.md),
+canónico. A validação de fecho da V0, baseline do V0.5:
+[V0-VALIDATION.md](../docs/dev-supervisor/V0-VALIDATION.md).
+
 Uma passagem, sem loop:
 
 ```
@@ -106,12 +110,14 @@ Durante o run:
   ou um turno sem exatamente um `turn.completed` tiram a aprovação (HUMAN),
   mesmo com uma revisão APPROVE válida.
 - **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, não
-  altera nada ou diz `BLOQUEADO:`; quando o diff toca em governação, CI,
-  deploy, migrations, dependências, configuração de agentes ou no próprio
-  `tools/`; quando há algo com cara de segredo (o Codex não corre); quando o
-  diff vai truncado ou tem binários; e quando a revisão é inválida ou
-  incoerente (APPROVE com razões humanas ou findings P0/P1, REVISE sem
-  findings, HUMAN sem razões, campos vazios).
+  altera nada ou diz `BLOQUEADO:`; quando o diff toca em governação
+  (`AGENTS.md`, `CLAUDE.md`, o mapa `docs/project-memory/README.md`, o
+  `ROADMAP.md` do produto, as iniciativas aprovadas, `docs/decisoes/` e
+  `docs/dev-supervisor/`), CI, deploy, migrations, dependências, configuração
+  de agentes ou no próprio `tools/`; quando há algo com cara de segredo (o
+  Codex não corre); quando o diff vai truncado ou tem binários; e quando a
+  revisão é inválida ou incoerente (APPROVE com razões humanas ou findings
+  P0/P1, REVISE sem findings, HUMAN sem razões, campos vazios).
 - **Timeouts**: Claude 30 min, Codex 15 min, cada suite 15 min. Expirar ou
   Ctrl+C mata a árvore de processos, dentro da sandbox incluída, e só voltam
   depois de verificado que o filho e os descendentes morreram (em Windows,
@@ -161,17 +167,21 @@ python -m unittest discover -s tools
 
 Sem rede e sem quota: agentes e sandbox falsos (`testdata/fake_agent.py`) e
 repositórios git temporários. O `-Smoke` é o complemento com os CLIs reais:
-uma chamada a cada agente para provar as flags, as permissões do Claude
-(Write permitido; sem ferramenta de shell, e nenhum comando corre), a sandbox dos
-testes e a do Codex.
+uma chamada a cada agente para provar as flags; que o Claude arranca pela
+subscrição (`apiKeySource` `none`), em `dontAsk` e sem servidores MCP; as
+suas permissões (Write permitido; só as ferramentas de ficheiros, e nenhum
+comando corre); a sandbox dos testes (sem rede, sem escrita no git-dir, e um
+neto deixado em segundo plano morre com o job) e a do Codex (escrita recusada,
+stream dentro do protocolo).
 
 ## Limites da V0
 
-- Uma passagem só; o ciclo REVISE → Claude → Codex fica para depois, com
-  número máximo de ciclos e gate humano (o `session_id` do Claude já fica no
-  `run.json` para o retomar com `--resume`).
+- Uma passagem só; o ciclo REVISE → Claude → Codex é a V1 do roadmap
+  (Auto-Revision Loop), com limites de ciclos e gate humano (o `session_id`
+  do Claude já fica no `run.json` para o retomar com `--resume`).
 - O Claude não corre testes: escreve-os, e o supervisor corre-os na sandbox.
-  Um runner sandboxed para o próprio Claude fica para a V1.
+  Um runner sandboxed para o próprio Claude é decisão adiada para depois da
+  V1, só se os dados o justificarem (roadmap, §16).
 - A sandbox dos testes é a do Codex para Windows (0.159.3, modo elevated):
   deixa o loopback acessível (serviços locais) e deixa os testes lerem os
   ficheiros do utilizador e escreverem no `%TEMP%`; o que os testes deixem em
