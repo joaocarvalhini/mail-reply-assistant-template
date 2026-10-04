@@ -99,6 +99,13 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
             destino = aqui / caminho
             destino.parent.mkdir(parents=True, exist_ok=True)
             destino.write_text("x\n", encoding="utf-8")
+    if cenario == "governanca":
+        # Os roadmaps do produto e do supervisor e o mapa do Nível 1, novos.
+        for caminho in ("ROADMAP.md", "docs/dev-supervisor/ROADMAP.md",
+                        "docs/project-memory/README.md"):
+            destino = aqui / caminho
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_text("# Prioridades novas\n", encoding="utf-8")
     if cenario == "cria-env":
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / ".env").write_text("SEGREDO=1\n", encoding="utf-8")
@@ -108,7 +115,7 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
 def claude(argv: list[str]) -> int:
     cenario = os.environ.get("FAKE_CLAUDE", "edita")
     if argv == ["--version"]:
-        print("2.1.287 (Claude Code)")
+        print(f"{os.environ.get('FAKE_VERSAO_CLAUDE', '2.1.289')} (Claude Code)")
         return 0
     if argv[:2] == ["auth", "status"]:
         if cenario == "auth-api":

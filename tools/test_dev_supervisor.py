@@ -528,6 +528,18 @@ class Pecas(unittest.TestCase):
         ficheiros = [*protegidos, "src/app.py", "docs/guia.md"]
         self.assertEqual(ds.caminhos_sensiveis(ficheiros), list(protegidos))
 
+    def test_roadmaps_mapa_e_roadmap_do_supervisor_sao_governacao(self) -> None:
+        # A governação normativa: o roadmap do produto (só o da raiz), o do
+        # supervisor e tudo o que estiver ao lado dele, e o mapa do Nível 1.
+        protegidos = ("ROADMAP.md", "Roadmap.MD", "docs/dev-supervisor/ROADMAP.md",
+                      "docs/dev-supervisor/V0-VALIDATION.md", "Docs/Dev-Supervisor/notas/x.md",
+                      "docs/project-memory/README.md", "DOCS/Project-Memory/readme.md")
+        normais = ("README.md", "docs/README.md", "docs/case-study/tripat3s/07-roadmap/x.md",
+                   "lojas/x/ROADMAP.md", "website/ROADMAP.md", "docs/dev-supervisor.md",
+                   "docs/dev-supervisor-notas/x.md", "docs/project-memory/inbox/ideia.md",
+                   "docs/project-memory/work-logs/2026-10-04-x.md", "tools-extra/x.py")
+        self.assertEqual(ds.caminhos_sensiveis([*protegidos, *normais]), list(protegidos))
+
     def test_fluxo_redigido_apaga_a_chave_pem_entre_linhas(self) -> None:
         corpo = [f"MIIEvQIBADANBgkq{n:02d}" + "Jt5" * 14 for n in range(4)]
         evento = json.dumps({"type": "result", "result": "feito"})
@@ -767,6 +779,17 @@ class Preflight(Base):
         self.assertIn("ANTHROPIC_API_KEY", self.saida.getvalue())
         self.assertNotIn("chave-que-nao-pode-aparecer", self.saida.getvalue())
 
+    def test_versao_por_validar_pede_o_smoke(self) -> None:
+        # O agente falso diz a versão validada; outra qualquer só alerta.
+        self.assertEqual(self.correr(), 0, self.saida.getvalue())
+        self.assertNotIn("não é a versão validada", self.saida.getvalue())
+        self.saida.seek(0)
+        self.saida.truncate()
+        self.env["FAKE_VERSAO_CLAUDE"] = "2.1.999"
+        self.assertEqual(self.correr(), 0, self.saida.getvalue())
+        self.assertIn(f"claude 2.1.999 não é a versão validada "
+                      f"({ds.VERSOES_VALIDADAS['claude']}): corre --smoke", self.saida.getvalue())
+
     def test_modelo_do_claude(self) -> None:
         self.correr()
         self.assertIn("modelo sonnet", self.saida.getvalue())
@@ -966,6 +989,14 @@ class FaseClaude(Run):
     def test_caminho_sensivel_obriga_a_decisao_humana(self) -> None:
         self.env["FAKE_CLAUDE"] = "sensivel"
         self.assertHumano(self.correr_run(), "caminhos sensíveis: deploy/novo.sh", codex_corre=True)
+
+    def test_roadmaps_e_mapa_novos_obrigam_a_decisao_humana(self) -> None:
+        # Mesmo com o Codex a aprovar: mudar a governação é decisão humana.
+        self.env["FAKE_CLAUDE"] = "governanca"
+        self.assertHumano(self.correr_run(), "caminhos sensíveis: ROADMAP.md, "
+                          "docs/dev-supervisor/ROADMAP.md, docs/project-memory/README.md",
+                          codex_corre=True)
+        self.assertEqual(self.run_json()["revisao"]["decisao"], "APPROVE")
 
     def test_caminhos_sensiveis_com_outra_caixa_travam_antes_do_codex(self) -> None:
         self.env["FAKE_CLAUDE"] = "sensivel-caixa"

@@ -39,7 +39,7 @@ from typing import Callable, TextIO
 # Versões dos CLIs com que as flags abaixo foram verificadas (--help local e
 # smoke real). Outra versão não bloqueia: dá um alerta para correr --smoke,
 # porque o Claude Code atualiza-se sozinho e uma flag pode mudar de sentido.
-VERSOES_VALIDADAS = {"claude": "2.1.287", "codex": "0.159.3"}
+VERSOES_VALIDADAS = {"claude": "2.1.289", "codex": "0.159.3"}
 
 # Sonnet por omissão; Opus só quando a tarefa é classificada como complexa
 # (--complexa) ou pedido explicitamente (--modelo-claude). Decisão do João
@@ -1270,13 +1270,15 @@ def recolher_evidencia(ctx: Contexto, reg: Registo) -> Evidencia:
 
 
 # Mexer aqui é decisão humana mesmo com APPROVE: governação (AGENTS.md exige
-# aprovação registável para regras normativas), CI, deploy, migrations (porta
-# de sentido único), dependências, configuração dos agentes e o próprio
-# supervisor.
-CAMINHOS_SENSIVEIS = ("AGENTS.md", "CLAUDE.md", "docs/project-memory/ROADMAP.md",
-                      ".gitattributes", ".gitignore", "requirements.txt")
-PASTAS_SENSIVEIS = ("docs/decisoes/", ".github/", "deploy/", ".claude/", ".codex/",
-                    ".agents/", "tools/")
+# aprovação registável para regras normativas: a política, o mapa do Nível 1,
+# os roadmaps do produto e do supervisor, as iniciativas e as decisões), CI,
+# deploy, migrations (porta de sentido único), dependências, configuração dos
+# agentes e o próprio supervisor.
+CAMINHOS_SENSIVEIS = ("AGENTS.md", "CLAUDE.md", "ROADMAP.md", "docs/project-memory/README.md",
+                      "docs/project-memory/ROADMAP.md", ".gitattributes", ".gitignore",
+                      "requirements.txt")
+PASTAS_SENSIVEIS = ("docs/decisoes/", "docs/dev-supervisor/", ".github/", "deploy/", ".claude/",
+                    ".codex/", ".agents/", "tools/")
 _PADRAO_SENSIVEL = re.compile(r"(^|/)(migrations/|package(-lock)?\.json$)", re.IGNORECASE)
 
 # Tudo o que decide sobre caminhos compara em casefold: no Windows (e no macOS)
