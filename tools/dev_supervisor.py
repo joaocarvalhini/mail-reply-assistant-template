@@ -1393,10 +1393,13 @@ def caminho_sensivel(caminho: str) -> bool:
 
 
 def ficheiros_sensiveis(git: Git) -> list[str]:
-    """Os ficheiros não versionados (ignorados incluídos), a qualquer
-    profundidade, que caem na lista acima."""
-    saida = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
-    return [c for c in saida.split("\0")
+    """Os ficheiros da worktree que caem na lista acima, a qualquer
+    profundidade: versionados, novos e ignorados (um versionado lê-se como
+    outro qualquer). Ficam de fora as pastas de dependências e de cache, que
+    trazem as chaves de teste e os certificados dos próprios pacotes."""
+    versionados = git("ls-files", "--cached", "-z").split("\0")
+    outros = git("ls-files", "--others", "--ignored", "--exclude-standard", "-z").split("\0")
+    return [c for c in dict.fromkeys(versionados + outros)
             if c and not (_PASTAS_A_SALTAR & set(c.casefold().split("/")))
             and caminho_sensivel(c)]
 

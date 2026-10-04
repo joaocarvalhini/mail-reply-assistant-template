@@ -822,6 +822,25 @@ class Preflight(Base):
                 self.assertIn(caminho, self.saida.getvalue())
                 ficheiro.unlink()
 
+    def test_recusa_ficheiros_sensiveis_versionados(self) -> None:
+        # Com a árvore limpa: um versionado lê-se como outro ficheiro qualquer.
+        (self.wt / "cfg").mkdir()
+        (self.wt / "cfg" / "Certificado.PEM").write_text("x", encoding="utf-8")
+        git(self.wt, "add", "cfg/Certificado.PEM")
+        git(self.wt, "commit", "-qm", "chave versionada")
+        self.assertAborta(self.correr(), "ficheiros sensíveis (cfg/Certificado.PEM)")
+
+    def test_pastas_de_dependencias_ficam_fora_da_lista_sensivel(self) -> None:
+        # Os pacotes trazem chaves de teste e certificados; não são da worktree.
+        with (self.wt / ".gitignore").open("a", encoding="utf-8") as f:
+            f.write(".venv/\nnode_modules/\n")
+        git(self.wt, "commit", "-qam", "ignora dependências")
+        for caminho in (".venv/Lib/site-packages/certifi/cacert.pem",
+                        "app/node_modules/pacote/test/key.pem"):
+            (self.wt / caminho).parent.mkdir(parents=True, exist_ok=True)
+            (self.wt / caminho).write_text("x", encoding="utf-8")
+        self.assertEqual(self.correr(), 0, self.saida.getvalue())
+
     def test_o_estado_que_a_baseline_cria_nao_e_sensivel(self) -> None:
         (self.wt / "estado" / "exemplo").mkdir(parents=True)
         (self.wt / "estado" / "exemplo" / "loja.txt").write_text("exemplo", encoding="utf-8")

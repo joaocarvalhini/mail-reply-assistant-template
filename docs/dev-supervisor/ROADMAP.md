@@ -299,7 +299,8 @@ decisão humana registada.
 - **Riscos:** a atualização automática do CLI muda o sentido de flags (mitigado
   pelo alerta e pelo smoke); OOM durante a baseline.
 - **Dívida aceitável:** a remoção de credenciais é por nome; a proteção da
-  governação é uma lista fechada de caminhos; a sandbox deixa o loopback
+  governação é uma lista fechada de caminhos; a procura de ficheiros sensíveis
+  salta `node_modules/`, `.venv/` e `__pycache__/`; a sandbox deixa o loopback
   acessível e deixa ler o disco do utilizador; o Codex lê o disco do
   utilizador; 23 testes saltam a partir do PowerShell.
 - **Desbloqueia:** V0.5.

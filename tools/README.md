@@ -59,8 +59,9 @@ O preflight falha fechado (saída 30) quando:
 - a branch é `main`, `master` ou `deploy/*`, ou o HEAD está destacado;
 - a árvore não está limpa, há um merge/rebase/cherry-pick a meio, ou outro run
   tem o trinco da worktree;
-- há ficheiros sensíveis na worktree, ignorados incluídos e a qualquer
-  profundidade: `.env`, `.env.*` (menos `.env.example`), `.dev.vars`,
+- há ficheiros sensíveis na worktree, versionados, novos ou ignorados, a
+  qualquer profundidade (menos dentro de `node_modules/`, `.venv/` e
+  `__pycache__/`): `.env`, `.env.*` (menos `.env.example`), `.dev.vars`,
   `frota.toml`, chaves privadas, bases de dados, casos reais de clientes,
   `env/`, `logs/`, `backups/`, `entregas/`, `eval/`, `.wrangler/` (a lista do
   próprio `.gitignore`); nomes e pastas comparam-se sem distinguir maiúsculas
@@ -191,8 +192,10 @@ stream dentro do protocolo).
   ficheiros do utilizador e escreverem no `%TEMP%`; o que os testes deixem em
   ficheiros ignorados não sensíveis não é detetado.
 - A remoção de credenciais do ambiente é por nome, e a lista de ficheiros
-  sensíveis é fechada. O reviewer Codex consegue ler o disco do utilizador,
-  como em qualquer uso do Codex.
+  sensíveis é fechada; dentro de `node_modules/`, `.venv/` e `__pycache__/`
+  não se procura (os pacotes trazem chaves de teste e certificados). O
+  reviewer Codex consegue ler o disco do utilizador, como em qualquer uso do
+  Codex.
 - A partir do PowerShell, 23 testes do `test_assistente` saltam (o `sh` não
   está no PATH), com ou sem sandbox; alterações em `deploy/` já são decisão
   humana.
