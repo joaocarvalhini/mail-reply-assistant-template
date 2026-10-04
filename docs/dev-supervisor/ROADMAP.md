@@ -199,7 +199,9 @@ Factos verificados no fecho da V0, 2026-10-04. O registo da validação final
 - **Codex:** `exec --sandbox read-only --ignore-user-config`, sem plugins nem
   MCP. Esquema de revisão validado localmente. Um stream fora do protocolo, uma
   revisão incoerente, um diff truncado, um binário ou um caminho sensível
-  resultam em HUMAN.
+  resultam em HUMAN. As fotografias da árvore escrevem numa base de objetos
+  temporária; só a que passou a guarda de segredos chega à base partilhada,
+  onde o Codex a lê.
 - **Governação protegida** antes de qualquer aumento de autonomia: um diff que
   toque em `AGENTS.md`, `CLAUDE.md`, no mapa (`docs/project-memory/README.md`),
   no `ROADMAP.md` do produto, neste roadmap ou noutro ficheiro de

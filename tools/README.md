@@ -109,7 +109,10 @@ Durante o run:
 - **Codex** corre com `exec --sandbox read-only --ignore-user-config`, sem
   plugins, apps, browser nem computer use. Recebe a tarefa, os testes, os
   alertas e o diff inteiro (sem deteção de renames, para que a origem de um
-  rename também conte), mais a fotografia exata da árvore para a ler com git.
+  rename também conte, e sem diff externo nem textconv), mais a fotografia
+  exata da árvore para a ler com git. O prompt sai redigido: um segredo nas
+  linhas acrescentadas já impediu o Codex, e o que reste com essa cara (linhas
+  versionadas do diff, a mensagem do Claude) vai como `<redigido>`.
   A resposta é lida do stream em memória e só vai para disco redigida. O
   stream falha fechado: uma linha que não é um evento JSON, um `turn.failed`
   ou um turno sem exatamente um `turn.completed` tiram a aprovação (HUMAN),
@@ -120,7 +123,8 @@ Durante o run:
   `ROADMAP.md` do produto, as iniciativas aprovadas, `docs/decisoes/` e
   `docs/dev-supervisor/`), CI, deploy, migrations, dependências, configuração
   de agentes ou no próprio `tools/`; quando há algo com cara de segredo (o
-  Codex não corre); quando o diff vai truncado ou tem binários; e quando a
+  Codex não corre); quando o diff tem binários (o Codex também não corre: o
+  conteúdo não passa pela guarda de segredos) ou vai truncado; e quando a
   revisão é inválida ou incoerente (APPROVE com razões humanas ou findings
   P0/P1, REVISE sem findings, HUMAN sem razões, campos vazios).
 - **Timeouts**: Claude 30 min, Codex 15 min, cada suite 15 min. Expirar ou
@@ -155,15 +159,20 @@ Cada run grava em `<git-dir da worktree>/dev-supervisor/runs/<id>/` (fora da
 árvore de trabalho: não aparece no `git status` e desaparece com
 `git worktree remove`): `report.md`, `run.json`, a tarefa e as prompts, o
 stream do Claude, `diff.patch`, os logs dos testes, a revisão do Codex. Tudo
-passa por redação de segredos antes de ir para disco, chaves PEM inteiras
-incluídas: também em linhas reais no stdout dos agentes (nos streams só ficam
-eventos JSON, e o resto é uma marca `linha_invalida` sem o texto), truncadas
-ou repartidas por vários eventos (uma leitura em duas partes).
+passa por redação de segredos antes de ir para disco, chaves privadas
+inteiras incluídas (PEM e PGP): também em linhas reais no stdout dos agentes
+(nos streams só ficam eventos JSON, e o resto é uma marca `linha_invalida`
+sem o texto), truncadas ou repartidas por vários eventos (uma leitura em
+duas partes, com outros eventos de permeio).
 
 A fotografia da árvore (`git add -A` contra um índice temporário e
 `git write-tree`) não é só leitura: escreve blobs e árvores como objetos
-soltos, sem referência, na base de objetos partilhada do repositório. Não
-mexe em HEAD, refs nem no índice real; o `git gc` acaba por apagá-los.
+soltos, sem referência. Num run vão para uma base de objetos temporária no
+`%TEMP%` (com a partilhada como alternate), apagada no fim; só a fotografia
+que passou a guarda de segredos é copiada para a base partilhada do
+repositório, para o Codex a ler. Um segredo que o Claude ou os testes deixem
+na árvore não fica lá depois de a worktree ser apagada. Não mexe em HEAD,
+refs nem no índice real; o `git gc` acaba por apagar os objetos promovidos.
 
 ## Testes da ferramenta
 

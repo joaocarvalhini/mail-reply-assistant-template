@@ -1139,6 +1139,21 @@ class FaseClaude(Run):
         self.assertNotIn("valor-secreto-do-teste-123", self.todo_o_registo())
         self.assertNotIn("valor-secreto-do-teste-123", self.saida.getvalue())
         self.assertIn(ds.REDIGIDO, self.relatorio())
+        # A mensagem do Claude vai no prompt do Codex: sai redigida, como no disco.
+        [codex] = self.invocacoes("codex")
+        self.assertNotIn("valor-secreto-do-teste-123", codex["stdin"])
+        self.assertIn(f"Token: {ds.REDIGIDO}", codex["stdin"])
+
+    def test_segredo_em_linhas_versionadas_do_diff_nao_chega_ao_codex(self) -> None:
+        # Um literal versionado com cara de chave, que o Claude remove: vai no
+        # diff (linha removida, ou de contexto), mas não sai em claro.
+        chave = "sk-" + "ant-" + "contexto" * 3
+        (self.wt / "a.py").write_text(f"x = 1\nCHAVE_DE_TESTE = '{chave}'\n", encoding="utf-8")
+        git(self.wt, "commit", "-qam", "literal de teste")
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        [codex] = self.invocacoes("codex")
+        self.assertIn("CHAVE_DE_TESTE", codex["stdin"])
+        self.assertNotIn(chave, codex["stdin"])
 
     def test_chave_pem_escrita_pelo_claude_nao_fica_no_registo(self) -> None:
         corpo = [f"MIIEowIBAAKCAQEA{n:02d}" + "Kp7" * 14 for n in range(4)]
@@ -1572,9 +1587,22 @@ class EvidenciaCompleta(Run):
         self.assertHumano(self.correr_run(), "caminhos sensíveis: AGENTS.md", codex_corre=True)
 
     def test_alteracao_binaria_nunca_deixa_aprovar(self) -> None:
+        # O conteúdo de um binário não passa pela guarda de segredos: não vai
+        # para a base partilhada, e o Codex não tem fotografia para ler.
+        antes = self.soltos()
         self.env["FAKE_CLAUDE"] = "binario"
-        self.assertHumano(self.correr_run(), "alterações binárias que o reviewer não lê: imagem.png",
-                          codex_corre=True)
+        self.assertHumano(self.correr_run(), "alterações binárias que o reviewer não lê: imagem.png")
+        self.assertEqual(self.soltos(), antes)
+
+    def test_a_evidencia_nao_corre_textconv_configurados(self) -> None:
+        # Um textconv corre um programa à escolha da configuração; este falha,
+        # e o diff só sai se o supervisor não o chamar.
+        git(self.principal, "config", "diff.mra.textconv", "false")
+        (self.wt / ".gitattributes").write_text("*.py diff=mra\n", encoding="utf-8")
+        git(self.wt, "add", ".gitattributes")
+        git(self.wt, "commit", "-qm", "textconv")
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertIn("+x = 2", (self.pasta_do_run() / "diff.patch").read_text(encoding="utf-8"))
 
     def test_env_deixado_pelo_claude_impede_o_codex(self) -> None:
         self.env["FAKE_CLAUDE"] = "cria-env"
@@ -1604,6 +1632,50 @@ class EvidenciaCompleta(Run):
         self.assertEqual(git(self.principal, "for-each-ref"), antes[2], "nenhuma ref muda")
         self.assertEqual(git(self.wt, "rev-parse", "HEAD"), antes[3])
         self.assertEqual(git(self.principal, "for-each-ref", "--points-at", arvore), "")
+
+    def soltos(self) -> set[str]:
+        return {p.parent.name + p.name for p in (self.principal / ".git" / "objects").glob("??/*")}
+
+    def existe(self, objeto: str) -> bool:
+        return subprocess.run(["git", "cat-file", "-e", objeto], cwd=self.principal).returncode == 0
+
+    def test_fotografia_isolada_so_chega_a_base_partilhada_promovida(self) -> None:
+        ctx = ds.preflight(self.cfg())
+        (self.wt / "novo.txt").write_text("conteúdo novo\n", encoding="utf-8")
+        antes = self.soltos()
+        with tempfile.TemporaryDirectory() as pasta, ds.objetos_isolados(ctx):
+            isolada = ctx.objetos[0]
+            arvore = ds.fotografar(ctx, Path(pasta))
+            self.assertEqual(self.soltos(), antes, "nada na base partilhada antes da guarda")
+            self.assertFalse(self.existe(arvore))
+            # O resto de um git interrompido não é objeto e não passa.
+            (isolada / arvore[:2]).mkdir(exist_ok=True)
+            (isolada / arvore[:2] / "tmp_obj_abc").write_bytes(b"lixo")
+            ds.promover_objetos(ctx)
+            self.assertTrue(self.existe(arvore))
+            self.assertEqual(len(self.soltos() - antes), 2, "a árvore e o blob do ficheiro novo")
+        self.assertFalse(isolada.exists(), "a base temporária sai no fim")
+        self.assertIsNone(ctx.objetos)
+        self.assertNotIn("GIT_OBJECT_DIRECTORY", ctx.git.env)
+
+    def test_segredo_deixado_pelo_claude_nunca_chega_a_base_partilhada(self) -> None:
+        antes = self.soltos()
+        self.env["FAKE_CLAUDE"] = "segredo"
+        self.assertHumano(self.correr_run(), "possível segredo em cfg.py")
+        self.assertEqual(self.soltos(), antes)
+        self.assertFalse(self.existe(self.run_json()["arvore"]))
+
+    def test_aprovacao_promove_a_fotografia_para_o_reviewer(self) -> None:
+        criadas: list[Path] = []
+        verdadeira = tempfile.mkdtemp
+
+        def mkdtemp(*a, **kw) -> str:
+            criadas.append(Path(verdadeira(*a, **kw)))
+            return str(criadas[-1])
+        with mock.patch.object(ds.tempfile, "mkdtemp", mkdtemp):
+            self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertTrue(self.existe(self.run_json()["arvore"]), "o reviewer lê a árvore com git")
+        self.assertEqual([p for p in criadas if p.exists()], [], "a base temporária sai no fim")
 
 
 class SaidaReal(unittest.TestCase):
