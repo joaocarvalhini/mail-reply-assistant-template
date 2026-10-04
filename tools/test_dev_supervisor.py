@@ -599,6 +599,47 @@ class Pecas(unittest.TestCase):
                 self.assertEqual(objetos[-1], json.loads(evento))
                 self.assertNotIn("depois", texto)
 
+    def test_fluxo_redigido_apaga_a_chave_repartida_por_eventos_json(self) -> None:
+        corpo = [f"MIIEvQIBADANBgkq{n:02d}" + "Jt5" * 14 for n in range(4)]
+        ident = "toolu_01ABCDEFGHIJKLMNOPQRSTUV"  # um identificador não é corpo de chave
+        leitura = lambda texto: json.dumps({"type": "user", "message": {"content": [  # noqa: E731
+            {"tool_use_id": ident, "type": "tool_result", "content": texto}]}})
+        comando = lambda texto: json.dumps({"type": "item.completed", "item": {  # noqa: E731
+            "type": "command_execution", "aggregated_output": texto}})
+        final = json.dumps({"type": "result", "result": "feito em 6df375acb3c525666166c5fed167cf52"})
+        cenarios = {
+            # O Read do Claude em duas partes: `N\t` antes de cada linha.
+            "Read em duas partes": [
+                leitura(f"1\t-----BEGIN RSA PRIVATE KEY-----\n2\t{corpo[0]}\n3\t{corpo[1]}"),
+                leitura(f"4\t{corpo[2]}\n5\t{corpo[3]}\n6\t-----END RSA PRIVATE KEY-----\n7\tfim")],
+            # Dois comandos do Codex, cada um com metade da chave.
+            "comandos do Codex": [
+                comando(f"-----BEGIN PRIVATE KEY-----\r\n{corpo[0]}\r\n{corpo[1]}\r\n"),
+                comando(f"{corpo[2]}\r\n{corpo[3]}\r\n-----END PRIVATE KEY-----\r\n")],
+            # Uma chave truncada num só Read: nunca chega o terminador.
+            "Read truncado": [leitura(f"1\t-----BEGIN OPENSSH PRIVATE KEY-----\n2\t{corpo[0]}\n"
+                                      f"3\t{corpo[1]}\n4\t{corpo[2]}\n5\t{corpo[3]}")],
+            # Truncada e o corpo no evento seguinte, sem terminador.
+            "truncada e repartida": [leitura("1\t-----BEGIN EC PRIVATE KEY-----"),
+                                     leitura("\n".join(f"{n}\t{c}" for n, c in enumerate(corpo, 2)))],
+        }
+        for nome, eventos in cenarios.items():
+            with self.subTest(nome), tempfile.TemporaryDirectory() as pasta:
+                caminho = Path(pasta) / "eventos.jsonl"
+                fluxo = ds.FluxoRedigido(caminho, ds.Redator({}))
+                for evento in [*eventos, final, final]:
+                    fluxo.escrever(evento)
+                fluxo.fechar()
+                texto = caminho.read_text(encoding="utf-8")
+                objetos = [json.loads(linha) for linha in texto.splitlines()]  # JSON válido
+                for linha in corpo:
+                    self.assertNotIn(linha, texto)
+                self.assertNotIn("PRIVATE KEY", texto)
+                # A chave fecha-se: o resto do stream chega intacto, hash incluído.
+                self.assertEqual(objetos[-2:], [json.loads(final)] * 2)
+                if eventos[0].startswith('{"type": "user"'):
+                    self.assertIn(ident, texto)
+
     def test_fluxo_redigido_so_grava_eventos_json(self) -> None:
         with tempfile.TemporaryDirectory() as pasta:
             caminho = Path(pasta) / "eventos.jsonl"

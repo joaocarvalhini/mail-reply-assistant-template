@@ -154,8 +154,9 @@ Cada run grava em `<git-dir da worktree>/dev-supervisor/runs/<id>/` (fora da
 `git worktree remove`): `report.md`, `run.json`, a tarefa e as prompts, o
 stream do Claude, `diff.patch`, os logs dos testes, a revisão do Codex. Tudo
 passa por redação de segredos antes de ir para disco, chaves PEM inteiras
-incluídas (também em linhas reais no stdout dos agentes: nos streams só ficam
-eventos JSON, e o resto é uma marca `linha_invalida` sem o texto).
+incluídas: também em linhas reais no stdout dos agentes (nos streams só ficam
+eventos JSON, e o resto é uma marca `linha_invalida` sem o texto), truncadas
+ou repartidas por vários eventos (uma leitura em duas partes).
 
 A fotografia da árvore (`git add -A` contra um índice temporário e
 `git write-tree`) não é só leitura: escreve blobs e árvores como objetos
