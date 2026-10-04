@@ -607,6 +607,9 @@ class Pecas(unittest.TestCase):
         comando = lambda texto: json.dumps({"type": "item.completed", "item": {  # noqa: E731
             "type": "command_execution", "aggregated_output": texto}})
         final = json.dumps({"type": "result", "result": "feito em 6df375acb3c525666166c5fed167cf52"})
+        pedido = json.dumps({"type": "assistant", "message": {"content": [{  # a segunda leitura
+            "type": "tool_use", "id": ident, "name": "Read",
+            "input": {"file_path": "k.pem", "offset": 3}}]}})
         cenarios = {
             # O Read do Claude em duas partes: `N\t` antes de cada linha.
             "Read em duas partes": [
@@ -622,6 +625,23 @@ class Pecas(unittest.TestCase):
             # Truncada e o corpo no evento seguinte, sem terminador.
             "truncada e repartida": [leitura("1\t-----BEGIN EC PRIVATE KEY-----"),
                                      leitura("\n".join(f"{n}\t{c}" for n, c in enumerate(corpo, 2)))],
+            # O pedido da segunda leitura fica entre o cabeçalho e o corpo.
+            "Read com o pedido de permeio": [
+                leitura(f"1\t-----BEGIN RSA PRIVATE KEY-----\n2\t{corpo[0]}"),
+                pedido,
+                json.dumps({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 50}),
+                leitura(f"3\t{corpo[1]}\n4\t{corpo[2]}\n5\t{corpo[3]}\n6\t-----END RSA PRIVATE KEY-----")],
+            # Uma chave PGP lida em duas partes, com os cabeçalhos da armadura.
+            "PGP em duas partes": [
+                comando(f"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n{corpo[0]}\n"),
+                comando(f"{corpo[1]}\n{corpo[2]}\n{corpo[3]}\n=Ab1c\n"
+                        "-----END PGP PRIVATE KEY BLOCK-----\n")],
+            # Os comandos do Codex com o início do segundo entre as duas metades.
+            "comandos com item.started de permeio": [
+                comando(f"-----BEGIN PRIVATE KEY-----\r\n{corpo[0]}\r\n"),
+                json.dumps({"type": "item.started", "item": {
+                    "type": "command_execution", "command": "Get-Content k.pem -Tail 4"}}),
+                comando(f"{corpo[1]}\r\n{corpo[2]}\r\n{corpo[3]}\r\n-----END PRIVATE KEY-----\r\n")],
         }
         for nome, eventos in cenarios.items():
             with self.subTest(nome), tempfile.TemporaryDirectory() as pasta:
@@ -635,8 +655,12 @@ class Pecas(unittest.TestCase):
                 for linha in corpo:
                     self.assertNotIn(linha, texto)
                 self.assertNotIn("PRIVATE KEY", texto)
-                # A chave fecha-se: o resto do stream chega intacto, hash incluído.
+                # O que não traz chave chega intacto: os eventos de permeio e o
+                # resto do stream, hash incluído, mesmo com a chave por fechar.
                 self.assertEqual(objetos[-2:], [json.loads(final)] * 2)
+                for evento in eventos:
+                    if "PRIVATE KEY" not in evento and not any(c in evento for c in corpo):
+                        self.assertIn(json.loads(evento), objetos)
                 if eventos[0].startswith('{"type": "user"'):
                     self.assertIn(ident, texto)
 
@@ -681,6 +705,10 @@ class Pecas(unittest.TestCase):
             "diff": "\n".join("+" + linha for linha in pem.splitlines()),
             "sem fim": "-----BEGIN PRIVATE KEY-----\n" + "\n".join(corpo[:2]),
             "openssh": pem.replace("RSA ", "OPENSSH "),
+            "pgp": "\n".join(["-----BEGIN PGP PRIVATE KEY BLOCK-----", "Version: GnuPG v2", "",
+                              *corpo, "=Ab1c", "-----END PGP PRIVATE KEY BLOCK-----"]),
+            "pgp sem fim, em jsonl": json.dumps({"texto": "\n".join([
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----", "Version: GnuPG v2", "", *corpo[:2]])}),
         }
         for forma, texto in formas.items():
             with self.subTest(forma=forma):

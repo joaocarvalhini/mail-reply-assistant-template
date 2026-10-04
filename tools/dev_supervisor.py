@@ -109,12 +109,16 @@ PADROES_DE_SEGREDO = (
     # quebras de linha reais (um ficheiro, um log), com `\n` escapado numa
     # linha JSONL (o stream de um agente) ou com o `+` de cada linha de diff.
     # Redigir só o cabeçalho deixava o corpo em base64 no disco.
-    re.compile(r"-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----.*?-----END \1PRIVATE KEY-----",
-               re.DOTALL),
+    # O `BLOCK` é o das chaves PGP.
+    re.compile(r"-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY(?: BLOCK)?-----.*?"
+               r"-----END \1PRIVATE KEY(?: BLOCK)?-----", re.DOTALL),
     # Um cabeçalho sem fim (saída cortada, diff truncado): vai até onde for
     # base64, números de linha incluídos (o Read do Claude devolve `N\t...`,
     # e numa linha JSONL o tab chega escapado).
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\\[nrt]|[\sA-Za-z0-9+/=])*"),
+    # Uma chave PGP sem fim traz cabeçalhos (`Version: ...`) antes do corpo:
+    # vai até ao fim do texto JSON (a aspa) ou da linha em bruto.
+    re.compile(r"-----BEGIN PGP PRIVATE KEY BLOCK-----(?:\\.|[^\"\\])*"),
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
@@ -867,8 +871,8 @@ class Trinco:
 # Registo do run
 # --------------------------------------------------------------------------
 
-_INICIO_CHAVE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
-_FIM_CHAVE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+_INICIO_CHAVE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_FIM_CHAVE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 # Uma linha do corpo de uma chave: só base64 (16 caracteres ou mais), com o
 # número de linha que o Read do Claude põe à frente (`N\t`). Um hash ou um
 # identificador a meio de um texto não é uma linha destas.
@@ -898,9 +902,11 @@ class FluxoRedigido:
     no disco. Daí o estado entre linhas. Só os eventos JSON (um objeto por
     linha) chegam ao disco; o que não for JSON é substituído por uma marca, sem
     o texto, e um cabeçalho PEM apaga as linhas seguintes até ao terminador.
-    Num evento JSON a seguir a um cabeçalho sem terminador, o corpo sai dos
-    textos do evento até ao terminador; um evento sem corpo nem terminador
-    fecha a chave, para uma chave truncada não engolir o resultado final.
+    Nos eventos JSON a seguir a um cabeçalho sem terminador, as linhas de
+    corpo saem dos textos até ao terminador, com os eventos de permeio (o
+    pedido da segunda leitura, o início de um comando) incluídos. Só linhas
+    inteiras de base64 contam como corpo: uma chave truncada não engole o
+    resto do stream.
     """
 
     def __init__(self, caminho: Path, redator: Redator) -> None:
@@ -910,13 +916,10 @@ class FluxoRedigido:
 
     def escrever(self, linha: str) -> None:
         if not _evento_json(linha):
-            if self.em_chave:
-                self.em_chave = _chave_aberta(linha) or not _FIM_CHAVE.search(linha)
-                return
-            inicio = _INICIO_CHAVE.search(linha)
-            self.em_chave = _chave_aberta(linha)
+            chave = self.em_chave or bool(_INICIO_CHAVE.search(linha))
+            self.em_chave = _chave_aberta(linha) or (self.em_chave and not _FIM_CHAVE.search(linha))
             self._gravar(json.dumps({"linha_invalida": True,
-                                     "motivo": "chave privada PEM" if inicio else "não é JSON"}))
+                                     "motivo": "chave privada PEM" if chave else "não é JSON"}))
             return
         texto = self._sem_corpo_de_chave(linha) if self.em_chave else linha
         self.em_chave = self.em_chave or _chave_aberta(linha)
@@ -924,28 +927,25 @@ class FluxoRedigido:
 
     def _sem_corpo_de_chave(self, linha: str) -> str:
         """O evento sem o corpo da chave aberta num evento ou linha anterior.
-        Atualiza `em_chave`: fica aberta só se o evento trouxe corpo e não
-        trouxe o terminador."""
-        estado = {"aberta": True, "corpo": False}
+        A chave só fecha no terminador (`em_chave` passa a falso)."""
+        aberta = True
 
         def limpar(valor: object) -> object:
+            nonlocal aberta
             if isinstance(valor, dict):
                 return {chave: limpar(v) for chave, v in valor.items()}
             if isinstance(valor, list):
                 return [limpar(v) for v in valor]
-            if not isinstance(valor, str) or not estado["aberta"]:
+            if not isinstance(valor, str) or not aberta:
                 return valor
             fim = _FIM_CHAVE.search(valor)
             parte, resto = (valor[:fim.end()], valor[fim.end():]) if fim else (valor, "")
-            if fim or _CORPO_CHAVE.search(parte):
-                estado["corpo"] = True
-            if fim:
-                estado["aberta"] = False
+            aberta = fim is None
             parte = _CORPO_CHAVE.sub(lambda m: m.group(1) + REDIGIDO + m.group(2), parte)
             return _FIM_CHAVE.sub(REDIGIDO, parte) + resto
 
         dados = limpar(json.loads(linha))
-        self.em_chave = estado["aberta"] and estado["corpo"]
+        self.em_chave = aberta
         return json.dumps(dados, ensure_ascii=False)
 
     def _gravar(self, texto: str) -> None:
