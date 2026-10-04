@@ -291,7 +291,7 @@ def suite(comportamento: str) -> int:
     depois = Path("novo.py").exists()
     registar("suite", [comportamento])
     print(f"novo={depois}")
-    if comportamento == "cria-db-com-novo" and depois:
+    if comportamento == "cria-db-sempre" or (comportamento == "cria-db-com-novo" and depois):
         Path("estado/exemplo").mkdir(parents=True, exist_ok=True)
         Path("estado/exemplo/assistente.db").write_bytes(b"SQLite format 3\x00")
     if comportamento == "commita-com-novo" and depois:

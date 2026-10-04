@@ -67,7 +67,8 @@ O preflight falha fechado (saída 30) quando:
   próprio `.gitignore`); nomes e pastas comparam-se sem distinguir maiúsculas
   (`.ENV` é o `.env` no Windows), tal como os caminhos protegidos do diff;
 - o `claude` não está na subscrição claude.ai ou o `codex` não tem sessão ChatGPT;
-- a sandbox dos testes não isola (ver abaixo), ou a baseline não está verde;
+- a sandbox dos testes não isola (ver abaixo), a baseline não está verde ou
+  deixou ficheiros sensíveis (em `estado/`, por exemplo, que o Claude leria);
 - o supervisor é lançado de dentro de outro run.
 
 Durante o run:

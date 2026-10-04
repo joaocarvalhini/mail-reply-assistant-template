@@ -2199,6 +2199,12 @@ def baseline(ctx: Contexto, reg: Registo) -> dict[str, ResultadoSuite]:
                       "gastar quota: " + "; ".join(partidas))
     if fotografar(ctx, reg.pasta) != ctx.git("rev-parse", f"{ctx.base}^{{tree}}").strip():
         raise Abortar("os testes de baseline alteraram a árvore de trabalho")
+    # O preflight já correu: o que as suites deixem em pastas ignoradas
+    # (estado/, logs/...) o Claude podia ler.
+    sensiveis = ficheiros_sensiveis(ctx.git)
+    if sensiveis:
+        raise Abortar(f"os testes de baseline deixaram ficheiros sensíveis na worktree "
+                      f"({', '.join(sensiveis[:10])}): o Claude podia lê-los")
     return resultados
 
 

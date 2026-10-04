@@ -184,11 +184,11 @@ Factos verificados no fecho da V0, 2026-10-04. O registo da validação final
   (ABORT) e 130 (cancelado). Nada é commitado nem enviado.
 - **Preflight fail-closed.** Só corre numa worktree ligada do MRA (a que contém
   esta cópia de `tools/`), numa branch que não seja protegida, com a árvore
-  limpa e sem operação git a meio. Recusa ficheiros sensíveis (incluindo
-  ignorados), seletores git que redirecionem a worktree, a recursão
+  limpa e sem operação git a meio. Recusa ficheiros sensíveis (versionados,
+  novos e ignorados), seletores git que redirecionem a worktree, a recursão
   (`MRA_DEV_SUPERVISOR_ATIVO`), uma autenticação que não seja das subscrições e
   uma sandbox que não isole (sonda de rede e de escrita no git-dir em cada run).
-  A baseline tem de estar verde.
+  A baseline tem de estar verde e não pode deixar ficheiros sensíveis.
 - **Claude:** `-p --restricted --permission-mode dontAsk`, só `Read, Grep, Glob,
   Edit, Write`, sem MCP e sem shell. O `AGENTS.md` vai injetado na prompt. Cada
   run confirma esse perfil no stream do Claude (init e ferramentas usadas); um

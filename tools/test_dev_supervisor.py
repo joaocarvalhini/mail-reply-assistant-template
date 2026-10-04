@@ -1299,6 +1299,13 @@ class FaseTestes(Run):
         self.assertIn("baseline alteraram", self.saida.getvalue())
         self.assertEqual(self.invocacoes("claude"), [])
 
+    def test_baseline_que_deixa_ficheiros_sensiveis_aborta_antes_do_claude(self) -> None:
+        # estado/ é ignorado: a árvore fica igual à base, mas o Claude leria a base de dados.
+        self.assertEqual(self.correr_run(suites=[suite("s", "cria-db-sempre")]), ds.SAIDA_ABORT)
+        self.assertIn("os testes de baseline deixaram ficheiros sensíveis na worktree "
+                      "(estado/exemplo/assistente.db)", self.saida.getvalue())
+        self.assertEqual(self.invocacoes("claude"), [])
+
     def test_timeout_de_uma_suite(self) -> None:
         with sem_resource_warning(self):
             self.correr_run(suites=[suite("s", "lento-com-novo")], timeout_testes=1)
