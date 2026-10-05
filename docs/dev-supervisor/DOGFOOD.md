@@ -2,7 +2,7 @@
 type: validation
 project: MRA Dev Supervisor
 scope: dogfood real (V1 em diante)
-status: em curso
+status: em curso (fase da V1 fechada)
 updated: 2026-10-05
 ---
 
@@ -21,12 +21,33 @@ automatiza.
 
 ## Tarefas
 
-| Tarefa | Classe | Desfecho | Rondas | Intervenções | Notas |
-|---|---|---|---|---|---|
-| T01 `lacunas._normalizar` | bug | integrado | 2 (REVISE → APPROVE) | 1 | o Codex apanhou as marcas combinantes; o Claude corrigiu na mesma sessão |
-| T03 testes do `manutencao.py` | teste | pendente | 2 | 1 | falso HUMAN (achado 2). Os testes revelaram 3 defeitos reais no `manutencao.py`, que deram as tarefas T08 e T09 |
-| T06 testes do `alertar` em modo UTF-8 | bug | integrado | 1 | 1 | APPROVE à primeira |
-| T07 ligações SQLite por fechar | bug | pendente | 1 | 1 | o Codex atingiu o limite de uso da subscrição (achado 3); a repetir |
+Dez tarefas reais, todas integradas em `main` a 2026-10-05.
+
+| Tarefa | Classe | Rondas | Revisões | Correções de testes | Intervenções | Notas |
+|---|---|---|---|---|---|---|
+| T01 `lacunas._normalizar` | bug | 2 | 1 | 0 | 1 | o Codex apanhou as marcas combinantes; o Claude corrigiu na mesma sessão |
+| T02 acessor só de leitura do livro (L12) | feature | 1 | 0 | 0 | 1 | |
+| T03 testes do `manutencao.py` | teste | 3 | 1 | 1 | 3 | a 1.ª tentativa deu um falso HUMAN (achado 2). Na 2.ª, a guarda `SqlNumSitioSo` apanhou os testes e o Claude reescreveu-os. Os testes revelaram 3 defeitos reais, que deram a T08 e a T09 |
+| T04 camadas do `nucleo/` | docs | 1 | 0 | 0 | 1 | |
+| T05 §7.2 timers e units (L5) | docs | 1 | 0 | 0 | 1 | |
+| T06 testes do `alertar` em modo UTF-8 | bug | 1 | 0 | 0 | 1 | |
+| T07 ligações SQLite por fechar | bug | 1 | 0 | 0 | 3 | a 1.ª tentativa parou no limite de uso do Codex (achado 3). Com `-X dev`, os avisos «unclosed database» foram de 42 para 0 |
+| T08 URIs SQLite do `nucleo/registo.py` | bug | 1 | 0 | 0 | 1 | o Claude encontrou o mesmo defeito noutros três módulos: T10 |
+| T09 `--simular` e `--manter 0` | bug | 3 | 1 | 1 | 1 | |
+| T10 URIs SQLite no `descoberta/` e no `livro` | bug | 2 | 0 | 1 | 1 | um helper (`nucleo/uri_sqlite.py`), porque o `descoberta/` não pode importar `urllib`. Fica como dívida pequena: o mesmo escape existe em cinco sítios |
+
+**No ledger:**
+
+- 12 runs em 10 tarefas, as 10 integradas, e 0 regressões escapadas até
+  agora.
+- Rondas: 5 de 10 tarefas aprovadas à primeira; 1,58 rondas por run, com
+  3 revisões e 4 correções de testes no total.
+- Duração mediana: 3m58s.
+- ICT: média 1,4, mediana 1. É a branch e a worktree que a V1 deixa à mão,
+  e é por isso que a V2 vem a seguir.
+- Gates: 1 necessário (a quota) e 1 desnecessário (o falso HUMAN da T03, já
+  corrigido).
+- Quota: 15 invocações do Codex nos 12 runs.
 
 ## O que o dogfood mudou no Supervisor
 
