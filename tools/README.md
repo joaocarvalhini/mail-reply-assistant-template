@@ -136,7 +136,10 @@ Durante o run:
   depois de verificado que o filho e os descendentes morreram (em Windows,
   um Job Object conta-os: o filho nasce parado, entra no job e só então
   arranca, por isso nenhum neto nasce fora dele; um descendente que
-  sobreviva é erro interno, HUMAN).
+  sobreviva é erro interno, HUMAN). Um Ctrl+C entre o arranque do filho e a
+  sua entrada no job fica guardado e só se levanta com o filho no job, que o
+  mata; se a entrada falhar, o filho morre ainda parado antes de o erro
+  seguir.
   O que um filho deixe em segundo plano ao sair morre também.
 
 ## Custo

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -325,6 +326,104 @@ class MorteDosProcessos(Base):
             ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
         self.assertMortos(*criados)
         self.assertFalse(Path(pai + ".pid").exists(), "o filho nunca podia ter corrido")
+
+    def assertSemDono(self, proc: subprocess.Popen, pai: str, filho: str) -> None:
+        """O filho morreu, os pipes fecharam e nada do que lançou ficou vivo."""
+        self.assertIsNotNone(proc.poll(), "o filho ficou vivo (parado ou não)")
+        self.assertEqual([p for p in (proc.stdin, proc.stdout, proc.stderr)
+                          if p is not None and not p.closed], [], "pipes por fechar")
+        for caminho in (pai, filho):
+            if Path(caminho + ".pid").exists():
+                self.assertMortos(*self.pids(caminho))
+
+    @staticmethod
+    def deixar_entregar_o_sinal() -> None:
+        """Dá ao interpretador ocasiões de correr o handler do SIGINT aqui."""
+        for _ in range(20):
+            time.sleep(0.01)
+
+    def test_ctrl_c_entre_o_arranque_e_o_grupo_fica_guardado(self) -> None:
+        # O Ctrl+C chega com o filho criado (em Windows, parado) e antes de
+        # o grupo ser dono dele: só se levanta com o filho no grupo, que o mata.
+        argv, pai, filho = self.arvore()
+        verdadeiro = ds.GrupoDeProcessos
+        vistos: dict = {}
+
+        def interrompido(proc: subprocess.Popen):
+            vistos["proc"] = proc
+            _thread.interrupt_main()
+            self.deixar_entregar_o_sinal()
+            vistos["correu"] = Path(pai + ".pid").exists() or Path(filho + ".pid").exists()
+            return verdadeiro(proc)
+        with mock.patch.object(ds, "GrupoDeProcessos", interrompido), \
+                self.assertRaises(KeyboardInterrupt):
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60, entrada="x")
+        self.assertSemDono(vistos["proc"], pai, filho)
+        if os.name == "nt":
+            self.assertFalse(vistos["correu"], "o filho correu antes de entrar no job")
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_ctrl_c_dentro_do_popen_fica_guardado(self) -> None:
+        # Depois do CreateProcess e antes de o Popen devolver: sem o Ctrl+C
+        # guardado, o objeto nem chegava ao supervisor e o filho ficava sem dono.
+        argv, pai, filho = self.arvore()
+        verdadeiro = subprocess.Popen
+        criados: list[subprocess.Popen] = []
+
+        def popen(*a, **kw):
+            proc = verdadeiro(*a, **kw)
+            if not criados:  # só o do filho; o taskkill da limpeza passa direto
+                criados.append(proc)
+                _thread.interrupt_main()
+                self.deixar_entregar_o_sinal()
+            return proc
+        with mock.patch.object(ds.subprocess, "Popen", popen), self.assertRaises(KeyboardInterrupt):
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60)
+        self.assertSemDono(criados[0], pai, filho)
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    @unittest.skipUnless(os.name == "nt", "o filho só nasce parado em Windows")
+    def test_interrupcao_antes_do_job_mata_o_filho_parado(self) -> None:
+        # O que um Ctrl+C sem handler do Python para o guardar faria ali.
+        argv, pai, filho = self.arvore()
+        pids: list[int] = []
+
+        def interromper(pid: int):
+            pids.append(pid)
+            raise KeyboardInterrupt
+        with sem_resource_warning(self), mock.patch.object(ds, "_job_windows", interromper), \
+                self.assertRaises(KeyboardInterrupt):
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30, entrada="x")
+        self.assertMortos(*pids)
+        self.assertFalse(Path(pai + ".pid").exists() or Path(filho + ".pid").exists(),
+                         "o filho nunca podia ter corrido")
+
+    @unittest.skipUnless(os.name == "nt", "Job Objects só existem em Windows")
+    def test_interrupcao_na_retoma_mata_o_filho_e_fecha_o_job(self) -> None:
+        argv, pai, filho = self.arvore()
+        verdadeiro = ds._job_windows
+        pids: list[int] = []
+        fechos: list[bool] = []
+
+        def com_retoma_interrompida(pid: int):
+            job = verdadeiro(pid)
+            pids.append(pid)
+            fechar = job.fechar
+
+            def interromper(_pid: int) -> None:
+                raise KeyboardInterrupt
+
+            def registar_fecho() -> None:
+                fechos.append(True)
+                fechar()
+            job.retomar, job.fechar = interromper, registar_fecho
+            return job
+        with sem_resource_warning(self), mock.patch.object(ds, "_job_windows", com_retoma_interrompida), \
+                self.assertRaises(KeyboardInterrupt):
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+        self.assertMortos(*pids)
+        self.assertEqual(fechos, [True], "o job fecha uma vez")
+        self.assertFalse(Path(pai + ".pid").exists() or Path(filho + ".pid").exists())
 
     @unittest.skipUnless(os.name == "nt", "o taskkill só existe em Windows")
     def test_taskkill_que_falha_nao_deixa_a_arvore_viva(self) -> None:

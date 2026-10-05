@@ -240,7 +240,8 @@ class GrupoDeProcessos:
     Em Windows o filho tem de ter nascido com CREATE_SUSPENDED (ver correr):
     só um processo no job passa o job aos filhos que cria, e um neto lançado
     antes da associação ficava fora dele. Aqui o filho entra no job ainda
-    parado e só depois é retomado.
+    parado e só depois é retomado. Se alguma coisa falhar pelo caminho (um
+    Ctrl+C incluído), o filho morre antes de o erro seguir.
     """
 
     def __init__(self, proc: subprocess.Popen) -> None:
@@ -250,13 +251,28 @@ class GrupoDeProcessos:
             try:
                 self.job = _job_windows(proc.pid)
                 self.job.retomar(proc.pid)
-            except OSError as exc:
-                if self.job is not None:
-                    self.job.fechar()  # KILL_ON_JOB_CLOSE: mata-o, parado ou não
-                    self.job = None
-                matar_arvore(proc)
-                raise ErroInterno(f"não consegui agrupar o processo {proc.pid} para o poder "
-                                  f"matar com os descendentes: {exc}") from exc
+            except BaseException as exc:
+                self._abortar()
+                if isinstance(exc, OSError):
+                    raise ErroInterno(f"não consegui agrupar o processo {proc.pid} para o poder "
+                                      f"matar com os descendentes: {exc}") from exc
+                raise
+
+    def _abortar(self) -> None:
+        """Mata o filho que não chegou a entrar no grupo e só devolve com ele
+        morto. Com o job criado, o job leva-o, e com ele o que tenha lançado
+        se já foi retomado; sem job, o filho continua parado (nunca correu
+        código nem lançou nada) e basta o TerminateProcess pelo handle do
+        Popen, que nunca acerta noutro processo."""
+        try:
+            if self.job is not None:
+                self.fechar()
+        finally:
+            self.proc.kill()
+            try:
+                self.proc.wait(timeout=ESPERA_DA_MORTE)
+            except subprocess.TimeoutExpired:
+                raise ErroInterno(f"o processo {self.proc.pid} sobreviveu ao kill") from None
 
     def terminar(self) -> None:
         if self.job is not None:
@@ -425,8 +441,8 @@ def _job_windows(pid: int):
             verificar(k32.AssignProcessToJobObject(job.handle, processo))
         finally:
             k32.CloseHandle(processo)
-    except OSError:
-        job.fechar()
+    except BaseException:
+        job.fechar()  # KILL_ON_JOB_CLOSE: leva o processo, se já lá entrou
         raise
     return job
 
@@ -501,6 +517,44 @@ def processo_vivo(pid: int) -> bool:
     return True
 
 
+class CtrlCAdiado:
+    """Guarda um Ctrl+C em vez de o levantar, da criação até `repor`.
+
+    Entre o Popen e a entrada do filho no grupo (em Windows: criado parado,
+    associado ao job e retomado), um KeyboardInterrupt deixava um processo
+    sem dono, parado para sempre ou fora do job; dentro do próprio Popen,
+    nem o objeto chegava a quem o pediu. Só a thread principal recebe o
+    Ctrl+C, e só com o handler do Python há o que guardar; nos outros casos
+    isto não faz nada.
+    """
+
+    def __init__(self) -> None:
+        self.recebido = False
+        self.anterior = None
+        if (threading.current_thread() is threading.main_thread()
+                and signal.getsignal(signal.SIGINT) is signal.default_int_handler):
+            self.anterior = signal.signal(signal.SIGINT, self._guardar)
+
+    def _guardar(self, _sinal: int, _quadro: object) -> None:
+        self.recebido = True
+
+    def repor(self) -> bool:
+        """Devolve o Ctrl+C ao handler do Python; diz se chegou algum entretanto."""
+        if self.anterior is not None:
+            signal.signal(signal.SIGINT, self.anterior)
+            self.anterior = None
+        return self.recebido
+
+
+def _fechar_pipes(*pipes) -> None:
+    for pipe in pipes:
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
 def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
            entrada: str | None = None, ao_linha: Callable[[str], None] | None = None,
            ao_minuto: Callable[[int], None] | None = None) -> Processo:
@@ -510,6 +564,11 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
     consola chega só ao supervisor, que o mata em vez de o deixar órfão. A
     entrada vai por stdin e nunca como argumento: as prompts passavam por
     regras de quoting que partem aspas e acentos.
+
+    Do Popen até o grupo ser dono do filho (e as threads dos pipes estarem
+    a correr), um Ctrl+C fica guardado (CtrlCAdiado) e só se levanta já
+    dentro do try que mata a árvore; se o grupo falhar, o filho morre antes
+    de o erro seguir. Nunca fica um processo parado nem órfão.
     """
     opcoes: dict = {}
     if os.name == "nt":
@@ -517,17 +576,6 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
         opcoes["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
     else:
         opcoes["start_new_session"] = True
-    inicio = time.monotonic()
-    proc = subprocess.Popen(argv, cwd=cwd, env=env,
-                            stdin=subprocess.PIPE if entrada is not None else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **opcoes)
-    try:
-        grupo = GrupoDeProcessos(proc)
-    except ErroInterno:  # o filho já morreu; os pipes é que ficaram abertos
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            if pipe is not None:
-                pipe.close()
-        raise
     saida: list[str] = []
     erros: list[str] = []
 
@@ -541,27 +589,48 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
         finally:
             fluxo.close()
 
-    threads = [threading.Thread(target=ler, args=(proc.stdout, saida, ao_linha), daemon=True),
-               threading.Thread(target=ler, args=(proc.stderr, erros, None), daemon=True)]
-    if entrada is not None:
-        def escrever() -> None:
+    def escrever() -> None:
+        try:
+            proc.stdin.write(entrada.encode("utf-8"))
+        except OSError:  # o filho saiu antes de ler tudo
+            pass
+        finally:
             try:
-                proc.stdin.write(entrada.encode("utf-8"))
-            except OSError:  # o filho saiu antes de ler tudo
+                proc.stdin.close()
+            except OSError:
                 pass
-            finally:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
-        threads.append(threading.Thread(target=escrever, daemon=True))
-    for t in threads:
-        t.start()
 
+    adiado = CtrlCAdiado()
+    inicio = time.monotonic()
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env,
+                                stdin=subprocess.PIPE if entrada is not None else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **opcoes)
+        try:
+            grupo = GrupoDeProcessos(proc)
+        except BaseException:  # o filho já morreu; os pipes é que ficaram abertos
+            _fechar_pipes(proc.stdin, proc.stdout, proc.stderr)
+            raise
+    except BaseException:
+        adiado.repor()
+        raise
+    # Cada thread com o pipe que é dela fechar; um pipe cuja thread nem
+    # chegou a arrancar fecha-se no fim.
+    trabalho: list[tuple[threading.Thread, object]] = []
     resultado = Processo(argv=list(argv))
     minutos = 0
     try:
         try:
+            trabalho = [(threading.Thread(target=ler, args=(proc.stdout, saida, ao_linha),
+                                          daemon=True), proc.stdout),
+                        (threading.Thread(target=ler, args=(proc.stderr, erros, None),
+                                          daemon=True), proc.stderr)]
+            if entrada is not None:
+                trabalho.append((threading.Thread(target=escrever, daemon=True), proc.stdin))
+            for thread, _ in trabalho:
+                thread.start()
+            if adiado.repor():  # o Ctrl+C do arranque, agora com dono para o filho
+                raise KeyboardInterrupt
             while True:
                 try:
                     proc.wait(timeout=0.2)
@@ -586,8 +655,14 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
         try:
             grupo.fechar()
         finally:
-            for t in threads:
-                t.join(timeout=ESPERA_DA_MORTE)
+            for thread, pipe in trabalho:
+                if thread.ident is not None:
+                    thread.join(timeout=ESPERA_DA_MORTE)
+                else:
+                    _fechar_pipes(pipe)
+            if not trabalho:
+                _fechar_pipes(proc.stdin, proc.stdout, proc.stderr)
+            adiado.repor()  # só não foi reposto se as threads não chegaram a arrancar
     resultado.codigo = proc.returncode
     resultado.stdout = "".join(saida)
     resultado.stderr = "".join(erros)
