@@ -956,7 +956,10 @@ class Config:
     timeout_claude: float = 1800
     timeout_codex: float = 900
     timeout_testes: float = 900
+    espera_codex: float = 60  # antes de repetir um Codex sem capacidade (segundos)
     limite_diff: int = LIMITE_DIFF
+    classe: str | None = None  # a classe da tarefa, declarada no intake (só para o ledger)
+    id_tarefa: str | None = None  # agrupa no ledger os runs da mesma tarefa (omissão: o run)
     # Injeção para testes: comandos dos agentes (None = resolver no PATH) e
     # suites (None = as do repositório, mais test_X.py por módulo alterado).
     claude_cmd: list[str] | None = None
@@ -987,6 +990,7 @@ class Contexto:
     isolamento: dict = field(default_factory=dict)
     alertas: list[str] = field(default_factory=list)
     objetos: tuple[Path, Path] | None = None  # (isolada, partilhada) durante o run
+    comum: Path | None = None  # o git-dir comum: o ledger vive lá, fora das worktrees
 
     @property
     def trinco(self) -> Path:
@@ -1142,6 +1146,9 @@ def preflight(cfg: Config) -> Contexto:
     """Tudo o que tem de ser verdade antes de gastar quota. Falha fechado."""
     if cfg.ambiente.get(MARCA_ATIVO):
         raise Abortar(f"{MARCA_ATIVO} já está definido: o supervisor não se lança a si próprio")
+    if cfg.id_tarefa is not None and not ID_DE_TAREFA.fullmatch(cfg.id_tarefa):
+        raise Abortar("o id da tarefa é um nome: até 64 letras, algarismos, pontos, hífenes ou "
+                      "sublinhados, a começar por uma letra ou um algarismo")
     env, removidas = ambiente_dos_filhos(cfg.ambiente)
     # O ambiente inteiro de quem chamou, credenciais removidas incluídas: os
     # seus valores saem de tudo o que um filho escreva.
@@ -1180,6 +1187,8 @@ def preflight(cfg: Config) -> Contexto:
     modelo = cfg.modelo_claude or (MODELO_CLAUDE_COMPLEXA if cfg.complexa else MODELO_CLAUDE)
     nomes = {"o caminho da worktree": str(raiz), "o git-dir": str(git_dir), "a branch": ramo,
              "o modelo do Claude": modelo, "o modelo do Codex": cfg.modelo_codex}
+    if cfg.id_tarefa is not None:
+        nomes["o id da tarefa"] = cfg.id_tarefa
     com_segredo = [o_que for o_que, nome in nomes.items() if nomes_com_segredo(redator, [nome])]
     if com_segredo:
         raise Abortar(f"{', '.join(com_segredo)}: o nome tem texto com cara de segredo; um nome "
@@ -1199,9 +1208,18 @@ def preflight(cfg: Config) -> Contexto:
                       "os agentes e os testes podiam lê-los; uma worktree dedicada não "
                       "leva segredos nem dados de clientes")
     trinco = git_dir / "dev-supervisor.lock"
+    orfao = None
     if trinco.exists():
-        raise Abortar(f"outro run em curso nesta worktree, ou um trinco órfão: {trinco} "
-                      "(apaga-o só se não houver nenhum supervisor a correr)")
+        orfao = pid_do_trinco_orfao(trinco)
+        if orfao is None:
+            raise Abortar(f"outro run em curso nesta worktree, ou um trinco que não se prova "
+                          f"órfão: {trinco} (apaga-o só se não houver nenhum supervisor a correr)")
+        try:
+            trinco.unlink(missing_ok=True)
+        except PermissionError:
+            # Um run vivo tem o trinco aberto (ver `Trinco`): o pid lido já
+            # não era o dele, e o trinco não é órfão.
+            raise Abortar(f"outro run em curso nesta worktree: {trinco}") from None
 
     claude = resolver_executavel("claude", cfg.claude_cmd, env)
     codex = resolver_executavel("codex", cfg.codex_cmd, env)
@@ -1215,8 +1233,11 @@ def preflight(cfg: Config) -> Contexto:
                    modelo_claude=modelo,
                    suites=cfg.suites if cfg.suites is not None
                    else suites_do_repositorio(sys.executable),
-                   sandbox=prefixo_sandbox(codex), redator=redator,
+                   sandbox=prefixo_sandbox(codex), redator=redator, comum=comum,
                    consola=Consola(cfg.saida, redator), tarefa=redator.texto(cfg.tarefa))
+    if orfao is not None:
+        ctx.alertas.append(f"trinco órfão removido: o run que o criou (pid {orfao}) já "
+                           "não existe")
     if ctx.tarefa != cfg.tarefa:
         # Sanitizada à entrada: a tarefa original não chega a nenhum sink.
         ctx.alertas.append("a tarefa tinha texto com cara de segredo: os agentes, a evidência e "
@@ -1235,21 +1256,46 @@ def preflight(cfg: Config) -> Contexto:
     return ctx
 
 
+def pid_do_trinco_orfao(caminho: Path) -> int | None:
+    """O pid do run que deixou o trinco, se esse processo já não existe; None
+    se o trinco não se prova órfão: pid ilegível (o run morreu entre criar o
+    trinco e escrever nele) ou um processo vivo com esse pid, que pode até ser
+    outro. Só se lê o pid: nada se mata por pid."""
+    try:
+        pid = int(caminho.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 0 or pid == os.getpid() or processo_vivo(pid):
+        return None
+    return pid
+
+
 class Trinco:
-    """Um run por worktree. Criação exclusiva: dois supervisores não correm juntos."""
+    """Um run por worktree. Criação exclusiva: dois supervisores não correm
+    juntos. O ficheiro fica aberto até ao fim do run: em Windows, enquanto
+    estiver aberto, nenhum outro processo o apaga, nem um supervisor que o
+    julgue órfão por um pid lido antes de este run o criar."""
 
     def __init__(self, caminho: Path) -> None:
         self.caminho = caminho
+        self.ficheiro: TextIO | None = None
 
     def __enter__(self) -> "Trinco":
         try:
-            with open(self.caminho, "x", encoding="utf-8") as f:
-                f.write(f"{os.getpid()}\n")
+            self.ficheiro = open(self.caminho, "x", encoding="utf-8")
         except FileExistsError:
             raise Abortar(f"outro run em curso nesta worktree: {self.caminho}")
+        try:
+            self.ficheiro.write(f"{os.getpid()}\n")
+            self.ficheiro.flush()
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_: object) -> None:
+        if self.ficheiro is not None:
+            self.ficheiro.close()
         self.caminho.unlink(missing_ok=True)
 
 
@@ -1494,6 +1540,9 @@ class DesfechoClaude:
     disponiveis: list[str] | None = None  # as ferramentas que o init do Claude declarou
     inicio: dict | None = None  # o evento init (modo, MCP, origem da chave)
     protocolo: list[str] = field(default_factory=list)  # o que o stream tem fora do protocolo
+    uso: dict | None = None  # result.usage: tokens de entrada, de cache e de saída
+    modelo_real: str | None = None  # o modelo que o init declarou (o --model é um alias)
+    custo_lista: float | None = None  # total_cost_usd: preço de lista, não faturado na subscrição
 
 
 def _resumo_ferramenta(nome: str, entrada: dict) -> str:
@@ -1546,14 +1595,22 @@ BLOCOS_CLAUDE = {"text": {"text": str},
                  "tool_use": {"name": str, "input": ENTRADA_DE_FERRAMENTA}}
 BLOCOS_UTILIZADOR = {"text": {"text": str},
                      "tool_result": {"content": (str, NADA, BLOCOS_DO_RESULTADO)}}
-# O que o supervisor lê do init (o perfil do run) e do result (o desfecho, os
-# turnos, as negações de permissão).
+# Os tokens que o ledger lê de cada agente (o nome no ledger → o do CLI).
+TOKENS_CLAUDE = {"entrada": "input_tokens", "cache_criada": "cache_creation_input_tokens",
+                 "cache_lida": "cache_read_input_tokens", "saida": "output_tokens"}
+TOKENS_CODEX = {"entrada": "input_tokens", "cache_lida": "cached_input_tokens",
+                "saida": "output_tokens", "raciocinio": "reasoning_output_tokens"}
+# O que o supervisor lê do init (o perfil do run, o modelo) e do result (o
+# desfecho, os turnos, as negações de permissão, os tokens e o custo de lista).
 CAMPOS_DO_INIT = {"tools": (ListaDe(str), NADA), "mcp_servers": (list, NADA),
-                  "permissionMode": (str, NADA), "apiKeySource": (str, NADA)}
+                  "permissionMode": (str, NADA), "apiKeySource": (str, NADA),
+                  "model": (str, NADA)}
 CAMPOS_DO_RESULTADO = {
     "subtype": str, "is_error": bool, "result": (str, NADA), "num_turns": (int, NADA),
     "permission_denials": (ListaDe(Objeto({"tool_name": str,
-                                           "tool_input": (ENTRADA_DE_FERRAMENTA, NADA)})), NADA)}
+                                           "tool_input": (ENTRADA_DE_FERRAMENTA, NADA)})), NADA),
+    "usage": (Objeto({nome: (int, NADA) for nome in TOKENS_CLAUDE.values()}), NADA),
+    "total_cost_usd": (int, float, NADA)}
 
 Problema = tuple[str, str]  # ("forma" ou "vocabulário", onde)
 
@@ -1665,6 +1722,7 @@ class Protocolo:
         self.aberto = 0          # quantos eventos da abertura já vieram, pela ordem
         self.fora_de_ordem = 0
         self.depois_da_conclusao = 0
+        self.depois_da_falha = 0
         self.sessoes: set[str] = set()
         self.sessoes_redigidas = 0
         self.falhas_do_leitor: list[str] = []
@@ -1688,6 +1746,8 @@ class Protocolo:
             (self.malformados if problema[0] == "forma" else self.desconhecidos).append(problema[1])
             return None
         etapa = self.g.etapa(evento)
+        if etapa not in self.g.falhas and any(self.contagem.get(f) for f in self.g.falhas):
+            self.depois_da_falha += 1
         self.contagem[etapa] = self.contagem.get(etapa, 0) + 1
         if etapa in self.g.abertura:
             if self.g.abertura.index(etapa) == self.aberto:
@@ -1708,6 +1768,16 @@ class Protocolo:
 
     @property
     def problemas(self) -> list[str]:
+        return self._problemas(falhou=False)
+
+    def problemas_alem_de_uma_falha(self) -> list[str]:
+        """Num stream que acabou numa falha do turno, o que a falha não
+        explica: tudo menos os eventos de falha e a conclusão que não veio,
+        e nada depois da falha. Vazio só numa falha limpa, a única que se pode
+        repetir."""
+        return self._problemas(falhou=True)
+
+    def _problemas(self, falhou: bool) -> list[str]:
         problemas = []
         if self.invalidas:
             problemas.append(f"{self.invalidas} linhas que não são eventos JSON")
@@ -1717,11 +1787,17 @@ class Protocolo:
         if self.desconhecidos:
             problemas.append("fora do vocabulário: " + ", ".join(sorted(set(self.desconhecidos))))
         for etapa in (*self.g.abertura, self.g.conclusao):
-            if self.contagem.get(etapa, 0) != 1:
+            esperados = 0 if falhou and etapa == self.g.conclusao else 1
+            if self.contagem.get(etapa, 0) != esperados:
                 problemas.append(f"{self.contagem.get(etapa, 0)} eventos {etapa}")
-        for etapa in sorted(self.g.falhas):
-            if self.contagem.get(etapa):
-                problemas.append(f"{self.contagem[etapa]} eventos {etapa}")
+        if not falhou:
+            for etapa in sorted(self.g.falhas):
+                if self.contagem.get(etapa):
+                    problemas.append(f"{self.contagem[etapa]} eventos {etapa}")
+        elif not any(self.contagem.get(etapa) for etapa in self.g.falhas):
+            problemas.append("nenhum evento de falha")
+        elif self.depois_da_falha:
+            problemas.append(f"{self.depois_da_falha} eventos depois da falha")
         if self.fora_de_ordem:
             problemas.append(f"{self.fora_de_ordem} eventos fora de ordem (trabalho antes da "
                              "abertura, ou a abertura repetida ou trocada)")
@@ -1829,6 +1905,8 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: PromptSe
     if leitor.inicio is not None:
         d.inicio = leitor.inicio
         d.sessao = leitor.inicio.get("session_id")
+        if isinstance(leitor.inicio.get("model"), str):
+            d.modelo_real = leitor.inicio["model"]
         declaradas = leitor.inicio.get("tools")
         if isinstance(declaradas, list):
             d.disponiveis = [str(t) for t in declaradas]
@@ -1842,6 +1920,10 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: PromptSe
         d.sessao = r.get("session_id") or d.sessao
         d.turnos = r.get("num_turns")
         d.negacoes = [reg.redator.texto(n) for n in _negacoes(r)]
+        if isinstance(r.get("usage"), dict):
+            d.uso = r["usage"]
+        if isinstance(r.get("total_cost_usd"), (int, float)):
+            d.custo_lista = float(r["total_cost_usd"])
         reg.gravar_json("claude-result.json", r)
     if proc.expirou:
         d.motivo = f"timeout ao fim de {timeout / 60:.0f} min"
@@ -2859,6 +2941,14 @@ _INVOLUCRO_POWERSHELL = re.compile(r'^"[^"]*powershell\.exe"\s+-Command\s+', re.
 # supervisor lê.
 EVENTOS_CODEX = frozenset({"thread.started", "turn.started", "turn.completed", "turn.failed",
                            "item.started", "item.updated", "item.completed", "error"})
+# O que o supervisor lê dos eventos do Codex fora dos itens: os tokens da
+# conclusão e as mensagens de erro (é por elas que se reconhece o modelo sem
+# capacidade).
+CAMPOS_CODEX = {
+    "turn.completed": {"usage": (Objeto({nome: (int, NADA) for nome in TOKENS_CODEX.values()}),
+                                 NADA)},
+    "turn.failed": {"error": (Objeto({"message": (str, NADA)}), NADA)},
+    "error": {"message": (str, NADA)}}
 ITENS_CODEX = {"agent_message": {"text": str}, "reasoning": {"text": (str, NADA)},
                "command_execution": {"command": str, "aggregated_output": (str, NADA)}}
 
@@ -2874,6 +2964,8 @@ def _conferir_codex(evento: dict) -> Problema | None:
     # A sessão: obrigatória no thread.started e, onde vier, sempre texto.
     problema = _conferir_campos(evento, {"thread_id": str if tipo == "thread.started"
                                          else (str, NADA)}, tipo)
+    if problema is None:
+        problema = _conferir_campos(evento, CAMPOS_CODEX.get(tipo, {}), tipo)
     if problema is not None:
         return problema
     if tipo.startswith("item."):
@@ -2913,11 +3005,17 @@ class LeitorCodex:
         self.fluxo, self.consola = fluxo, consola
         self.protocolo = Protocolo(GRAMATICA_CODEX)
         self.mensagem_final: str | None = None
+        self.uso: dict | None = None  # turn.completed.usage
+        self.erros: list[str] = []  # as mensagens dos eventos error e turn.failed
 
     @property
     def problemas(self) -> list[str]:
         """O que torna o stream inaproveitável; vazio, só num stream íntegro."""
         return self.protocolo.problemas + chave_por_fechar(self.fluxo)
+
+    def problemas_alem_de_uma_falha(self) -> list[str]:
+        """O que uma falha do turno não explica (ver Protocolo)."""
+        return self.protocolo.problemas_alem_de_uma_falha() + chave_por_fechar(self.fluxo)
 
     def __call__(self, linha: str) -> None:
         try:  # total, como o LeitorClaude
@@ -2931,12 +3029,39 @@ class LeitorCodex:
         if tipo is None:
             return
         item = evento.get("item")
+        if tipo == "turn.completed" and isinstance(evento.get("usage"), dict):
+            self.uso = evento["usage"]
+        # As mensagens de erro do turno (do evento limpo): é por elas que se
+        # reconhece o modelo sem capacidade.
+        if tipo == "error" and isinstance(evento.get("message"), str):
+            self.erros.append(evento["message"])
+        erro = evento.get("error") if tipo == "turn.failed" else None
+        if isinstance(erro, dict) and isinstance(erro.get("message"), str):
+            self.erros.append(erro["message"])
         if tipo == "item.completed" and item["type"] == "agent_message":
             self.mensagem_final = item["text"]
         if tipo == "item.started" and item["type"] == "command_execution":
             # Em Windows cada comando chega embrulhado em `"...powershell.exe" -Command`.
             comando = _INVOLUCRO_POWERSHELL.sub("", item["command"])
             self.consola(f"  codex › {comando}", limite=120)
+
+
+# A falha transitória do Codex que os dados mostram (quatro vezes a 05/10):
+# o modelo sem capacidade, que acaba o turno em `turn.failed`. É a única que se
+# repete sozinha, uma vez, como o roadmap manda (§9): qualquer outra falha
+# continua a ser decisão humana à primeira.
+SEM_CAPACIDADE = re.compile(r"\bat capacity\b", re.IGNORECASE)
+
+
+def _sem_capacidade(proc: Processo, leitor: "LeitorCodex") -> bool:
+    """Só uma falha limpa por falta de capacidade se repete: lida até ao fim,
+    com a abertura certa, sem conclusão e sem nada que a falha não explique.
+    Um stream com outro problema dá a decisão humana da V0 à primeira; a
+    repetição nunca o apaga."""
+    return (not proc.expirou and not proc.leitura_incompleta
+            and (proc.codigo != 0 or leitor.protocolo.contagem.get("turn.failed", 0) > 0)
+            and not leitor.problemas_alem_de_uma_falha()
+            and any(SEM_CAPACIDADE.search(erro) for erro in leitor.erros))
 
 
 def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
@@ -2955,16 +3080,30 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
                          f"{ctx.cfg.limite_diff}: sem prova de review completa")
     reg.gravar("codex-prompt.md", prompt)
     ctx.consola(f"Codex ({ctx.cfg.modelo_codex}, {ctx.cfg.esforco_codex}) a rever em read-only…")
-    fluxo = reg.fluxo("codex-events.jsonl")
-    leitor = LeitorCodex(fluxo, ctx.consola)
     aviso = lambda m: ctx.consola(f"  … codex a rever há {m} min")  # noqa: E731
-    try:
-        proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
-                      timeout=ctx.cfg.timeout_codex, redator=ctx.redator, entrada=prompt,
-                      ao_linha=leitor, ao_minuto=aviso)
-    finally:
-        fluxo.fechar()
-    reg.gravar("codex-stderr.txt", proc.stderr)
+    d.codex_invocado = True
+    inicio = time.monotonic()
+    for tentativa in (1, 2):
+        sufixo = "" if tentativa == 1 else f"-{tentativa}"
+        fluxo = reg.fluxo(f"codex-events{sufixo}.jsonl")
+        leitor = LeitorCodex(fluxo, ctx.consola)
+        d.codex_invocacoes += 1
+        try:
+            proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
+                          timeout=ctx.cfg.timeout_codex, redator=ctx.redator, entrada=prompt,
+                          ao_linha=leitor, ao_minuto=aviso)
+        finally:
+            fluxo.fechar()
+            d.fases["codex"] = time.monotonic() - inicio
+            d.codex_uso = leitor.uso
+        reg.gravar(f"codex-stderr{sufixo}.txt", proc.stderr)
+        if tentativa == 2 or not _sem_capacidade(proc, leitor):
+            break
+        d.alertas.append(f"o modelo do Codex estava sem capacidade; repetido uma vez, ao fim de "
+                         f"{ctx.cfg.espera_codex:.0f} s")
+        ctx.consola(f"  … codex sem capacidade; nova tentativa daqui a "
+                    f"{ctx.cfg.espera_codex:.0f} s")
+        time.sleep(ctx.cfg.espera_codex)
     if fotografar(ctx, reg.pasta) != antes:
         d.impor("HUMAN", "o reviewer alterou a árvore de trabalho (a sandbox devia impedi-lo)")
     if proc.leitura_incompleta:
@@ -3025,6 +3164,13 @@ class Desfecho:
     codex_motivo: str = ""
     cancelado: bool = False
     inicio: float = field(default_factory=time.monotonic)
+    # Para o ledger (V0.5): quando, quanto durou cada fase, o Codex e a baseline.
+    inicio_utc: str = field(default_factory=lambda: agora_utc())
+    fases: dict[str, float] = field(default_factory=dict)
+    codex_invocado: bool = False
+    codex_invocacoes: int = 0
+    codex_uso: dict | None = None
+    baseline: str | None = None  # verde | falhou
 
     def impor(self, decisao: str, motivo: str) -> None:
         self.imposicoes.append((decisao, motivo))
@@ -3140,9 +3286,293 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
         "imposicoes": d.imposicoes, "alertas": d.alertas, "codex_motivo": d.codex_motivo,
         "decisao": final,
     })
+    registar_no_ledger(ctx, reg, d, final)
     ctx.consola()
     ctx.consola(texto)
     return SAIDA_CANCELADO if d.cancelado else CODIGOS_SAIDA[final]
+
+
+# --------------------------------------------------------------------------
+# Ledger (V0.5): uma linha por run, durável e medível
+# --------------------------------------------------------------------------
+
+# `validacao`: um run que valida o próprio Supervisor (um smoke ou um E2E de
+# uma versão nova), e não trabalho do MRA: fica fora das métricas.
+CLASSES = ("teste", "bug", "feature", "refactor", "docs", "outra", "validacao")
+DESFECHOS = ("integrado", "rejeitado", "retrabalho", "pendente")
+# Um id de tarefa é um nome: agrupa os runs no ledger e aparece no resumo.
+ID_DE_TAREFA = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# O modelo que o init do Claude declara vem do stream, uma fonte: só entra no
+# ledger com a forma de um nome de modelo (`claude-sonnet-5-5`,
+# `claude-opus-5-5[1m]`); outra coisa fica `fora-da-forma`.
+NOME_DE_MODELO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
+
+# O ledger guarda métricas, nomes e códigos, nunca o texto de uma fonte: um
+# motivo do supervisor pode levar a cauda de um stderr, uma falha de teste ou
+# uma exceção, e as razões do Codex são texto livre; qualquer um podia citar a
+# tarefa ou dados de clientes. Cada motivo entra no ledger só como o código do
+# seu início fixo; o texto inteiro fica na evidência do run.
+CODIGOS_DOS_MOTIVOS = tuple((re.compile(padrao), codigo) for padrao, codigo in (
+    (r"o diff tem \d+ caracteres e o Codex recebeu", "diff-cortado"),
+    (r"o reviewer alterou a árvore de trabalho", "reviewer-alterou-a-arvore"),
+    (r"o stream do Codex não acabou de ser lido", "codex-leitura-incompleta"),
+    (r"o Codex expirou", "codex-expirou"),
+    (r"o Codex saiu com", "codex-falhou"),
+    (r"stream do Codex fora do protocolo", "codex-fora-do-protocolo"),
+    (r"o Codex não devolveu a revisão", "codex-sem-revisao"),
+    (r"revisão do Codex inválida", "codex-revisao-invalida"),
+    (r"revisão incoerente", "codex-revisao-incoerente"),
+    (r"o Claude falhou", "claude-falhou"),
+    (r"stream do Claude fora do protocolo", "claude-fora-do-protocolo"),
+    (r"o Claude correu fora do perfil restrito", "claude-fora-do-perfil"),
+    (r"o Claude autenticou-se por chave de API", "claude-chave-de-api"),
+    (r"o Claude mexeu no Git", "claude-mexeu-no-git"),
+    (r"\d+ ficheiros alterados com um nome com", "nome-com-segredo"),
+    (r"o Claude não alterou nenhum ficheiro", "sem-alteracoes"),
+    (r"o Claude parou à espera de uma decisão humana", "claude-bloqueado"),
+    (r"toca em caminhos sensíveis", "caminhos-sensiveis"),
+    (r"os testes alteraram", "testes-alteraram-o-estado"),
+    (r"\d+ falhas novas nos testes", "falhas-novas"),
+    (r"testes por verificar", "testes-por-verificar"),
+    (r"possível segredo em", "possivel-segredo"),
+    (r"alterações binárias", "alteracoes-binarias"),
+    (r"o Git mudou durante a review", "git-mudou-na-review"),
+    (r"erro interno do supervisor", "erro-interno"),
+    # Os ABORT de dentro de um run (os do preflight vêm antes de haver run).
+    (r"a baseline não está verde", "baseline-vermelha"),
+    (r"os testes de baseline alteraram a árvore", "baseline-alterou-a-arvore"),
+    (r"os testes de baseline deixaram ficheiros sensíveis", "baseline-ficheiros-sensiveis"),
+))
+
+
+def codigo_do_motivo(motivo: str) -> str:
+    """O código de um motivo do supervisor, pelo início fixo da mensagem;
+    `outro` se nenhum servir. O texto nunca entra no ledger."""
+    for padrao, codigo in CODIGOS_DOS_MOTIVOS:
+        if padrao.match(motivo):
+            return codigo
+    return "outro"
+
+
+def agora_utc() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _inteiros(dados: dict | None, campos: dict[str, str]) -> dict | None:
+    """Os campos inteiros de `dados` com os nomes do ledger; None sem dados."""
+    if not isinstance(dados, dict):
+        return None
+    return {nosso: dados[deles] for nosso, deles in campos.items()
+            if isinstance(dados.get(deles), int) and not isinstance(dados.get(deles), bool)}
+
+
+
+class Ledger:
+    """O ledger do Supervisor: uma linha JSON por run e por anotação, só
+    acrescentadas, em `<git-dir comum>/dev-supervisor/ledger.jsonl`. Fica fora
+    das worktrees e sobrevive a `git worktree remove`. É um sink como os
+    outros: cada linha passa pelo Redator, e nunca leva o texto da tarefa
+    (só métricas e nomes)."""
+
+    def __init__(self, comum: Path, redator: Redator) -> None:
+        self.caminho = comum / "dev-supervisor" / "ledger.jsonl"
+        self.redator = redator
+
+    def acrescentar(self, entrada: dict) -> None:
+        limpo, _ = self.redator.dados(entrada)
+        linha = self.redator.texto(json.dumps(limpo, ensure_ascii=False, separators=(",", ":")))
+        self.caminho.parent.mkdir(parents=True, exist_ok=True)
+        # Uma linha, uma escrita, em modo de acrescento: dois runs em worktrees
+        # diferentes não se misturam.
+        with open(self.caminho, "a", encoding="utf-8", newline="\n") as f:
+            f.write(linha + "\n")
+
+    def ler(self) -> list[dict]:
+        """As entradas, pela ordem; uma linha que não seja um objeto JSON salta."""
+        if not self.caminho.exists():
+            return []
+        entradas = []
+        for linha in self.caminho.read_text(encoding="utf-8").splitlines():
+            dados = _documento_json(linha)
+            if isinstance(dados, dict):
+                entradas.append(dados)
+        return entradas
+
+    def anotar(self, alvo: str, *, desfecho: str, intervencoes: int, gates_necessarios: int = 0,
+               gates_desnecessarios: int = 0, contexto_colado: bool = False,
+               defeitos: int = 0) -> str:
+        """Anota o desfecho de uma tarefa (pelo id da tarefa ou de um dos
+        seus runs). Devolve o id da tarefa. A anotação mais recente vale. Só
+        os campos do roadmap (V0.5), sem texto livre: o ledger guarda
+        métricas, nomes e códigos."""
+        if desfecho not in DESFECHOS:
+            raise ValueError(f"desfecho desconhecido: {desfecho}")
+        numeros = (intervencoes, gates_necessarios, gates_desnecessarios, defeitos)
+        if any(n < 0 for n in numeros):
+            raise ValueError("as contagens não podem ser negativas")
+        tarefas = {e.get("tarefa"): e.get("tarefa") for e in self.ler() if e.get("tipo") == "run"}
+        tarefas.update({e.get("id"): e.get("tarefa") for e in self.ler() if e.get("tipo") == "run"})
+        if alvo not in tarefas:
+            raise ValueError(f"{alvo} não é uma tarefa nem um run do ledger")
+        tarefa = tarefas[alvo]
+        self.acrescentar({
+            "tipo": "anotacao", "versao": 1, "tarefa": tarefa, "quando": agora_utc(),
+            "desfecho": desfecho, "intervencoes": intervencoes,
+            "gates": {"necessarios": gates_necessarios, "desnecessarios": gates_desnecessarios},
+            "contexto_colado": contexto_colado, "defeitos_depois": defeitos})
+        return tarefa
+
+
+def entrada_do_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
+                      abort: str | None = None) -> dict:
+    """A linha de um run: métricas, nomes e códigos, nunca o texto de uma
+    fonte (a tarefa, as respostas dos agentes, a saída dos processos)."""
+    c, r = d.claude, d.revisao
+    achados = dict.fromkeys(("P0", "P1", "P2", "P3"), 0)
+    for achado in (r.achados if r is not None else []):
+        achados[achado.severidade] += 1
+    humanas = [codigo_do_motivo(motivo) for decisao, motivo in d.imposicoes if decisao == "HUMAN"]
+    if r is not None and r.decisao == "HUMAN":
+        humanas.append("codex")  # as razões do Codex ficam na evidência do run
+    testes = None if d.testes is None else {
+        "suites": len(d.testes.depois),
+        "falhas_novas": sum(len(f) for f in d.testes.novas.values()),
+        "por_verificar": len(d.testes.problemas)}
+    return {
+        "tipo": "run", "versao": 1, "id": reg.id, "tarefa": ctx.cfg.id_tarefa or reg.id,
+        "inicio": d.inicio_utc, "fim": agora_utc(),
+        "duracao_s": round(time.monotonic() - d.inicio, 1),
+        "fases_s": {fase: round(s, 1) for fase, s in d.fases.items()},
+        "branch": ctx.ramo, "base": ctx.base,
+        "arvore": d.evidencia.arvore if d.evidencia else None,
+        "classe": ctx.cfg.classe,
+        "modelos": {"claude": ctx.modelo_claude, "claude_real": _nome_de_modelo(c),
+                    "esforco_claude": ctx.cfg.esforco_claude, "codex": ctx.cfg.modelo_codex,
+                    "esforco_codex": ctx.cfg.esforco_codex, "complexa": ctx.cfg.complexa},
+        "versoes": ctx.versoes,
+        "invocacoes": {"claude": 0 if c is None else 1, "codex": d.codex_invocacoes},
+        "tokens": {"claude": _inteiros(c.uso if c else None, TOKENS_CLAUDE),
+                   "codex": _inteiros(d.codex_uso, TOKENS_CODEX)},
+        "custo_lista_usd": {"claude": c.custo_lista if c else None},
+        "baseline": d.baseline or ("falhou" if abort else None),
+        "testes": testes,
+        "ficheiros": len(d.evidencia.ficheiros) if d.evidencia else 0,
+        "decisao": final,
+        "codex": {"decisao": r.decisao if r else None, "motivo": d.codex_motivo or None},
+        "findings": achados,
+        "imposicoes": [{"decisao": decisao, "motivo": codigo_do_motivo(motivo)}
+                       for decisao, motivo in d.imposicoes],
+        "motivo_humano": humanas[0] if humanas else None,
+        "abort": codigo_do_motivo(abort) if abort else None,
+        "revisoes": 0,
+        "cancelado": d.cancelado,
+        "erro_interno": any(codigo_do_motivo(m) == "erro-interno" for _, m in d.imposicoes),
+    }
+
+
+def _nome_de_modelo(c: DesfechoClaude | None) -> str | None:
+    if c is None or c.modelo_real is None:
+        return None
+    return c.modelo_real if NOME_DE_MODELO.fullmatch(c.modelo_real) else "fora-da-forma"
+
+
+def registar_no_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
+                       abort: str | None = None) -> None:
+    """É medição: uma falha a escrever (ou um defeito a compor a linha) não
+    muda a decisão do run, mas não passa calada."""
+    if ctx.comum is None:
+        return
+    try:
+        Ledger(ctx.comum, ctx.redator).acrescentar(entrada_do_ledger(ctx, reg, d, final, abort))
+    except Exception as exc:
+        ctx.consola(f"alerta: este run não ficou no ledger ({type(exc).__name__}: {exc})")
+
+
+def _mediana(valores: list[float]) -> float | None:
+    valores = sorted(v for v in valores if isinstance(v, (int, float)))
+    if not valores:
+        return None
+    meio = len(valores) // 2
+    return valores[meio] if len(valores) % 2 else (valores[meio - 1] + valores[meio]) / 2
+
+
+def _em_tempo(segundos: float | None) -> str:
+    return "—" if segundos is None else _duracao(segundos)
+
+
+def resumo_do_ledger(entradas: list[dict], ultimos: int = 20) -> str:
+    """O estado das métricas do roadmap (§3) a partir do ledger: decisões,
+    tempos, tokens, APPROVE à primeira, ICT, falsos HUMAN, regressões."""
+    todos = [e for e in entradas if e.get("tipo") == "run"]
+    # As métricas medem o trabalho do MRA: os runs que validam o próprio
+    # Supervisor contam-se à parte.
+    runs = [r for r in todos if r.get("classe") != "validacao"]
+    validacao = len(todos) - len(runs)
+    anotacoes = {e.get("tarefa"): e for e in entradas if e.get("tipo") == "anotacao"}
+    tarefas: dict[str, list[dict]] = {}
+    for run in runs:
+        tarefas.setdefault(run.get("tarefa") or run.get("id"), []).append(run)
+    # Só as anotações das tarefas medidas: a de um run de validação fica de fora.
+    anotacoes = {tarefa: a for tarefa, a in anotacoes.items() if tarefa in tarefas}
+    linhas = [f"Runs: {len(runs)} em {len(tarefas)} tarefas · anotadas "
+              f"{len([t for t in tarefas if t in anotacoes])}"]
+    if validacao:
+        linhas.append(f"Validação do Supervisor: {validacao} runs, fora das métricas")
+    if not runs:
+        return "\n".join(linhas)
+    contagem = lambda chave: ", ".join(  # noqa: E731
+        f"{valor} {n}" for valor, n in sorted(
+            {v: sum(1 for r in runs if (r.get(chave) or "—") == v)
+             for v in {r.get(chave) or "—" for r in runs}}.items()))
+    linhas.append(f"Decisões: {contagem('decisao')}")
+    linhas.append(f"Classes: {contagem('classe')}")
+    fases = ("baseline", "claude", "testes", "codex")
+    linhas.append("Duração mediana: total " + _em_tempo(_mediana([r.get("duracao_s") for r in runs]))
+                  + "".join(f" · {f} " + _em_tempo(_mediana([(r.get("fases_s") or {}).get(f)
+                                                                for r in runs])) for f in fases))
+    token = lambda agente, campo: _mediana(  # noqa: E731
+        [((r.get("tokens") or {}).get(agente) or {}).get(campo) for r in runs])
+    linhas.append(f"Tokens medianos por run: Claude entrada {token('claude', 'entrada')}, "
+                  f"cache lida {token('claude', 'cache_lida')}, saída {token('claude', 'saida')} · "
+                  f"Codex entrada {token('codex', 'entrada')}, saída {token('codex', 'saida')}")
+    revistos = [r for r in runs if (r.get("codex") or {}).get("decisao")]
+    if revistos:
+        aprovados = sum(1 for r in revistos if r["codex"]["decisao"] == "APPROVE")
+        linhas.append(f"Reviews do Codex: {len(revistos)} · APPROVE {aprovados} "
+                      f"({100 * aprovados // len(revistos)}%)")
+    primeira = [corridas[0] for corridas in tarefas.values()]
+    linhas.append(f"APPROVE à primeira: {sum(1 for r in primeira if r.get('decisao') == 'APPROVE')}"
+                  f" de {len(primeira)} tarefas")
+    entregues = [a for a in anotacoes.values() if a.get("desfecho") == "integrado"]
+    if anotacoes:
+        desfechos = ", ".join(f"{d} {sum(1 for a in anotacoes.values() if a.get('desfecho') == d)}"
+                              for d in DESFECHOS)
+        linhas.append(f"Desfechos: {desfechos}")
+        intervencoes = [a.get("intervencoes", 0) for a in entregues]
+        if entregues:
+            linhas.append(f"ICT (intervenções de coordenação por tarefa entregue): média "
+                          f"{sum(intervencoes) / len(intervencoes):.2f}, mediana "
+                          f"{_mediana(intervencoes)} ({len(entregues)} entregues)")
+        necessarios = sum((a.get("gates") or {}).get("necessarios", 0) for a in anotacoes.values())
+        falsos = sum((a.get("gates") or {}).get("desnecessarios", 0) for a in anotacoes.values())
+        if necessarios + falsos:
+            linhas.append(f"Gates humanos: {necessarios} necessários, {falsos} desnecessários "
+                          f"(falsos HUMAN {100 * falsos // (necessarios + falsos)}%)")
+        linhas.append(f"Regressões escapadas: "
+                      f"{sum(a.get('defeitos_depois', 0) for a in anotacoes.values())} · "
+                      f"contexto colado à mão em "
+                      f"{sum(1 for a in anotacoes.values() if a.get('contexto_colado'))} tarefas")
+    linhas += ["", f"Últimos {min(ultimos, len(runs))} runs:",
+               "run | tarefa | classe | decisão | duração | desfecho"]
+    for r in runs[-ultimos:]:
+        tarefa = r.get("tarefa") or r.get("id")
+        desfecho = (anotacoes.get(tarefa) or {}).get("desfecho", "por anotar")
+        linhas.append(f"{r.get('id')} | {tarefa} | {r.get('classe') or '—'} | {r.get('decisao')} | "
+                      f"{_em_tempo(r.get('duracao_s'))} | {desfecho}")
+    por_anotar = [t for t in tarefas if t not in anotacoes]
+    if por_anotar:
+        linhas += ["", "Por anotar: " + ", ".join(por_anotar)]
+    return "\n".join(linhas)
 
 
 # --------------------------------------------------------------------------
@@ -3173,9 +3603,15 @@ def baseline(ctx: Contexto, reg: Registo) -> dict[str, ResultadoSuite]:
 
 def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     reg.gravar("task.md", ctx.tarefa + "\n")
-    resultados_baseline = baseline(ctx, reg)
+    inicio = time.monotonic()
+    try:
+        resultados_baseline = baseline(ctx, reg)
+    finally:
+        d.fases["baseline"] = time.monotonic() - inicio
+    d.baseline = "verde"
     antes = refs_do_ramo(ctx)
     d.claude = fase_claude(ctx, reg)
+    d.fases["claude"] = d.claude.duracao
     if not d.claude.ok:
         d.impor("HUMAN", f"o Claude falhou: {d.claude.motivo}")
         # Um result que perdeu a forma (uma chave por fechar levou o resto do
@@ -3217,7 +3653,9 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         d.impor("HUMAN", "toca em caminhos sensíveis: " + ", ".join(sensiveis[:10]))
 
     ctx.consola("Testes depois do Claude…")
+    inicio = time.monotonic()
     depois = correr_suites(ctx, reg, selecionar_suites(ctx, d.evidencia.ficheiros), "depois")
+    d.fases["testes"] = time.monotonic() - inicio
     d.testes = analisar_testes(resultados_baseline, depois)
     # Os testes correm código que o Claude acabou de escrever. Se mexeram na
     # árvore ou no Git, o que está no disco já não é o que foi recolhido, e o
@@ -3490,6 +3928,7 @@ def executar(cfg: Config) -> int:
             except Abortar as exc:
                 reg.gravar("abort.txt", f"{exc}\n")
                 escrever(f"ABORT: {exc}")
+                registar_no_ledger(ctx, reg, d, "ABORT", abort=str(exc))
                 return SAIDA_ABORT
             except Exception as exc:  # defeito do supervisor: decide um humano
                 d.impor("HUMAN", f"erro interno do supervisor: {exc!r}")
@@ -3499,6 +3938,41 @@ def executar(cfg: Config) -> int:
     except Abortar as exc:
         escrever(f"ABORT: {exc}")
         return SAIDA_ABORT
+
+
+def git_dir_comum() -> Path:
+    """O git-dir comum do repositório onde esta cópia vive, sem os seletores
+    do ambiente (que o podiam apontar para outro repositório)."""
+    env, _ = ambiente_dos_filhos(dict(os.environ))
+    git = Git(REPO_DA_FERRAMENTA, env, Redator(dict(os.environ)))  # aceitar_falha: sem erros
+    saida = git("rev-parse", "--path-format=absolute", "--git-common-dir", aceitar_falha=True)
+    if not saida or not saida.strip():
+        raise Abortar(f"{REPO_DA_FERRAMENTA} não está num repositório git")
+    return Path(saida.strip())
+
+
+def comando_ledger(args: argparse.Namespace, saida: TextIO, comum: Path | None = None) -> int:
+    """`--ledger` (o resumo) e `--anotar` (o desfecho de uma tarefa). Não
+    corre agentes nem precisa de uma worktree dedicada."""
+    redator = Redator(dict(os.environ))
+    consola = Consola(saida, redator)
+    try:
+        ledger = Ledger(comum or git_dir_comum(), redator)
+        if args.anotar:
+            tarefa = ledger.anotar(
+                args.anotar, desfecho=args.desfecho, intervencoes=args.intervencoes,
+                gates_necessarios=args.gates_necessarios,
+                gates_desnecessarios=args.gates_desnecessarios,
+                contexto_colado=args.contexto_colado, defeitos=args.defeitos)
+            consola(f"Anotada a tarefa {tarefa}: {args.desfecho}, "
+                    f"{args.intervencoes} intervenções de coordenação")
+        else:
+            consola(f"Ledger: {ledger.caminho}")
+            consola(resumo_do_ledger(ledger.ler(), ultimos=args.ultimos))
+    except (Abortar, ErroGit, ValueError, OSError) as exc:
+        consola(f"ERRO: {exc}")
+        return SAIDA_USO
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3542,6 +4016,23 @@ def _main(argv: list[str] | None) -> int:
                              "usa: nunca num ficheiro temporário)")
     origem.add_argument("--smoke", action="store_true",
                         help="chamadas reais mínimas para validar flags e autenticação")
+    origem.add_argument("--ledger", action="store_true",
+                        help="resumo do ledger dos runs (V0.5): decisões, tempos, tokens, ICT")
+    origem.add_argument("--anotar", metavar="TAREFA",
+                        help="anota no ledger o desfecho de uma tarefa (id da tarefa ou de um run)")
+    parser.add_argument("--classe", choices=CLASSES, help="a classe da tarefa, para o ledger")
+    parser.add_argument("--id-tarefa", help="agrupa no ledger os runs de uma mesma tarefa")
+    anotacao = parser.add_argument_group("anotação (com --anotar)")
+    anotacao.add_argument("--desfecho", choices=DESFECHOS)
+    anotacao.add_argument("--intervencoes", type=int,
+                          help="ações humanas de coordenação entre o input e a decisão final")
+    anotacao.add_argument("--gates-necessarios", type=int, default=0)
+    anotacao.add_argument("--gates-desnecessarios", type=int, default=0)
+    anotacao.add_argument("--contexto-colado", action="store_true",
+                          help="foi preciso colar contexto que devia estar no repositório")
+    anotacao.add_argument("--defeitos", type=int, default=0,
+                          help="defeitos atribuídos à tarefa descobertos depois de integrada")
+    parser.add_argument("--ultimos", type=int, default=20, help="runs na tabela do --ledger")
     parser.add_argument("--dry-run", action="store_true",
                         help="só preflight e comandos; não corre agentes nem testes")
     parser.add_argument("--complexa", action="store_true",
@@ -3555,6 +4046,10 @@ def _main(argv: list[str] | None) -> int:
     parser.add_argument("--timeout-codex", type=float, default=900, help="segundos")
     parser.add_argument("--timeout-testes", type=float, default=900, help="segundos, por suite")
     args = parser.parse_args(argv)
+    if args.anotar and (args.desfecho is None or args.intervencoes is None):
+        parser.error("--anotar precisa de --desfecho e --intervencoes")
+    if args.ledger or args.anotar:
+        return comando_ledger(args, sys.stdout)
     tarefa = args.tarefa or ""
     try:
         if args.ficheiro_tarefa is not None:
@@ -3571,7 +4066,8 @@ def _main(argv: list[str] | None) -> int:
                  modelo_claude=args.modelo_claude, esforco_claude=args.esforco_claude,
                  modelo_codex=args.modelo_codex, esforco_codex=args.esforco_codex,
                  timeout_claude=args.timeout_claude, timeout_codex=args.timeout_codex,
-                 timeout_testes=args.timeout_testes)
+                 timeout_testes=args.timeout_testes, classe=args.classe,
+                 id_tarefa=args.id_tarefa)
     return executar(cfg)
 
 

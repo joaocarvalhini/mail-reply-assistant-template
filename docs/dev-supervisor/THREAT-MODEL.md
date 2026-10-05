@@ -63,7 +63,7 @@ mensagens de erro), também o que fica a meio de um erro, de um timeout ou de um
 Ctrl+C.
 
 **Sinks:** o disco (a evidência em `<git-dir>/dev-supervisor/runs/`, os
-temporários), a consola (progresso, relatório, dry-run, ABORT, e tudo o que o
+temporários e, desde a V0.5, o ledger em `<git-dir comum>/dev-supervisor/`), a consola (progresso, relatório, dry-run, ABORT, e tudo o que o
 processo escreva no stdout e no stderr) e os filhos (prompts por stdin e argv).
 
 **Invariante:** nada de uma fonte chega a um sink sem passar pela
@@ -73,6 +73,7 @@ sanitização canónica, o `Redator`. Não há outro caminho:
 |---|---|---|
 | Texto em disco | `Registo.gravar` | `Redator.texto` antes de escrever |
 | JSON em disco | `Registo.gravar_json` | `Redator.dados` na estrutura, antes de serializar, e `texto` no resultado |
+| Ledger em disco (V0.5) | `Ledger.acrescentar` | `Redator.dados` na estrutura e `texto` na linha, como o `Registo.gravar_json`; e só métricas, nomes e códigos: um motivo entra pelo código do seu início fixo (`codigo_do_motivo`), nunca com o texto de uma fonte; o id da tarefa passa a porta dos nomes, o modelo que o stream declara só entra com a forma de um nome e a anotação humana não tem texto livre |
 | Streams em disco | `Registo.fluxo` (`FluxoRedigido`) | cada evento na estrutura, com o estado de uma chave aberta entre eventos; o que não é JSON fica só como marca |
 | Consola | `Consola` | `Redator.texto`, e só depois o corte (`limite`) |
 | Saída do processo | `SaidaRedigida`, posta no stdout e no stderr pelo `main` antes de tudo | linha a linha, com o estado de uma chave aberta: um traceback, um erro do argparse, um aviso também passam |
@@ -104,6 +105,16 @@ Um texto só se corta depois de sanitizado (`curto`, `cauda`,
 `Consola(limite=…)`), e as mensagens de erro não citam conteúdo do
 repositório cortado. O teste `InventarioDeSinks` falha quando aparece uma
 escrita fora desta tabela.
+
+A V0.5 acrescenta um sink, o ledger, avaliado antes de a fase entrar como o
+roadmap manda (§11): dentro desta fronteira, só com métricas, nomes e códigos
+(nunca o texto da tarefa, das respostas dos agentes ou da saída dos
+processos, que fica na evidência de cada run). E uma repetição: uma review
+do Codex que falhou por falta de capacidade repete-se uma vez, só se o stream
+for uma falha limpa (lido até ao fim, a abertura certa, só os eventos de
+falha e nada depois deles); qualquer outro problema dá a decisão humana da V0
+à primeira, e a repetição é uma review nova, com todas as verificações. As
+garantias do §3 e o critério do §7 não mudam.
 
 ## 3. Garantias da V0
 
@@ -225,8 +236,10 @@ processo, cada linha.
 
 ## 8. Manutenção
 
-- Um sink novo passa pela `Consola`, pelo `Registo`, pelo `Redator.prompt` ou
-  pela `SaidaRedigida`; o `InventarioDeSinks` falha se não.
+- Um sink novo passa pela `Consola`, pelo `Registo`, pelo `Ledger`, pelo
+  `Redator.prompt` ou pela `SaidaRedigida`; o `InventarioDeSinks` falha se não.
+- Um motivo novo de uma decisão do Supervisor ganha um código no vocabulário
+  do ledger (`CODIGOS_DOS_MOTIVOS`); o `CodigosDosMotivos` falha se não.
 - Uma fonte nova entra por uma das duas portas: o conteúdo pelo `correr()` (ou
   sanitizado à entrada, inteiro), um nome pela `nomes_com_segredo`.
 - Um formato novo de segredo muda o §4 (decisão humana) e o código, com testes

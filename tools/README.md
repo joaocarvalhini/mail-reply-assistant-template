@@ -68,7 +68,10 @@ O preflight falha fechado (saída 30) quando:
   principal e não uma worktree ligada;
 - a branch é `main`, `master` ou `deploy/*`, ou o HEAD está destacado;
 - a árvore não está limpa, há um merge/rebase/cherry-pick a meio, ou outro run
-  tem o trinco da worktree;
+  tem o trinco da worktree (um trinco cujo processo já não existe, deixado por
+  um run que morreu, sai sozinho com um alerta; um que não se prove órfão,
+  com um pid vivo ou ilegível, ou que outro run ainda tenha aberto, continua
+  a abortar);
 - há ficheiros sensíveis na worktree, versionados, novos ou ignorados, a
   qualquer profundidade (menos dentro de `node_modules/`, `.venv/` e
   `__pycache__/`): `.env`, `.env.*` (menos `.env.example`), `.dev.vars`,
@@ -145,7 +148,10 @@ Durante o run:
   por esta ordem) em falta, repetida ou trocada, um `turn.failed` ou um
   `error`, um turno sem exatamente um `turn.completed` ou um evento depois
   dele, ou duas sessões tiram a aprovação (HUMAN), mesmo com uma revisão
-  APPROVE válida.
+  APPROVE válida. Uma única falha repete-se sozinha: o modelo do Codex sem
+  capacidade («Selected model is at capacity», a falha transitória que os
+  dados mostram), uma vez, ao fim de 60 s; as duas invocações contam no
+  ledger, e qualquer outra falha continua humana à primeira.
 - **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, sai
   do perfil ou do protocolo, não altera nada ou diz `BLOQUEADO:`; quando o
   diff toca em governação
@@ -167,6 +173,32 @@ Durante o run:
   mata; se a entrada falhar, o filho morre ainda parado antes de o erro
   seguir.
   O que um filho deixe em segundo plano ao sair morre também.
+
+## Ledger (V0.5)
+
+Cada run deixa uma linha em `<git-dir comum>/dev-supervisor/ledger.jsonl`,
+fora das worktrees (sobrevive a `git worktree remove`): a decisão, a duração
+de cada fase, os modelos, os tokens de cada agente, os findings por
+severidade, as imposições e o motivo de uma decisão humana, estes como
+códigos (`claude-falhou`, `caminhos-sensiveis`, `codex`…; o texto fica na
+evidência do run). Só métricas, nomes e códigos, nunca o texto da tarefa nem
+o de outra fonte (as respostas dos agentes, a saída dos processos), e pela
+mesma fronteira que o resto. O id de uma tarefa (`-IdTarefa`) é um nome: até
+64 letras, algarismos, pontos, hífenes ou sublinhados.
+
+```powershell
+.\tools\dev-supervisor.ps1 "Descrição" -Classe bug -IdTarefa T12   # agrupa os runs de uma tarefa
+.\tools\dev-supervisor.ps1 -Ledger                                  # o resumo das métricas
+python tools\dev_supervisor.py --anotar T12 --desfecho integrado --intervencoes 0
+```
+
+A anotação diz o que só um humano sabe: o desfecho (integrado, rejeitado,
+retrabalho), as intervenções de coordenação entre o input e a decisão final,
+os gates necessários e desnecessários, o contexto colado à mão e os defeitos
+descobertos depois. É daí que saem as métricas do roadmap (§3): a ICT, os
+falsos HUMAN e as regressões escapadas. Vale a anotação mais recente de cada
+tarefa. Um run que valida o próprio Supervisor (o E2E de uma versão nova)
+leva `-Classe validacao` e fica fora das métricas, contado à parte.
 
 ## Custo
 

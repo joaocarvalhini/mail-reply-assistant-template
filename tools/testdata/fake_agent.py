@@ -180,7 +180,7 @@ def claude(argv: list[str]) -> int:
     sessao = os.environ.get("FAKE_SESSAO", "sessao-falsa")
     inicio = {"type": "system", "subtype": "init", "session_id": sessao,
               "apiKeySource": fonte, "tools": ferramentas, "permissionMode": modo,
-              "mcp_servers": []}
+              "mcp_servers": [], "model": "claude-falso-1"}
     extra = json.loads(os.environ.get("FAKE_INIT", "{}"))
     if cenario == "trabalho-antes-do-init":
         emitir({"type": "assistant", "message": {"content": [
@@ -245,7 +245,9 @@ def claude(argv: list[str]) -> int:
     resultado = {"type": "result", "subtype": "error_during_execution" if erro else "success",
                  "is_error": erro, "result": texto,
                  "session_id": os.environ.get("FAKE_SESSAO_FIM", sessao), "num_turns": 4,
-                 "duration_ms": 1200, "permission_denials": negacoes}
+                 "duration_ms": 1200, "permission_denials": negacoes, "total_cost_usd": 0.0125,
+                 "usage": {"input_tokens": 12, "cache_creation_input_tokens": 300,
+                           "cache_read_input_tokens": 4500, "output_tokens": 220}}
     if cenario == "outra-sessao":
         resultado["session_id"] = "outra-sessao"
     if cenario == "negacoes-em-texto":
@@ -333,6 +335,19 @@ def codex(argv: list[str]) -> int:
     if cenario == "falha-com-chave":
         stderr_falso()
         return 1
+    marca = os.environ.get("FAKE_MARCA")
+    if cenario == "sem-capacidade" or (cenario in ("sem-capacidade-uma-vez",
+                                                   "sem-capacidade-fora-do-protocolo")
+                                       and marca and not Path(marca).exists()):
+        # O que o codex 0.159.3 emite quando o modelo está sem capacidade.
+        if marca:
+            Path(marca).write_text("1", encoding="utf-8")
+        if cenario == "sem-capacidade-fora-do-protocolo":
+            emitir({"type": "future_event"})
+        mensagem = "Selected model is at capacity. Please try a different model."
+        emitir({"type": "error", "message": mensagem})
+        emitir({"type": "turn.failed", "error": {"message": mensagem}})
+        return 1
     if cenario == "linha-vazia":
         print("", flush=True)
     if cenario == "evento-desconhecido":
@@ -390,7 +405,9 @@ def codex(argv: list[str]) -> int:
         # rebentar o leitor; o run aprovava.
         emitir({"type": "turn.completed", "thread_id": []})
     elif cenario != "sem-conclusao":
-        emitir({"type": "turn.completed"})
+        emitir({"type": "turn.completed", "usage": {
+            "input_tokens": 51000, "cached_input_tokens": 30000, "output_tokens": 900,
+            "reasoning_output_tokens": 300}})
     if cenario == "duas-conclusoes":
         emitir({"type": "turn.completed"})
     if cenario == "mensagem-depois-da-conclusao":

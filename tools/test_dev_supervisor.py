@@ -115,7 +115,7 @@ class Base(unittest.TestCase):
         opcoes = dict(repo=self.wt, ambiente=self.env, tarefa="Tarefa de teste", saida=self.saida,
                       claude_cmd=[sys.executable, "-S", str(FAKE), "claude"],
                       codex_cmd=[sys.executable, "-S", str(FAKE), "codex"],
-                      suites=[suite("verde", "verde")])
+                      suites=[suite("verde", "verde")], espera_codex=0)
         opcoes.update(kw)
         return ds.Config(**opcoes)
 
@@ -1305,6 +1305,8 @@ class InventarioDeSinks(unittest.TestCase):
         ("open", "Trinco.__enter__"),                  # o pid do trinco
         ("write", "Trinco.__enter__"),
         ("copyfile", "promover_objetos"),              # objetos git que passaram a guarda
+        ("open", "Ledger.acrescentar"),                # o ledger: uma linha por run e anotação
+        ("write", "Ledger.acrescentar"),
         ("run", "Git.__call__"),                       # git da allowlist, argv do supervisor
         ("run", "matar_arvore"),                       # taskkill de um pid
     }
@@ -1710,8 +1712,24 @@ class Preflight(Base):
         (self.wt / "estado" / "exemplo" / "loja.txt").write_text("exemplo", encoding="utf-8")
         self.assertEqual(self.correr(), 0, self.saida.getvalue())
 
+    def test_o_id_da_tarefa_e_um_nome(self) -> None:
+        for mau in ("T01 com a tarefa", "../T01", "-T01", "x" * 65, ""):
+            with self.subTest(mau=mau):
+                self.assertAborta(self.correr(id_tarefa=mau), "o id da tarefa é um nome")
+        for bom in ("T01", "dogfood.T-03_b", "V05-E2E"):
+            with self.subTest(bom=bom):
+                self.assertEqual(self.correr(id_tarefa=bom), 0, self.saida.getvalue())
+
+    def test_um_id_de_tarefa_com_cara_de_segredo_aborta(self) -> None:
+        # O id é um nome: passa a porta dos nomes, como os modelos.
+        token = "ghp_" + "l1e2d3g4e5" * 3
+        self.assertAborta(self.correr(id_tarefa=token),
+                          "o id da tarefa: o nome tem texto com cara de segredo")
+        self.assertNotIn(token, self.saida.getvalue())
+
     def test_recusa_trinco_existente(self) -> None:
-        (self.git_dir() / "dev-supervisor.lock").write_text("1", encoding="utf-8")
+        # Um pid vivo (o deste processo): o trinco não se prova órfão.
+        (self.git_dir() / "dev-supervisor.lock").write_text(str(os.getpid()), encoding="utf-8")
         self.assertAborta(self.correr(), "outro run")
 
     def test_recusa_correr_dentro_de_outro_supervisor(self) -> None:
@@ -2315,6 +2333,33 @@ class FaseCodex(Run):
         if runs.exists():
             apagar(runs)
         self.registo.unlink(missing_ok=True)
+
+    def test_codex_sem_capacidade_repete_uma_vez(self) -> None:
+        # A falha transitória que os dados mostram: uma repetição, contada.
+        self.env.update(FAKE_CODEX="sem-capacidade-uma-vez", FAKE_MARCA=str(self.tmp / "marca"))
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertEqual(len(self.invocacoes("codex")), 2)
+        self.assertIn("o modelo do Codex estava sem capacidade", self.relatorio())
+        [run] = [e for e in ds.Ledger(self.principal / ".git", ds.Redator({})).ler()]
+        self.assertEqual(run["invocacoes"]["codex"], 2)
+
+    def test_uma_falha_por_capacidade_com_outro_problema_nao_se_repete(self) -> None:
+        # Outro problema no stream além da falha: a decisão humana da V0, à
+        # primeira; uma segunda tentativa limpa não a apaga.
+        self.env.update(FAKE_CODEX="sem-capacidade-fora-do-protocolo",
+                        FAKE_MARCA=str(self.tmp / "marca"))
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 1)
+
+    def test_codex_sempre_sem_capacidade_nao_repete_mais(self) -> None:
+        self.env["FAKE_CODEX"] = "sem-capacidade"
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 2)
+
+    def test_outras_falhas_do_codex_nao_se_repetem(self) -> None:
+        self.env["FAKE_CODEX"] = "falha"
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 1)
 
     def test_codex_lento_expira_e_morre(self) -> None:
         batimento = self.tmp / "batimento"
@@ -3030,6 +3075,371 @@ class LeitorAtrasadoNoRun(Run):
         codigo = self.correr_com_o_leitor_preso(ds.LeitorClaude, "result")
         self.assertHumano(codigo, "o stream não acabou de ser lido no prazo")
         self.assertEqual(self.run_json()["decisao"], "HUMAN")
+
+
+class LedgerDosRuns(Run):
+    """V0.5: cada run deixa uma linha no ledger do git-dir comum, com
+    métricas e nomes e nunca o texto da tarefa, em todos os desfechos; o
+    ledger sobrevive à remoção da worktree e recebe as anotações humanas."""
+
+    def ledger(self) -> ds.Ledger:
+        return ds.Ledger(self.principal / ".git", ds.Redator({}))
+
+    def runs(self) -> list[dict]:
+        return [e for e in self.ledger().ler() if e["tipo"] == "run"]
+
+    def test_um_run_aprovado_fica_com_as_metricas(self) -> None:
+        self.assertEqual(self.correr_run(classe="teste", id_tarefa="T01"),
+                         ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        [run] = self.runs()
+        self.assertEqual((run["decisao"], run["tarefa"], run["classe"], run["baseline"]),
+                         ("APPROVE", "T01", "teste", "verde"))
+        self.assertEqual(run["id"], self.pasta_do_run().name)
+        self.assertEqual(run["invocacoes"], {"claude": 1, "codex": 1})
+        self.assertEqual(set(run["fases_s"]), {"baseline", "claude", "testes", "codex"})
+        self.assertEqual(run["tokens"]["claude"], {"entrada": 12, "cache_criada": 300,
+                                                   "cache_lida": 4500, "saida": 220})
+        self.assertEqual(run["tokens"]["codex"], {"entrada": 51000, "cache_lida": 30000,
+                                                  "saida": 900, "raciocinio": 300})
+        self.assertEqual(run["modelos"]["claude_real"], "claude-falso-1")
+        self.assertEqual(run["custo_lista_usd"], {"claude": 0.0125})
+        self.assertEqual(run["codex"], {"decisao": "APPROVE", "motivo": None})
+        self.assertEqual(run["findings"], {"P0": 0, "P1": 0, "P2": 0, "P3": 0})
+        self.assertEqual((run["ficheiros"], run["revisoes"], run["erro_interno"]), (2, 0, False))
+        self.assertNotIn("Tarefa de teste", json.dumps(run, ensure_ascii=False))
+
+    def test_cada_desfecho_deixa_a_sua_linha(self) -> None:
+        batimento = self.tmp / "batimento"
+        casos = [
+            (dict(FAKE_CODEX="revise"), {}, "REVISE"),
+            (dict(FAKE_CLAUDE="erro"), {}, "HUMAN"),
+            (dict(FAKE_CLAUDE="lixo"), {}, "HUMAN"),
+            ({}, dict(suites=[suite("vermelha", "falha-velha")]), "ABORT"),
+        ]
+        for env, kw, esperado in casos:
+            with self.subTest(esperado=esperado, env=env):
+                self.env.update(env)
+                self.correr_run(**kw)
+                for chave in env:
+                    del self.env[chave]
+                git(self.wt, "checkout", "-q", "--", ".")
+                git(self.wt, "clean", "-qfd")
+        decisoes = [r["decisao"] for r in self.runs()]
+        self.assertEqual(decisoes, ["REVISE", "HUMAN", "HUMAN", "ABORT"])
+        revise, erro, lixo, abort = self.runs()
+        self.assertEqual(revise["findings"]["P2"], 1)
+        self.assertEqual(erro["invocacoes"], {"claude": 1, "codex": 0})
+        self.assertEqual(erro["motivo_humano"], "claude-falhou")
+        self.assertIn({"decisao": "HUMAN", "motivo": "claude-fora-do-protocolo"},
+                      lixo["imposicoes"])
+        self.assertEqual((abort["baseline"], abort["invocacoes"]), ("falhou", {"claude": 0, "codex": 0}))
+        self.assertEqual(abort["abort"], "baseline-vermelha")
+        # E um cancelamento a meio do Claude.
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+
+        def interromper() -> None:
+            for _ in range(300):
+                if batimento.exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=interromper, daemon=True).start()
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO)
+        self.assertParou(batimento)
+        cancelado = self.runs()[-1]
+        self.assertEqual((cancelado["decisao"], cancelado["cancelado"]), ("CANCELADO", True))
+
+    def test_segredos_e_a_tarefa_nunca_entram_no_ledger(self) -> None:
+        token = "ghp_" + "l1e2d3g4e5" * 3
+        self.env.update(FAKE_CLAUDE="fuga", MRA_TESTE_TOKEN="valor-secreto-do-ledger-1",
+                        FAKE_FUGA="valor-secreto-do-ledger-1")
+        self.correr_run(tarefa=f"Tarefa confidencial com {token}")
+        texto = (self.principal / ".git" / "dev-supervisor" / "ledger.jsonl").read_text(
+            encoding="utf-8")
+        for proibido in (token, "valor-secreto-do-ledger-1", "Tarefa confidencial"):
+            self.assertNotIn(proibido, texto)
+
+    def test_os_motivos_entram_so_como_codigos(self) -> None:
+        # A cauda de um stderr, uma razão do Codex: texto de uma fonte, que
+        # podia citar a tarefa ou dados de clientes. No ledger fica o código;
+        # o texto inteiro fica na evidência do run.
+        stderr = self.tmp / "stderr.txt"
+        stderr.write_text("CANARIO-DO-STDERR com dados do cliente", encoding="utf-8")
+        casos = [
+            (dict(FAKE_CLAUDE="crash", FAKE_STDERR=str(stderr)), "claude-falhou"),
+            (dict(FAKE_CODEX="human"), "codex"),
+            (dict(FAKE_CODEX="falha", FAKE_STDERR=str(stderr)), "codex-falhou"),
+        ]
+        for env, codigo in casos:
+            with self.subTest(codigo=codigo):
+                self.env.update(env)
+                self.correr_run()
+                for chave in env:
+                    del self.env[chave]
+                git(self.wt, "checkout", "-q", "--", ".")
+                git(self.wt, "clean", "-qfd")
+                self.assertEqual(self.runs()[-1]["motivo_humano"], codigo)
+        texto = self.ledger().caminho.read_text(encoding="utf-8")
+        for fonte in ("CANARIO-DO-STDERR", "contrato com o cliente", "modelo indisponível"):
+            self.assertNotIn(fonte, texto)
+        codigos = {i["motivo"] for r in self.runs() for i in r["imposicoes"]}
+        self.assertLessEqual(codigos, {c for _, c in ds.CODIGOS_DOS_MOTIVOS})
+        self.assertIn("CANARIO-DO-STDERR", self.todo_o_registo_de_todos())
+
+    def test_o_modelo_declarado_so_entra_com_a_forma_de_um_nome(self) -> None:
+        # O init vem do stream, uma fonte: um modelo que não é um nome não entra.
+        self.env["FAKE_INIT"] = json.dumps({"model": "Cliente XPTO, encomenda 12345"})
+        self.correr_run()
+        [run] = self.runs()
+        self.assertEqual(run["modelos"]["claude_real"], "fora-da-forma")
+        self.assertNotIn("XPTO", self.ledger().caminho.read_text(encoding="utf-8"))
+
+    def test_uma_falha_do_ledger_nao_muda_a_decisao(self) -> None:
+        # É medição: nem um defeito a compor a linha muda o código de saída.
+        with mock.patch.object(ds, "entrada_do_ledger", side_effect=RuntimeError("defeito")):
+            self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertIn("alerta: este run não ficou no ledger (RuntimeError: defeito)",
+                      self.saida.getvalue())
+        self.assertEqual(self.runs(), [])
+
+    def todo_o_registo_de_todos(self) -> str:
+        pasta = self.git_dir() / "dev-supervisor" / "runs"
+        return "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                         for p in pasta.rglob("*") if p.is_file())
+
+    def test_o_comando_encontra_o_ledger_do_repositorio(self) -> None:
+        # Sem `comum`, o comando procura o git-dir comum do repositório onde
+        # a ferramenta vive (aqui, a worktree de teste).
+        with mock.patch.object(ds, "REPO_DA_FERRAMENTA", self.wt):
+            self.assertEqual(ds.git_dir_comum().resolve(), (self.principal / ".git").resolve())
+
+    def test_os_campos_que_o_ledger_le_tem_contrato(self) -> None:
+        # O que o ledger lê dos streams (o modelo, os tokens, o custo de lista,
+        # as mensagens de erro) está na gramática: fora da forma, é um
+        # problema do protocolo e não uma métrica perdida em silêncio.
+        sucesso = {"type": "result", "subtype": "success", "is_error": False, "result": "x"}
+        claude = {
+            "modelo que não é texto": ({"type": "system", "subtype": "init", "model": 4},
+                                       ("forma", "init.model")),
+            "tokens em texto": (dict(sucesso, usage={"input_tokens": "12"}),
+                                ("forma", "result.usage.input_tokens")),
+            "custo em texto": (dict(sucesso, total_cost_usd="0.01"),
+                               ("forma", "result.total_cost_usd")),
+        }
+        for nome, (evento, problema) in claude.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_claude(evento), problema)
+        codex = {
+            "tokens em texto": ({"type": "turn.completed", "usage": {"output_tokens": "9"}},
+                                ("forma", "turn.completed.usage.output_tokens")),
+            "erro sem texto": ({"type": "error", "message": ["x"]}, ("forma", "error.message")),
+            "falha com o erro em texto": ({"type": "turn.failed", "error": "x"},
+                                          ("forma", "turn.failed.error")),
+        }
+        for nome, (evento, problema) in codex.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_codex(evento), problema)
+        self.assertIsNone(ds._conferir_claude(dict(sucesso, total_cost_usd=0.0125, usage={
+            "input_tokens": 12, "output_tokens": 220, "service_tier": "standard"})))
+        self.assertIsNone(ds._conferir_codex({"type": "turn.completed", "usage": {
+            "input_tokens": 51000, "cached_input_tokens": 30000, "output_tokens": 900}}))
+
+    def leitor_codex(self, *eventos: dict) -> ds.LeitorCodex:
+        self.fluxos = getattr(self, "fluxos", 0) + 1
+        fluxo = ds.FluxoRedigido(self.tmp / f"codex-{self.fluxos}.jsonl", ds.Redator({}))
+        self.addCleanup(fluxo.fechar)
+        leitor = ds.LeitorCodex(fluxo, mock.Mock())
+        for evento in eventos:
+            leitor(json.dumps(evento))
+        return leitor
+
+    def test_so_uma_falha_limpa_se_repete(self) -> None:
+        # A falha real (codex 0.159.3): a abertura, o erro e o turn.failed. Com
+        # outro problema no stream, ou um stream por acabar de ler, a decisão
+        # é a da V0 à primeira: a repetição nunca o apaga.
+        capacidade = "Selected model is at capacity. Please try a different model."
+        abertura = [{"type": "thread.started", "thread_id": "fio"}, {"type": "turn.started"}]
+        falha = [{"type": "error", "message": capacidade},
+                 {"type": "turn.failed", "error": {"message": capacidade}}]
+        trabalho = {"type": "item.completed", "item": {"type": "agent_message", "text": "x"}}
+        falhou = ds.Processo(argv=[], codigo=1)
+        self.assertTrue(ds._sem_capacidade(falhou, self.leitor_codex(*abertura, trabalho, *falha)))
+        casos = {
+            "um evento fora do vocabulário": [*abertura, {"type": "future_event"}, *falha],
+            "trabalho depois da falha": [*abertura, *falha, trabalho],
+            "sem abertura": falha,
+            "uma conclusão também": [*abertura, {"type": "turn.completed"}, *falha],
+            "duas sessões": [*abertura, {"type": "thread.started", "thread_id": "outro"}, *falha],
+        }
+        for nome, eventos in casos.items():
+            with self.subTest(nome):
+                self.assertFalse(ds._sem_capacidade(falhou, self.leitor_codex(*eventos)))
+        incompleto = ds.Processo(argv=[], codigo=1, leitura_incompleta=True)
+        self.assertFalse(ds._sem_capacidade(incompleto, self.leitor_codex(*abertura, *falha)))
+
+    def test_o_ledger_sobrevive_a_remocao_da_worktree(self) -> None:
+        self.correr_run()
+        git(self.principal, "worktree", "remove", "--force", str(self.wt))
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_anotar_por_tarefa_ou_por_run_e_resumo(self) -> None:
+        self.correr_run(id_tarefa="T07", classe="bug")
+        [run] = self.runs()
+        ledger = self.ledger()
+        with self.assertRaises(ValueError):
+            ledger.anotar("nao-existe", desfecho="integrado", intervencoes=0)
+        self.assertEqual(ledger.anotar(run["id"], desfecho="retrabalho", intervencoes=3), "T07")
+        self.assertEqual(ledger.anotar("T07", desfecho="integrado", intervencoes=1,
+                                       gates_necessarios=1, gates_desnecessarios=1), "T07")
+        # Só os campos do roadmap (V0.5): nenhum texto livre.
+        anotacao = [e for e in ledger.ler() if e["tipo"] == "anotacao"][-1]
+        self.assertEqual(set(anotacao), {"tipo", "versao", "tarefa", "quando", "desfecho",
+                                         "intervencoes", "gates", "contexto_colado",
+                                         "defeitos_depois"})
+        resumo = ds.resumo_do_ledger(ledger.ler())
+        for esperado in ("Runs: 1 em 1 tarefas · anotadas 1", "Decisões: APPROVE 1",
+                         "Classes: bug 1", "APPROVE à primeira: 1 de 1 tarefas",
+                         "Desfechos: integrado 1", "ICT (intervenções de coordenação por tarefa "
+                         "entregue): média 1.00, mediana 1", "falsos HUMAN 50%",
+                         "Codex entrada 51000"):
+            self.assertIn(esperado, resumo)
+        self.assertNotIn("Por anotar", resumo)
+
+    def test_runs_de_validacao_ficam_fora_das_metricas(self) -> None:
+        # Um E2E que valida o próprio Supervisor não é trabalho do MRA.
+        self.correr_run(id_tarefa="E2E", classe="validacao")
+        git(self.wt, "checkout", "-q", "--", ".")
+        git(self.wt, "clean", "-qfd")
+        self.env["FAKE_CODEX"] = "revise"
+        self.correr_run(id_tarefa="T01", classe="bug")
+        # A anotação de um run de validação também fica fora das métricas.
+        self.ledger().anotar("E2E", desfecho="integrado", intervencoes=7, defeitos=2)
+        resumo = ds.resumo_do_ledger(self.ledger().ler())
+        self.assertIn("Runs: 1 em 1 tarefas · anotadas 0", resumo)
+        self.assertIn("Validação do Supervisor: 1 runs, fora das métricas", resumo)
+        for metrica in ("Desfechos", "ICT", "Regressões escapadas"):
+            self.assertNotIn(metrica, resumo)
+        self.assertIn("APPROVE à primeira: 0 de 1 tarefas", resumo)
+        self.assertNotIn("E2E", resumo.split("Últimos")[1])
+
+    def test_comando_do_ledger(self) -> None:
+        self.correr_run(id_tarefa="T09")
+        saida = io.StringIO()
+        args = ds.argparse.Namespace(anotar="T09", desfecho="integrado", intervencoes=0,
+                                     gates_necessarios=0, gates_desnecessarios=0,
+                                     contexto_colado=False, defeitos=0, ultimos=20)
+        self.assertEqual(ds.comando_ledger(args, saida, comum=self.principal / ".git"), 0)
+        self.assertIn("Anotada a tarefa T09: integrado", saida.getvalue())
+        args.anotar = None
+        self.assertEqual(ds.comando_ledger(args, saida, comum=self.principal / ".git"), 0)
+        self.assertIn("ICT (intervenções de coordenação por tarefa entregue): média 0.00",
+                      saida.getvalue())
+        args.anotar, args.desfecho = "T99", "integrado"
+        self.assertEqual(ds.comando_ledger(args, saida, comum=self.principal / ".git"),
+                         ds.SAIDA_USO)
+        self.assertIn("ERRO: T99 não é uma tarefa nem um run do ledger", saida.getvalue())
+
+
+class CodigosDosMotivos(unittest.TestCase):
+    """V0.5: cada motivo do supervisor tem um código no ledger. Um motivo novo
+    sem código entrava como «outro», e perdia-se a causa nas métricas."""
+
+    @staticmethod
+    def esqueleto(no: ast.AST) -> str | None:
+        """O texto fixo de uma mensagem, com 0 no lugar de cada valor."""
+        if isinstance(no, ast.Constant) and isinstance(no.value, str):
+            return no.value
+        if isinstance(no, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "0" for v in no.values)
+        if isinstance(no, ast.BinOp) and isinstance(no.op, ast.Add):
+            return CodigosDosMotivos.esqueleto(no.left)
+        return None
+
+    def setUp(self) -> None:
+        self.arvore = ast.parse(Path(ds.__file__).read_text(encoding="utf-8"))
+        self.funcoes = {no.name: no for no in ast.walk(self.arvore)
+                        if isinstance(no, ast.FunctionDef)}
+
+    def test_cada_motivo_tem_o_seu_codigo(self) -> None:
+        motivos, variaveis = [], []
+        for no in ast.walk(self.arvore):
+            if (isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute)
+                    and no.func.attr == "impor"):
+                texto = self.esqueleto(no.args[1])
+                if texto is None:
+                    variaveis.append(ast.unparse(no.args[1]))
+                else:
+                    motivos.append(texto)
+        # O único motivo que não se escreve no sítio vem do auditar_claude.
+        self.assertEqual(variaveis, ["motivo"])
+        motivos += [self.esqueleto(no) for no in ast.walk(self.funcoes["auditar_claude"])
+                    if isinstance(no, ast.JoinedStr)]
+        # Os ABORT de dentro de um run são os da baseline.
+        motivos += [self.esqueleto(no.exc.args[0]) for no in ast.walk(self.funcoes["baseline"])
+                    if isinstance(no, ast.Raise) and isinstance(no.exc, ast.Call)]
+        usados = set()
+        for motivo in motivos:
+            with self.subTest(motivo=motivo):
+                codigo = ds.codigo_do_motivo(motivo)
+                self.assertNotEqual(codigo, "outro")
+                usados.add(codigo)
+        self.assertEqual({c for _, c in ds.CODIGOS_DOS_MOTIVOS} - usados, set(),
+                         "códigos que nenhum motivo usa")
+
+    def test_o_motivo_do_codex_e_sempre_uma_constante(self) -> None:
+        # O `codex.motivo` do ledger: só valores escritos no código.
+        valores = [no.value for no in ast.walk(self.arvore) if isinstance(no, ast.Assign)
+                   and any(isinstance(alvo, ast.Attribute) and alvo.attr == "codex_motivo"
+                           for alvo in no.targets)]
+        self.assertGreater(len(valores), 10)
+        for valor in valores:
+            with self.subTest(valor=ast.unparse(valor)):
+                self.assertIsInstance(valor, ast.Constant)
+                self.assertIsInstance(valor.value, str)
+
+
+class TrincoOrfao(Base):
+    """Um trinco cujo run morreu (o OOM de 02/10) sai sozinho; um que não se
+    prova órfão continua a abortar. Nada se mata por pid."""
+
+    def trinco(self) -> Path:
+        return self.git_dir() / "dev-supervisor.lock"
+
+    def test_trinco_de_um_processo_morto_sai_com_alerta(self) -> None:
+        morto = subprocess.Popen([sys.executable, "-S", "-c", "pass"])
+        morto.wait()
+        self.trinco().write_text(f"{morto.pid}\n", encoding="utf-8")
+        self.assertEqual(ds.executar(self.cfg(dry_run=True)), 0, self.saida.getvalue())
+        self.assertFalse(self.trinco().exists())
+        self.assertIn(f"trinco órfão removido: o run que o criou (pid {morto.pid}) já não existe",
+                      self.saida.getvalue())
+
+    @unittest.skipUnless(os.name == "nt", "só em Windows um ficheiro aberto não se apaga")
+    def test_um_trinco_aberto_por_um_run_vivo_nunca_sai(self) -> None:
+        # O pid lido pode já não ser o do run que tem o trinco (lido antes de
+        # ele o recriar): enquanto um run o tiver aberto, o trinco não sai, e
+        # o segundo supervisor aborta.
+        morto = subprocess.Popen([sys.executable, "-S", "-c", "pass"])
+        morto.wait()
+        with ds.Trinco(self.trinco()):
+            self.trinco().write_text(f"{morto.pid}\n", encoding="utf-8")
+            self.assertEqual(ds.executar(self.cfg(dry_run=True)), ds.SAIDA_ABORT,
+                             self.saida.getvalue())
+            self.assertIn("outro run em curso nesta worktree", self.saida.getvalue())
+            self.assertTrue(self.trinco().exists())
+        self.assertFalse(self.trinco().exists())
+
+    def test_trinco_de_um_processo_vivo_ou_ilegivel_aborta(self) -> None:
+        vivo_ = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(30)"])
+        self.addCleanup(vivo_.wait)
+        self.addCleanup(vivo_.kill)
+        for conteudo in (f"{vivo_.pid}\n", "", "lixo\n", f"{os.getpid()}\n"):
+            with self.subTest(conteudo=conteudo):
+                self.saida.truncate(0)
+                self.trinco().write_text(conteudo, encoding="utf-8")
+                self.assertEqual(ds.executar(self.cfg(dry_run=True)), ds.SAIDA_ABORT)
+                self.assertIn("que não se prova órfão", self.saida.getvalue())
+                self.assertTrue(self.trinco().exists())
 
 
 class EvidenciaCompleta(Run):
