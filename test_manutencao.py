@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -283,6 +284,53 @@ class Rodar(Base):
         manutencao.rodar(self.backups, 0, False)
 
         self.assertEqual(self.restantes(), [])
+
+
+class CaminhoComCaracteresDeUri(Base):
+    """Uma pasta como `loja #1`: num URI, o `#` e o `?` fecham o caminho.
+
+    Sem o caminho escrito (percent-encoding) no URI, o SQLite abria outro
+    ficheiro, que com `mode=ro` não existe. O `?` não é um nome de pasta válido
+    no Windows, por isso só entra nos sistemas onde o é.
+    """
+
+    NOMES = ("loja #1", "loja 100%41") + (("loja ?1",) if os.name != "nt" else ())
+
+    def pasta(self, nome: str) -> Path:
+        pasta = self.tmp / nome
+        pasta.mkdir()
+        return pasta
+
+    def test_abrir_db_para_leitura_le_os_dados_certos(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                self.db = self.pasta(nome) / "assistente.db"
+                self.criar_base(("<a@x>", iso(5)), ("<b@x>", iso(200)))
+
+                self.assertEqual(sorted(ler(self.db)), ["<a@x>", "<b@x>"])
+
+    def test_copiar_base_copia_os_dados(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                pasta = self.pasta(nome)
+                self.db = pasta / "assistente.db"
+                self.criar_base(("<a@x>", iso(5)), ("<b@x>", iso(200)))
+                destino = pasta / "copia.db"
+
+                nucleo_registo.copiar_base(self.db, destino)
+
+                self.assertEqual(sorted(ler(destino)), ["<a@x>", "<b@x>"])
+                self.assertEqual(despejo(destino), despejo(self.db))
+
+    def test_base_que_nao_existe_continua_a_dar_erro(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                pasta = self.pasta(nome)
+                with self.assertRaises(sqlite3.OperationalError):
+                    nucleo_registo.copiar_base(pasta / "nao-existe.db",
+                                               pasta / "copia.db")
+                with self.assertRaises(SystemExit):
+                    a.abrir_db_para_leitura(pasta / "nao-existe.db")
 
 
 class Purgar(Base):

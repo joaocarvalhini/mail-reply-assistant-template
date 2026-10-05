@@ -11,6 +11,7 @@ import sqlite3
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from nucleo.custo import custo_estimado
 from nucleo.taxonomia import ESTADOS_COMPROMISSO, TIPOS_COMPROMISSO
@@ -221,7 +222,8 @@ def abrir_db_para_leitura(caminho: Path) -> sqlite3.Connection:
     """
     if not caminho.is_file():
         sys.exit(f"Não encontrei a base em {caminho}.")
-    return sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+    return sqlite3.connect(f"file:{quote(caminho.as_posix(), safe='/:')}?mode=ro",
+                           uri=True)
 
 
 def cursor_atual(con: sqlite3.Connection) -> str:
@@ -909,7 +911,7 @@ def copiar_base(origem: Path, destino: Path) -> None:
     minutos. A origem abre em modo de leitura para a cópia nunca poder
     alterar o que está a copiar.
     """
-    fonte = sqlite3.connect(f"file:{origem}?mode=ro", uri=True)
+    fonte = sqlite3.connect(f"file:{quote(str(origem), safe='/:')}?mode=ro", uri=True)
     try:
         alvo = sqlite3.connect(destino)
         try:
