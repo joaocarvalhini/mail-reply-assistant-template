@@ -1,11 +1,14 @@
-"""Propriedades de segurança do control plane e os testes que as exercitam.
+"""Inventário de evidência das propriedades de segurança do control plane.
 
-Lê ../propriedades.json e:
-  --verificar         confirma que cada teste citado ainda existe com o mesmo
-                      nome e que cada secção de origem ainda existe (deriva);
-  --lacunas           lista as propriedades sem cobertura completa;
-  --propriedade ID…   dá os comandos mínimos para correr a evidência;
-  (sem opções)        resumo: id, estado, nº de testes.
+Lê ../propriedades.json, que diz, por propriedade, o que os testes citados
+exercitam (alcance, por tipo de teste), o que fica de fora e se há um gate ao
+vivo por fechar. É evidência disponível, não garantia universal.
+
+  --verificar         cada teste citado ainda existe com o mesmo nome, cada
+                      secção de origem (e de gate) ainda existe (deriva);
+  --lacunas           o que não está em evidencia_local, com o que falta;
+  --propriedade ID…   alcance, lacunas e comandos estruturados para correr a evidência;
+  (sem opções)        resumo: estado, tipos de teste, gate.
 
 Só lê ficheiros do repositório; não corre testes nem acede à rede.
 
@@ -17,26 +20,43 @@ import argparse
 import ast
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
 DADOS = AQUI.parent / "propriedades.json"
 RAIZ = AQUI.parents[3]
-ESTADOS = ("coberta", "parcial", "nao_implementada")
+ESTADOS = ("evidencia_local", "evidencia_parcial", "nao_implementada")
+TIPOS = ("unitario", "rota", "cliente", "config", "processo")
 PACOTES_JS = ("app/ui", "app", "website")  # o mais específico primeiro
 
 
+class EsquemaInvalido(ValueError):
+    pass
+
+
 def carregar(caminho: Path = DADOS) -> list[dict]:
-    props = json.loads(caminho.read_text(encoding="utf-8"))["propriedades"]
+    dados = json.loads(caminho.read_text(encoding="utf-8"))
+    if set(dados.get("estados", {})) != set(ESTADOS) or set(dados.get("tipos", {})) != set(TIPOS):
+        raise EsquemaInvalido("o vocabulário de estados/tipos do JSON difere do script")
+    props = dados["propriedades"]
     ids = [p["id"] for p in props]
     if len(ids) != len(set(ids)):
-        raise ValueError("ids de propriedade repetidos")
+        raise EsquemaInvalido("ids de propriedade repetidos")
     for p in props:
         if p["estado"] not in ESTADOS:
-            raise ValueError(f"{p['id']}: estado desconhecido {p['estado']}")
-        if p["estado"] == "coberta" and not p["evidencia"]:
-            raise ValueError(f"{p['id']}: «coberta» sem evidência")
+            raise EsquemaInvalido(f"{p['id']}: estado desconhecido {p['estado']}")
+        for e in p["evidencia"] + p.get("relacionados", []):
+            if e.get("tipo") not in TIPOS:
+                raise EsquemaInvalido(f"{p['id']}: tipo de teste desconhecido em {e['ficheiro']}")
+        if p["estado"] == "nao_implementada":
+            if p["evidencia"]:
+                raise EsquemaInvalido(f"{p['id']}: nao_implementada não pode ter evidência")
+        elif not p["evidencia"] or not p.get("alcance"):
+            raise EsquemaInvalido(f"{p['id']}: {p['estado']} exige evidência e alcance")
+        if p["estado"] == "evidencia_local" and (p.get("gate_ao_vivo") or {}).get("estado") == "aberto":
+            raise EsquemaInvalido(f"{p['id']}: com um gate ao vivo aberto o estado é evidencia_parcial")
     return props
 
 
@@ -66,7 +86,10 @@ def verificar(props: list[dict], raiz: Path = RAIZ) -> list[str]:
         for e in p["evidencia"] + p.get("relacionados", []):
             if not _teste_existe(raiz, e["ficheiro"], e["teste"]):
                 erros.append(f"{p['id']}: teste em falta em {e['ficheiro']}: «{e['teste']}»")
-        for fonte in p["fontes"]:
+        fontes = list(p["fontes"])
+        if p.get("gate_ao_vivo"):
+            fontes.append(p["gate_ao_vivo"]["fonte"])
+        for fonte in fontes:
             if not _heading_existe(raiz, fonte["ficheiro"], fonte["seccao"]):
                 erros.append(f"{p['id']}: secção em falta em {fonte['ficheiro']}: «{fonte['seccao']}»")
     return erros
@@ -81,10 +104,17 @@ def _classe_do_teste(raiz: Path, ficheiro: str, nome: str) -> str | None:
     return None
 
 
+def _comando(argv: list[str], cwd: str, requer: str | None = None) -> dict:
+    c = {"argv": argv, "cwd": cwd, "humano": shlex.join(argv)}
+    if requer:
+        c["requer"] = requer
+    return c
+
+
 def comandos(props: list[dict], raiz: Path = RAIZ) -> list[dict]:
-    """Os comandos mínimos para a evidência: um `node --test` por pacote com
-    os ficheiros citados, o `npm test` do app/ui (TypeScript) e um unittest
-    Python por teste, com classe e método."""
+    """Comandos estruturados (argv, cwd) para a evidência: um `node --test`
+    por pacote com os ficheiros citados, o `npm test` do app/ui e um unittest
+    Python por teste, até à classe e ao método."""
     node: dict[str, list[str]] = {}
     python: list[str] = []
     for p in props:
@@ -104,16 +134,28 @@ def comandos(props: list[dict], raiz: Path = RAIZ) -> list[dict]:
     saida = []
     for pacote, fs in sorted(node.items()):
         if pacote == "app/ui":
-            saida.append({"cwd": pacote, "cmd": "npm test", "requer": "app/ui/node_modules"})
+            saida.append(_comando(["npm", "test"], pacote, requer="app/ui/node_modules"))
         else:
-            saida.append({"cwd": pacote, "cmd": "node --test " + " ".join(sorted(fs))})
+            saida.append(_comando(["node", "--test", *sorted(fs)], pacote))
     if python:
-        saida.append({"cwd": ".", "cmd": "python -m unittest " + " ".join(python)})
+        saida.append(_comando(["python", "-m", "unittest", *python], "."))
     return saida
 
 
+def _tipos(p: dict) -> str:
+    contagem: dict[str, int] = {}
+    for e in p["evidencia"]:
+        contagem[e["tipo"]] = contagem.get(e["tipo"], 0) + 1
+    return ", ".join(f"{t} {n}" for t, n in sorted(contagem.items())) or "—"
+
+
+def _gate(p: dict) -> str:
+    g = p.get("gate_ao_vivo")
+    return f"gate ao vivo {g['id']} {g['estado']}" if g else ""
+
+
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Propriedades de segurança do control plane.")
+    p = argparse.ArgumentParser(description="Inventário de evidência das propriedades do control plane.")
     modo = p.add_mutually_exclusive_group()
     modo.add_argument("--verificar", action="store_true")
     modo.add_argument("--lacunas", action="store_true")
@@ -123,7 +165,11 @@ def main(argv: list[str] | None = None) -> int:
     for fluxo in (sys.stdout, sys.stderr):
         if hasattr(fluxo, "reconfigure"):
             fluxo.reconfigure(encoding="utf-8")
-    props = carregar()
+    try:
+        props = carregar()
+    except EsquemaInvalido as exc:
+        print(f"erro: propriedades.json: {exc}", file=sys.stderr)
+        return 2
 
     if a.verificar:
         erros = verificar(props)
@@ -131,16 +177,18 @@ def main(argv: list[str] | None = None) -> int:
             print(e, file=sys.stderr)
         n = sum(len(x["evidencia"]) + len(x.get("relacionados", [])) for x in props)
         if not erros:
-            print(f"ok: {len(props)} propriedades, {n} testes citados, todos existem")
+            print(f"ok: {len(props)} propriedades, {n} testes citados, todos existem; fontes e gates existem")
         return 1 if erros else 0
 
     if a.lacunas:
-        lacunas = [x for x in props if x["estado"] != "coberta" or x.get("nota")]
+        lacunas = [x for x in props if x["estado"] != "evidencia_local" or x.get("fora_do_alcance")]
         if a.json:
             print(json.dumps(lacunas, ensure_ascii=False, indent=1))
         else:
             for x in lacunas:
-                print(f"{x['estado']:<17} {x['id']}: {x.get('nota', '')}")
+                print(f"{x['estado']:<18} {x['id']} {_gate(x)}")
+                for f in x.get("fora_do_alcance", []):
+                    print(f"    fora: {f}")
         return 0
 
     if a.propriedade:
@@ -154,19 +202,24 @@ def main(argv: list[str] | None = None) -> int:
         if a.json:
             print(json.dumps({"propriedades": escolhidas, "comandos": cmds}, ensure_ascii=False, indent=1))
             return 0
+        print("Evidência disponível, não garantia: os testes mostram o alcance indicado, nada mais.")
         for x in escolhidas:
             print(f"{x['id']} [{x['estado']}] {x['titulo']}")
-            if x.get("nota"):
-                print(f"  nota: {x['nota']}")
+            if x.get("alcance"):
+                print(f"  alcance: {x['alcance']}")
+            for f in x.get("fora_do_alcance", []):
+                print(f"  fora: {f}")
+            if x.get("gate_ao_vivo"):
+                print(f"  {_gate(x)} ({x['gate_ao_vivo']['fonte']['ficheiro']})")
             if not x["evidencia"]:
-                print("  sem teste que a prove: escrever o teste negativo antes de depender dela")
+                print("  sem evidência: escrever o teste negativo antes de depender dela")
         for c in cmds:
             req = f"  (requer {c['requer']})" if c.get("requer") else ""
-            print(f"({c['cwd']}) {c['cmd']}{req}")
+            print(f"({c['cwd']}) {c['humano']}{req}")
         return 0
 
     for x in props:
-        print(f"{x['estado']:<17} {len(x['evidencia']):>2} teste(s)  {x['id']}")
+        print(f"{x['estado']:<18} {x['id']:<38} {_tipos(x)}  {_gate(x)}")
     return 0
 
 
