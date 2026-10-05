@@ -2705,6 +2705,79 @@ class ConsumoDoAquecimento(unittest.TestCase):
         self.assertNotEqual(ler_meta(con, CHAVE_ULTIMO_AQUECIMENTO), "")
 
 
+class LigacaoDoAquecimento(unittest.TestCase):
+    """O main() do aquecedor fecha a base que abriu, venha o retorno ou a
+    saída de onde vier."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = cfg(db=Path(self.tmp.name) / "t.db",
+                       fornecedor_ia="falso", regime="ensaio")
+        self.abertas: list[sqlite3.Connection] = []
+
+    def _abrir(self, caminho: Path) -> sqlite3.Connection:
+        con = abrir_db(caminho)
+        self.addCleanup(con.close)
+        self.abertas.append(con)
+        return con
+
+    def _correr(self, argv, **remendos) -> None:
+        base = {
+            "carregar_config": lambda *a, **k: self.cfg,
+            "abrir_db": self._abrir,
+            "criar_modelo": lambda cfg: ModeloDeEnsaio(self.cfg),
+            "construir_prompt": lambda cfg: "P" * 3_000,
+        }
+        base.update(remendos)
+        with contextlib.ExitStack() as pilha:
+            for nome, valor in base.items():
+                pilha.enter_context(patch.object(aquecer.a, nome, valor))
+            aquecer.main(argv)
+
+    def _ficou_fechada(self, con: sqlite3.Connection) -> bool:
+        try:
+            con.execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            return True
+        return False
+
+    def test_fecha_depois_de_aquecer(self) -> None:
+        self._correr(["--forcar"])
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+
+    def test_fecha_numa_cache_quente(self) -> None:
+        """O retorno antecipado, sem chamar a API."""
+        self._correr(["--forcar"])
+        self._correr([])
+        self.assertEqual(len(self.abertas), 2)
+        self.assertTrue(all(self._ficou_fechada(c) for c in self.abertas))
+
+    def test_fecha_numa_simulacao(self) -> None:
+        self._correr(["--simular"])
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+
+    def test_fecha_num_system_exit(self) -> None:
+        def rebenta(cfg):
+            raise SystemExit("Base de conhecimento vazia")
+
+        with self.assertRaises(SystemExit):
+            self._correr(["--forcar"], construir_prompt=rebenta)
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+
+    def test_fecha_numa_excecao(self) -> None:
+        def rebenta(cfg):
+            raise RuntimeError("modelo por construir")
+
+        with self.assertRaises(RuntimeError):
+            self._correr(["--forcar"], criar_modelo=rebenta)
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+
+
 class ConsumoDoAprender(unittest.TestCase):
     """As duas chamadas do ciclo de melhoria. Pouco por noite, e todas as
     noites: sem isto, o custo de manter o ciclo a andar não aparecia em conta
@@ -3826,10 +3899,10 @@ class Aquecer(unittest.TestCase):
     """A decisão de aquecer ou não é o que faz o aquecedor valer a pena: se
     aquecesse sempre, o custo dos ciclos comia a poupança das reescritas."""
 
-    @staticmethod
-    def _base(registos: tuple[tuple[str, int], ...],
+    def _base(self, registos: tuple[tuple[str, int], ...],
               aquecido_em: str = "") -> sqlite3.Connection:
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.execute("CREATE TABLE processados (em TEXT, chamadas_modelo INTEGER)")
         con.execute("CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT)")
         con.executemany("INSERT INTO processados VALUES (?, ?)", registos)
@@ -7356,12 +7429,21 @@ class BatimentoDaPassagem(unittest.TestCase):
         self.con = abrir_db(Path(self.tmp.name) / "t.db")
         self.addCleanup(self.con.close)
         self.cfg = cfg(db=Path(self.tmp.name) / "t.db")
+        self.abertas: list[sqlite3.Connection] = []
+
+    def _abrir(self, caminho: Path) -> sqlite3.Connection:
+        """O abrir_db() da passagem: uma ligação própria a cada main(), que o
+        main() fecha. O self.con fica de fora, para se ler o registo depois."""
+        con = abrir_db(caminho)
+        self.addCleanup(con.close)
+        self.abertas.append(con)
+        return con
 
     def _correr(self, graph, cliente=None, mensagens_ja_vistas: bool = True) -> int:
         if mensagens_ja_vistas:
             gravar_cursor(self.con, "2026-01-01T00:00:00Z")
         with patch.object(passagem, "carregar_config", lambda *a, **k: self.cfg), \
-             patch.object(passagem, "abrir_db", lambda c: self.con), \
+             patch.object(passagem, "abrir_db", self._abrir), \
              patch.object(passagem, "criar_correio", lambda c: graph), \
              patch.object(passagem, "criar_comercio", lambda c: ShopifyFalsa()), \
              patch.object(passagem, "criar_modelo",
@@ -7425,7 +7507,7 @@ class BatimentoDaPassagem(unittest.TestCase):
         o assistente ia. Um deslize aqui salta emails de clientes."""
         gravar_cursor(self.con, "2026-05-05T10:00:00Z")
         with patch.object(passagem, "carregar_config", lambda *a, **k: self.cfg), \
-             patch.object(passagem, "abrir_db", lambda c: self.con), \
+             patch.object(passagem, "abrir_db", self._abrir), \
              patch.object(passagem, "criar_correio", lambda c: GraphFalso(novas=[])):
             passagem.main([])
         self.assertEqual(cursor_atual(self.con), "2026-05-05T10:00:00Z")
@@ -7437,7 +7519,7 @@ class BatimentoDaPassagem(unittest.TestCase):
         gravar_cursor(self.con, "2026-01-01T00:00:00Z")
         base = {
             "carregar_config": lambda *a, **k: self.cfg,
-            "abrir_db": lambda c: self.con,
+            "abrir_db": self._abrir,
             "criar_correio": lambda c: GraphFalso(novas=[msg()]),
             "criar_comercio": lambda c: ShopifyFalsa(),
             "criar_modelo": lambda c: ClienteFalso({}),
@@ -7528,6 +7610,45 @@ class BatimentoDaPassagem(unittest.TestCase):
                     SystemExit("prompt em falta")))
         self.assertIsInstance(saiu, SystemExit)
         self.assertIn("prompt em falta", str(saiu))
+
+    # ── a ligação que o main() abriu fecha-se em todos os caminhos ───────
+    def _ficou_fechada(self, con: sqlite3.Connection) -> bool:
+        try:
+            con.execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            return True
+        return False
+
+    def test_a_ligacao_fecha_num_retorno_normal(self) -> None:
+        self.assertEqual(self._correr(GraphFalso(novas=[])), 0)
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+
+    def test_a_ligacao_fecha_num_retorno_com_codigo_de_erro(self) -> None:
+        self.assertEqual(self._correr(GraphFalso(novas=RuntimeError("Graph 503"))), 1)
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+
+    def test_a_ligacao_fecha_num_system_exit(self) -> None:
+        def rebenta(cfg):
+            raise SystemExit("Graph: o MSAL não devolveu token")
+
+        saiu = self._correr_e_apanhar(criar_correio=rebenta)
+        self.assertIsInstance(saiu, SystemExit)
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+        # Fechar não custou o rasto: o batimento foi gravado antes.
+        self.assertEqual(batimento(self.con)["estado"], "erro-saida")
+
+    def test_a_ligacao_fecha_numa_excecao(self) -> None:
+        def rebenta(*a, **k):
+            raise KeyError("uma chave que ninguém esperava")
+
+        saiu = self._correr_e_apanhar(processar=rebenta)
+        self.assertIsInstance(saiu, KeyError)
+        [aberta] = self.abertas
+        self.assertTrue(self._ficou_fechada(aberta))
+        self.assertEqual(batimento(self.con)["estado"], "erro-inesperado")
 
     def test_uma_loja_que_nunca_correu_diz_isso_e_nao_rebenta(self) -> None:
         self.assertEqual(batimento(self.con)["ultima_passagem"], "")
