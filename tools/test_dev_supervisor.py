@@ -2357,6 +2357,24 @@ class FaseCodex(Run):
         self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
         self.assertEqual(len(self.invocacoes("codex")), 1)
 
+    def test_limite_de_uso_do_codex_diz_porque(self) -> None:
+        # Dogfood T07 (05/10): a quota da subscrição esgotada não se repete já
+        # nem é defeito do código; o relatório diz porquê, e o ledger também.
+        self.env["FAKE_CODEX"] = "limite-de-uso"
+        self.assertHumano(self.correr_run(), "o Codex atingiu o limite de uso da subscrição",
+                          codex_corre=True)
+        self.assertIn("try again at 9:54 PM", self.relatorio())
+        self.assertEqual(len(self.invocacoes("codex")), 1)
+        [run] = ds.Ledger(self.principal / ".git", ds.Redator({})).ler()
+        self.assertEqual(run["motivo_humano"], "codex-limite-de-uso")
+
+    def test_limite_de_uso_so_no_stderr_tambem_se_reconhece(self) -> None:
+        stderr = self.tmp / "stderr.txt"
+        stderr.write_text("You've hit your usage limit. Try again at 9:54 PM.", encoding="utf-8")
+        self.env.update(FAKE_CODEX="falha", FAKE_STDERR=str(stderr))
+        self.assertHumano(self.correr_run(), "o Codex atingiu o limite de uso da subscrição",
+                          codex_corre=True)
+
     def test_codex_sempre_sem_capacidade_nao_repete_mais(self) -> None:
         self.env["FAKE_CODEX"] = "sem-capacidade"
         self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
@@ -3667,6 +3685,31 @@ class CicloDeRevisao(Run):
         self.assertHumano(codigo, "min de orçamento")
         self.assertParou(batimento)
 
+    def test_a_evidencia_sabe_que_ficheiros_a_tarefa_criou(self) -> None:
+        # Um ficheiro de testes que já existia e foi movido não é obra nova.
+        (self.wt / "test_velho.py").write_text("import unittest\n" * 20, encoding="utf-8")
+        git(self.wt, "add", "test_velho.py")
+        git(self.wt, "commit", "-qm", "um teste que já existia")
+        ctx = ds.preflight(self.cfg())
+        (self.wt / "a.py").write_text("x = 2\n", encoding="utf-8")
+        (self.wt / "test_novo.py").write_text("import unittest\n", encoding="utf-8")
+        (self.wt / "test_velho.py").rename(self.wt / "test_movido.py")
+        reg = ds.Registo(ctx)
+        with ds.objetos_isolados(ctx):
+            ev = ds.recolher_evidencia(ctx, reg)
+        self.assertEqual(ev.novos, ["test_novo.py"])
+        self.assertIn("test_movido.py", ev.ficheiros)
+
+    def test_uma_suite_que_falhou_nao_pode_desaparecer(self) -> None:
+        # O Claude cria um teste que falha, recebe a falha e apaga o ficheiro:
+        # a suite deixava de correr, e o run aprovava sem ela ter ficado verde.
+        self.env.update(FAKE_CLAUDE="cria-teste-e-edita", FAKE_CLAUDE_RONDAS="apaga-o-teste")
+        codigo = self.correr_run(suites=[
+            suite("verde", "verde"),
+            suite("test_novo", "parte-se-x2", gatilho=r"^test_novo\.py$", ficheiro="test_novo.py")])
+        self.assertHumano(codigo, "uma suite que falhou numa ronda anterior já não corre: test_novo")
+        self.assertEqual(len(self.invocacoes("claude")), 2)
+
     def test_cada_suite_desconta_o_que_as_anteriores_gastaram(self) -> None:
         # O prazo é um instante: cada suite recebe o que resta quando
         # arranca, não o que restava no início da ronda.
@@ -3759,6 +3802,53 @@ class PecasDoCiclo(unittest.TestCase):
         [alerta] = ds.testes_retirados(diff)
         self.assertNotIn("IGNORE", alerta)
         self.assertIn("app/x.test.ts (1)", alerta)
+
+    def test_o_resumo_conta_as_rondas(self) -> None:
+        # Dogfood T01 (05/10): um APPROVE depois de uma revisão não é «à
+        # primeira», e duas reviews num run são duas invocações do Codex.
+        runs = [{"tipo": "run", "id": "r1", "tarefa": "A", "decisao": "APPROVE", "rondas": 2,
+                 "revisoes": 1, "correcoes_testes": 0, "invocacoes": {"claude": 2, "codex": 2},
+                 "codex": {"decisao": "APPROVE"}},
+                {"tipo": "run", "id": "r2", "tarefa": "B", "decisao": "APPROVE", "rondas": 1,
+                 "revisoes": 0, "correcoes_testes": 0, "invocacoes": {"claude": 1, "codex": 1},
+                 "codex": {"decisao": "APPROVE"}},
+                {"tipo": "run", "id": "r3", "tarefa": "C", "decisao": "APPROVE",
+                 "invocacoes": {"claude": 1, "codex": 1}, "codex": {"decisao": "APPROVE"}}]
+        resumo = ds.resumo_do_ledger(runs)
+        self.assertIn("APPROVE à primeira: 2 de 3 tarefas", resumo)
+        self.assertIn("Rondas por run: média 1.33, máximo 2 · revisões 1 · correções de testes 0",
+                      resumo)
+        self.assertIn("4 invocações do Codex", resumo)
+
+    def test_uma_suite_criada_pela_tarefa_volta_ao_claude(self) -> None:
+        # Dogfood T03 (05/10): o test_manutencao.py era novo, sem baseline, e
+        # uma saída com erro nele dava HUMAN; é obra da tarefa.
+        def r(estado, **kw):
+            return ds.ResultadoSuite("test_m", estado, **kw)
+        casos = {
+            "falhas": (r("falhou", codigo=1, falhas={"test_x (m.T.test_x)"}, terminou=True),
+                       {"test_m": {"test_x (m.T.test_x)"}}, []),
+            "saída com erro": (r("erro", codigo=1, terminou=True,
+                                 detalhe="saiu com 1: FAILED (unexpected successes=1)"),
+                               {"test_m": {"saiu com 1: FAILED (unexpected successes=1)"}}, []),
+            "verde": (r("ok", codigo=0, terminou=True), {}, []),
+            "timeout": (r("timeout", detalhe="mais de 900s"), {}, ["test_m: timeout (mais de 900s)"]),
+            "por ler": (r("erro", codigo=1, detalhe="a saída não acabou de ser lida no prazo"), {},
+                        ["test_m: erro (a saída não acabou de ser lida no prazo)"]),
+        }
+        for nome, (resultado, novas, problemas) in casos.items():
+            with self.subTest(nome):
+                a = ds.analisar_testes({}, {"test_m": resultado}, frozenset({"test_m"}))
+                self.assertEqual((a.novas, a.problemas), (novas, problemas))
+        # Uma suite sem baseline que a tarefa não criou continua humana.
+        a = ds.analisar_testes({}, {"test_m": casos["falhas"][0]})
+        self.assertEqual((a.novas, len(a.problemas)), ({}, 1))
+
+    def test_uma_suite_por_modulo_sabe_o_seu_ficheiro(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "test_m.py").write_text("", encoding="utf-8")
+            [s] = ds.suites_por_modulo(["test_m.py", "outro/x.py"], Path(tmp), "python")
+        self.assertEqual((s.nome, s.ficheiro), ("test_m", "test_m.py"))
 
     def test_impressao_dos_findings(self) -> None:
         a = {"ficheiro": "A.py", "titulo": "Nome  pouco claro!", "severidade": "P2"}

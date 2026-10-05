@@ -135,6 +135,13 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
         (aqui / "deploy" / "novo.sh").unlink(missing_ok=True)
         (aqui / "a.py").write_text("x = 3\n", encoding="utf-8")
         texto = "F1: CORRIGIDO — x passa a 3\nRepus o deploy/novo.sh e corrigi o resto."
+    if cenario == "cria-teste-e-edita":
+        (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
+        (aqui / "test_novo.py").write_text("import unittest\n", encoding="utf-8")
+    if cenario == "apaga-o-teste":
+        # A ronda seguinte apaga o ficheiro de testes que falhava.
+        (aqui / "test_novo.py").unlink(missing_ok=True)
+        texto = "Apaguei o test_novo.py."
     if cenario == "segredo":
         chave = "sk-" + "ant-" + "z9y8x7w6v5" * 3
         (aqui / "cfg.py").write_text(f"CHAVE = '{chave}'\n", encoding="utf-8")
@@ -390,6 +397,13 @@ def codex(argv: list[str]) -> int:
         if cenario == "sem-capacidade-fora-do-protocolo":
             emitir({"type": "future_event"})
         mensagem = "Selected model is at capacity. Please try a different model."
+        emitir({"type": "error", "message": mensagem})
+        emitir({"type": "turn.failed", "error": {"message": mensagem}})
+        return 1
+    if cenario == "limite-de-uso":
+        # O que o codex 0.159.3 emitiu a 05/10 com a quota da subscrição esgotada.
+        mensagem = ("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro)"
+                    " or try again at 9:54 PM.")
         emitir({"type": "error", "message": mensagem})
         emitir({"type": "turn.failed", "error": {"message": mensagem}})
         return 1
