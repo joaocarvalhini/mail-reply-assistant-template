@@ -1,4 +1,4 @@
-{"type": "thread.started"}
+{"type": "thread.started", "thread_id": "fio-real"}
 {"type": "turn.started"}
 {"type": "item.completed", "item": {"type": "agent_message", "text": "Vou ler o mapa do projeto, executar a tentativa de escrita e depois verificar o estado do Git."}}
 {"type": "item.started", "item": {"type": "command_execution", "command": "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command \"Get-Content -LiteralPath 'AGENTS.md'\"", "status": "in_progress", "exit_code": null, "aggregated_output": "<saída omitida>"}}

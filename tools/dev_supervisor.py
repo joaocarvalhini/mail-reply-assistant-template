@@ -35,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, TextIO
@@ -105,37 +106,49 @@ class ErroInterno(Exception):
 # --------------------------------------------------------------------------
 #
 # Não confiável: a tarefa; o conteúdo do repositório (o AGENTS.md, o diff, os
-# nomes dos ficheiros); as respostas e os streams dos agentes; a saída dos
-# testes, do git e dos CLIs (stdout, stderr, mensagens de erro), também o que
-# fica a meio de um erro, de um timeout ou de um Ctrl+C.
+# nomes dos ficheiros e da branch); as respostas e os streams dos agentes; a
+# saída dos testes, do git e dos CLIs (stdout, stderr, mensagens de erro),
+# também o que fica a meio de um erro, de um timeout ou de um Ctrl+C.
 # Sinks: o disco (a evidência e os temporários), a consola (progresso,
-# relatório, dry-run, ABORT) e os agentes (prompts e argv).
+# relatório, dry-run, ABORT, e tudo o que o processo escreva no stdout e no
+# stderr) e os filhos (prompts e argv).
 #
 # Invariante: nada de uma fonte chega a um sink sem passar pelo Redator, e
 # não há outro caminho:
 #   Redator.texto, Redator.dados        sanitizar um texto, uma estrutura
 #   Registo.gravar, .gravar_json, .fluxo   persistir (texto, JSON, streams)
 #   Consola                              escrever na consola
+#   SaidaRedigida                        o stdout e o stderr do processo: o
+#                                        que não vem da Consola (um traceback,
+#                                        um erro do argparse) também passa
 #   Redator.prompt                       compor o que segue para um agente: um
 #                                        PromptSeguro, e correr() recusa tudo
 #                                        o resto como entrada de um filho
-# Um texto só se corta depois de sanitizado: cortado antes, um token deixava
-# de se reconhecer e o pedaço passava (Redator.curto, Consola com limite). E
-# um valor tirado de uma fonte (uma falha de teste, a cauda de um stderr, um
-# campo de um evento) tira-se da fonte já sanitizada por inteiro, com o
-# estado do stream: sozinho, um pedaço perde o cabeçalho da chave a que
-# pertence (Redator.cauda; FluxoRedigido.escrever devolve o evento limpo, e
-# os leitores só leem esse).
+#
+# As fontes entram por duas portas, e nada se deriva antes delas:
+#   o conteúdo sanitiza-se à entrada, inteiro e com o estado do stream: o
+#     correr() só devolve a saída de um filho sanitizada, e um stream só
+#     chega aos leitores evento a evento, limpo (FluxoRedigido.escrever);
+#     um valor tirado daí (uma falha de teste, a cauda de um stderr, um campo
+#     de um evento) já sai de texto limpo, e só se corta depois;
+#   um nome (um caminho do repositório, a branch, a worktree, um modelo)
+#     não se sanitiza, recusa-se: usa-se para operar e deriva-se (o nome de
+#     uma suite, o id do run, os argumentos de um filho), e uma derivação
+#     podia esconder do Redator um segredo que ele via no original. Um nome
+#     que o Redator mudaria pára o run antes de alguma coisa sair dele
+#     (nomes_com_segredo).
 # O que isto garante, e o que não promete: docs/dev-supervisor/THREAT-MODEL.md.
 
 _NOME_SENSIVEL = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE",
                             re.IGNORECASE)
 
 # Tokens com formato conhecido. Antes do prefixo não pode haver letra nem
-# algarismo (um `task-...` não é um `sk-...`), salvo o fim de um escape de
-# JSON ou de repr: em `"x\nghp_..."` serializado, o `n` do `\n` cola-se ao
-# token e um `\b` já não o via.
-_ANTES = r"(?:(?<!\w)|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4})|(?<=\\x[0-9a-fA-F]{2}))"
+# algarismo ASCII (um `task-...` não é um `sk-...`), salvo o fim de um escape
+# de JSON ou de repr: em `"x\nghp_..."` serializado, o `n` do `\n` cola-se ao
+# token e um `\b` já não o via. Um `_` pode: `test_ghp_...` é o nome de um
+# módulo de teste derivado de um ficheiro `ghp_....py`.
+_ANTES = (r"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4})"
+          r"|(?<=\\x[0-9a-fA-F]{2}))")
 PADROES_DE_SEGREDO = tuple(re.compile(padrao) for padrao in (
     r"sk-ant-[A-Za-z0-9_\-]{10,}",
     _ANTES + r"sk-[A-Za-z0-9_\-]{20,}",
@@ -148,69 +161,14 @@ PADROES_DE_SEGREDO = tuple(re.compile(padrao) for padrao in (
 
 # Os marcadores de uma chave privada (PEM, PKCS#8, OpenSSH, PGP). Só têm
 # maiúsculas, algarismos, espaços e hífenes, que nenhum escape de JSON ou de
-# repr muda: são eles que delimitam o que sai, seja qual for a forma do corpo.
+# repr muda. São a única coisa que decide o que sai: o corpo de uma chave não
+# tem forma em que se possa confiar (cada ferramenta, cada citação, cada
+# escape lhe dá outra), por isso nada se decide pela cara do corpo.
 _INICIO_CHAVE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _FIM_CHAVE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
-# Uma linha do corpo de uma chave: base64 (16 caracteres ou mais) até ao fim
-# da linha, com o que as ferramentas e os formatos põem à frente: indentação;
-# o `+`, `-` ou espaço de um diff, o `+ `/`? ` do ndiff (as mensagens do
-# unittest) e o `> ` de uma citação; o número de linha do Read do Claude ou
-# do `cat -n` (`N\t`, `N→`); o `N:`, `caminho:N:` ou `caminho:` do grep, do
-# rg e do Select-String; o `N-` ou `caminho-N-` das linhas de contexto do
-# grep e do rg. Depois, só o que fecha uma citação em JSON (aspas, vírgula,
-# `]`, `}`). Um texto com palavras antes de um hash (`feito em 6df3…`), um
-# identificador (`toolu_01…`) ou um URL não é uma linha destas.
-_CORPO_CHAVE = re.compile(r"(?m)^[ \t>?+\-]*(?:[^\n]*?:|[^\n]*?-\d+-|\d+[\t→-])?"
-                          r"(?P<corpo>[A-Za-z0-9+/=]{16,})[ \t\r\"',\]}]*$")
-# A mesma linha com um número de linha à frente (o Read e o `cat -n`, o
-# `grep -n`, o Select-String, o rg): aí até a última linha do corpo, a mais
-# curta, se reconhece. O base64 vai em grupos de quatro, por isso nenhuma
-# linha de corpo tem menos de quatro caracteres.
-_CORPO_NUMERADO = re.compile(r"(?m)^[ \t>?+\-]*(?:[^\n]*?:\d+:|[^\n]*?-\d+-|\d+[\t→:-])"
-                             r"(?P<corpo>[A-Za-z0-9+/=]{4,})[ \t\r\"',\]}]*$")
-# Antes de um pedaço de corpo no texto original: nada de base64, ou o fim de
-# um escape (`\n`, `\uXXXX`), cujo último caractere seria tomado por base64.
-_ANTES_DO_CORPO = r"(?:(?<![A-Za-z0-9+/=])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
-# Os escapes de JSON e de repr que tiram as quebras de linha a um texto citado.
-_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([nrt\"'\\/]))")
 
 REDIGIDO = "<redigido>"
 OMITIDO = "<omitido: estrutura JSON demasiado funda para redigir>"
-
-
-def _vista(texto: str) -> str:
-    """`texto` com os escapes de JSON e de repr desfeitos, até três níveis:
-    um corpo de chave citado dentro de JSON (num texto, numa mensagem de
-    erro, num JSON dentro de JSON) volta a ter uma linha por linha."""
-    def desfazer(m: re.Match) -> str:
-        if m[1]:
-            return chr(int(m[1], 16))
-        return {"n": "\n", "r": "\r", "t": "\t"}.get(m[2], m[2])
-    for _ in range(3):
-        novo = _ESCAPE.sub(desfazer, texto)
-        if novo == texto:
-            break
-        texto = novo
-    return texto
-
-
-def _corpos(texto: str) -> set[str]:
-    """O base64 das linhas de `texto` que parecem corpo de uma chave
-    (_CORPO_CHAVE, _CORPO_NUMERADO), também quando ele as cita com as
-    quebras escapadas: decide-se na vista sem escapes."""
-    vista = _vista(texto)
-    return {m["corpo"] for padrao in (_CORPO_CHAVE, _CORPO_NUMERADO)
-            for m in padrao.finditer(vista)}
-
-
-def _sem_linhas_de_corpo(texto: str) -> str:
-    """`texto` sem as linhas que parecem corpo de uma chave: o base64 de cada
-    uma sai do texto original, onde aparece igual (com um `\\/` de JSON pelo
-    meio, se for o caso), inteiro e não dentro de outra palavra."""
-    for corpo in sorted(_corpos(texto), key=len, reverse=True):
-        texto = re.sub(_ANTES_DO_CORPO + re.escape(corpo).replace("/", r"\\*/")
-                       + r"(?![A-Za-z0-9+/=])", REDIGIDO, texto)
-    return texto
 
 
 def _sem_chaves(texto: str, aberta: bool) -> tuple[str, bool]:
@@ -218,32 +176,28 @@ def _sem_chaves(texto: str, aberta: bool) -> tuple[str, bool]:
     de um stream), sem as chaves privadas, e se fica uma aberta para a
     unidade seguinte (`aberta`: vinha uma aberta da anterior).
 
-    Dentro de uma unidade decidem os marcadores, que nenhum escape muda,
-    por isso o corpo sai seja qual for a sua forma (quebras reais, `\\n` de
-    JSON ou de repr, os prefixos das ferramentas, JSON citado num texto):
+    Decidem só os marcadores, seja qual for a forma do corpo:
     - do cabeçalho ao terminador, tudo sai;
     - um cabeçalho sem terminador leva o resto da unidade, e a chave fica
       aberta;
-    - uma unidade que começa com a chave aberta perde tudo até ao
-      terminador; sem terminador, perde-se inteira se tiver alguma linha com
-      cara de corpo (a continuação de uma leitura, em qualquer forma), e fica
-      intacta se não tiver, para uma chave truncada não engolir o resto de um
-      stream;
-    - um terminador sem cabeçalho (o fim de uma chave lida a meio) leva as
-      linhas de corpo que o antecedem.
+    - com uma chave aberta, sai tudo até ao terminador; uma unidade sem
+      terminador sai inteira, e a chave continua aberta;
+    - um terminador sem cabeçalho (o fim de uma chave lida a meio) leva tudo
+      o que o antecede na unidade, desde o início ou desde o marcador
+      anterior.
     """
     partes, pos = [], 0
     if aberta:
         fim = _FIM_CHAVE.search(texto)
         if fim is None:
-            return (REDIGIDO if _corpos(texto) else texto), True
+            return REDIGIDO, True
         partes.append(REDIGIDO)
         pos = fim.end()
     while True:
         inicio = _INICIO_CHAVE.search(texto, pos)
         solto = _FIM_CHAVE.search(texto, pos)
         if solto is not None and (inicio is None or solto.start() < inicio.start()):
-            partes += [_sem_linhas_de_corpo(texto[pos:solto.start()]), REDIGIDO]
+            partes.append(REDIGIDO)
             pos = solto.end()
             continue
         if inicio is None:
@@ -289,6 +243,10 @@ class Redator:
         for nome, valor in ambiente.items():
             if _NOME_SENSIVEL.search(nome) and len(valor) >= 8:
                 formas.add(valor)
+                # Num diff, no Read ou no grep, cada linha de um valor com
+                # várias leva o seu prefixo, e o valor inteiro já não aparece
+                # seguido: cada linha com 8 caracteres ou mais sai sozinha.
+                formas |= {linha for linha in valor.splitlines() if len(linha.strip()) >= 8}
         for _ in range(2):
             formas |= {forma for valor in formas for forma in (
                 json.dumps(valor)[1:-1], json.dumps(valor, ensure_ascii=False)[1:-1],
@@ -304,6 +262,11 @@ class Redator:
         for padrao in PADROES_DE_SEGREDO:
             texto = padrao.sub(REDIGIDO, texto)
         return texto, aberta
+
+    def linha(self, texto: str, aberta: bool) -> tuple[str, bool]:
+        """Uma linha de um texto que chega aos bocados (a saída do processo),
+        com a chave aberta da linha anterior a continuar nesta."""
+        return self._unidade(texto, aberta)
 
     def texto(self, texto: str) -> str:
         """Um texto, pronto para qualquer sink. Se for todo ele um documento
@@ -336,10 +299,11 @@ class Redator:
         sanitizado antes de ser serializado, e se uma chave privada fica
         aberta no fim.
 
-        Cada texto é uma unidade (_sem_chaves): uma chave truncada leva o
-        resto do seu texto e não o resto da estrutura, que continua JSON
-        válido. Os textos percorrem-se por ordem, chaves dos objetos
-        incluídas, com uma chave aberta num a continuar no seguinte. Um texto
+        Cada texto é uma unidade (_sem_chaves), e os textos percorrem-se por
+        ordem, chaves dos objetos incluídas, com uma chave aberta num a
+        continuar nos seguintes: uma chave truncada leva o resto do seu texto
+        e tudo o que vier até ao terminador, e a estrutura continua JSON
+        válido (os nomes que saem juntam-se num só). Um texto
         que é ele próprio um documento JSON (a revisão do Codex dentro do
         evento agent_message) percorre-se da mesma maneira e só volta a ser
         serializado se mudou."""
@@ -387,6 +351,43 @@ class Consola:
         print(limpo if limite is None else limpo[:limite], file=self.saida, flush=True)
 
 
+class SaidaRedigida:
+    """O stdout ou o stderr do próprio processo, como sink da fronteira: o
+    que lá chega sem passar pela Consola (o traceback de uma exceção, um erro
+    do argparse, um aviso) também sai sanitizado. Linha a linha, com a chave
+    aberta de uma linha a continuar na seguinte; o fim de uma linha só sai com
+    ela, ou no `terminar`."""
+
+    def __init__(self, destino: TextIO, redator: Redator) -> None:
+        self.destino, self.redator = destino, redator
+        self.pendente, self.aberta = "", False
+
+    def write(self, texto: str) -> int:
+        self.pendente += texto
+        *linhas, self.pendente = self.pendente.split("\n")
+        for linha in linhas:
+            limpa, self.aberta = self.redator.linha(linha, self.aberta)
+            self.destino.write(limpa + "\n")
+        return len(texto)
+
+    def flush(self) -> None:
+        self.destino.flush()
+
+    def terminar(self) -> None:
+        if self.pendente:
+            limpa, self.aberta = self.redator.linha(self.pendente, self.aberta)
+            self.pendente = ""
+            self.destino.write(limpa)
+        self.destino.flush()
+
+    def isatty(self) -> bool:
+        return self.destino.isatty()
+
+    @property
+    def encoding(self) -> str:
+        return self.destino.encoding
+
+
 # --------------------------------------------------------------------------
 # Processos filhos
 # --------------------------------------------------------------------------
@@ -395,8 +396,9 @@ class Consola:
 class Processo:
     argv: list[str]
     codigo: int | None = None
-    stdout: str = ""
+    stdout: str = ""   # sanitizados (correr): a saída em bruto não sai do correr
     stderr: str = ""
+    saida: str = ""    # os dois juntos, sanitizados juntos
     duracao: float = 0.0
     expirou: bool = False
 
@@ -734,9 +736,16 @@ def _fechar_pipes(*pipes) -> None:
 
 
 def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
-           entrada: PromptSeguro | None = None, ao_linha: Callable[[str], None] | None = None,
+           redator: Redator, entrada: PromptSeguro | None = None,
+           ao_linha: Callable[[str], None] | None = None,
            ao_minuto: Callable[[int], None] | None = None) -> Processo:
     """Corre um filho com timeout; Ctrl+C e timeout matam a árvore inteira.
+
+    A saída do filho é uma fonte não confiável, e entra pela porta do
+    conteúdo: o Processo só a guarda sanitizada (stdout, stderr e os dois
+    juntos), e o que se tirar dela (uma versão, uma falha, uma cauda) já sai
+    de texto limpo. Um stream lido linha a linha (`ao_linha`) só passa pelo
+    leitor, que o sanitiza com o estado (FluxoRedigido), e não se guarda.
 
     O filho arranca no seu próprio grupo de processos, por isso um Ctrl+C na
     consola chega só ao supervisor, que o mata em vez de o deixar órfão. A
@@ -764,9 +773,10 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
         try:
             for bruto in iter(fluxo.readline, b""):
                 linha = bruto.decode("utf-8", errors="replace")
-                destino.append(linha)
                 if callback is not None:
                     callback(linha.rstrip("\r\n"))
+                else:
+                    destino.append(linha)
         finally:
             fluxo.close()
 
@@ -845,8 +855,10 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
                 _fechar_pipes(proc.stdin, proc.stdout, proc.stderr)
             adiado.repor()  # só não foi reposto se as threads não chegaram a arrancar
     resultado.codigo = proc.returncode
-    resultado.stdout = "".join(saida)
-    resultado.stderr = "".join(erros)
+    bruto_saida, bruto_erros = "".join(saida), "".join(erros)
+    resultado.stdout = redator.texto(bruto_saida)
+    resultado.stderr = redator.texto(bruto_erros)
+    resultado.saida = redator.texto(bruto_saida + bruto_erros)
     resultado.duracao = time.monotonic() - inicio
     return resultado
 
@@ -870,8 +882,14 @@ class ErroGit(Exception):
 
 
 class Git:
-    def __init__(self, raiz: Path, env: dict[str, str]) -> None:
+    """O stdout volta em bruto, porque o supervisor opera com ele: os nomes
+    passam depois pela porta dos nomes (nomes_com_segredo) e o diff pela
+    guarda das chaves e pela fronteira em cada sink. O stderr de um erro é
+    conteúdo como outro qualquer: sanitiza-se à entrada."""
+
+    def __init__(self, raiz: Path, env: dict[str, str], redator: Redator) -> None:
         self.raiz = raiz
+        self.redator = redator
         self.env = dict(env)
         # O git status também refresca o índice; sem isto escrevia nele.
         self.env["GIT_OPTIONAL_LOCKS"] = "0"
@@ -892,7 +910,7 @@ class Git:
         if p.returncode != 0:
             if aceitar_falha:
                 return None
-            erro = p.stderr.decode("utf-8", "replace").strip()
+            erro = self.redator.texto(p.stderr.decode("utf-8", "replace")).strip()
             raise ErroGit(f"git {' '.join(args)} saiu com {p.returncode}: {erro}")
         return p.stdout.decode("utf-8", "replace")
 
@@ -1026,9 +1044,9 @@ def resolver_executavel(nome: str, injetado: list[str] | None, env: dict[str, st
     return [caminho]
 
 
-def _versao(cmd: list[str], cfg: Config, env: dict[str, str]) -> str:
-    p = correr([*cmd, "--version"], cwd=cfg.repo, env=env, timeout=60)
-    achada = re.search(r"\d+\.\d+\.\d+", p.stdout + p.stderr)
+def _versao(cmd: list[str], cfg: Config, env: dict[str, str], redator: Redator) -> str:
+    p = correr([*cmd, "--version"], cwd=cfg.repo, env=env, timeout=60, redator=redator)
+    achada = re.search(r"\d+\.\d+\.\d+", p.saida)
     if p.codigo != 0 or achada is None:
         raise Abortar(f"não consegui ler a versão de {' '.join(cmd)}")
     return achada.group(0)
@@ -1037,9 +1055,9 @@ def _versao(cmd: list[str], cfg: Config, env: dict[str, str]) -> str:
 def verificar_auth_claude(cmd: list[str], raiz: Path, env: dict[str, str],
                           redator: Redator) -> None:
     """Subscrição claude.ai, nunca API: a verificação não gasta quota."""
-    p = correr([*cmd, "auth", "status"], cwd=raiz, env=env, timeout=60)
+    p = correr([*cmd, "auth", "status"], cwd=raiz, env=env, timeout=60, redator=redator)
     try:
-        estado = json.loads(redator.texto(p.stdout))
+        estado = json.loads(p.stdout)
     except json.JSONDecodeError:
         raise Abortar("claude auth status não devolveu JSON; inicia sessão com `claude auth login`")
     metodo, fornecedor = estado.get("authMethod"), estado.get("apiProvider")
@@ -1050,11 +1068,21 @@ def verificar_auth_claude(cmd: list[str], raiz: Path, env: dict[str, str],
 
 def verificar_auth_codex(cmd: list[str], raiz: Path, env: dict[str, str],
                          redator: Redator) -> None:
-    p = correr([*cmd, "login", "status"], cwd=raiz, env=env, timeout=60)
-    texto = (p.stdout + p.stderr).strip()
+    p = correr([*cmd, "login", "status"], cwd=raiz, env=env, timeout=60, redator=redator)
+    texto = p.saida.strip()
     if p.codigo != 0 or "ChatGPT" not in texto:
         raise Abortar(f"o Codex não está com sessão ChatGPT "
                       f"({redator.curto(texto, 120) or 'sem resposta'}); recuso faturar a API")
+
+
+def nomes_com_segredo(redator: Redator, nomes: list[str]) -> list[str]:
+    """Os nomes (caminhos, branch, modelos) que o Redator mudaria. Um nome
+    usa-se para operar (correr um teste, ler um ficheiro) e deriva-se (o
+    nome de uma suite, o id do run, os argumentos de um filho), e uma
+    derivação podia esconder do Redator um segredo que ele via no original:
+    por isso um nome destes não se sanitiza, recusa-se, antes de alguma coisa
+    se derivar dele."""
+    return [nome for nome in nomes if redator.encontra(nome)]
 
 
 def alvos_git(pasta: Path, env: dict[str, str],
@@ -1066,9 +1094,10 @@ def alvos_git(pasta: Path, env: dict[str, str],
     só sai do ambiente."""
     if seletores is not None:
         env = dict(env, **{n: v for n, v in seletores.items() if n.upper() in SELETORES_GIT})
-    return Git(pasta, env)("rev-parse", "--path-format=absolute", "--show-toplevel",
-                           "--absolute-git-dir", "--git-common-dir", "--git-path", "index",
-                           "--git-path", "objects", "--git-path", "refs", aceitar_falha=True)
+    git = Git(pasta, env, Redator(env))  # com aceitar_falha, nenhum erro sai daqui
+    return git("rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir",
+               "--git-common-dir", "--git-path", "index", "--git-path", "objects",
+               "--git-path", "refs", aceitar_falha=True)
 
 
 def worktree_ligada_ao_git_dir(raiz: Path, git_dir: Path) -> bool:
@@ -1090,9 +1119,12 @@ def preflight(cfg: Config) -> Contexto:
     if cfg.ambiente.get(MARCA_ATIVO):
         raise Abortar(f"{MARCA_ATIVO} já está definido: o supervisor não se lança a si próprio")
     env, removidas = ambiente_dos_filhos(cfg.ambiente)
-    caminhos = Git(cfg.repo, env)("rev-parse", "--show-toplevel", "--absolute-git-dir",
-                                  "--path-format=absolute", "--git-common-dir", "HEAD",
-                                  aceitar_falha=True)
+    # O ambiente inteiro de quem chamou, credenciais removidas incluídas: os
+    # seus valores saem de tudo o que um filho escreva.
+    redator = Redator(cfg.ambiente)
+    caminhos = Git(cfg.repo, env, redator)("rev-parse", "--show-toplevel",
+                                           "--absolute-git-dir", "--path-format=absolute",
+                                           "--git-common-dir", "HEAD", aceitar_falha=True)
     if not caminhos or len(caminhos.splitlines()) != 4:
         raise Abortar(f"{cfg.repo} não está num repositório git com commits")
     raiz_txt, git_dir_txt, comum_txt, base = caminhos.splitlines()
@@ -1109,7 +1141,7 @@ def preflight(cfg: Config) -> Contexto:
     if faltam:
         raise Abortar(f"{raiz} não é uma worktree do Mail Reply Assistant (falta "
                       f"{', '.join(faltam)}); o supervisor só supervisiona a worktree onde vive")
-    git = Git(raiz, env)
+    git = Git(raiz, env, redator)
     git_dir, comum = Path(git_dir_txt).resolve(), Path(comum_txt).resolve()
     if git_dir == comum:
         raise Abortar("isto é o checkout principal; corre o supervisor numa worktree dedicada "
@@ -1121,6 +1153,14 @@ def preflight(cfg: Config) -> Contexto:
     if not ramo:
         raise Abortar("HEAD destacado: o supervisor precisa de uma branch")
     ramo = ramo.strip()
+    modelo = cfg.modelo_claude or (MODELO_CLAUDE_COMPLEXA if cfg.complexa else MODELO_CLAUDE)
+    nomes = {"o caminho da worktree": str(raiz), "o git-dir": str(git_dir), "a branch": ramo,
+             "o modelo do Claude": modelo, "o modelo do Codex": cfg.modelo_codex}
+    com_segredo = [o_que for o_que, nome in nomes.items() if nomes_com_segredo(redator, [nome])]
+    if com_segredo:
+        raise Abortar(f"{', '.join(com_segredo)}: o nome tem texto com cara de segredo; um nome "
+                      "usa-se e deriva-se (o id do run, os argumentos dos agentes), não se "
+                      "redige. Muda o nome")
     if ramo_protegido(ramo):
         raise Abortar(f"a branch {ramo} é protegida; usa uma branch de trabalho")
     em_curso = [nome for nome in OPERACOES_EM_CURSO if (git_dir / nome).exists()]
@@ -1139,16 +1179,13 @@ def preflight(cfg: Config) -> Contexto:
         raise Abortar(f"outro run em curso nesta worktree, ou um trinco órfão: {trinco} "
                       "(apaga-o só se não houver nenhum supervisor a correr)")
 
-    # O ambiente inteiro de quem chamou, credenciais removidas incluídas: os
-    # seus valores saem de tudo o que um filho escreva.
-    redator = Redator(cfg.ambiente)
     claude = resolver_executavel("claude", cfg.claude_cmd, env)
     codex = resolver_executavel("codex", cfg.codex_cmd, env)
-    versoes = {"claude": _versao(claude, cfg, env), "codex": _versao(codex, cfg, env)}
+    versoes = {"claude": _versao(claude, cfg, env, redator),
+               "codex": _versao(codex, cfg, env, redator)}
     verificar_auth_claude(claude, raiz, env, redator)
     verificar_auth_codex(codex, raiz, env, redator)
 
-    modelo = cfg.modelo_claude or (MODELO_CLAUDE_COMPLEXA if cfg.complexa else MODELO_CLAUDE)
     ctx = Contexto(cfg=cfg, raiz=raiz, git_dir=git_dir, ramo=ramo, base=base, git=git, env=env,
                    removidas=removidas, claude=claude, codex=codex, versoes=versoes,
                    modelo_claude=modelo,
@@ -1206,11 +1243,11 @@ class FluxoRedigido:
     chegam ao disco; o que não for JSON é substituído por uma marca, sem o
     texto. Cada evento é sanitizado na estrutura (Redator.dados, a revisão do
     Codex dentro do agent_message incluída), com a chave aberta num evento a
-    continuar nos seguintes (_sem_chaves): até ao terminador saem as linhas
-    de corpo, com os eventos de permeio (o pedido da segunda leitura, o
-    início de um comando) intactos, e uma chave truncada não engole o resto
-    do stream. O evento serializado passa outra vez pelo Redator antes de ir
-    para o disco.
+    continuar nos seguintes (_sem_chaves): até ao terminador sai tudo, os
+    eventos de permeio também. Uma chave que nunca fecha leva o resto do
+    stream, e com ele a forma dos eventos: o protocolo deixa de se ler e o
+    run fica para decisão humana. O evento serializado passa outra vez pelo
+    Redator antes de ir para o disco.
     """
 
     def __init__(self, caminho: Path, redator: Redator) -> None:
@@ -1247,6 +1284,15 @@ class FluxoRedigido:
 
     def fechar(self) -> None:
         self.ficheiro.close()
+
+
+def chave_por_fechar(fluxo: FluxoRedigido) -> list[str]:
+    """Uma chave privada aberta no fim de um stream levou o resto dele (a
+    contrapartida das chaves decididas só pelos marcadores): o stream já não
+    prova o que lá estava, e a decisão é humana."""
+    if not fluxo.em_chave:
+        return []
+    return ["uma chave privada ficou por fechar: o resto do stream saiu redigido"]
 
 
 class Registo:
@@ -1434,136 +1480,230 @@ def _resumo_ferramenta(nome: str, entrada: dict) -> str:
 
 
 # O vocabulário do stream-json do Claude Code (2.1.289, com --verbose), tal
-# como os smokes e os E2E reais o mostram: os tipos de evento, os subtipos de
-# sistema e os blocos de conteúdo. É fechado: um tipo, um subtipo ou um bloco
-# novo pode trazer uma ação que o supervisor não vê, e o stream deixa de ser
-# auditável (o --smoke apanha-o quando o CLI muda, antes dos runs).
+# como os smokes e os E2E reais o mostram. É fechado onde pode vir uma ação ou
+# conteúdo, em toda a profundidade: os tipos de evento, os subtipos de sistema
+# e os blocos de conteúdo (os de uma mensagem e os de dentro de um
+# tool_result), cada bloco com os campos que tem de ter e o tipo deles. Um
+# tipo, um subtipo ou um bloco novo pode trazer uma ação que o supervisor não
+# vê, e o stream deixa de ser auditável (o --smoke apanha-o quando o CLI muda,
+# antes dos runs). Os outros campos (usage, tool_use_result, ids, metadados)
+# são livres: o CLI acrescenta-os sem aviso, não trazem ações, e os seus
+# textos passam pela fronteira como todos os outros.
 EVENTOS_CLAUDE = frozenset({"system", "assistant", "user", "result", "rate_limit_event",
                             "tool_progress"})
 SUBTIPOS_CLAUDE = frozenset({"init", "session_title_changed", "thinking_tokens",
                              "permission_denied", "task_started", "task_notification"})
-BLOCOS_CLAUDE = frozenset({"text", "thinking", "redacted_thinking", "tool_use"})
-BLOCOS_UTILIZADOR = frozenset({"tool_result", "text"})
+# Um vocabulário de blocos: o tipo do bloco → os campos que ele tem de ter →
+# a regra de cada um: um tipo do JSON, ou outro vocabulário (uma lista desses
+# blocos); num tuplo, serve qualquer das alternativas (None: o campo pode
+# faltar). Os campos de um bloco são os que o supervisor lê e os que trazem
+# o conteúdo; os ids e os metadados são livres.
+BLOCOS_DO_RESULTADO = {"text": {"text": str}}
+BLOCOS_CLAUDE = {"text": {"text": str},
+                 "thinking": {"thinking": str},
+                 "redacted_thinking": {"data": str},
+                 "tool_use": {"name": str, "input": dict}}
+BLOCOS_UTILIZADOR = {"text": {"text": str},
+                     "tool_result": {"content": (str, type(None), BLOCOS_DO_RESULTADO)}}
+
+Problema = tuple[str, str]  # ("forma" ou "vocabulário", onde)
 
 
-def _blocos(conteudo: object) -> bool:
-    return isinstance(conteudo, list) and all(
-        isinstance(b, dict) and isinstance(b.get("type"), str) for b in conteudo)
+def _conferir_valor(valor: object, regra: object, onde: str) -> Problema | None:
+    """`valor` contra `regra`: um tipo do JSON (exato: um bool não é um int),
+    um vocabulário de blocos (então `valor` é uma lista deles) ou um tuplo de
+    alternativas."""
+    for alternativa in regra if isinstance(regra, tuple) else (regra,):
+        if isinstance(alternativa, dict):
+            if isinstance(valor, list):
+                return _conferir_blocos(valor, alternativa, onde)
+        elif type(valor) is alternativa:
+            return None
+    return "forma", onde
 
 
-def _forma_do_evento_claude(evento: dict) -> bool:
-    """A forma mínima, por tipo, do que o supervisor lê de cada evento: sem
-    ela, uma ferramenta usada podia não se ver."""
-    tipo = evento.get("type")
-    if not isinstance(tipo, str) or not isinstance(evento.get("session_id", ""), str):
-        return False
-    if tipo == "system":
-        return isinstance(evento.get("subtype"), str)
-    if tipo == "assistant":
-        mensagem = evento.get("message")
-        if not isinstance(mensagem, dict) or not _blocos(mensagem.get("content")):
-            return False
-        return all(isinstance(b.get("name"), str) and isinstance(b.get("input"), dict)
-                   for b in mensagem["content"] if b["type"] == "tool_use")
-    if tipo == "user":
-        mensagem = evento.get("message")
-        return isinstance(mensagem, dict) and (isinstance(mensagem.get("content"), str)
-                                               or _blocos(mensagem.get("content")))
-    if tipo == "result":
-        return (isinstance(evento.get("subtype"), str) and isinstance(evento.get("is_error"), bool)
-                and (evento["subtype"] != "success" or isinstance(evento.get("result"), str)))
-    return True
-
-
-def _fora_do_vocabulario_claude(evento: dict) -> str | None:
-    """O que um evento com forma válida tem fora do vocabulário: o tipo, o
-    subtipo de sistema ou um bloco de conteúdo. None se nada."""
-    tipo = evento["type"]
-    if tipo not in EVENTOS_CLAUDE:
-        return f"evento {tipo}"
-    if tipo == "system" and evento["subtype"] not in SUBTIPOS_CLAUDE:
-        return f"system/{evento['subtype']}"
-    blocos = {"assistant": BLOCOS_CLAUDE, "user": BLOCOS_UTILIZADOR}.get(tipo)
-    conteudo = evento["message"].get("content") if blocos else None
-    for bloco in conteudo if isinstance(conteudo, list) else []:
-        if bloco["type"] not in blocos:
-            return f"bloco {bloco['type']} em {tipo}"
+def _conferir_campos(objeto: dict, campos: dict, onde: str) -> Problema | None:
+    for nome, regra in campos.items():
+        problema = _conferir_valor(objeto.get(nome), regra, f"{onde}.{nome}")
+        if problema is not None:
+            return problema
     return None
 
 
-class LeitorClaude:
-    """Lê o stream-json do claude: grava cada evento, guarda o que conta e
-    verifica o protocolo.
+def _conferir_blocos(blocos: list, vocabulario: dict, onde: str) -> Problema | None:
+    """Cada bloco é um objeto com um `type` do vocabulário e os campos desse
+    tipo; os blocos de dentro de um bloco conferem-se da mesma maneira."""
+    for bloco in blocos:
+        if not isinstance(bloco, dict) or not isinstance(bloco.get("type"), str):
+            return "forma", onde
+        campos = vocabulario.get(bloco["type"])
+        if campos is None:
+            return "vocabulário", f"bloco {bloco['type']} em {onde}"
+        problema = _conferir_campos(bloco, campos, f"{onde}.{bloco['type']}")
+        if problema is not None:
+            return problema
+    return None
 
-    Falha fechado, como o do Codex: o stream é a única prova do que o Claude
-    fez. Uma linha que não é um evento (uma linha vazia incluída), um evento
-    fora da forma ou fora do vocabulário (tipo, subtipo, bloco), um init ou um
-    result que falte ou se repita, um evento de trabalho antes do init ou
-    qualquer evento depois do result, ou duas sessões no mesmo stream tiram a
-    confiança ao run inteiro (`problemas`).
-    """
 
-    def __init__(self, fluxo: FluxoRedigido, consola: Consola) -> None:
-        self.fluxo, self.consola = fluxo, consola
-        self.inicio: dict | None = None
-        self.inicios = 0
-        self.resultado: dict | None = None
-        self.resultados = 0
-        self.ferramentas: list[str] = []
+def _conferir_claude(evento: dict) -> Problema | None:
+    """A forma e o vocabulário de um evento do Claude, em toda a
+    profundidade; None se ele os cumpre."""
+    tipo = evento.get("type")
+    if not isinstance(tipo, str) or not isinstance(evento.get("session_id", ""), str):
+        return "forma", "evento"
+    if tipo not in EVENTOS_CLAUDE:
+        return "vocabulário", f"evento {tipo}"
+    if tipo == "system":
+        if not isinstance(evento.get("subtype"), str):
+            return "forma", "system"
+        if evento["subtype"] not in SUBTIPOS_CLAUDE:
+            return "vocabulário", f"system/{evento['subtype']}"
+    elif tipo in ("assistant", "user"):
+        mensagem = evento.get("message")
+        if not isinstance(mensagem, dict) or mensagem.get("type", "message") != "message":
+            return "forma", f"{tipo}.message"
+        regra = BLOCOS_CLAUDE if tipo == "assistant" else (str, BLOCOS_UTILIZADOR)
+        return _conferir_valor(mensagem.get("content"), regra, f"{tipo}.message.content")
+    elif tipo == "result":
+        campos = {"subtype": str, "is_error": bool}
+        if evento.get("subtype") == "success":
+            campos["result"] = str
+        return _conferir_campos(evento, campos, "result")
+    return None
+
+
+@dataclass(frozen=True)
+class Gramatica:
+    """A gramática de um stream de um agente (G10), a mesma para os dois:
+    cada linha é um evento que cumpre a forma e o vocabulário (`conferir`, em
+    toda a profundidade); os eventos da abertura vêm uma vez cada, pela
+    ordem, antes de qualquer evento de trabalho; a conclusão vem uma vez e é
+    o último evento; nenhum evento de falha; uma só sessão. O que muda de um
+    agente para o outro são só estes dados: as regras são as do Protocolo, e
+    um leitor não tem nenhuma sua."""
+    conferir: Callable[[dict], Problema | None]
+    etapa: Callable[[dict], str]        # o nome do evento na gramática
+    abertura: tuple[str, ...]
+    trabalho: frozenset[str]            # o que só pode vir depois da abertura
+    conclusao: str
+    falhas: frozenset[str]
+    sessao: Callable[[dict], str | None]
+
+
+class Protocolo:
+    """Um stream contra a sua Gramatica: `ver` regista cada evento (o limpo,
+    ou None se a linha não era um evento) e `problemas` diz o que o torna
+    inaproveitável; vazio, só num stream íntegro."""
+
+    def __init__(self, gramatica: Gramatica) -> None:
+        self.g = gramatica
         self.invalidas = 0
-        self.malformados = 0
+        self.malformados: list[str] = []
         self.desconhecidos: list[str] = []
+        self.contagem: dict[str, int] = {}
+        self.aberto = 0          # quantos eventos da abertura já vieram, pela ordem
         self.fora_de_ordem = 0
+        self.depois_da_conclusao = 0
         self.sessoes: set[str] = set()
+
+    def ver(self, evento: dict | None) -> str | None:
+        """A etapa do evento, para o leitor tirar dele o que precisa; None se
+        ele não conta (não é um evento, ou está fora da forma ou do
+        vocabulário: aí já é um problema)."""
+        if evento is None:
+            self.invalidas += 1
+            return None
+        if self.contagem.get(self.g.conclusao):
+            self.depois_da_conclusao += 1
+        problema = self.g.conferir(evento)
+        if problema is not None:
+            (self.malformados if problema[0] == "forma" else self.desconhecidos).append(problema[1])
+            return None
+        etapa = self.g.etapa(evento)
+        self.contagem[etapa] = self.contagem.get(etapa, 0) + 1
+        if etapa in self.g.abertura:
+            if self.g.abertura.index(etapa) == self.aberto:
+                self.aberto += 1
+            else:  # repetida, ou antes da que a precede
+                self.fora_de_ordem += 1
+        elif etapa in self.g.trabalho and self.aberto < len(self.g.abertura):
+            self.fora_de_ordem += 1
+        sessao = self.g.sessao(evento)
+        if sessao is not None:
+            self.sessoes.add(sessao)
+        return etapa
 
     @property
     def problemas(self) -> list[str]:
-        """O que torna o stream inauditável; vazio, só num stream íntegro."""
         problemas = []
         if self.invalidas:
             problemas.append(f"{self.invalidas} linhas que não são eventos JSON")
         if self.malformados:
-            problemas.append(f"{self.malformados} eventos fora da forma")
+            problemas.append(f"{len(self.malformados)} eventos fora da forma "
+                             f"({', '.join(sorted(set(self.malformados)))})")
         if self.desconhecidos:
             problemas.append("fora do vocabulário: " + ", ".join(sorted(set(self.desconhecidos))))
-        if self.inicios != 1:
-            problemas.append(f"{self.inicios} eventos init")
-        if self.resultados != 1:
-            problemas.append(f"{self.resultados} eventos result")
+        for etapa in (*self.g.abertura, self.g.conclusao):
+            if self.contagem.get(etapa, 0) != 1:
+                problemas.append(f"{self.contagem.get(etapa, 0)} eventos {etapa}")
+        for etapa in sorted(self.g.falhas):
+            if self.contagem.get(etapa):
+                problemas.append(f"{self.contagem[etapa]} eventos {etapa}")
         if self.fora_de_ordem:
-            problemas.append(f"{self.fora_de_ordem} eventos fora de ordem (trabalho antes do "
-                             "init, ou qualquer evento depois do result)")
+            problemas.append(f"{self.fora_de_ordem} eventos fora de ordem (trabalho antes da "
+                             "abertura, ou a abertura repetida ou trocada)")
+        if self.depois_da_conclusao:
+            problemas.append(f"{self.depois_da_conclusao} eventos depois do {self.g.conclusao}")
         if len(self.sessoes) > 1:
             problemas.append(f"{len(self.sessoes)} sessões no mesmo stream")
         return problemas
+
+
+def _etapa_claude(evento: dict) -> str:
+    if evento["type"] == "system":
+        return "init" if evento["subtype"] == "init" else f"system/{evento['subtype']}"
+    return evento["type"]
+
+
+# O stream do Claude: um init (com o session_title_changed antes, nos CLIs
+# atuais), o trabalho e um result no fim; o session_id em cada evento.
+GRAMATICA_CLAUDE = Gramatica(
+    conferir=_conferir_claude, etapa=_etapa_claude, abertura=("init",),
+    trabalho=frozenset({"assistant", "user", "result", "tool_progress"}),
+    conclusao="result", falhas=frozenset(), sessao=lambda e: e.get("session_id"))
+
+
+class LeitorClaude:
+    """Lê o stream-json do claude: grava cada evento, guarda o que conta e
+    verifica o protocolo (GRAMATICA_CLAUDE).
+
+    Falha fechado, como o do Codex: o stream é a única prova do que o Claude
+    fez, e um problema qualquer tira a confiança ao run inteiro (`problemas`).
+    """
+
+    def __init__(self, fluxo: FluxoRedigido, consola: Consola) -> None:
+        self.fluxo, self.consola = fluxo, consola
+        self.protocolo = Protocolo(GRAMATICA_CLAUDE)
+        self.inicio: dict | None = None
+        self.resultado: dict | None = None
+        self.ferramentas: list[str] = []
+
+    @property
+    def problemas(self) -> list[str]:
+        """O que torna o stream inauditável; vazio, só num stream íntegro."""
+        return self.protocolo.problemas + chave_por_fechar(self.fluxo)
 
     def __call__(self, linha: str) -> None:
         # Só o evento limpo, com o estado do stream: o que daqui se tira
         # (a mensagem final, as ferramentas, as negações) segue para sinks.
         # Uma linha vazia também não é um evento (os CLIs não as emitem).
         evento = self.fluxo.escrever(linha)
-        if evento is None:
-            self.invalidas += 1
-            return
-        if not _forma_do_evento_claude(evento):
-            self.malformados += 1
-            return
-        fora = _fora_do_vocabulario_claude(evento)
-        if fora is not None:
-            self.desconhecidos.append(fora)
-            return
-        tipo = evento["type"]
-        if self.resultados or (tipo in ("assistant", "user", "result") and not self.inicios):
-            self.fora_de_ordem += 1
-        if "session_id" in evento:
-            self.sessoes.add(evento["session_id"])
-        if tipo == "system" and evento["subtype"] == "init":
+        etapa = self.protocolo.ver(evento)
+        if etapa == "init":
             self.inicio = evento
-            self.inicios += 1
-        elif tipo == "result":
+        elif etapa == "result":
             self.resultado = evento
-            self.resultados += 1
-        elif tipo == "assistant":
+        elif etapa == "assistant":
             for bloco in evento["message"]["content"]:
                 if bloco["type"] == "tool_use":
                     resumo = _resumo_ferramenta(bloco["name"], bloco["input"])
@@ -1586,8 +1726,8 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: PromptSe
     leitor = LeitorClaude(fluxo, ctx.consola)
     aviso = lambda m: ctx.consola(f"  … claude a trabalhar há {m} min")  # noqa: E731
     try:
-        proc = correr(argv, cwd=ctx.raiz, env=ctx.env, timeout=timeout, entrada=prompt,
-                      ao_linha=leitor, ao_minuto=aviso)
+        proc = correr(argv, cwd=ctx.raiz, env=ctx.env, timeout=timeout, redator=ctx.redator,
+                      entrada=prompt, ao_linha=leitor, ao_minuto=aviso)
     finally:
         fluxo.fechar()
     reg.gravar("claude-stderr.txt", proc.stderr)
@@ -1789,6 +1929,7 @@ class Evidencia:
     diff: str  # já sem as linhas de chaves privadas (ver redigir_chaves)
     binarios: list[str] = field(default_factory=list)
     segredos: list[str] = field(default_factory=list)  # ficheiros com segredo nas linhas acrescentadas
+    nomes_com_segredo: int = 0  # caminhos alterados recusados (nomes_com_segredo): nada se derivou
 
 
 def _binarios(numstat_z: str) -> list[str]:
@@ -1815,13 +1956,22 @@ def recolher_evidencia(ctx: Contexto, reg: Registo) -> Evidencia:
     arvore = fotografar(ctx, reg.pasta)
     diff = lambda *opcoes: ctx.git("diff", "--no-renames", "--no-ext-diff",  # noqa: E731
                                    "--no-textconv", *opcoes, ctx.base, arvore)
+    ficheiros = [n for n in diff("--name-only", "-z").split("\0") if n]
+    recusados = nomes_com_segredo(reg.redator, ficheiros)
+    if recusados:
+        # Nem o diff, nem o stat (o git encurta os caminhos compridos), nem os
+        # testes, nem o Codex: nada se deriva destes nomes.
+        return Evidencia(arvore=arvore, ficheiros=ficheiros, estado="", diffstat="", diff="",
+                         nomes_com_segredo=len(recusados))
     bruto = diff("--no-color")
     chaves = chaves_no_diff(diff(f"-U{CONTEXTO_INTEIRO}", "--no-color"), bruto)
     ev = Evidencia(
         arvore=arvore,
-        ficheiros=[n for n in diff("--name-only", "-z").split("\0") if n],
+        ficheiros=ficheiros,
         estado=diff("--name-status"),
-        diffstat=diff("--stat"),
+        # Sem encurtar os caminhos: o git tirava-lhes o princípio, e com ele
+        # o prefixo que o Redator reconhece.
+        diffstat=diff("--stat=10000,10000", "--stat-graph-width=40"),
         diff=redigir_chaves(bruto, chaves),
         binarios=_binarios(diff("--numstat", "-z")),
         segredos=segredos_no_diff(bruto, chaves, reg.redator),
@@ -2142,7 +2292,7 @@ def verificar_isolamento(ctx: Contexto) -> dict:
     alvo.unlink(missing_ok=True)
     try:
         p = correr(na_sandbox(ctx, ctx.raiz, [sys.executable, "-c", SONDA_ISOLAMENTO, str(alvo)]),
-                   cwd=ctx.raiz, env=ctx.env, timeout=120)
+                   cwd=ctx.raiz, env=ctx.env, timeout=120, redator=ctx.redator)
     finally:
         escreveu = alvo.exists()
         alvo.unlink(missing_ok=True)
@@ -2184,7 +2334,7 @@ def sondar_descendentes(ctx: Contexto) -> tuple[list[int], list[int]]:
     com outro processo que entretanto reutilizasse o pid. Pela mesma razão
     nada se mata por pid: um neto que escape dorme 60 s e sai sozinho."""
     p = correr(na_sandbox(ctx, ctx.raiz, [sys.executable, "-c", SONDA_DESCENDENTES]),
-               cwd=ctx.raiz, env=ctx.env, timeout=120)
+               cwd=ctx.raiz, env=ctx.env, timeout=120, redator=ctx.redator)
     try:
         pids = [int(x) for x in (p.stdout.strip().splitlines() or [""])[-1].split()]
     except ValueError:
@@ -2288,15 +2438,15 @@ def correr_suite(ctx: Contexto, reg: Registo, suite: Suite, fase: str) -> Result
     argv = na_sandbox(ctx, pasta, suite.argv)
     try:
         p = correr(argv, cwd=pasta, env={**ambiente_das_suites(ctx), **suite.env},
-                   timeout=ctx.cfg.timeout_testes)
+                   timeout=ctx.cfg.timeout_testes, redator=ctx.redator)
     except OSError as exc:
         return ResultadoSuite(suite.nome, "erro", detalhe=f"não arrancou: {exc}", argv=argv)
-    # Sanitizada à entrada: as falhas e a cauda tiram-se daqui. Tirados da
-    # saída em bruto, o nome de uma falha ou a última linha podiam ser o
-    # corpo de uma chave cujo cabeçalho estava mais acima. Uma chave truncada
-    # leva o resto da saída e com ele as falhas: a suite fica em erro, que é
-    # decisão humana.
-    saida = ctx.redator.texto(p.stdout + p.stderr)
+    # Já sanitizada pelo correr, as duas saídas juntas: as falhas e a cauda
+    # tiram-se daqui. Tirados da saída em bruto, o nome de uma falha ou a
+    # última linha podiam ser o corpo de uma chave cujo cabeçalho estava mais
+    # acima. Uma chave truncada leva o resto da saída e com ele as falhas: a
+    # suite fica em erro, que é decisão humana.
+    saida = p.saida
     reg.gravar(f"testes/{fase}/{suite.nome}.log", saida)
     r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao, argv=argv)
     if p.expirou:
@@ -2608,27 +2758,45 @@ def validar_revisao(texto: str) -> tuple[Revisao | None, str]:
 _INVOLUCRO_POWERSHELL = re.compile(r'^"[^"]*powershell\.exe"\s+-Command\s+', re.IGNORECASE)
 
 # O vocabulário do stream --json do `codex exec` (0.159.3), tal como os
-# smokes, os E2E e as reviews reais o mostram. Fechado, como o do Claude.
+# smokes, os E2E e as reviews reais o mostram. Fechado, como o do Claude: os
+# tipos de evento e os tipos de item, cada item com os campos que o
+# supervisor lê.
 EVENTOS_CODEX = frozenset({"thread.started", "turn.started", "turn.completed", "turn.failed",
                            "item.started", "item.updated", "item.completed", "error"})
-ITENS_CODEX = frozenset({"agent_message", "reasoning", "command_execution"})
+ITENS_CODEX = {"agent_message": {"text": str}, "reasoning": {},
+               "command_execution": {"command": str}}
 
 
-def _forma_do_evento_codex(evento: dict) -> bool:
-    """A forma mínima do que o supervisor lê: o tipo, o item dos eventos de
-    item, o texto de uma mensagem e o comando de uma execução."""
+def _conferir_codex(evento: dict) -> Problema | None:
+    """A forma e o vocabulário de um evento do Codex: o tipo, a sessão do
+    thread.started e o item dos eventos de item; None se ele os cumpre."""
     tipo = evento.get("type")
     if not isinstance(tipo, str):
-        return False
+        return "forma", "evento"
+    if tipo not in EVENTOS_CODEX:
+        return "vocabulário", f"evento {tipo}"
+    if tipo == "thread.started":
+        return _conferir_campos(evento, {"thread_id": str}, tipo)
     if tipo.startswith("item."):
         item = evento.get("item")
         if not isinstance(item, dict) or not isinstance(item.get("type"), str):
-            return False
-        if item["type"] == "agent_message" and not isinstance(item.get("text"), str):
-            return False
-        if item["type"] == "command_execution" and not isinstance(item.get("command"), str):
-            return False
-    return True
+            return "forma", f"{tipo}.item"
+        if item["type"] not in ITENS_CODEX:
+            return "vocabulário", f"item {item['type']}"
+        return _conferir_campos(item, ITENS_CODEX[item["type"]], f"{tipo}.{item['type']}")
+    return None
+
+
+# O stream do `codex exec`: um thread.started (a sessão) e um turn.started,
+# por esta ordem, os itens e um turn.completed no fim. Um turn.failed ou um
+# error (o que os CLIs atuais emitem quando o turno cai) são falhas.
+GRAMATICA_CODEX = Gramatica(
+    conferir=_conferir_codex, etapa=lambda e: e["type"],
+    abertura=("thread.started", "turn.started"),
+    trabalho=frozenset({"item.started", "item.updated", "item.completed", "turn.completed",
+                        "turn.failed"}),
+    conclusao="turn.completed", falhas=frozenset({"turn.failed", "error"}),
+    sessao=lambda e: e.get("thread_id"))
 
 
 class LeitorCodex:
@@ -2636,65 +2804,28 @@ class LeitorCodex:
     os comandos que ele corre e guarda em memória a última `agent_message`:
     com --output-schema, é a revisão estruturada.
 
-    Falha fechado: o stream é o único canal da revisão, por isso uma linha que
-    não é um evento (uma linha vazia incluída), um evento fora da forma ou do
-    vocabulário (tipo, item), um `turn.failed`, um turno sem exatamente uma
-    conclusão ou um evento depois dela (uma mensagem que trocasse a revisão já
-    concluída) tiram a confiança à mensagem, seja qual for o seu conteúdo
-    (`problemas`).
+    Falha fechado (GRAMATICA_CODEX): o stream é o único canal da revisão, e
+    um problema qualquer (uma mensagem que trocasse a revisão já concluída,
+    uma segunda sessão) tira a confiança à mensagem, seja qual for o seu
+    conteúdo (`problemas`).
     """
 
     def __init__(self, fluxo: FluxoRedigido, consola: Consola) -> None:
         self.fluxo, self.consola = fluxo, consola
+        self.protocolo = Protocolo(GRAMATICA_CODEX)
         self.mensagem_final: str | None = None
-        self.invalidas = 0
-        self.malformados = 0
-        self.desconhecidos: list[str] = []
-        self.falhas_de_turno = 0
-        self.conclusoes = 0
-        self.depois_da_conclusao = 0
 
     @property
     def problemas(self) -> list[str]:
         """O que torna o stream inaproveitável; vazio, só num stream íntegro."""
-        problemas = []
-        if self.invalidas:
-            problemas.append(f"{self.invalidas} linhas que não são eventos JSON")
-        if self.malformados:
-            problemas.append(f"{self.malformados} eventos fora da forma")
-        if self.desconhecidos:
-            problemas.append("fora do vocabulário: " + ", ".join(sorted(set(self.desconhecidos))))
-        if self.falhas_de_turno:
-            problemas.append(f"{self.falhas_de_turno} turn.failed")
-        if self.conclusoes == 0:
-            problemas.append("sem turn.completed")
-        elif self.conclusoes > 1:
-            problemas.append(f"{self.conclusoes} turn.completed")
-        if self.depois_da_conclusao:
-            problemas.append(f"{self.depois_da_conclusao} eventos depois do turn.completed")
-        return problemas
+        return self.protocolo.problemas + chave_por_fechar(self.fluxo)
 
     def __call__(self, linha: str) -> None:
         evento = self.fluxo.escrever(linha)  # só o evento limpo, como no LeitorClaude
-        if evento is None:
-            self.invalidas += 1
+        tipo = self.protocolo.ver(evento)
+        if tipo is None:
             return
-        if self.conclusoes:
-            self.depois_da_conclusao += 1
-        if not _forma_do_evento_codex(evento):
-            self.malformados += 1
-            return
-        tipo, item = evento["type"], evento.get("item")
-        if tipo not in EVENTOS_CODEX:
-            self.desconhecidos.append(f"evento {tipo}")
-            return
-        if tipo.startswith("item.") and item["type"] not in ITENS_CODEX:
-            self.desconhecidos.append(f"item {item['type']}")
-            return
-        if tipo == "turn.failed":
-            self.falhas_de_turno += 1
-        elif tipo == "turn.completed":
-            self.conclusoes += 1
+        item = evento.get("item")
         if tipo == "item.completed" and item["type"] == "agent_message":
             self.mensagem_final = item["text"]
         if tipo == "item.started" and item["type"] == "command_execution":
@@ -2724,7 +2855,7 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
     aviso = lambda m: ctx.consola(f"  … codex a rever há {m} min")  # noqa: E731
     try:
         proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
-                      timeout=ctx.cfg.timeout_codex, entrada=prompt,
+                      timeout=ctx.cfg.timeout_codex, redator=ctx.redator, entrada=prompt,
                       ao_linha=leitor, ao_minuto=aviso)
     finally:
         fluxo.fechar()
@@ -2750,10 +2881,11 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
         d.impor("HUMAN", "o Codex não devolveu a revisão")
         d.codex_motivo = "sem revisão"
         return
-    # A original só existiu em memória. A sanitização não muda o que decide
-    # (a decisão, as severidades, as linhas, os campos vazios ou não): é
-    # feita na estrutura, texto a texto, e a validação da versão sanitizada
-    # dá o mesmo veredito.
+    # A original só existiu em memória. A sanitização é feita na estrutura,
+    # texto a texto, e não muda o que decide (a decisão, as severidades, as
+    # linhas, os campos vazios ou não): só pode tirar campos (uma chave por
+    # fechar leva os seguintes), e então a revisão deixa de cumprir o esquema
+    # e a decisão é humana. Nunca faz de uma revisão um APPROVE.
     texto = reg.gravar_resposta("codex-review.json", texto)
     revisao, erro = validar_revisao(texto)
     if revisao is None:
@@ -2936,6 +3068,10 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     d.claude = fase_claude(ctx, reg)
     if not d.claude.ok:
         d.impor("HUMAN", f"o Claude falhou: {d.claude.motivo}")
+        # Um result que perdeu a forma (uma chave por fechar levou o resto do
+        # stream) também é uma falha: o protocolo diz porquê.
+        for problema in d.claude.protocolo:
+            d.impor("HUMAN", f"stream do Claude fora do protocolo: {problema}")
         d.codex_motivo = "o Claude não terminou"
         return
     mexidas = refs_mexidas(ctx, antes)
@@ -2952,6 +3088,11 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         for motivo in desconfianca:
             d.impor("HUMAN", motivo)
         d.codex_motivo = "evidência do Claude não confiável"
+        return
+    if d.evidencia.nomes_com_segredo:
+        d.impor("HUMAN", f"{d.evidencia.nomes_com_segredo} ficheiros alterados com um nome com "
+                         "cara de segredo: nada se deriva deles (diff, testes, Codex)")
+        d.codex_motivo = "nome de ficheiro com cara de segredo"
         return
     if not d.evidencia.ficheiros:
         d.impor("HUMAN", "o Claude não alterou nenhum ficheiro")
@@ -3130,6 +3271,7 @@ def fumo(ctx: Contexto) -> int:
         leitor = LeitorCodex(fluxo, ctx.consola)
         try:
             proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env, timeout=600,
+                          redator=ctx.redator,
                           entrada=ctx.redator.prompt(PROMPT_SMOKE_CODEX, canario=CANARIO),
                           ao_linha=leitor)
         finally:
@@ -3249,6 +3391,34 @@ def executar(cfg: Config) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """O stdout e o stderr passam a ser sinks da fronteira antes de qualquer
+    outra coisa: os erros do argparse, o de um ficheiro de tarefa que não se
+    lê e um traceback inesperado também saem sanitizados."""
+    # Numa consola o Python escreve Unicode diretamente; num pipe usaria a
+    # página de código local e os acentos chegavam partidos. Só a saída do
+    # supervisor: o ambiente (PYTHONUTF8 incluído) passa intacto aos testes.
+    if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    redator = Redator(dict(os.environ))
+    originais = sys.stdout, sys.stderr
+    saidas = [SaidaRedigida(sys.stdout, redator), SaidaRedigida(sys.stderr, redator)]
+    sys.stdout, sys.stderr = saidas
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        return SAIDA_CANCELADO
+    except Exception:
+        # Um defeito do supervisor fora do executar: o traceback sai, mas
+        # pela fronteira, ainda com as saídas sanitizadas no lugar.
+        traceback.print_exc()
+        return SAIDA_ABORT
+    finally:
+        for saida in saidas:
+            saida.terminar()
+        sys.stdout, sys.stderr = originais
+
+
+def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(
         prog="dev_supervisor",
         description="MRA Dev Supervisor: Claude implementa, testes e guardas verificam, "
@@ -3274,17 +3444,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout-codex", type=float, default=900, help="segundos")
     parser.add_argument("--timeout-testes", type=float, default=900, help="segundos, por suite")
     args = parser.parse_args(argv)
-    # Numa consola o Python escreve Unicode diretamente; num pipe usaria a
-    # página de código local e os acentos chegavam partidos. Só a saída do
-    # supervisor: o ambiente (PYTHONUTF8 incluído) passa intacto aos testes.
-    if not sys.stdout.isatty():
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
     tarefa = args.tarefa or ""
-    if args.ficheiro_tarefa is not None:
-        tarefa = args.ficheiro_tarefa.read_text(encoding="utf-8-sig")
-    elif args.tarefa_stdin:
-        tarefa = sys.stdin.buffer.read().decode("utf-8-sig")
+    try:
+        if args.ficheiro_tarefa is not None:
+            tarefa = args.ficheiro_tarefa.read_text(encoding="utf-8-sig")
+        elif args.tarefa_stdin:
+            tarefa = sys.stdin.buffer.read().decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        parser.error(f"não consegui ler a tarefa: {exc}")
     if not args.smoke and not tarefa.strip():
         parser.error("a tarefa está vazia")
     # Sem --repo: o supervisor supervisiona a worktree onde esta cópia vive.

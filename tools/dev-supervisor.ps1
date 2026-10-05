@@ -29,10 +29,18 @@ param(
     [string]$EsforcoClaude,
     [string]$ModeloCodex,
     [string]$EsforcoCodex,
-    [int]$TimeoutClaude
+    [string]$TimeoutClaude,
+    # O que sobrar (uma tarefa sem aspas, partida em palavras) recusa-se sem
+    # se mostrar: sem isto, o PowerShell citava-o no erro de argumentos.
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Resto
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Resto) {
+    Write-Host "Argumentos a mais: poe a tarefa entre aspas (os valores nao se mostram)."
+    exit 2
+}
 
 # O mesmo Python que o deploy\correr.ps1 usaria: o .venv do projeto, se
 # existir; senão o do PATH. O supervisor só precisa da biblioteca padrão, mas
@@ -52,10 +60,12 @@ if (Test-Path $venv) {
 
 # Um argumento para a linha de comando de um processo Windows (as regras do
 # CommandLineToArgvW). Nenhum argumento legítimo leva aspas: caminhos e
-# nomes de modelo não as têm, e a tarefa nunca vai por aqui.
+# nomes de modelo não as têm, e a tarefa nunca vai por aqui. Este ficheiro
+# nunca mostra um valor recebido: a consola é um sink, e só o Python a
+# sanitiza (os valores seguem para ele, que valida e explica).
 function Citar([string]$Argumento) {
     if ($Argumento.Contains('"')) {
-        throw "Argumento com aspas recusado: $Argumento"
+        throw "Um argumento tem aspas e foi recusado (o valor nao se mostra)."
     }
     if ($Argumento -eq "" -or $Argumento -match '\s') {
         return '"' + ($Argumento -replace '(\\+)$', '$1$1') + '"'
@@ -68,7 +78,11 @@ $entrada = $null
 if ($Smoke) {
     $argumentos += "--smoke"
 } elseif ($FicheiroTarefa) {
-    $argumentos += @("--ficheiro-tarefa", (Resolve-Path $FicheiroTarefa).Path)
+    # Absoluto (o Python não corre na pasta atual do PowerShell), sem o
+    # Resolve-Path: esse falhava num ficheiro que não existe e mostrava o
+    # caminho. Quem lê o ficheiro, e diz o que falhou, é o Python.
+    $caminho = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FicheiroTarefa)
+    $argumentos += @("--ficheiro-tarefa", $caminho)
 } elseif ($Tarefa) {
     $argumentos += "--tarefa-stdin"
     $entrada = $Tarefa

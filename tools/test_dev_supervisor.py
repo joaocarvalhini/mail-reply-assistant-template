@@ -36,6 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dev_supervisor as ds  # noqa: E402
 
 FAKE = Path(__file__).resolve().parent / "testdata" / "fake_agent.py"
+# O Redator sem valores do ambiente: só os formatos fixos (chaves, tokens).
+REDATOR = ds.Redator({})
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -135,20 +137,20 @@ class Base(unittest.TestCase):
 
 class AllowlistDoGit(Base):
     def test_subcomandos_que_escrevem_rebentam_antes_de_correr(self) -> None:
-        g = ds.Git(self.wt, self.env)
+        g = ds.Git(self.wt, self.env, REDATOR)
         for sub in ("push", "commit", "merge", "reset", "checkout", "switch", "stash", "rebase",
                     "branch", "tag", "clean", "restore", "worktree", "config", "fetch", "pull"):
             with self.subTest(sub=sub), self.assertRaises(ds.ErroInterno):
                 g(sub)
 
     def test_read_tree_add_e_write_tree_so_com_indice_temporario(self) -> None:
-        g = ds.Git(self.wt, self.env)
+        g = ds.Git(self.wt, self.env, REDATOR)
         for sub in ("read-tree", "add", "write-tree"):
             with self.subTest(sub=sub), self.assertRaises(ds.ErroInterno):
                 g(sub, "-A")
 
     def test_leitura_corre(self) -> None:
-        self.assertEqual(ds.Git(self.wt, self.env)("symbolic-ref", "--short", "HEAD").strip(),
+        self.assertEqual(ds.Git(self.wt, self.env, REDATOR)("symbolic-ref", "--short", "HEAD").strip(),
                          "feat/x")
 
 
@@ -206,7 +208,8 @@ class MorteDosProcessos(Base):
     def test_timeout_mata_o_filho_e_o_neto(self) -> None:
         argv, pai, filho = self.arvore()
         with sem_resource_warning(self):
-            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=1.5, entrada=ds.PromptSeguro("x"))
+            r = ds.correr(argv, redator=REDATOR, cwd=self.wt,
+                          env=self.env, timeout=1.5, entrada=ds.PromptSeguro("x"))
         self.assertTrue(r.expirou)
         self.assertMortos(*self.pids(pai, filho))  # sem esperar: já morreram à saída
 
@@ -221,20 +224,20 @@ class MorteDosProcessos(Base):
                 time.sleep(0.05)
         threading.Thread(target=interromper, daemon=True).start()
         with sem_resource_warning(self), self.assertRaises(KeyboardInterrupt):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60)
+            ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=60)
         self.assertMortos(*self.pids(pai, filho))
 
     def test_saida_normal_nao_deixa_o_neto_em_segundo_plano(self) -> None:
         argv, pai, filho = self.arvore("orfao")
         with sem_resource_warning(self):
-            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+            r = ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=30)
         self.assertEqual((r.codigo, r.expirou), (0, False))
         self.assertMortos(*self.pids(pai, filho))
 
     def test_filho_que_sai_sem_ler_o_stdin_nao_deixa_pipes_abertos(self) -> None:
         with sem_resource_warning(self):
-            r = ds.correr([sys.executable, "-S", "-c", "pass"], cwd=self.wt, env=self.env,
-                          timeout=30, entrada=ds.PromptSeguro("x" * 5_000_000))
+            r = ds.correr([sys.executable, "-S", "-c", "pass"], redator=REDATOR, cwd=self.wt,
+                          env=self.env, timeout=30, entrada=ds.PromptSeguro("x" * 5_000_000))
         self.assertEqual(r.codigo, 0)
 
     def com_janela_alargada(self, filho: str, observado: dict) -> mock._patch:
@@ -288,7 +291,7 @@ class MorteDosProcessos(Base):
         vigia = threading.Thread(target=verificar_neto)
         vigia.start()
         with sem_resource_warning(self), self.com_janela_alargada(filho, observado):
-            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=5)
+            r = ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=5)
         vigia.join()
         self.assertFalse(observado["neto_antes_do_job"],
                          "o filho correu código antes de entrar no job")
@@ -303,7 +306,7 @@ class MorteDosProcessos(Base):
         argv, pai, filho = self.arvore("orfao")
         observado: dict = {}
         with sem_resource_warning(self), self.com_janela_alargada(filho, observado):
-            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+            r = ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=30)
         self.assertFalse(observado["neto_antes_do_job"])
         self.assertEqual((r.codigo, r.expirou), (0, False))
         self.assertMortos(*self.pids(pai, filho))
@@ -324,7 +327,7 @@ class MorteDosProcessos(Base):
             return job
         with sem_resource_warning(self), mock.patch.object(ds, "_job_windows", sem_retoma), \
                 self.assertRaisesRegex(ds.ErroInterno, "retoma recusada"):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+            ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=30)
         self.assertMortos(*criados)
         self.assertFalse(Path(pai + ".pid").exists(), "o filho nunca podia ter corrido")
 
@@ -358,7 +361,8 @@ class MorteDosProcessos(Base):
             return verdadeiro(proc)
         with mock.patch.object(ds, "GrupoDeProcessos", interrompido), \
                 self.assertRaises(KeyboardInterrupt):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60, entrada=ds.PromptSeguro("x"))
+            ds.correr(argv, redator=REDATOR, cwd=self.wt,
+                      env=self.env, timeout=60, entrada=ds.PromptSeguro("x"))
         self.assertSemDono(vistos["proc"], pai, filho)
         if os.name == "nt":
             self.assertFalse(vistos["correu"], "o filho correu antes de entrar no job")
@@ -379,7 +383,7 @@ class MorteDosProcessos(Base):
                 self.deixar_entregar_o_sinal()
             return proc
         with mock.patch.object(ds.subprocess, "Popen", popen), self.assertRaises(KeyboardInterrupt):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60)
+            ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=60)
         self.assertSemDono(criados[0], pai, filho)
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
 
@@ -394,7 +398,8 @@ class MorteDosProcessos(Base):
             raise KeyboardInterrupt
         with sem_resource_warning(self), mock.patch.object(ds, "_job_windows", interromper), \
                 self.assertRaises(KeyboardInterrupt):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30, entrada=ds.PromptSeguro("x"))
+            ds.correr(argv, redator=REDATOR, cwd=self.wt,
+                      env=self.env, timeout=30, entrada=ds.PromptSeguro("x"))
         self.assertMortos(*pids)
         self.assertFalse(Path(pai + ".pid").exists() or Path(filho + ".pid").exists(),
                          "o filho nunca podia ter corrido")
@@ -421,7 +426,7 @@ class MorteDosProcessos(Base):
             return job
         with sem_resource_warning(self), mock.patch.object(ds, "_job_windows", com_retoma_interrompida), \
                 self.assertRaises(KeyboardInterrupt):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30)
+            ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=30)
         self.assertMortos(*pids)
         self.assertEqual(fechos, [True], "o job fecha uma vez")
         self.assertFalse(Path(pai + ".pid").exists() or Path(filho + ".pid").exists())
@@ -432,7 +437,7 @@ class MorteDosProcessos(Base):
         falhado = subprocess.CompletedProcess([], 1)
         with sem_resource_warning(self), mock.patch.object(ds.subprocess, "run",
                                                            return_value=falhado):
-            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=1.5)
+            r = ds.correr(argv, redator=REDATOR, cwd=self.wt, env=self.env, timeout=1.5)
         self.assertTrue(r.expirou)
         self.assertMortos(*self.pids(pai, filho))
 
@@ -695,7 +700,11 @@ class Pecas(unittest.TestCase):
                 self.assertNotIn("PRIVATE KEY", texto.replace("chave privada PEM", ""))
                 objetos = [json.loads(linha) for linha in texto.splitlines()]
                 self.assertEqual(objetos[0], json.loads(evento))
-                self.assertEqual(objetos[-1], json.loads(evento))
+                if any("-----END" in linha for linha in linhas):
+                    self.assertEqual(objetos[-1], json.loads(evento))
+                else:
+                    # Uma chave que nunca fecha leva o resto do stream.
+                    self.assertNotIn("feito", "".join(json.dumps(o) for o in objetos[1:]))
                 self.assertNotIn("depois", texto)
 
     def test_fluxo_redigido_apaga_a_chave_repartida_por_eventos_json(self) -> None:
@@ -763,14 +772,18 @@ class Pecas(unittest.TestCase):
                 for linha in corpo:
                     self.assertNotIn(linha, texto)
                 self.assertNotIn("PRIVATE KEY", texto)
-                # O que não traz chave chega intacto: os eventos de permeio e o
-                # resto do stream, hash incluído, mesmo com a chave por fechar.
-                self.assertEqual(objetos[-2:], [json.loads(final)] * 2)
-                for evento in eventos:
-                    if "PRIVATE KEY" not in evento and not any(c in evento for c in corpo):
-                        self.assertIn(json.loads(evento), objetos)
+                if any("-----END" in evento for evento in eventos):
+                    # Depois do terminador volta tudo ao normal, hash incluído.
+                    self.assertEqual(objetos[-2:], [json.loads(final)] * 2)
+                else:
+                    # Uma chave que nunca fecha leva o resto do stream.
+                    self.assertNotIn("6df375acb3c525666166c5fed167cf52", texto)
+                # Os eventos de permeio, com a chave aberta, saem também: nada
+                # se decide pela cara do que lá vem.
+                self.assertNotIn("Get-Content k.pem", texto)
+                self.assertNotIn("estimated_tokens", texto)
                 if eventos[0].startswith('{"type": "user"'):
-                    self.assertIn(ident, texto)
+                    self.assertIn(ident, texto)  # antes do cabeçalho, no mesmo evento
 
     def test_fluxo_redigido_so_grava_eventos_json(self) -> None:
         with tempfile.TemporaryDirectory() as pasta:
@@ -891,28 +904,34 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
                 self.assertSemChave(json.dumps(self.redator.dados({"t": texto})[0]))
                 self.assertSemChave(self.redator.texto(json.dumps({"t": texto})))
 
-    def test_chave_truncada_leva_o_resto_da_sua_unidade_e_so_dela(self) -> None:
+    def test_chave_truncada_leva_tudo_ate_ao_terminador(self) -> None:
         # Num texto (uma unidade), o que vem depois de um cabeçalho sem
         # terminador sai todo, seja qual for a forma; o texto antes fica.
         texto = "\n".join(["antes", "-----BEGIN PRIVATE KEY-----", self.corpo[0], "depois"])
         self.assertEqual(self.redator.texto(texto), f"antes\n{ds.REDIGIDO}")
-        # Numa estrutura, cada texto é uma unidade: o resto da estrutura fica.
-        limpo, _ = self.redator.dados({"a": texto, "b": "seguinte"})
-        self.assertEqual(limpo, {"a": f"antes\n{ds.REDIGIDO}", "b": "seguinte"})
+        # Numa estrutura, a chave continua aberta nos textos seguintes, chaves
+        # dos objetos incluídas, até ao terminador; o JSON continua válido.
+        limpo, aberta = self.redator.dados({"a": texto, "b": "x", "c": "-----END PRIVATE KEY-----\nfim",
+                                            "d": "seguinte"})
+        self.assertFalse(aberta)
+        self.assertEqual(limpo, {"a": f"antes\n{ds.REDIGIDO}", ds.REDIGIDO: f"{ds.REDIGIDO}\nfim",
+                                 "d": "seguinte"})
+        limpo, aberta = self.redator.dados({"a": texto, "b": "seguinte"})
+        self.assertTrue(aberta)
+        self.assertNotIn("seguinte", json.dumps(limpo))
 
-    def test_chave_aberta_nao_engole_hashes_identificadores_nem_urls(self) -> None:
-        # Nas unidades seguintes (os eventos de um stream, os textos de uma
-        # estrutura), só saem as linhas de corpo até ao terminador.
+    def test_depois_do_terminador_volta_tudo_ao_normal(self) -> None:
+        # Com a chave aberta sai tudo, hashes, identificadores e URLs também:
+        # nada se decide pela cara. A perda de evidência pára no terminador.
         intactos = ["feito em 6df375acb3c525666166c5fed167cf52", "toolu_01ABCDEFGHIJKLMNOPQRSTUV",
                     "https://exemplo.invalid/abcdefghijklmnopqrstuvwxyz", "Hash: SHA256 da base"]
-        unidades = ["-----BEGIN PRIVATE KEY-----", self.corpo[0], *intactos, f"2:{self.corpo[1]}"]
+        unidades = ["-----BEGIN PRIVATE KEY-----", self.corpo[0], *intactos,
+                    "-----END PRIVATE KEY-----", *intactos]
         limpo, aberta = self.redator.dados(unidades)
-        self.assertTrue(aberta)
+        self.assertFalse(aberta)
         self.assertSemChave(json.dumps(limpo))
-        self.assertEqual(limpo[2:-1], intactos)
-        # Uma unidade com uma linha de corpo sai inteira: é a continuação de
-        # uma leitura, seja qual for a forma do resto.
-        self.assertEqual(limpo[-1], ds.REDIGIDO)
+        self.assertEqual(limpo[:7], [ds.REDIGIDO] * 7)
+        self.assertEqual(limpo[7:], intactos)
 
     def test_chave_repartida_por_textos_da_estrutura(self) -> None:
         dados = {"inicio": "-----BEGIN PRIVATE KEY-----", "corpo": [self.corpo[0], self.corpo[1]],
@@ -921,8 +940,10 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
         texto = json.dumps(limpo)
         self.assertSemChave(texto.replace(self.corpo[3], ""))
         self.assertFalse(aberta)
-        # Depois do terminador, uma linha de base64 já não é de chave nenhuma.
-        self.assertEqual(limpo["resto"]["depois"], self.corpo[3])
+        # Os nomes "corpo" e "resto" saíram com a chave aberta; depois do
+        # terminador, uma linha de base64 já não é de chave nenhuma.
+        self.assertEqual(limpo[ds.REDIGIDO][ds.REDIGIDO], ds.REDIGIDO)
+        self.assertEqual(limpo[ds.REDIGIDO]["depois"], self.corpo[3])
 
     def test_json_dentro_de_um_texto_e_redigido_na_estrutura(self) -> None:
         # A revisão do Codex é um JSON dentro do `text` de um evento JSON.
@@ -934,8 +955,12 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
         self.assertSemChave(self.redator.texto("evento: " + json.dumps(evento)))
         limpo, _ = self.redator.dados(evento)
         self.assertSemChave(json.dumps(limpo))
-        interna = json.loads(limpo["item"]["text"])  # continua a ser a revisão, em JSON válido
-        self.assertEqual((interna["decision"], interna["tests_assessment"]), ("APPROVE", "ok"))
+        interna = json.loads(limpo["item"]["text"])  # continua JSON válido
+        self.assertEqual(interna["decision"], "APPROVE")  # antes do cabeçalho, fica
+        # Depois da chave truncada a revisão perde os campos: já não cumpre o
+        # esquema, e uma revisão destas nunca aprova nada.
+        self.assertNotIn("tests_assessment", interna)
+        self.assertIsNone(ds.validar_revisao(limpo["item"]["text"])[0])
         # Sem nada a redigir, o texto interno fica tal como veio.
         intacto = {"text": json.dumps({"a": 1}, indent=4)}
         self.assertEqual(self.redator.dados(intacto)[0], intacto)
@@ -1039,7 +1064,7 @@ class FronteiraDeConfianca(unittest.TestCase):
             with self.subTest(forma=forma):
                 limpo = self.redator.texto(conteudo)
                 self.assertSemChave(limpo)
-                self.assertIn("A ler o fim:", limpo)
+                self.assertNotIn("A ler o fim:", limpo)  # tudo o que antecede o terminador
                 self.assertIn("e mais nada.", limpo)
 
     def test_corpo_numa_unidade_seguinte_citado_em_json(self) -> None:
@@ -1055,17 +1080,15 @@ class FronteiraDeConfianca(unittest.TestCase):
             self.assertNotIn(c.replace("/", "\\/"), json.dumps(limpo))
             self.assertNotIn(c[:20], json.dumps(limpo))
         self.assertEqual(limpo[1], ds.REDIGIDO)  # a continuação sai inteira
-        self.assertEqual(limpo[2], unidades[2])
-        # Sem cabeçalho antes, o terminador leva só as linhas de corpo que o
-        # antecedem, encontradas na vista sem escapes e tiradas do original.
+        self.assertEqual(limpo[2], ds.REDIGIDO)  # e o que vier até ao terminador
+        # Sem cabeçalho antes, o terminador leva tudo o que o antecede.
         cauda = "Fim: " + json.dumps({"t": "\n".join(
             [*(f"k.pem:{n}:{c}" for n, c in enumerate(corpo, 2)),
              "k.pem:9:-----END PRIVATE KEY-----"])}).replace("/", "\\/") + " (ok)"
         limpo = self.redator.texto(cauda)
         for c in corpo:
             self.assertNotIn(c[:20], limpo)
-        self.assertTrue(limpo.startswith('Fim: {"t": "k.pem:2:'))
-        self.assertTrue(limpo.endswith(" (ok)"))
+        self.assertEqual(limpo, ds.REDIGIDO + '"} (ok)')
 
     def test_ultima_linha_curta_de_uma_chave_repartida(self) -> None:
         # O caso do reviewer (r5): cabeçalho num evento, a última linha do
@@ -1081,13 +1104,13 @@ class FronteiraDeConfianca(unittest.TestCase):
             gravado = caminho.read_text(encoding="utf-8")
         self.assertNotIn("AQIDBAUG", gravado)
         self.assertIn("4\\tdepois", gravado)  # depois do terminador, tudo volta ao normal
-        # Numerada, uma linha de corpo conta a partir de quatro caracteres
-        # (o base64 vai em grupos de quatro); sem número, a partir de 16.
-        for unidade, sai in (("k.pem:2:AQID", True), ("2\tAQID", True), ("2\tAQI", False),
-                             ("AQIDBAUG", False), ("feito", False)):
+        # Com a chave aberta, qualquer unidade sai inteira, tenha ou não cara
+        # de corpo: nada se decide pela forma.
+        for unidade in ("k.pem:2:AQID", "2\tAQID", "2\tAQI", "AQIDBAUG", "feito"):
             with self.subTest(unidade=unidade):
-                limpo, _ = self.redator.dados(["-----BEGIN PRIVATE KEY-----", unidade])
-                self.assertEqual(limpo[1] == ds.REDIGIDO, sai)
+                limpo, aberta = self.redator.dados(["-----BEGIN PRIVATE KEY-----", unidade])
+                self.assertEqual(limpo[1], ds.REDIGIDO)
+                self.assertTrue(aberta)
 
     def test_cauda_tirada_da_fonte_inteira(self) -> None:
         # Sozinha, a última linha era o corpo de uma chave cujo cabeçalho
@@ -1118,8 +1141,12 @@ class FronteiraDeConfianca(unittest.TestCase):
                      "result": "2\t" + self.corpo[0]}):
                 leitor(json.dumps(evento))
             fluxo.fechar()
-        self.assertEqual(leitor.problemas, [])
-        self.assertNotIn(self.corpo[0], json.dumps(leitor.resultado))
+            gravado = (Path(pasta) / "eventos.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn(self.corpo[0], gravado)
+        # A chave nunca fecha: o result perdeu a forma com o resto do stream,
+        # o leitor não o vê, e o protocolo deixa de se cumprir.
+        self.assertIsNone(leitor.resultado)
+        self.assertIn("0 eventos result", leitor.problemas)
 
     def test_tokens_depois_de_um_escape(self) -> None:
         # Serializado, o `n` de um `\n` cola-se ao token: um `\b` já não o via.
@@ -1168,9 +1195,95 @@ class FronteiraDeConfianca(unittest.TestCase):
 
     def test_so_um_prompt_seguro_chega_a_um_filho(self) -> None:
         with self.assertRaises(ds.ErroInterno):
-            ds.correr([sys.executable, "-S", "-c", "pass"], cwd=Path.cwd(), env=dict(os.environ),
-                      timeout=30, entrada="montado à mão")
+            ds.correr([sys.executable, "-S", "-c", "pass"], redator=REDATOR, cwd=Path.cwd(),
+                      env=dict(os.environ), timeout=30, entrada="montado à mão")
         self.assertNotIsInstance(ds.PromptSeguro("a") + "b", ds.PromptSeguro)
+
+
+class ChavesPelosMarcadores(unittest.TestCase):
+    """O G2 por construção: decidem só os marcadores. Fora deles o corpo não
+    tem forma em que se confie (cada ferramenta, cada citação, cada escape
+    lhe dá outra), por isso nenhuma forma o deixa ficar: com uma chave aberta
+    sai tudo até ao terminador, e um terminador sem cabeçalho leva tudo o que
+    o antecede na sua unidade."""
+
+    def setUp(self) -> None:
+        self.corpo = corpo_de_chave("Mar")
+        self.chave = "\n".join(["-----BEGIN PRIVATE KEY-----", *self.corpo,
+                                "-----END PRIVATE KEY-----"])
+
+    def assertSemCorpo(self, texto: str) -> None:
+        self.assertNotRegex(texto, r"Mar\d\d|Vb6Vb6")
+
+    def test_continuacao_sai_inteira_em_qualquer_forma(self) -> None:
+        # O caso da r6 (JSON citado depois de um rótulo) e outras formas que
+        # nenhuma heurística de linha reconheceria.
+        corpo = self.corpo[0]
+        formas = {
+            "JSON citado depois de um rótulo": "Resultado: " + json.dumps({"texto": corpo}),
+            "a meio de uma frase": f"a chave continua em {corpo} e acaba aqui",
+            "numerada e curta": "k.pem:2:AQID",
+            "curta, sem número": "AQIDBAUG",
+            "com as quebras escapadas": json.dumps("\n".join(self.corpo)),
+            "sem nada de base64": "feito.",
+        }
+        for nome, unidade in formas.items():
+            with self.subTest(nome):
+                limpo, aberta = REDATOR.dados(["1\t-----BEGIN PRIVATE KEY-----", unidade])
+                self.assertEqual(limpo[1], ds.REDIGIDO)
+                self.assertTrue(aberta)
+        # Um documento JSON percorre-se texto a texto, com a chave aberta.
+        limpo, aberta = REDATOR.dados(["-----BEGIN PRIVATE KEY-----", json.dumps(self.corpo)])
+        self.assertEqual(json.loads(limpo[1]), [ds.REDIGIDO] * len(self.corpo))
+        self.assertTrue(aberta)
+
+    def test_terminador_sem_cabecalho_leva_tudo_o_que_o_antecede(self) -> None:
+        corpo = self.corpo[0]
+        for nome, antes in {"curta": "AQIDBAUG", "numerada": f"k.pem:7:{corpo}",
+                            "citada em JSON": 'Resultado: {"texto": "' + corpo,
+                            "a meio de uma frase": f"o fim é {corpo}"}.items():
+            with self.subTest(nome):
+                limpo = REDATOR.texto(f"{antes}\n-----END PRIVATE KEY-----\ndepois")
+                self.assertEqual(limpo, ds.REDIGIDO + "\ndepois")
+        # Desde o marcador anterior, e não desde o início da unidade.
+        limpo = REDATOR.texto(f"antes\n{self.chave}\nentre\nAQIDBAUG\n-----END PRIVATE KEY-----\nfim")
+        self.assertEqual(limpo, f"antes\n{ds.REDIGIDO}{ds.REDIGIDO}\nfim")
+
+    def test_chave_partida_em_qualquer_ponto_de_qualquer_forma(self) -> None:
+        # A chave inteira, em cada forma em que chega a um sink, partida em
+        # duas unidades em cada quebra de linha (real ou escapada): nenhum
+        # pedaço do corpo fica, seja qual for o sítio do corte.
+        for nome, forma in FronteiraDeConfianca.formas(self.chave).items():
+            for corte in [m.end() for m in re.finditer(r"\n|\\n", forma)]:
+                with self.subTest(forma=nome, corte=corte):
+                    limpo, aberta = REDATOR.dados([forma[:corte], forma[corte:]])
+                    self.assertSemCorpo(json.dumps(limpo))
+                    self.assertFalse(aberta)
+
+    def test_chave_que_nunca_fecha_leva_o_resto_do_stream(self) -> None:
+        # O preço da construção, aprovado: o resto do stream perde a forma, o
+        # protocolo deixa de se cumprir e o run fica para decisão humana.
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "eventos.jsonl"
+            fluxo = ds.FluxoRedigido(caminho, REDATOR)
+            leitor = ds.LeitorClaude(fluxo, ds.Consola(io.StringIO(), REDATOR))
+            for evento in (
+                    {"type": "system", "subtype": "init", "session_id": "s"},
+                    {"type": "user", "session_id": "s", "message": {"content": [
+                        {"type": "tool_result", "content": "1\t-----BEGIN PRIVATE KEY-----"}]}},
+                    {"type": "assistant", "session_id": "s", "message": {"content": [
+                        {"type": "text", "text": f"O resto é {self.corpo[0]}"}]}},
+                    {"type": "result", "subtype": "success", "is_error": False,
+                     "session_id": "s", "result": self.corpo[1]}):
+                leitor(json.dumps(evento))
+            fluxo.fechar()
+            gravado = caminho.read_text(encoding="utf-8")
+        self.assertSemCorpo(gravado)
+        [json.loads(linha) for linha in gravado.splitlines()]  # cada linha continua JSON
+        self.assertIsNone(leitor.resultado)
+        self.assertIn("0 eventos result", leitor.problemas)
+        self.assertIn("uma chave privada ficou por fechar: o resto do stream saiu redigido",
+                      leitor.problemas)
 
 
 class InventarioDeSinks(unittest.TestCase):
@@ -1181,6 +1294,9 @@ class InventarioDeSinks(unittest.TestCase):
 
     PERMITIDOS = {
         ("print", "Consola.__call__"),                 # a consola
+        ("write", "SaidaRedigida.write"),              # o stdout e o stderr do processo
+        ("write", "SaidaRedigida.terminar"),
+        ("print_exc", "main"),                         # um defeito: pela SaidaRedigida
         ("write_text", "Registo.gravar"),              # o disco: texto e JSON
         ("open", "FluxoRedigido.__init__"),            # o disco: streams
         ("write", "FluxoRedigido._gravar"),
@@ -1192,7 +1308,8 @@ class InventarioDeSinks(unittest.TestCase):
         ("run", "Git.__call__"),                       # git da allowlist, argv do supervisor
         ("run", "matar_arvore"),                       # taskkill de um pid
     }
-    SINKS = {"print", "write", "write_text", "write_bytes", "writelines", "open", "Popen",
+    SINKS = {"print", "print_exc", "write", "write_text", "write_bytes", "writelines", "open",
+             "Popen",
              "run", "call", "check_call", "check_output", "copy", "copy2", "copyfile", "dump",
              "system", "startfile"}
 
@@ -1215,6 +1332,71 @@ class InventarioDeSinks(unittest.TestCase):
         visitar(arvore, "")
         self.assertEqual(achados - self.PERMITIDOS, set())
         self.assertEqual(self.PERMITIDOS - achados, set(), "a lista tem sítios que já não existem")
+
+
+class SaidaDoProcesso(unittest.TestCase):
+    """O stdout e o stderr do processo são sinks da fronteira (SaidaRedigida):
+    o que lá chega sem passar pela Consola (o erro de uma tarefa que não se
+    lê, um erro do argparse, um traceback inesperado) também sai
+    sanitizado. O caso da r6: um caminho de tarefa com um token, impresso
+    inteiro num FileNotFoundError."""
+
+    TOKEN = "ghp_" + "Z9y8X7w6V5" * 3
+
+    def correr_cli(self, *argumentos: str) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k != ds.MARCA_ATIVO}
+        return subprocess.run([sys.executable, *argumentos], env=env, capture_output=True,
+                              timeout=60, encoding="utf-8", errors="replace")
+
+    def test_erros_antes_do_preflight(self) -> None:
+        with tempfile.TemporaryDirectory() as pasta:
+            casos = {
+                "ficheiro de tarefa que não existe":
+                    ["--ficheiro-tarefa", str(Path(pasta) / f"{self.TOKEN}.md")],
+                "esforço inválido": ["--tarefa", "x", "--esforco-claude", self.TOKEN],
+                "timeout inválido": ["--tarefa", "x", "--timeout-claude", self.TOKEN],
+            }
+            for nome, argumentos in casos.items():
+                with self.subTest(nome):
+                    p = self.correr_cli(ds.__file__, *argumentos)
+                    self.assertEqual(p.returncode, 2, p.stderr)
+                    self.assertNotIn(self.TOKEN[4:], p.stdout + p.stderr)
+                    self.assertIn(ds.REDIGIDO, p.stderr)
+
+    def test_traceback_inesperado(self) -> None:
+        corpo = corpo_de_chave("Tbk")[0]
+        codigo = (f"import sys; sys.path.insert(0, {str(Path(ds.__file__).parent)!r})\n"
+                  "import dev_supervisor as ds\n"
+                  "def rebentar(cfg):\n"
+                  f"    raise RuntimeError('falhou com {self.TOKEN}\\n"
+                  f"-----BEGIN PRIVATE KEY-----\\n{corpo}')\n"
+                  "ds.executar = rebentar\n"
+                  "sys.exit(ds.main(['--tarefa', 'x']))\n")
+        p = self.correr_cli("-c", codigo)
+        self.assertEqual(p.returncode, ds.SAIDA_ABORT, p.stderr)
+        self.assertIn("RuntimeError", p.stderr)  # o traceback sai, mas sanitizado
+        self.assertNotIn(self.TOKEN[4:], p.stderr)
+        self.assertNotIn("Tbk00", p.stderr)
+
+    def test_linha_a_linha_com_a_chave_aberta(self) -> None:
+        destino = io.StringIO()
+        saida = ds.SaidaRedigida(destino, REDATOR)
+        corpo = corpo_de_chave("Ped")[0]
+        for pedaco in ("Erro: gh", f"p_{'A1b2C3d4E5' * 3} aqui\n-----BEGIN PRIV", "ATE KEY-----\n",
+                       corpo[:10], corpo[10:] + "\n", "-----END PRIVATE KEY-----\nfim"):
+            saida.write(pedaco)
+        self.assertNotIn("fim", destino.getvalue())  # o fim de uma linha só sai com ela
+        saida.terminar()
+        self.assertEqual(destino.getvalue(), f"Erro: {ds.REDIGIDO} aqui\n{ds.REDIGIDO}\n"
+                                             f"{ds.REDIGIDO}\n{ds.REDIGIDO}\nfim")
+
+    def test_main_repoe_as_saidas(self) -> None:
+        # Chamado no próprio processo (os testes fazem-no), o main devolve o
+        # stdout e o stderr como os encontrou.
+        antes = sys.stdout, sys.stderr
+        with mock.patch.object(ds, "executar", return_value=0):
+            self.assertEqual(ds.main(["--tarefa", "x"]), 0)
+        self.assertEqual((sys.stdout, sys.stderr), antes)
 
 
 class ChavesNoDiff(unittest.TestCase):
@@ -1241,7 +1423,7 @@ class ChavesNoDiff(unittest.TestCase):
             for nome, texto in depois.items():
                 (repo / nome).write_bytes(texto.encode("utf-8"))
             git(repo, "add", "-A")
-            ler = ds.Git(repo, dict(os.environ))
+            ler = ds.Git(repo, dict(os.environ), REDATOR)
             opcoes = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
             return ler(*opcoes), ler(*opcoes, f"-U{ds.CONTEXTO_INTEIRO}")
 
@@ -1860,14 +2042,17 @@ class FaseClaude(Run):
         # só o stream denuncia o problema, e o run pára antes dos testes.
         casos = {
             "lixo": "1 linhas que não são eventos JSON",
-            "sem-tipo": "1 eventos fora da forma",
-            "tool-use-malformado": "1 eventos fora da forma",
+            "sem-tipo": "1 eventos fora da forma (evento)",
+            "tool-use-malformado": "1 eventos fora da forma (assistant.message.content.tool_use.input)",
+            "texto-que-nao-e-texto": "1 eventos fora da forma (assistant.message.content.text.text)",
             "tipo-desconhecido": "fora do vocabulário: evento evento_novo",
-            "bloco-desconhecido": "fora do vocabulário: bloco tool_use_v2 em assistant",
+            "bloco-desconhecido": "fora do vocabulário: bloco tool_use_v2 em assistant.message.content",
+            "bloco-aninhado-desconhecido": "fora do vocabulário: bloco tool_use_v2 em "
+                                           "user.message.content.tool_result.content",
             "subtipo-desconhecido": "fora do vocabulário: system/subtipo_novo",
             "linha-vazia": "1 linhas que não são eventos JSON",
             "dois-resultados": "2 eventos result",
-            "depois-do-resultado": "1 eventos fora de ordem",
+            "depois-do-resultado": "1 eventos depois do result",
             "trabalho-antes-do-init": "1 eventos fora de ordem",
             "outra-sessao": "2 sessões no mesmo stream",
         }
@@ -2091,21 +2276,28 @@ class FaseCodex(Run):
     def test_stream_do_codex_fora_do_protocolo_nunca_aprova(self) -> None:
         # Todos devolvem uma revisão APPROVE válida e saem com 0.
         casos = {"linha-invalida": "1 linhas que não são eventos JSON",
-                 "falha-depois": "1 turn.failed; sem turn.completed",
-                 "falha-antes": "1 turn.failed",
-                 "sem-conclusao": "sem turn.completed",
-                 "duas-conclusoes": "2 turn.completed; 1 eventos depois do turn.completed",
+                 "falha-depois": "0 eventos turn.completed; 1 eventos turn.failed",
+                 "falha-antes": "1 eventos turn.failed",
+                 "sem-conclusao": "0 eventos turn.completed",
+                 "duas-conclusoes": "2 eventos turn.completed; 1 eventos depois do turn.completed",
                  "mensagem-depois-da-conclusao": "1 eventos depois do turn.completed",
                  "linha-vazia": "1 linhas que não são eventos JSON",
                  "evento-desconhecido": "fora do vocabulário: evento future_event",
                  "item-desconhecido": "fora do vocabulário: item file_change",
-                 "item-malformado": "1 eventos fora da forma"}
+                 "item-malformado": "1 eventos fora da forma (item.completed.agent_message.text)",
+                 # A abertura e a sessão (r6): a mesma gramática do Claude.
+                 "sem-abertura": "0 eventos thread.started; 0 eventos turn.started",
+                 "turno-antes-do-fio": "eventos fora de ordem",
+                 "fio-malformado": "1 eventos fora da forma (thread.started.thread_id)",
+                 "outro-fio": "2 eventos thread.started; 2 eventos turn.started",
+                 "erro-no-stream": "1 eventos error"}
         for cenario, texto in casos.items():
             with self.subTest(cenario=cenario):
                 self.tearDown_parcial()
                 self.env["FAKE_CODEX"] = cenario
-                self.assertHumano(self.correr_run(), f"stream do Codex fora do protocolo ({texto})",
+                self.assertHumano(self.correr_run(), "stream do Codex fora do protocolo (",
                                   codex_corre=True)
+                self.assertIn(texto, self.relatorio())
                 self.assertEqual(self.run_json()["decisao"], "HUMAN")
                 self.assertIn("sem decisão (protocolo inválido)", self.relatorio())
                 self.assertFalse((self.pasta_do_run() / "codex-review.json").exists())
@@ -2351,22 +2543,45 @@ class SegredoNasRespostas(Run):
                 time.sleep(0.05)
         threading.Thread(target=vigiar, daemon=True).start()
 
-    def test_em_sucesso_nos_dois_agentes(self) -> None:
+    def test_chaves_fechadas_nos_dois_agentes_aprova(self) -> None:
+        # Só chaves completas: cada uma sai entre os seus marcadores, e o
+        # stream mantém a forma.
+        c = self.corpo
+        fechadas = self.tmp / "fechadas.txt"
+        fechadas.write_text("\n".join([
+            "Chave completa (grep -n):",
+            "1:-----BEGIN EC PRIVATE KEY-----", f"2:{c[0]}", "3:-----END EC PRIVATE KEY-----",
+            "Chave completa (Select-String):",
+            r"C:\k\k.pem:1:-----BEGIN RSA PRIVATE KEY-----", rf"C:\k\k.pem:2:{c[1]}",
+            r"C:\k\k.pem:3:-----END RSA PRIVATE KEY-----", "E depois disto, nada."]),
+            encoding="utf-8")
+        self.env["FAKE_SEGREDO_RESPOSTA"] = str(fechadas)
         self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
         self.assertSemChave("claude-events.jsonl", "claude-result.json", "codex-events.jsonl",
                             "codex-review.json", "codex-prompt.md", "run.json", "report.md")
         run = self.run_json()
         self.assertEqual(run["revisao"]["decisao"], "APPROVE")
         self.assertIn(ds.REDIGIDO, run["revisao"]["resumo"])
-        self.assertIn(ds.REDIGIDO, self.relatorio())
-        # O que está antes da chave truncada fica; o resto da mensagem, não.
-        self.assertIn("Chave truncada (Select-String):", self.relatorio())
-        self.assertNotIn("Chave truncada (cat):", self.relatorio())
+        self.assertIn("E depois disto, nada.", self.relatorio())
+
+    def test_chave_por_fechar_no_claude(self) -> None:
+        # O preço da construção (aprovado): o resto do stream perde a forma,
+        # o protocolo deixa de se cumprir e o run pára antes dos testes e do
+        # Codex. Nenhum pedaço da chave fica.
+        self.env["FAKE_SEGREDO_EM"] = "claude"
+        self.assertHumano(self.correr_run(), "stream do Claude fora do protocolo")
+        self.assertSemChave("claude-events.jsonl", "run.json", "report.md")
+
+    def test_chave_por_fechar_no_codex(self) -> None:
+        self.env["FAKE_SEGREDO_EM"] = "codex"
+        self.assertHumano(self.correr_run(), "stream do Codex fora do protocolo", codex_corre=True)
+        self.assertSemChave("claude-events.jsonl", "codex-events.jsonl", "codex-prompt.md",
+                            "run.json", "report.md")
 
     def test_com_o_claude_em_erro(self) -> None:
         self.env["FAKE_CLAUDE"] = "erro"
         self.assertHumano(self.correr_run(), "o Claude falhou")
-        self.assertSemChave("claude-events.jsonl", "claude-result.json", "run.json", "report.md")
+        self.assertSemChave("claude-events.jsonl", "run.json", "report.md")
 
     def test_com_o_claude_a_expirar(self) -> None:
         batimento = self.tmp / "batimento"
@@ -2384,20 +2599,20 @@ class SegredoNasRespostas(Run):
         self.assertParou(batimento)
 
     def test_com_o_codex_a_falhar_depois_da_revisao(self) -> None:
-        self.env["FAKE_CODEX"] = "falha-depois-da-revisao"
+        self.env.update(FAKE_CODEX="falha-depois-da-revisao", FAKE_SEGREDO_EM="codex")
         self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
         self.assertSemChave("codex-events.jsonl", "codex-stderr.txt", "run.json", "report.md")
 
     def test_com_o_codex_a_expirar(self) -> None:
         batimento = self.tmp / "batimento"
-        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento), FAKE_SEGREDO_EM="codex")
         self.assertHumano(self.correr_run(timeout_codex=1), "o Codex expirou", codex_corre=True)
         self.assertSemChave("codex-events.jsonl", "run.json", "report.md")
         self.assertParou(batimento)
 
     def test_com_ctrl_c_no_codex(self) -> None:
         batimento = self.tmp / "batimento"
-        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento), FAKE_SEGREDO_EM="codex")
         self.interromper_quando_bater(batimento)
         self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
         self.assertSemChave("codex-events.jsonl", "run.json", "report.md")
@@ -2429,15 +2644,16 @@ class TarefaPelaFronteira(Run):
         self.assertIn('"texto": "k.pem:1:', claude["stdin"])  # a tarefa chegou, sanitizada
         self.assertIn("a tarefa tinha texto com cara de segredo", self.relatorio())
 
-    def test_nome_da_branch_tambem_passa_pela_fronteira(self) -> None:
+    def test_nome_da_branch_com_cara_de_segredo_para_o_run(self) -> None:
+        # Um nome não se redige, recusa-se: o id do run e o título da sessão
+        # derivam-se dele, e uma derivação podia esconder o segredo.
         ramo = "sk-" + "ant-" + "ramo1secreto2"
         git(self.wt, "checkout", "-q", "-b", ramo)
-        self.correr_run()
-        [claude] = self.invocacoes("claude")
-        self.assertNotIn(ramo, " ".join(claude["argv"]))
-        self.assertNotIn(ramo, claude["stdin"])
-        self.assertNotIn(ramo, self.pasta_do_run().name)
-        self.assertNotIn(ramo, self.todo_o_registo())
+        self.assertEqual(self.correr_run(), ds.SAIDA_ABORT, self.saida.getvalue())
+        self.assertIn("a branch: o nome tem texto com cara de segredo", self.saida.getvalue())
+        self.assertEqual(self.invocacoes(), [])
+        self.assertNotIn("ramo1secreto2", self.saida.getvalue())
+        self.assertFalse((self.git_dir() / "dev-supervisor" / "runs").exists())
 
 
 class DerivadosDaFonteSanitizada(Run):
@@ -2479,6 +2695,141 @@ class DerivadosDaFonteSanitizada(Run):
         codigo = self.correr_run(suites=[suite("s", "chave-e-falha-com-novo")])
         self.assertHumano(codigo, "testes por verificar", codex_corre=True)
         self.assertSemCorpo()
+
+
+class PortasDeEntrada(Run):
+    """O G1 por construção: as fontes entram por duas portas, e nada se
+    deriva antes delas. O conteúdo sanitiza-se à entrada (o correr só
+    devolve a saída de um filho sanitizada); um nome com cara de segredo (um
+    caminho alterado, a branch, a worktree, um modelo) recusa-se, antes de
+    alguma coisa se derivar dele."""
+
+    TOKEN = "ghp_" + "Q7w8E9r0T1" * 3
+
+    def assertSemToken(self) -> None:
+        """Nem o token, nem o que dele ficaria numa derivação que lhe tirasse
+        o prefixo, em nenhum sink: a consola, os ficheiros dos runs, o argv e
+        o stdin de cada filho."""
+        cauda = self.TOKEN[4:]
+        textos = {"consola": self.saida.getvalue(),
+                  **{f"{i['papel']} {n}": json.dumps(i) for n, i in enumerate(self.invocacoes())}}
+        runs = self.git_dir() / "dev-supervisor" / "runs"
+        if runs.exists():
+            textos.update({c.as_posix(): c.read_text(encoding="utf-8", errors="replace")
+                           for c in runs.rglob("*") if c.is_file()})
+        for onde, texto in textos.items():
+            with self.subTest(onde=onde):
+                self.assertNotIn(cauda, texto)
+
+    def test_saida_de_um_filho_so_sai_sanitizada(self) -> None:
+        valor = "valor-do-ambiente-secreto"
+        redator = ds.Redator({"MRA_TESTE_TOKEN": valor})
+        corpo = corpo_de_chave("Prc")[0]
+        codigo = ("import sys\n"
+                  f"print('{self.TOKEN} {valor}')\n"
+                  "print('-----BEGIN PRIVATE KEY-----', file=sys.stderr)\n"
+                  f"print('{corpo}', file=sys.stderr)\n")
+        p = ds.correr([sys.executable, "-S", "-c", codigo], redator=redator, cwd=self.wt,
+                      env=self.env, timeout=30)
+        for texto in (p.stdout, p.stderr, p.saida):
+            self.assertNotIn(self.TOKEN[4:], texto)
+            self.assertNotIn(valor, texto)
+            self.assertNotIn("Prc00", texto)
+        self.assertIn(ds.REDIGIDO, p.stdout)
+
+    def test_nome_de_ficheiro_com_segredo_para_antes_de_derivar(self) -> None:
+        # O caso da r6: um ficheiro `ghp_….py` e o seu `test_ghp_….py`. Nada
+        # se deriva deles: nem o diff, nem o stat, nem os testes, nem o Codex.
+        self.env.update(FAKE_CLAUDE="nomeia", FAKE_NOME=self.TOKEN)
+        # Com as suites do repositório (suites=None), um `test_X.py` alterado
+        # traria a sua suite; aqui a derivação nem chega a ser tentada.
+        derivar = mock.patch.object(ds, "suites_por_modulo",
+                                    side_effect=AssertionError("derivou de um nome recusado"))
+        repositorio = mock.patch.object(ds, "suites_do_repositorio",
+                                        return_value=[suite("verde", "verde")])
+        with derivar, repositorio:
+            self.assertHumano(self.correr_run(suites=None),
+                              "2 ficheiros alterados com um nome com cara de segredo")
+        self.assertEqual(self.run_json()["codex_motivo"], "nome de ficheiro com cara de segredo")
+        self.assertEqual(len(self.invocacoes("suite")), 1)  # só a baseline
+        self.assertFalse((self.pasta_do_run() / "diff.patch").exists())
+        self.assertFalse((self.pasta_do_run() / "diffstat.txt").exists())
+        self.assertFalse((self.pasta_do_run() / "testes" / "depois").exists())
+        self.assertSemToken()
+
+    def test_branch_com_segredo_aborta_antes_de_tudo(self) -> None:
+        git(self.wt, "branch", "-m", f"feat/{self.TOKEN}")
+        self.assertEqual(self.correr_run(), ds.SAIDA_ABORT, self.saida.getvalue())
+        self.assertIn("a branch: o nome tem texto com cara de segredo", self.saida.getvalue())
+        self.assertEqual(self.invocacoes(), [])
+        self.assertSemToken()
+
+    def test_modelo_com_segredo_aborta(self) -> None:
+        modelo = "sk-" + "a1B2c3D4e5" * 3
+        self.assertEqual(self.correr_run(modelo_codex=modelo), ds.SAIDA_ABORT)
+        self.assertIn("o modelo do Codex: o nome tem texto com cara de segredo",
+                      self.saida.getvalue())
+        self.assertEqual(self.invocacoes(), [])
+        self.assertNotIn(modelo[3:], self.saida.getvalue())
+
+    def test_worktree_com_segredo_aborta(self) -> None:
+        pasta = self.tmp / self.TOKEN
+        git(self.principal, "worktree", "add", "-q", "-b", "feat/y", str(pasta / "wt"))
+        self.assertEqual(ds.executar(self.cfg(repo=pasta / "wt")), ds.SAIDA_ABORT,
+                         self.saida.getvalue())
+        self.assertIn("o caminho da worktree", self.saida.getvalue())
+        self.assertEqual(self.invocacoes(), [])
+        self.assertNotIn(self.TOKEN[4:], self.saida.getvalue())
+
+    def test_tokens_colados_a_um_sublinhado(self) -> None:
+        # O nome derivado da r6 (`test_` + o nome do ficheiro) já se reconhece.
+        self.assertEqual(REDATOR.texto(f"test_{self.TOKEN}"), f"test_{ds.REDIGIDO}")
+        # Uma letra ou um algarismo antes continua a não fazer um token.
+        self.assertEqual(REDATOR.texto("task-" + "a" * 30), "task-" + "a" * 30)
+
+    def test_valor_do_ambiente_com_varias_linhas(self) -> None:
+        # Num diff, cada linha leva o seu prefixo: cada uma com 8 caracteres
+        # ou mais sai sozinha; as mais curtas não se prometem (§5).
+        redator = ds.Redator({"MRA_TESTE_SECRET": "primeira-linha-secreta\n"
+                                                    "segunda-linha-secreta\ncurta"})
+        self.assertEqual(redator.texto("+primeira-linha-secreta\n+segunda-linha-secreta\n+curta"),
+                         f"+{ds.REDIGIDO}\n+{ds.REDIGIDO}\n+curta")
+
+
+class CanarioEmTodasAsFontes(Run):
+    """O invariante de ponta a ponta: o mesmo canário (um token, um valor do
+    ambiente e uma chave privada completa) em todas as fontes de conteúdo de
+    um run inteiro (a tarefa, o stream e o stderr do Claude, a saída dos
+    testes, o stream e o stderr do Codex) não aparece em nenhum sink:
+    nenhum ficheiro do run, a consola, o argv e o stdin de cada filho."""
+
+    def test_nenhum_sink_ve_o_canario(self) -> None:
+        token = "ghp_" + "C4n4r1o0X9" * 3
+        valor = "valor-canario-do-ambiente"
+        corpo = corpo_de_chave("Can", 3)
+        chave = "\n".join(["-----BEGIN PRIVATE KEY-----", *corpo, "-----END PRIVATE KEY-----"])
+        canario = f"{token} {valor}\n{chave}"
+        ficheiro = self.tmp / "canario.txt"
+        ficheiro.write_text(canario, encoding="utf-8")
+        self.env.update(MRA_CANARIO_TOKEN=valor, FAKE_SEGREDO_RESPOSTA=str(ficheiro),
+                        FAKE_STDERR_SEMPRE=str(ficheiro), FAKE_CANARIO=canario)
+        codigo = self.correr_run(tarefa=f"Tarefa com {canario}",
+                                 suites=[suite("verde", "imprime-canario")])
+        self.assertEqual(codigo, ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        papeis = {i["papel"] for i in self.invocacoes()}
+        self.assertTrue({"claude", "codex", "suite"} <= papeis, papeis)
+        sinks = {"consola": self.saida.getvalue(),
+                 **{f"{i['papel']} {n}": json.dumps(i, ensure_ascii=False)
+                    for n, i in enumerate(self.invocacoes()) if i["papel"] in ("claude", "codex")},
+                 **{c.relative_to(self.pasta_do_run()).as_posix():
+                    c.read_text(encoding="utf-8", errors="replace")
+                    for c in self.pasta_do_run().rglob("*") if c.is_file()}}
+        self.assertTrue({"claude-events.jsonl", "codex-events.jsonl", "claude-stderr.txt",
+                         "codex-stderr.txt", "testes/depois/verde.log"} <= set(sinks), set(sinks))
+        for onde, texto in sinks.items():
+            with self.subTest(onde=onde):
+                for pedaco in (token[4:], valor, "Can00", "Can01", "Can02", "BEGIN PRIVATE KEY"):
+                    self.assertNotIn(pedaco, texto)
 
 
 class EvidenciaCompleta(Run):
@@ -2659,23 +3010,38 @@ class SaidaReal(unittest.TestCase):
         aprova = json.dumps({"type": "item.completed", "item": {
             "type": "agent_message", "text": "{}"}})
         concluido, falhado = '{"type": "turn.completed"}', '{"type": "turn.failed"}'
+        abertura = ['{"type": "thread.started", "thread_id": "t"}', '{"type": "turn.started"}']
+        ordem = "eventos fora de ordem (trabalho antes da abertura, ou a abertura repetida ou trocada)"
         casos = {
-            "normal": ([aprova, concluido], []),
-            "linha inválida": (["lixo", aprova, concluido], ["1 linhas que não são eventos JSON"]),
-            "JSON que não é evento": (["12345", "[]", aprova, concluido],
+            "normal": ([*abertura, aprova, concluido], []),
+            "linha inválida": ([*abertura, "lixo", aprova, concluido],
+                               ["1 linhas que não são eventos JSON"]),
+            "JSON que não é evento": ([*abertura, "12345", "[]", aprova, concluido],
                                       ["2 linhas que não são eventos JSON"]),
-            "turn.failed": ([aprova, falhado, concluido], ["1 turn.failed"]),
-            "mensagem depois da falha": ([falhado, aprova], ["1 turn.failed", "sem turn.completed"]),
-            "sem conclusão": ([aprova], ["sem turn.completed"]),
-            "duas conclusões": ([aprova, concluido, concluido],
-                                ["2 turn.completed", "1 eventos depois do turn.completed"]),
-            "mensagem depois da conclusão": ([concluido, aprova],
+            "turn.failed": ([*abertura, aprova, falhado, concluido], ["1 eventos turn.failed"]),
+            "mensagem depois da falha": ([*abertura, falhado, aprova],
+                                         ["0 eventos turn.completed", "1 eventos turn.failed"]),
+            "sem conclusão": ([*abertura, aprova], ["0 eventos turn.completed"]),
+            "duas conclusões": ([*abertura, aprova, concluido, concluido],
+                                ["2 eventos turn.completed", "1 eventos depois do turn.completed"]),
+            "mensagem depois da conclusão": ([*abertura, concluido, aprova],
                                              ["1 eventos depois do turn.completed"]),
-            "linha vazia": (["", aprova, concluido], ["1 linhas que não são eventos JSON"]),
-            "tipo desconhecido": (['{"type": "future_event"}', aprova, concluido],
+            "linha vazia": ([*abertura, "", aprova, concluido], ["1 linhas que não são eventos JSON"]),
+            "tipo desconhecido": ([*abertura, '{"type": "future_event"}', aprova, concluido],
                                   ["fora do vocabulário: evento future_event"]),
-            "item sem texto": (['{"type": "item.completed", "item": {"type": "agent_message"}}',
-                                aprova, concluido], ["1 eventos fora da forma"]),
+            "item sem texto": ([*abertura, '{"type": "item.completed", "item": '
+                                '{"type": "agent_message"}}', aprova, concluido],
+                               ["1 eventos fora da forma (item.completed.agent_message.text)"]),
+            # A abertura e a sessão (r6).
+            "sem abertura": ([aprova, concluido], ["0 eventos thread.started",
+                                                   "0 eventos turn.started", f"2 {ordem}"]),
+            "duas sessões": ([*abertura, aprova, '{"type": "thread.started", "thread_id": "u"}',
+                              concluido],
+                             ["2 eventos thread.started", f"1 {ordem}", "2 sessões no mesmo stream"]),
+            "sessão que não é texto": (['{"type": "thread.started", "thread_id": []}', abertura[1],
+                                        aprova, concluido],
+                                       ["1 eventos fora da forma (thread.started.thread_id)",
+                                        "0 eventos thread.started", f"3 {ordem}"]),
         }
         for nome, (linhas, problemas) in casos.items():
             with self.subTest(nome), tempfile.TemporaryDirectory() as pasta:
@@ -2689,6 +3055,118 @@ class SaidaReal(unittest.TestCase):
     def test_revisao_do_codex(self) -> None:
         revisao, erro = ds.validar_revisao((self.REAL / "codex-review.json").read_text(encoding="utf-8"))
         self.assertEqual((revisao.decisao, erro), ("HUMAN", ""))
+
+
+class GramaticaComum(unittest.TestCase):
+    """O G10 por construção: as regras são do Protocolo e as mesmas para os
+    dois agentes, e o que muda entre eles são só os dados da Gramatica. Cada
+    mutação de um stream real íntegro dá o mesmo problema nos dois; a forma
+    e o vocabulário conferem-se em toda a profundidade."""
+
+    REAL = Path(__file__).resolve().parent / "testdata" / "real"
+    AGENTES = {"claude": (ds.LeitorClaude, ds.GRAMATICA_CLAUDE, "claude-smoke.jsonl", "session_id"),
+               "codex": (ds.LeitorCodex, ds.GRAMATICA_CODEX, "codex-smoke.jsonl", "thread_id")}
+
+    @staticmethod
+    def problemas(leitor_cls, linhas: list[str]) -> list[str]:
+        with tempfile.TemporaryDirectory() as pasta:
+            fluxo = ds.FluxoRedigido(Path(pasta) / "eventos.jsonl", REDATOR)
+            leitor = leitor_cls(fluxo, ds.Consola(io.StringIO(), REDATOR))
+            for linha in linhas:
+                leitor(linha)
+            fluxo.fechar()
+        return leitor.problemas
+
+    def test_as_mesmas_regras_nos_dois_agentes(self) -> None:
+        for agente, (leitor_cls, g, ficheiro, campo) in self.AGENTES.items():
+            linhas = (self.REAL / ficheiro).read_text(encoding="utf-8").splitlines()
+            eventos = [json.loads(linha) for linha in linhas]
+            etapas = [g.etapa(e) for e in eventos]
+            abertura = [etapas.index(e) for e in g.abertura]
+            fim = etapas.index(g.conclusao)
+            trabalho = next(i for i, e in enumerate(etapas) if e in g.trabalho and e != g.conclusao)
+            sessao = next(i for i, e in enumerate(eventos) if campo in e)
+            outra = json.dumps(dict(eventos[sessao], **{campo: "outra-sessao"}))
+            mutacoes = {
+                "sem a abertura": ([l for i, l in enumerate(linhas) if i not in abertura],
+                                   f"0 eventos {g.abertura[0]}"),
+                "a abertura repetida": (linhas[:fim] + [linhas[abertura[0]]] + linhas[fim:],
+                                        f"2 eventos {g.abertura[0]}"),
+                "trabalho antes da abertura": ([linhas[trabalho]] + linhas, "eventos fora de ordem"),
+                "sem a conclusão": (linhas[:fim] + linhas[fim + 1:], f"0 eventos {g.conclusao}"),
+                "a conclusão repetida": (linhas + [linhas[fim]], f"2 eventos {g.conclusao}"),
+                "um evento depois da conclusão": (linhas + [linhas[trabalho]],
+                                                  f"1 eventos depois do {g.conclusao}"),
+                "outra sessão": (linhas[:fim] + [outra] + linhas[fim:], "2 sessões no mesmo stream"),
+                "uma linha vazia": (linhas[:1] + [""] + linhas[1:],
+                                    "1 linhas que não são eventos JSON"),
+                "um evento sem tipo": (linhas[:fim] + ['{"x": 1}'] + linhas[fim:],
+                                       "1 eventos fora da forma (evento)"),
+                "um tipo desconhecido": (linhas[:fim] + ['{"type": "evento_novo"}'] + linhas[fim:],
+                                         "fora do vocabulário: evento evento_novo"),
+            }
+            with self.subTest(agente=agente, mutacao="nenhuma"):
+                self.assertEqual(self.problemas(leitor_cls, linhas), [])
+            for nome, (mutado, problema) in mutacoes.items():
+                with self.subTest(agente=agente, mutacao=nome):
+                    self.assertIn(problema, "; ".join(self.problemas(leitor_cls, mutado)))
+
+    def test_forma_e_vocabulario_em_toda_a_profundidade(self) -> None:
+        # Os casos da r6 e os vizinhos: um campo de conteúdo com outro tipo,
+        # um bloco desconhecido dentro de um tool_result, um bloco no sítio
+        # errado, um bool que não é bool.
+        claude = {
+            "texto que não é texto": ({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": 42}]}}, ("forma", "assistant.message.content.text.text")),
+            "bloco desconhecido dentro de um tool_result": ({"type": "user", "message": {"content": [
+                {"type": "tool_result", "content": [{"type": "tool_use_v2", "name": "Bash"}]}]}},
+                ("vocabulário", "bloco tool_use_v2 em user.message.content.tool_result.content")),
+            "texto aninhado que não é texto": ({"type": "user", "message": {"content": [
+                {"type": "tool_result", "content": [{"type": "text", "text": None}]}]}},
+                ("forma", "user.message.content.tool_result.content.text.text")),
+            "tool_result numa mensagem do assistente": ({"type": "assistant", "message": {"content": [
+                {"type": "tool_result", "content": "x"}]}},
+                ("vocabulário", "bloco tool_result em assistant.message.content")),
+            "tool_use numa mensagem do utilizador": ({"type": "user", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {}}]}},
+                ("vocabulário", "bloco tool_use em user.message.content")),
+            "conteúdo do assistente em texto": ({"type": "assistant", "message": {"content": "olá"}},
+                                                ("forma", "assistant.message.content")),
+            "mensagem de outro tipo": ({"type": "assistant", "message": {"type": "outra",
+                                                                         "content": []}},
+                                       ("forma", "assistant.message")),
+            "is_error que não é bool": ({"type": "result", "subtype": "success", "is_error": 0,
+                                         "result": "x"}, ("forma", "result.is_error")),
+            "sessão que não é texto": ({"type": "rate_limit_event", "session_id": 7},
+                                       ("forma", "evento")),
+        }
+        for nome, (evento, problema) in claude.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_claude(evento), problema)
+        codex = {
+            "sessão que não é texto": ({"type": "thread.started", "thread_id": []},
+                                       ("forma", "thread.started.thread_id")),
+            "sessão em falta": ({"type": "thread.started"}, ("forma", "thread.started.thread_id")),
+            "comando que não é texto": ({"type": "item.started", "item": {
+                "type": "command_execution", "command": ["git"]}},
+                ("forma", "item.started.command_execution.command")),
+            "item desconhecido": ({"type": "item.completed", "item": {"type": "file_change"}},
+                                  ("vocabulário", "item file_change")),
+        }
+        for nome, (evento, problema) in codex.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_codex(evento), problema)
+        # O que os CLIs reais emitem passa, com os campos livres que trazem.
+        self.assertIsNone(ds._conferir_claude({
+            "type": "user", "session_id": "s", "parent_tool_use_id": None,
+            "tool_use_result": {"type": "text", "file": {"filePath": "a.py"}},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": "1\tx", "is_error": False}]}}))
+        self.assertIsNone(ds._conferir_claude({
+            "type": "assistant", "session_id": "s", "wire_tool_inputs": {"t": {"type": "py"}},
+            "message": {"type": "message", "content": [
+                {"type": "tool_use", "id": "t", "name": "Grep", "caller": {"type": "direct"},
+                 "input": {"pattern": "x", "type": "py"}}]}}))
 
 
 class Smoke(Run):
@@ -2817,6 +3295,7 @@ class WrapperPowerShell(unittest.TestCase):
         p = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                             "-File", str(script)], env={**self.env, **env},
                            capture_output=True, timeout=120)
+        self.consola = (p.stdout + p.stderr).decode("utf-8", errors="replace")
         return p.returncode
 
     def recebido(self) -> dict:
@@ -2845,6 +3324,24 @@ class WrapperPowerShell(unittest.TestCase):
         self.assertIsNone(r["stdin"])
         self.assertEqual(self.wrapper("-Smoke"), 0)
         self.assertIn("--smoke", self.recebido()["argv"])
+
+    def test_nunca_mostra_um_valor_recebido(self) -> None:
+        # A consola é um sink e só o Python a sanitiza: nem um argumento
+        # recusado, nem um ficheiro de tarefa que não existe aparecem aqui.
+        token = "ghp_" + "P5s4W3r2Q1" * 3
+        self.assertNotEqual(self.wrapper(f"\"x\" -ModeloClaude 'a`\"{token}'"), 0)
+        self.assertIn("aspas", self.consola)
+        self.assertNotIn(token[4:], self.consola)
+        # Uma tarefa sem aspas, partida em palavras: o PowerShell citava-as.
+        self.assertEqual(self.wrapper(f"Faz isto com {token}"), 2)
+        self.assertIn("Argumentos a mais", self.consola)
+        self.assertNotIn(token[4:], self.consola)
+        self.assertFalse(self.registo.exists(), "o Python não podia ter corrido")
+        ficheiro = self.tmp / f"{token}.md"
+        self.assertEqual(self.wrapper(f'-FicheiroTarefa "{ficheiro}"', FAKE_PS_CODIGO="2"), 2)
+        self.assertNotIn(token[4:], self.consola)
+        r = self.recebido()  # o caminho segue absoluto para o Python, que o lê e o explica
+        self.assertEqual(r["argv"][r["argv"].index("--ficheiro-tarefa") + 1], str(ficheiro))
 
     def test_ctrl_c_espera_pela_limpeza_do_python(self) -> None:
         # Numa consola própria e escondida, sem herdar o "ignorar Ctrl+C" de

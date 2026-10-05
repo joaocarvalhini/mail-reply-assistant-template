@@ -45,11 +45,22 @@ def imprimir_pem_fisico(papel: str) -> None:
             print(linha, flush=True)
 
 
-def segredo_na_resposta() -> str:
+def segredo_na_resposta(papel: str) -> str:
     """O texto de FAKE_SEGREDO_RESPOSTA (um ficheiro), que o agente põe nas
-    suas mensagens: chaves privadas com os prefixos das ferramentas."""
+    suas mensagens: chaves privadas com os prefixos das ferramentas. Só no
+    agente que FAKE_SEGREDO_EM escolher (claude, codex; por omissão, os dois)."""
     origem = os.environ.get("FAKE_SEGREDO_RESPOSTA")
-    return Path(origem).read_text(encoding="utf-8") if origem else ""
+    if not origem or os.environ.get("FAKE_SEGREDO_EM", papel) != papel:
+        return ""
+    return Path(origem).read_text(encoding="utf-8")
+
+
+def stderr_sempre() -> None:
+    """Se FAKE_STDERR_SEMPRE apontar para um ficheiro, despeja-o no stderr,
+    num run normal: o que um CLI escreve no stderr enquanto trabalha."""
+    origem = os.environ.get("FAKE_STDERR_SEMPRE")
+    if origem:
+        print(Path(origem).read_text(encoding="utf-8"), file=sys.stderr, flush=True)
 
 
 def stderr_falso() -> None:
@@ -130,7 +141,12 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
         alvo = aqui / os.environ["FAKE_ALVO"]
         with open(alvo, "a", encoding="utf-8", newline="") as f:
             f.write(Path(os.environ["FAKE_ACRESCENTO"]).read_text(encoding="utf-8"))
-    segredo = segredo_na_resposta()
+    if cenario == "nomeia":
+        # Um ficheiro e o seu teste com o nome que o FAKE_NOME der.
+        nome = os.environ["FAKE_NOME"]
+        (aqui / f"{nome}.py").write_text("x = 1\n", encoding="utf-8")
+        (aqui / f"test_{nome}.py").write_text("import unittest\n", encoding="utf-8")
+    segredo = segredo_na_resposta("claude")
     if segredo:
         texto += "\n" + segredo
     return texto, negacoes
@@ -187,11 +203,17 @@ def claude(argv: list[str]) -> int:
             {"type": "tool_use_v2", "name": "Bash", "input": {"command": "git push"}}]}})
     if cenario == "subtipo-desconhecido":
         emitir({"type": "system", "subtype": "subtipo_novo", "session_id": "sessao-falsa"})
-    if segredo_na_resposta():
+    if cenario == "texto-que-nao-e-texto":
+        emitir({"type": "assistant", "message": {"content": [{"type": "text", "text": 42}]}})
+    if cenario == "bloco-aninhado-desconhecido":
+        emitir({"type": "user", "message": {"content": [{"type": "tool_result", "content": [
+            {"type": "tool_use_v2", "name": "Bash", "input": {"command": "git push"}}]}]}})
+    stderr_sempre()
+    if segredo_na_resposta("claude"):
         # Uma mensagem a meio do trabalho: chega ao stream mesmo que o run
         # expire ou seja cancelado antes do resultado.
         emitir({"type": "assistant", "message": {"content": [
-            {"type": "text", "text": "A ler a chave:\n" + segredo_na_resposta()}]}})
+            {"type": "text", "text": "A ler a chave:\n" + segredo_na_resposta("claude")}]}})
     if cenario == "lento-com-neto":
         # Um neto que bate até ser morto, como um shell lançado pelo claude.
         subprocess.Popen([sys.executable, "-S", str(Path(__file__).resolve()), "folha",
@@ -266,7 +288,15 @@ def codex(argv: list[str]) -> int:
         return 0
     entrada = sys.stdin.read()
     registar("codex", argv, entrada)
-    emitir({"type": "thread.started"})
+    # A abertura do `codex exec --json`: a sessão e o turno, por esta ordem.
+    if cenario == "turno-antes-do-fio":
+        emitir({"type": "turn.started"})
+    if cenario != "sem-abertura":
+        emitir({"type": "thread.started", "thread_id": "fio-falso"})
+    if cenario not in ("sem-abertura", "turno-antes-do-fio"):
+        emitir({"type": "turn.started"})
+    if cenario == "fio-malformado":
+        emitir({"type": "thread.started", "thread_id": ["fio-falso"]})
     imprimir_pem_fisico("codex")
     if cenario != "sem-resposta":
         emitir({"type": "item.completed", "item": {"type": "agent_message",
@@ -278,11 +308,12 @@ def codex(argv: list[str]) -> int:
     if cenario == "lento-com-segredo":
         emitir({"type": "item.completed", "item": {"type": "agent_message",
                                                    "text": f"rascunho com {segredo}"}})
-    if segredo_na_resposta():
+    stderr_sempre()
+    if segredo_na_resposta("codex"):
         # Um rascunho da revisão, já em JSON, com a chave dentro: JSON num
         # texto de um evento JSON.
         emitir({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(
-            {"decision": "REVISE", "summary": "Rascunho:\n" + segredo_na_resposta()})}})
+            {"decision": "REVISE", "summary": "Rascunho:\n" + segredo_na_resposta("codex")})}})
     if cenario in ("lento", "lento-com-segredo"):
         esperar_muito()
         return 0
@@ -319,15 +350,21 @@ def codex(argv: list[str]) -> int:
         revisao.update(decision="REVISE")
     elif cenario == "approve-com-segredo":
         revisao.update(summary=f"Cumpre a tarefa; vi {segredo} num ficheiro.")
-    if segredo_na_resposta():
-        revisao.update(summary=revisao["summary"] + "\n" + segredo_na_resposta(),
-                       tests_assessment="Verdes. A saída mostrava:\n" + segredo_na_resposta())
+    if segredo_na_resposta("codex"):
+        revisao.update(summary=revisao["summary"] + "\n" + segredo_na_resposta("codex"),
+                       tests_assessment="Verdes. A saída mostrava:\n" + segredo_na_resposta("codex"))
     # Violações de protocolo com uma revisão APPROVE válida e saída 0: só o
     # stream denuncia o problema.
     if cenario == "falha-antes":
         emitir({"type": "turn.failed", "error": {"message": "stream interrompido"}})
     if cenario == "linha-invalida":
         print("aviso fora do protocolo", flush=True)
+    if cenario == "erro-no-stream":
+        emitir({"type": "error", "message": "stream interrompido; a retomar"})
+    if cenario == "outro-fio":
+        # Uma segunda sessão no mesmo stream, antes da revisão.
+        emitir({"type": "thread.started", "thread_id": "outro-fio"})
+        emitir({"type": "turn.started"})
     if cenario != "sem-resposta":
         texto = "isto não é json" if cenario == "invalido" else json.dumps(revisao, ensure_ascii=False)
         emitir({"type": "item.completed", "item": {"type": "agent_message", "text": texto}})
@@ -389,6 +426,9 @@ def suite(comportamento: str) -> int:
         print("-----BEGIN PRIVATE KEY-----", file=sys.stderr)
         print("FAIL: " + os.environ["FAKE_CORPO"], file=sys.stderr)
         return 1
+    if comportamento == "imprime-canario":
+        print(os.environ["FAKE_CANARIO"])
+        print(os.environ["FAKE_CANARIO"], file=sys.stderr)
     if comportamento == "falha-velha":
         print("FAIL: test_velho (m.C.test_velho)", file=sys.stderr)
         return 1
