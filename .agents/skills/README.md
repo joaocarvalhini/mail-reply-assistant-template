@@ -131,8 +131,11 @@ fora desta branch). O `classificar.py` pede-os sempre que a alteração toca em
     forma das suites e sondas semânticas (AGENTS.md é sensível, `.env` nunca se
     versiona).
   - **Fail-closed.** Import falhado, contrato quebrado, ou exceção ou valor
-    fora do contrato em uso (incluindo `testes_retirados`) dão
-    `governanca_desconhecida`, high e HUMAN, e nenhuma porta.
+    fora do contrato em uso dão `governanca_desconhecida`, high e HUMAN, e
+    nenhuma porta. Os retornos são verificados pelo tipo, não pela
+    «verdade» do valor: `caminho_sensivel` só aceita `True` ou `False` reais;
+    `caminhos_sensiveis` e `testes_retirados`, listas de textos; as suites
+    escolhidas, a forma esperada.
   - `checks.porta` é a seleção real do Supervisor.
   - Uma fronteira pública e pura no Supervisor é trabalho futuro e não é desta
     branch.

@@ -258,8 +258,14 @@ def porta_do_supervisor(sup: ModuleType, raiz: Path, caminhos: list[str]) -> lis
     as escolhe (selecionar_suites com a lista do repositório)."""
     ctx = SimpleNamespace(suites=sup.suites_do_repositorio("python"),
                           cfg=SimpleNamespace(suites=None), raiz=raiz)
+    escolhidas = sup.selecionar_suites(ctx, caminhos)
+    if not isinstance(escolhidas, list):
+        raise TypeError("selecionar_suites não devolveu uma lista")
     saida = []
-    for x in sup.selecionar_suites(ctx, caminhos):
+    for x in escolhidas:
+        if not (isinstance(x.nome, str) and isinstance(x.argv, list) and all(isinstance(a, str) for a in x.argv)
+                and isinstance(x.pasta, str) and isinstance(x.env, dict)):
+            raise TypeError(f"suite fora do formato: {getattr(x, 'nome', '?')!r}")
         argv = _argv_portatil(x.argv)
         saida.append({"nome": x.nome, "argv": argv, "cwd": x.pasta, "env": dict(x.env),
                       "humano": _humano(argv, dict(x.env))})
@@ -628,9 +634,18 @@ def classificar(caminhos: list[str], raiz: Path, regras: list[dict], *, diff: st
     if sup is not None:
         try:
             sensiveis = sup.caminhos_sensiveis(caminhos)
-            proibidos = [c for c in caminhos if sup.caminho_sensivel(c) is True]
-            if not (isinstance(sensiveis, list) and set(sensiveis) <= set(caminhos)):
+            if not (isinstance(sensiveis, list) and all(isinstance(x, str) for x in sensiveis)
+                    and set(sensiveis) <= set(caminhos)):
                 raise TypeError("caminhos_sensiveis devolveu algo fora dos caminhos dados")
+            proibidos = []
+            for c in caminhos:
+                veredito = sup.caminho_sensivel(c)
+                # Só True/False reais: "false", 0, None ou outro objeto não são um
+                # «não» — são um contrato que já não se pode confiar.
+                if type(veredito) is not bool:
+                    raise TypeError(f"caminho_sensivel({c!r}) devolveu {type(veredito).__name__}, não bool")
+                if veredito:
+                    proibidos.append(c)
             porta = porta_do_supervisor(sup, raiz, caminhos)
             if diff is not None:
                 retirados = sup.testes_retirados(diff)

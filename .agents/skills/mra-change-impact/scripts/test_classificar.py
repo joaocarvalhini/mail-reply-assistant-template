@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
@@ -448,6 +449,42 @@ class Oraculo(unittest.TestCase):
         self.assertEqual((r["risco"], r["humano"], r["checks"]["porta"]), ("high", True, None))
         self.assertTrue(any(m.startswith("governanca_desconhecida") for m in r["motivos"]))
 
+    def test_caminho_sensivel_so_aceita_bool_real(self):
+        """M1: um retorno não booleano nunca é lido como «não sensível»."""
+        class Falso:
+            def __init__(self, valor):
+                self.valor = valor
+
+            def __getattr__(self, nome):
+                return getattr(SUP, nome)
+
+            def caminho_sensivel(self, caminho):
+                return self.valor
+        for valor, aceite in ((True, True), (False, True), ("false", False), ("true", False), (0, False),
+                              (1, False), (None, False), (object(), False)):
+            with self.subTest(valor=valor):
+                r = classificar("docs/README.md", sup=Falso(valor))
+                governanca = any(m.startswith("governanca_desconhecida") for m in r["motivos"])
+                if aceite:
+                    self.assertFalse(governanca)
+                    self.assertIsNotNone(r["checks"]["porta"])
+                    self.assertEqual(r["risco"], "critical" if valor else "low")
+                else:
+                    self.assertTrue(governanca)
+                    self.assertEqual((r["risco"], r["humano"], r["checks"]["porta"]), ("high", True, None))
+                    self.assertTrue(any("não bool" in m for m in r["motivos"]))
+
+    def test_suites_da_porta_fora_do_formato(self):
+        class Falso:
+            def __getattr__(self, nome):
+                return getattr(SUP, nome)
+
+            def selecionar_suites(self, ctx, ficheiros):
+                return [SimpleNamespace(nome="x", argv="python -m unittest", pasta=".", env={})]
+        r = classificar("docs/README.md", sup=Falso())
+        self.assertEqual((r["risco"], r["humano"], r["checks"]["porta"]), ("high", True, None))
+        self.assertTrue(any("suite fora do formato" in m for m in r["motivos"]))
+
     def test_valores_fora_do_contrato_em_uso(self):
         class Falso:
             def __init__(self, campo, valor):
@@ -461,8 +498,8 @@ class Oraculo(unittest.TestCase):
 
             def testes_retirados(self, diff):
                 return self.valor if self.campo == "retirados" else SUP.testes_retirados(diff)
-        for campo, valor in (("sensiveis", ["outro.py"]), ("sensiveis", None), ("retirados", "texto"),
-                             ("retirados", [1])):
+        for campo, valor in (("sensiveis", ["outro.py"]), ("sensiveis", None), ("sensiveis", [1]),
+                             ("retirados", "texto"), ("retirados", [1])):
             with self.subTest(campo=campo, valor=valor):
                 r = classificar("docs/README.md", diff="", sup=Falso(campo, valor))
                 self.assertEqual((r["risco"], r["humano"]), ("high", True))
