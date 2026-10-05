@@ -68,7 +68,9 @@ O preflight falha fechado (saída 30) quando:
   principal e não uma worktree ligada;
 - a branch é `main`, `master` ou `deploy/*`, ou o HEAD está destacado;
 - a árvore não está limpa, há um merge/rebase/cherry-pick a meio, ou outro run
-  tem o trinco da worktree;
+  tem o trinco da worktree (um trinco cujo processo já não existe, deixado por
+  um run que morreu, sai sozinho com um alerta; um que não se prove órfão,
+  com um pid vivo ou ilegível, continua a abortar);
 - há ficheiros sensíveis na worktree, versionados, novos ou ignorados, a
   qualquer profundidade (menos dentro de `node_modules/`, `.venv/` e
   `__pycache__/`): `.env`, `.env.*` (menos `.env.example`), `.dev.vars`,
@@ -167,6 +169,27 @@ Durante o run:
   mata; se a entrada falhar, o filho morre ainda parado antes de o erro
   seguir.
   O que um filho deixe em segundo plano ao sair morre também.
+
+## Ledger (V0.5)
+
+Cada run deixa uma linha em `<git-dir comum>/dev-supervisor/ledger.jsonl`,
+fora das worktrees (sobrevive a `git worktree remove`): a decisão, a duração
+de cada fase, os modelos, os tokens de cada agente, os findings por
+severidade, as imposições e o motivo de uma decisão humana. Só métricas e
+nomes, nunca o texto da tarefa, e pela mesma fronteira que o resto.
+
+```powershell
+.\tools\dev-supervisor.ps1 "Descrição" -Classe bug -IdTarefa T12   # agrupa os runs de uma tarefa
+.\tools\dev-supervisor.ps1 -Ledger                                  # o resumo das métricas
+python tools\dev_supervisor.py --anotar T12 --desfecho integrado --intervencoes 0
+```
+
+A anotação diz o que só um humano sabe: o desfecho (integrado, rejeitado,
+retrabalho), as intervenções de coordenação entre o input e a decisão final,
+os gates necessários e desnecessários, o contexto colado à mão e os defeitos
+descobertos depois. É daí que saem as métricas do roadmap (§3): a ICT, os
+falsos HUMAN e as regressões escapadas. Vale a anotação mais recente de cada
+tarefa.
 
 ## Custo
 

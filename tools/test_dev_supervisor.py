@@ -1305,6 +1305,8 @@ class InventarioDeSinks(unittest.TestCase):
         ("open", "Trinco.__enter__"),                  # o pid do trinco
         ("write", "Trinco.__enter__"),
         ("copyfile", "promover_objetos"),              # objetos git que passaram a guarda
+        ("open", "Ledger.acrescentar"),                # o ledger: uma linha por run e anotação
+        ("write", "Ledger.acrescentar"),
         ("run", "Git.__call__"),                       # git da allowlist, argv do supervisor
         ("run", "matar_arvore"),                       # taskkill de um pid
     }
@@ -1711,7 +1713,8 @@ class Preflight(Base):
         self.assertEqual(self.correr(), 0, self.saida.getvalue())
 
     def test_recusa_trinco_existente(self) -> None:
-        (self.git_dir() / "dev-supervisor.lock").write_text("1", encoding="utf-8")
+        # Um pid vivo (o deste processo): o trinco não se prova órfão.
+        (self.git_dir() / "dev-supervisor.lock").write_text(str(os.getpid()), encoding="utf-8")
         self.assertAborta(self.correr(), "outro run")
 
     def test_recusa_correr_dentro_de_outro_supervisor(self) -> None:
@@ -3030,6 +3033,160 @@ class LeitorAtrasadoNoRun(Run):
         codigo = self.correr_com_o_leitor_preso(ds.LeitorClaude, "result")
         self.assertHumano(codigo, "o stream não acabou de ser lido no prazo")
         self.assertEqual(self.run_json()["decisao"], "HUMAN")
+
+
+class LedgerDosRuns(Run):
+    """V0.5: cada run deixa uma linha no ledger do git-dir comum, com
+    métricas e nomes e nunca o texto da tarefa, em todos os desfechos; o
+    ledger sobrevive à remoção da worktree e recebe as anotações humanas."""
+
+    def ledger(self) -> ds.Ledger:
+        return ds.Ledger(self.principal / ".git", ds.Redator({}))
+
+    def runs(self) -> list[dict]:
+        return [e for e in self.ledger().ler() if e["tipo"] == "run"]
+
+    def test_um_run_aprovado_fica_com_as_metricas(self) -> None:
+        self.assertEqual(self.correr_run(classe="teste", id_tarefa="T01"),
+                         ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        [run] = self.runs()
+        self.assertEqual((run["decisao"], run["tarefa"], run["classe"], run["baseline"]),
+                         ("APPROVE", "T01", "teste", "verde"))
+        self.assertEqual(run["id"], self.pasta_do_run().name)
+        self.assertEqual(run["invocacoes"], {"claude": 1, "codex": 1})
+        self.assertEqual(set(run["fases_s"]), {"baseline", "claude", "testes", "codex"})
+        self.assertEqual(run["tokens"]["claude"], {"entrada": 12, "cache_criada": 300,
+                                                   "cache_lida": 4500, "saida": 220})
+        self.assertEqual(run["tokens"]["codex"], {"entrada": 51000, "cache_lida": 30000,
+                                                  "saida": 900, "raciocinio": 300})
+        self.assertEqual(run["modelos"]["claude_real"], "claude-falso-1")
+        self.assertEqual(run["custo_lista_usd"], {"claude": 0.0125})
+        self.assertEqual(run["codex"], {"decisao": "APPROVE", "motivo": None})
+        self.assertEqual(run["findings"], {"P0": 0, "P1": 0, "P2": 0, "P3": 0})
+        self.assertEqual((run["ficheiros"], run["revisoes"], run["erro_interno"]), (2, 0, False))
+        self.assertNotIn("Tarefa de teste", json.dumps(run, ensure_ascii=False))
+
+    def test_cada_desfecho_deixa_a_sua_linha(self) -> None:
+        batimento = self.tmp / "batimento"
+        casos = [
+            (dict(FAKE_CODEX="revise"), {}, "REVISE"),
+            (dict(FAKE_CLAUDE="erro"), {}, "HUMAN"),
+            (dict(FAKE_CLAUDE="lixo"), {}, "HUMAN"),
+            ({}, dict(suites=[suite("vermelha", "falha-velha")]), "ABORT"),
+        ]
+        for env, kw, esperado in casos:
+            with self.subTest(esperado=esperado, env=env):
+                self.env.update(env)
+                self.correr_run(**kw)
+                for chave in env:
+                    del self.env[chave]
+                git(self.wt, "checkout", "-q", "--", ".")
+                git(self.wt, "clean", "-qfd")
+        decisoes = [r["decisao"] for r in self.runs()]
+        self.assertEqual(decisoes, ["REVISE", "HUMAN", "HUMAN", "ABORT"])
+        revise, erro, lixo, abort = self.runs()
+        self.assertEqual(revise["findings"]["P2"], 1)
+        self.assertEqual(erro["invocacoes"], {"claude": 1, "codex": 0})
+        self.assertIn("o Claude falhou", erro["motivo_humano"])
+        self.assertEqual(lixo["protocolo_claude"], ["1 linhas que não são eventos JSON"])
+        self.assertEqual((abort["baseline"], abort["invocacoes"]), ("falhou", {"claude": 0, "codex": 0}))
+        self.assertIn("a baseline não está verde", abort["abort"])
+        # E um cancelamento a meio do Claude.
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+
+        def interromper() -> None:
+            for _ in range(300):
+                if batimento.exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=interromper, daemon=True).start()
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO)
+        self.assertParou(batimento)
+        cancelado = self.runs()[-1]
+        self.assertEqual((cancelado["decisao"], cancelado["cancelado"]), ("CANCELADO", True))
+
+    def test_segredos_e_a_tarefa_nunca_entram_no_ledger(self) -> None:
+        token = "ghp_" + "l1e2d3g4e5" * 3
+        self.env.update(FAKE_CLAUDE="fuga", MRA_TESTE_TOKEN="valor-secreto-do-ledger-1",
+                        FAKE_FUGA="valor-secreto-do-ledger-1")
+        self.correr_run(tarefa=f"Tarefa confidencial com {token}")
+        texto = (self.principal / ".git" / "dev-supervisor" / "ledger.jsonl").read_text(
+            encoding="utf-8")
+        for proibido in (token, "valor-secreto-do-ledger-1", "Tarefa confidencial"):
+            self.assertNotIn(proibido, texto)
+
+    def test_o_ledger_sobrevive_a_remocao_da_worktree(self) -> None:
+        self.correr_run()
+        git(self.principal, "worktree", "remove", "--force", str(self.wt))
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_anotar_por_tarefa_ou_por_run_e_resumo(self) -> None:
+        self.correr_run(id_tarefa="T07", classe="bug")
+        [run] = self.runs()
+        ledger = self.ledger()
+        with self.assertRaises(ValueError):
+            ledger.anotar("nao-existe", desfecho="integrado", intervencoes=0)
+        self.assertEqual(ledger.anotar(run["id"], desfecho="retrabalho", intervencoes=3), "T07")
+        self.assertEqual(ledger.anotar("T07", desfecho="integrado", intervencoes=1,
+                                       gates_necessarios=1, gates_desnecessarios=1,
+                                       nota=f"vi {'sk-' + 'ant-' + 'n0t4s3cr3t'}"), "T07")
+        texto = ledger.caminho.read_text(encoding="utf-8")
+        self.assertNotIn("n0t4s3cr3t", texto)
+        resumo = ds.resumo_do_ledger(ledger.ler())
+        for esperado in ("Runs: 1 em 1 tarefas · anotadas 1", "Decisões: APPROVE 1",
+                         "Classes: bug 1", "APPROVE à primeira: 1 de 1 tarefas",
+                         "Desfechos: integrado 1", "ICT (intervenções de coordenação por tarefa "
+                         "entregue): média 1.00, mediana 1", "falsos HUMAN 50%",
+                         "Codex entrada 51000"):
+            self.assertIn(esperado, resumo)
+        self.assertNotIn("Por anotar", resumo)
+
+    def test_comando_do_ledger(self) -> None:
+        self.correr_run(id_tarefa="T09")
+        saida = io.StringIO()
+        args = ds.argparse.Namespace(anotar="T09", desfecho="integrado", intervencoes=0,
+                                     gates_necessarios=0, gates_desnecessarios=0,
+                                     contexto_colado=False, defeitos=0, nota="", ultimos=20)
+        self.assertEqual(ds.comando_ledger(args, saida, comum=self.principal / ".git"), 0)
+        self.assertIn("Anotada a tarefa T09: integrado", saida.getvalue())
+        args.anotar = None
+        self.assertEqual(ds.comando_ledger(args, saida, comum=self.principal / ".git"), 0)
+        self.assertIn("ICT (intervenções de coordenação por tarefa entregue): média 0.00",
+                      saida.getvalue())
+        args.anotar, args.desfecho = "T99", "integrado"
+        self.assertEqual(ds.comando_ledger(args, saida, comum=self.principal / ".git"),
+                         ds.SAIDA_USO)
+        self.assertIn("ERRO: T99 não é uma tarefa nem um run do ledger", saida.getvalue())
+
+
+class TrincoOrfao(Base):
+    """Um trinco cujo run morreu (o OOM de 02/10) sai sozinho; um que não se
+    prova órfão continua a abortar. Nada se mata por pid."""
+
+    def trinco(self) -> Path:
+        return self.git_dir() / "dev-supervisor.lock"
+
+    def test_trinco_de_um_processo_morto_sai_com_alerta(self) -> None:
+        morto = subprocess.Popen([sys.executable, "-S", "-c", "pass"])
+        morto.wait()
+        self.trinco().write_text(f"{morto.pid}\n", encoding="utf-8")
+        self.assertEqual(ds.executar(self.cfg(dry_run=True)), 0, self.saida.getvalue())
+        self.assertFalse(self.trinco().exists())
+        self.assertIn(f"trinco órfão removido: o run que o criou (pid {morto.pid}) já não existe",
+                      self.saida.getvalue())
+
+    def test_trinco_de_um_processo_vivo_ou_ilegivel_aborta(self) -> None:
+        vivo_ = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(30)"])
+        self.addCleanup(vivo_.wait)
+        self.addCleanup(vivo_.kill)
+        for conteudo in (f"{vivo_.pid}\n", "", "lixo\n", f"{os.getpid()}\n"):
+            with self.subTest(conteudo=conteudo):
+                self.saida.truncate(0)
+                self.trinco().write_text(conteudo, encoding="utf-8")
+                self.assertEqual(ds.executar(self.cfg(dry_run=True)), ds.SAIDA_ABORT)
+                self.assertIn("que não se prova órfão", self.saida.getvalue())
+                self.assertTrue(self.trinco().exists())
 
 
 class EvidenciaCompleta(Run):

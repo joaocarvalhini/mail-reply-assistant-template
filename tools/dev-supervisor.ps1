@@ -5,6 +5,7 @@
 #   .\tools\dev-supervisor.ps1 "Descricao da tarefa" -DryRun
 #   .\tools\dev-supervisor.ps1 "Descricao da tarefa" -Complexa   # Claude com Opus
 #   .\tools\dev-supervisor.ps1 -Smoke
+#   .\tools\dev-supervisor.ps1 -Ledger                            # métricas dos runs (V0.5)
 #
 # Corre a partir da raiz de uma worktree dedicada. Este ficheiro só entrega a
 # tarefa ao Python, e nunca a escreve em disco: vai pelo stdin do processo, em
@@ -29,7 +30,7 @@ $ErrorActionPreference = "Stop"
 
 function Recusar([string]$Mensagem) {
     Write-Host "$Mensagem (os valores nao se mostram)."
-    Write-Host 'Uso: .\tools\dev-supervisor.ps1 "Descricao da tarefa" [-DryRun] [-Complexa]   (ou -FicheiroTarefa <caminho>, -Smoke)'
+    Write-Host 'Uso: .\tools\dev-supervisor.ps1 "Descricao da tarefa" [-DryRun] [-Complexa]   (ou -FicheiroTarefa <caminho>, -Smoke, -Ledger)'
     exit 2
 }
 
@@ -51,8 +52,10 @@ try {
     $comValor = @{ "tarefa" = "Tarefa"; "ficheirotarefa" = "FicheiroTarefa";
                    "modeloclaude" = "ModeloClaude"; "esforcoclaude" = "EsforcoClaude";
                    "modelocodex" = "ModeloCodex"; "esforcocodex" = "EsforcoCodex";
-                   "timeoutclaude" = "TimeoutClaude" }
-    $interruptores = @{ "dryrun" = "DryRun"; "smoke" = "Smoke"; "complexa" = "Complexa" }
+                   "timeoutclaude" = "TimeoutClaude"; "classe" = "Classe";
+                   "idtarefa" = "IdTarefa" }
+    $interruptores = @{ "dryrun" = "DryRun"; "smoke" = "Smoke"; "complexa" = "Complexa";
+                        "ledger" = "Ledger" }
     $opcoes = @{}
     $i = 0
     while ($i -lt $args.Count) {
@@ -107,6 +110,8 @@ try {
     $entrada = $null
     if ($opcoes["Smoke"]) {
         $argumentos += "--smoke"
+    } elseif ($opcoes["Ledger"]) {
+        $argumentos += "--ledger"
     } elseif ($opcoes["FicheiroTarefa"]) {
         # Absoluto (o Python nao corre na pasta atual do PowerShell); um
         # caminho que nao se resolva cai no catch, sem se mostrar. Quem le o
@@ -122,6 +127,8 @@ try {
     }
     if ($opcoes["DryRun"]) { $argumentos += "--dry-run" }
     if ($opcoes["Complexa"]) { $argumentos += "--complexa" }
+    if ($opcoes["Classe"]) { $argumentos += @("--classe", $opcoes["Classe"]) }
+    if ($opcoes["IdTarefa"]) { $argumentos += @("--id-tarefa", $opcoes["IdTarefa"]) }
     if ($opcoes["ModeloClaude"]) { $argumentos += @("--modelo-claude", $opcoes["ModeloClaude"]) }
     if ($opcoes["EsforcoClaude"]) { $argumentos += @("--esforco-claude", $opcoes["EsforcoClaude"]) }
     if ($opcoes["ModeloCodex"]) { $argumentos += @("--modelo-codex", $opcoes["ModeloCodex"]) }

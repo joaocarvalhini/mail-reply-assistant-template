@@ -957,6 +957,8 @@ class Config:
     timeout_codex: float = 900
     timeout_testes: float = 900
     limite_diff: int = LIMITE_DIFF
+    classe: str | None = None  # a classe da tarefa, declarada no intake (só para o ledger)
+    id_tarefa: str | None = None  # agrupa no ledger os runs da mesma tarefa (omissão: o run)
     # Injeção para testes: comandos dos agentes (None = resolver no PATH) e
     # suites (None = as do repositório, mais test_X.py por módulo alterado).
     claude_cmd: list[str] | None = None
@@ -987,6 +989,7 @@ class Contexto:
     isolamento: dict = field(default_factory=dict)
     alertas: list[str] = field(default_factory=list)
     objetos: tuple[Path, Path] | None = None  # (isolada, partilhada) durante o run
+    comum: Path | None = None  # o git-dir comum: o ledger vive lá, fora das worktrees
 
     @property
     def trinco(self) -> Path:
@@ -1199,9 +1202,13 @@ def preflight(cfg: Config) -> Contexto:
                       "os agentes e os testes podiam lê-los; uma worktree dedicada não "
                       "leva segredos nem dados de clientes")
     trinco = git_dir / "dev-supervisor.lock"
+    orfao = None
     if trinco.exists():
-        raise Abortar(f"outro run em curso nesta worktree, ou um trinco órfão: {trinco} "
-                      "(apaga-o só se não houver nenhum supervisor a correr)")
+        orfao = pid_do_trinco_orfao(trinco)
+        if orfao is None:
+            raise Abortar(f"outro run em curso nesta worktree, ou um trinco que não se prova "
+                          f"órfão: {trinco} (apaga-o só se não houver nenhum supervisor a correr)")
+        trinco.unlink(missing_ok=True)
 
     claude = resolver_executavel("claude", cfg.claude_cmd, env)
     codex = resolver_executavel("codex", cfg.codex_cmd, env)
@@ -1215,8 +1222,11 @@ def preflight(cfg: Config) -> Contexto:
                    modelo_claude=modelo,
                    suites=cfg.suites if cfg.suites is not None
                    else suites_do_repositorio(sys.executable),
-                   sandbox=prefixo_sandbox(codex), redator=redator,
+                   sandbox=prefixo_sandbox(codex), redator=redator, comum=comum,
                    consola=Consola(cfg.saida, redator), tarefa=redator.texto(cfg.tarefa))
+    if orfao is not None:
+        ctx.alertas.append(f"trinco órfão removido: o run que o criou (pid {orfao}) já "
+                           "não existe")
     if ctx.tarefa != cfg.tarefa:
         # Sanitizada à entrada: a tarefa original não chega a nenhum sink.
         ctx.alertas.append("a tarefa tinha texto com cara de segredo: os agentes, a evidência e "
@@ -1233,6 +1243,20 @@ def preflight(cfg: Config) -> Contexto:
         ctx.alertas.append(f"{len(removidas) - len(faturacao)} variáveis de credenciais ou da "
                            "sessão do agente fora do ambiente dos filhos (nomes no run.json)")
     return ctx
+
+
+def pid_do_trinco_orfao(caminho: Path) -> int | None:
+    """O pid do run que deixou o trinco, se esse processo já não existe; None
+    se o trinco não se prova órfão: pid ilegível (o run morreu entre criar o
+    trinco e escrever nele) ou um processo vivo com esse pid, que pode até ser
+    outro. Só se lê o pid: nada se mata por pid."""
+    try:
+        pid = int(caminho.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 0 or pid == os.getpid() or processo_vivo(pid):
+        return None
+    return pid
 
 
 class Trinco:
@@ -1494,6 +1518,9 @@ class DesfechoClaude:
     disponiveis: list[str] | None = None  # as ferramentas que o init do Claude declarou
     inicio: dict | None = None  # o evento init (modo, MCP, origem da chave)
     protocolo: list[str] = field(default_factory=list)  # o que o stream tem fora do protocolo
+    uso: dict | None = None  # result.usage: tokens de entrada, de cache e de saída
+    modelo_real: str | None = None  # o modelo que o init declarou (o --model é um alias)
+    custo_lista: float | None = None  # total_cost_usd: preço de lista, não faturado na subscrição
 
 
 def _resumo_ferramenta(nome: str, entrada: dict) -> str:
@@ -1829,6 +1856,8 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: PromptSe
     if leitor.inicio is not None:
         d.inicio = leitor.inicio
         d.sessao = leitor.inicio.get("session_id")
+        if isinstance(leitor.inicio.get("model"), str):
+            d.modelo_real = leitor.inicio["model"]
         declaradas = leitor.inicio.get("tools")
         if isinstance(declaradas, list):
             d.disponiveis = [str(t) for t in declaradas]
@@ -1842,6 +1871,10 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: PromptSe
         d.sessao = r.get("session_id") or d.sessao
         d.turnos = r.get("num_turns")
         d.negacoes = [reg.redator.texto(n) for n in _negacoes(r)]
+        if isinstance(r.get("usage"), dict):
+            d.uso = r["usage"]
+        if isinstance(r.get("total_cost_usd"), (int, float)):
+            d.custo_lista = float(r["total_cost_usd"])
         reg.gravar_json("claude-result.json", r)
     if proc.expirou:
         d.motivo = f"timeout ao fim de {timeout / 60:.0f} min"
@@ -2913,6 +2946,7 @@ class LeitorCodex:
         self.fluxo, self.consola = fluxo, consola
         self.protocolo = Protocolo(GRAMATICA_CODEX)
         self.mensagem_final: str | None = None
+        self.uso: dict | None = None  # turn.completed.usage
 
     @property
     def problemas(self) -> list[str]:
@@ -2931,6 +2965,8 @@ class LeitorCodex:
         if tipo is None:
             return
         item = evento.get("item")
+        if tipo == "turn.completed" and isinstance(evento.get("usage"), dict):
+            self.uso = evento["usage"]
         if tipo == "item.completed" and item["type"] == "agent_message":
             self.mensagem_final = item["text"]
         if tipo == "item.started" and item["type"] == "command_execution":
@@ -2958,12 +2994,16 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
     fluxo = reg.fluxo("codex-events.jsonl")
     leitor = LeitorCodex(fluxo, ctx.consola)
     aviso = lambda m: ctx.consola(f"  … codex a rever há {m} min")  # noqa: E731
+    d.codex_invocado = True
+    inicio = time.monotonic()
     try:
         proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
                       timeout=ctx.cfg.timeout_codex, redator=ctx.redator, entrada=prompt,
                       ao_linha=leitor, ao_minuto=aviso)
     finally:
         fluxo.fechar()
+        d.fases["codex"] = time.monotonic() - inicio
+        d.codex_uso = leitor.uso
     reg.gravar("codex-stderr.txt", proc.stderr)
     if fotografar(ctx, reg.pasta) != antes:
         d.impor("HUMAN", "o reviewer alterou a árvore de trabalho (a sandbox devia impedi-lo)")
@@ -3025,6 +3065,12 @@ class Desfecho:
     codex_motivo: str = ""
     cancelado: bool = False
     inicio: float = field(default_factory=time.monotonic)
+    # Para o ledger (V0.5): quando, quanto durou cada fase, o Codex e a baseline.
+    inicio_utc: str = field(default_factory=lambda: agora_utc())
+    fases: dict[str, float] = field(default_factory=dict)
+    codex_invocado: bool = False
+    codex_uso: dict | None = None
+    baseline: str | None = None  # verde | falhou
 
     def impor(self, decisao: str, motivo: str) -> None:
         self.imposicoes.append((decisao, motivo))
@@ -3140,9 +3186,229 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
         "imposicoes": d.imposicoes, "alertas": d.alertas, "codex_motivo": d.codex_motivo,
         "decisao": final,
     })
+    registar_no_ledger(ctx, reg, d, final)
     ctx.consola()
     ctx.consola(texto)
     return SAIDA_CANCELADO if d.cancelado else CODIGOS_SAIDA[final]
+
+
+# --------------------------------------------------------------------------
+# Ledger (V0.5): uma linha por run, durável e medível
+# --------------------------------------------------------------------------
+
+CLASSES = ("teste", "bug", "feature", "refactor", "docs", "outra")
+DESFECHOS = ("integrado", "rejeitado", "retrabalho", "pendente")
+
+
+def agora_utc() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _inteiros(dados: dict | None, campos: dict[str, str]) -> dict | None:
+    """Os campos inteiros de `dados` com os nomes do ledger; None sem dados."""
+    if not isinstance(dados, dict):
+        return None
+    return {nosso: dados[deles] for nosso, deles in campos.items()
+            if isinstance(dados.get(deles), int) and not isinstance(dados.get(deles), bool)}
+
+
+TOKENS_CLAUDE = {"entrada": "input_tokens", "cache_criada": "cache_creation_input_tokens",
+                 "cache_lida": "cache_read_input_tokens", "saida": "output_tokens"}
+TOKENS_CODEX = {"entrada": "input_tokens", "cache_lida": "cached_input_tokens",
+                "saida": "output_tokens", "raciocinio": "reasoning_output_tokens"}
+
+
+class Ledger:
+    """O ledger do Supervisor: uma linha JSON por run e por anotação, só
+    acrescentadas, em `<git-dir comum>/dev-supervisor/ledger.jsonl`. Fica fora
+    das worktrees e sobrevive a `git worktree remove`. É um sink como os
+    outros: cada linha passa pelo Redator, e nunca leva o texto da tarefa
+    (só métricas e nomes)."""
+
+    def __init__(self, comum: Path, redator: Redator) -> None:
+        self.caminho = comum / "dev-supervisor" / "ledger.jsonl"
+        self.redator = redator
+
+    def acrescentar(self, entrada: dict) -> None:
+        limpo, _ = self.redator.dados(entrada)
+        linha = self.redator.texto(json.dumps(limpo, ensure_ascii=False, separators=(",", ":")))
+        self.caminho.parent.mkdir(parents=True, exist_ok=True)
+        # Uma linha, uma escrita, em modo de acrescento: dois runs em worktrees
+        # diferentes não se misturam.
+        with open(self.caminho, "a", encoding="utf-8", newline="\n") as f:
+            f.write(linha + "\n")
+
+    def ler(self) -> list[dict]:
+        """As entradas, pela ordem; uma linha que não seja um objeto JSON salta."""
+        if not self.caminho.exists():
+            return []
+        entradas = []
+        for linha in self.caminho.read_text(encoding="utf-8").splitlines():
+            dados = _documento_json(linha)
+            if isinstance(dados, dict):
+                entradas.append(dados)
+        return entradas
+
+    def anotar(self, alvo: str, *, desfecho: str, intervencoes: int, gates_necessarios: int = 0,
+               gates_desnecessarios: int = 0, contexto_colado: bool = False, defeitos: int = 0,
+               nota: str = "") -> str:
+        """Anota o desfecho de uma tarefa (pelo id da tarefa ou de um dos
+        seus runs). Devolve o id da tarefa. A anotação mais recente vale."""
+        if desfecho not in DESFECHOS:
+            raise ValueError(f"desfecho desconhecido: {desfecho}")
+        numeros = (intervencoes, gates_necessarios, gates_desnecessarios, defeitos)
+        if any(n < 0 for n in numeros):
+            raise ValueError("as contagens não podem ser negativas")
+        tarefas = {e.get("tarefa"): e.get("tarefa") for e in self.ler() if e.get("tipo") == "run"}
+        tarefas.update({e.get("id"): e.get("tarefa") for e in self.ler() if e.get("tipo") == "run"})
+        if alvo not in tarefas:
+            raise ValueError(f"{alvo} não é uma tarefa nem um run do ledger")
+        tarefa = tarefas[alvo]
+        self.acrescentar({
+            "tipo": "anotacao", "versao": 1, "tarefa": tarefa, "quando": agora_utc(),
+            "desfecho": desfecho, "intervencoes": intervencoes,
+            "gates": {"necessarios": gates_necessarios, "desnecessarios": gates_desnecessarios},
+            "contexto_colado": contexto_colado, "defeitos_depois": defeitos,
+            "nota": self.redator.curto(nota, 300)})
+        return tarefa
+
+
+def entrada_do_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
+                      abort: str | None = None) -> dict:
+    """A linha de um run: métricas e nomes, nunca o texto da tarefa."""
+    c, r = d.claude, d.revisao
+    achados = dict.fromkeys(("P0", "P1", "P2", "P3"), 0)
+    for achado in (r.achados if r is not None else []):
+        achados[achado.severidade] += 1
+    humanas = [motivo for decisao, motivo in d.imposicoes if decisao == "HUMAN"]
+    if r is not None and r.decisao == "HUMAN":
+        humanas += r.razoes_humanas
+    testes = None if d.testes is None else {
+        "suites": len(d.testes.depois),
+        "falhas_novas": sum(len(f) for f in d.testes.novas.values()),
+        "por_verificar": len(d.testes.problemas)}
+    return {
+        "tipo": "run", "versao": 1, "id": reg.id, "tarefa": ctx.cfg.id_tarefa or reg.id,
+        "inicio": d.inicio_utc, "fim": agora_utc(),
+        "duracao_s": round(time.monotonic() - d.inicio, 1),
+        "fases_s": {fase: round(s, 1) for fase, s in d.fases.items()},
+        "branch": ctx.ramo, "base": ctx.base,
+        "arvore": d.evidencia.arvore if d.evidencia else None,
+        "classe": ctx.cfg.classe,
+        "modelos": {"claude": ctx.modelo_claude, "claude_real": c.modelo_real if c else None,
+                    "esforco_claude": ctx.cfg.esforco_claude, "codex": ctx.cfg.modelo_codex,
+                    "esforco_codex": ctx.cfg.esforco_codex, "complexa": ctx.cfg.complexa},
+        "versoes": ctx.versoes,
+        "invocacoes": {"claude": 0 if c is None else 1, "codex": 1 if d.codex_invocado else 0},
+        "tokens": {"claude": _inteiros(c.uso if c else None, TOKENS_CLAUDE),
+                   "codex": _inteiros(d.codex_uso, TOKENS_CODEX)},
+        "custo_lista_usd": {"claude": c.custo_lista if c else None},
+        "baseline": d.baseline or ("falhou" if abort else None),
+        "testes": testes,
+        "ficheiros": len(d.evidencia.ficheiros) if d.evidencia else 0,
+        "decisao": final,
+        "codex": {"decisao": r.decisao if r else None, "motivo": d.codex_motivo or None},
+        "findings": achados,
+        "imposicoes": [{"decisao": decisao, "motivo": ctx.redator.curto(motivo, 240)}
+                       for decisao, motivo in d.imposicoes],
+        "motivo_humano": ctx.redator.curto(humanas[0], 240) if humanas else None,
+        "abort": ctx.redator.curto(abort, 240) if abort else None,
+        "protocolo_claude": c.protocolo if c else [],
+        "revisoes": 0,
+        "cancelado": d.cancelado,
+        "erro_interno": any(m.startswith("erro interno do supervisor") for _, m in d.imposicoes),
+    }
+
+
+def registar_no_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
+                       abort: str | None = None) -> None:
+    """É medição: uma falha a escrever não muda a decisão do run, mas não
+    passa calada."""
+    if ctx.comum is None:
+        return
+    try:
+        Ledger(ctx.comum, ctx.redator).acrescentar(entrada_do_ledger(ctx, reg, d, final, abort))
+    except OSError as exc:
+        ctx.consola(f"alerta: este run não ficou no ledger ({exc})")
+
+
+def _mediana(valores: list[float]) -> float | None:
+    valores = sorted(v for v in valores if isinstance(v, (int, float)))
+    if not valores:
+        return None
+    meio = len(valores) // 2
+    return valores[meio] if len(valores) % 2 else (valores[meio - 1] + valores[meio]) / 2
+
+
+def _em_tempo(segundos: float | None) -> str:
+    return "—" if segundos is None else _duracao(segundos)
+
+
+def resumo_do_ledger(entradas: list[dict], ultimos: int = 20) -> str:
+    """O estado das métricas do roadmap (§3) a partir do ledger: decisões,
+    tempos, tokens, APPROVE à primeira, ICT, falsos HUMAN, regressões."""
+    runs = [e for e in entradas if e.get("tipo") == "run"]
+    anotacoes = {e.get("tarefa"): e for e in entradas if e.get("tipo") == "anotacao"}
+    tarefas: dict[str, list[dict]] = {}
+    for run in runs:
+        tarefas.setdefault(run.get("tarefa") or run.get("id"), []).append(run)
+    linhas = [f"Runs: {len(runs)} em {len(tarefas)} tarefas · anotadas "
+              f"{len([t for t in tarefas if t in anotacoes])}"]
+    if not runs:
+        return "\n".join(linhas)
+    contagem = lambda chave: ", ".join(  # noqa: E731
+        f"{valor} {n}" for valor, n in sorted(
+            {v: sum(1 for r in runs if (r.get(chave) or "—") == v)
+             for v in {r.get(chave) or "—" for r in runs}}.items()))
+    linhas.append(f"Decisões: {contagem('decisao')}")
+    linhas.append(f"Classes: {contagem('classe')}")
+    fases = ("baseline", "claude", "testes", "codex")
+    linhas.append("Duração mediana: total " + _em_tempo(_mediana([r.get("duracao_s") for r in runs]))
+                  + "".join(f" · {f} " + _em_tempo(_mediana([(r.get("fases_s") or {}).get(f)
+                                                                for r in runs])) for f in fases))
+    token = lambda agente, campo: _mediana(  # noqa: E731
+        [((r.get("tokens") or {}).get(agente) or {}).get(campo) for r in runs])
+    linhas.append(f"Tokens medianos por run: Claude entrada {token('claude', 'entrada')}, "
+                  f"cache lida {token('claude', 'cache_lida')}, saída {token('claude', 'saida')} · "
+                  f"Codex entrada {token('codex', 'entrada')}, saída {token('codex', 'saida')}")
+    revistos = [r for r in runs if (r.get("codex") or {}).get("decisao")]
+    if revistos:
+        aprovados = sum(1 for r in revistos if r["codex"]["decisao"] == "APPROVE")
+        linhas.append(f"Reviews do Codex: {len(revistos)} · APPROVE {aprovados} "
+                      f"({100 * aprovados // len(revistos)}%)")
+    primeira = [corridas[0] for corridas in tarefas.values()]
+    linhas.append(f"APPROVE à primeira: {sum(1 for r in primeira if r.get('decisao') == 'APPROVE')}"
+                  f" de {len(primeira)} tarefas")
+    entregues = [a for a in anotacoes.values() if a.get("desfecho") == "integrado"]
+    if anotacoes:
+        desfechos = ", ".join(f"{d} {sum(1 for a in anotacoes.values() if a.get('desfecho') == d)}"
+                              for d in DESFECHOS)
+        linhas.append(f"Desfechos: {desfechos}")
+        intervencoes = [a.get("intervencoes", 0) for a in entregues]
+        if entregues:
+            linhas.append(f"ICT (intervenções de coordenação por tarefa entregue): média "
+                          f"{sum(intervencoes) / len(intervencoes):.2f}, mediana "
+                          f"{_mediana(intervencoes)} ({len(entregues)} entregues)")
+        necessarios = sum((a.get("gates") or {}).get("necessarios", 0) for a in anotacoes.values())
+        falsos = sum((a.get("gates") or {}).get("desnecessarios", 0) for a in anotacoes.values())
+        if necessarios + falsos:
+            linhas.append(f"Gates humanos: {necessarios} necessários, {falsos} desnecessários "
+                          f"(falsos HUMAN {100 * falsos // (necessarios + falsos)}%)")
+        linhas.append(f"Regressões escapadas: "
+                      f"{sum(a.get('defeitos_depois', 0) for a in anotacoes.values())} · "
+                      f"contexto colado à mão em "
+                      f"{sum(1 for a in anotacoes.values() if a.get('contexto_colado'))} tarefas")
+    linhas += ["", f"Últimos {min(ultimos, len(runs))} runs:",
+               "run | tarefa | classe | decisão | duração | desfecho"]
+    for r in runs[-ultimos:]:
+        tarefa = r.get("tarefa") or r.get("id")
+        desfecho = (anotacoes.get(tarefa) or {}).get("desfecho", "por anotar")
+        linhas.append(f"{r.get('id')} | {tarefa} | {r.get('classe') or '—'} | {r.get('decisao')} | "
+                      f"{_em_tempo(r.get('duracao_s'))} | {desfecho}")
+    por_anotar = [t for t in tarefas if t not in anotacoes]
+    if por_anotar:
+        linhas += ["", "Por anotar: " + ", ".join(por_anotar)]
+    return "\n".join(linhas)
 
 
 # --------------------------------------------------------------------------
@@ -3173,9 +3439,15 @@ def baseline(ctx: Contexto, reg: Registo) -> dict[str, ResultadoSuite]:
 
 def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     reg.gravar("task.md", ctx.tarefa + "\n")
-    resultados_baseline = baseline(ctx, reg)
+    inicio = time.monotonic()
+    try:
+        resultados_baseline = baseline(ctx, reg)
+    finally:
+        d.fases["baseline"] = time.monotonic() - inicio
+    d.baseline = "verde"
     antes = refs_do_ramo(ctx)
     d.claude = fase_claude(ctx, reg)
+    d.fases["claude"] = d.claude.duracao
     if not d.claude.ok:
         d.impor("HUMAN", f"o Claude falhou: {d.claude.motivo}")
         # Um result que perdeu a forma (uma chave por fechar levou o resto do
@@ -3217,7 +3489,9 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         d.impor("HUMAN", "toca em caminhos sensíveis: " + ", ".join(sensiveis[:10]))
 
     ctx.consola("Testes depois do Claude…")
+    inicio = time.monotonic()
     depois = correr_suites(ctx, reg, selecionar_suites(ctx, d.evidencia.ficheiros), "depois")
+    d.fases["testes"] = time.monotonic() - inicio
     d.testes = analisar_testes(resultados_baseline, depois)
     # Os testes correm código que o Claude acabou de escrever. Se mexeram na
     # árvore ou no Git, o que está no disco já não é o que foi recolhido, e o
@@ -3490,6 +3764,7 @@ def executar(cfg: Config) -> int:
             except Abortar as exc:
                 reg.gravar("abort.txt", f"{exc}\n")
                 escrever(f"ABORT: {exc}")
+                registar_no_ledger(ctx, reg, d, "ABORT", abort=str(exc))
                 return SAIDA_ABORT
             except Exception as exc:  # defeito do supervisor: decide um humano
                 d.impor("HUMAN", f"erro interno do supervisor: {exc!r}")
@@ -3499,6 +3774,41 @@ def executar(cfg: Config) -> int:
     except Abortar as exc:
         escrever(f"ABORT: {exc}")
         return SAIDA_ABORT
+
+
+def git_dir_comum() -> Path:
+    """O git-dir comum do repositório onde esta cópia vive, sem os seletores
+    do ambiente (que o podiam apontar para outro repositório)."""
+    env, _ = ambiente_dos_filhos(dict(os.environ))
+    saida = Git(REPO_DA_FERRAMENTA, env)("rev-parse", "--path-format=absolute",
+                                         "--git-common-dir", aceitar_falha=True)
+    if not saida or not saida.strip():
+        raise Abortar(f"{REPO_DA_FERRAMENTA} não está num repositório git")
+    return Path(saida.strip())
+
+
+def comando_ledger(args: argparse.Namespace, saida: TextIO, comum: Path | None = None) -> int:
+    """`--ledger` (o resumo) e `--anotar` (o desfecho de uma tarefa). Não
+    corre agentes nem precisa de uma worktree dedicada."""
+    redator = Redator(dict(os.environ))
+    consola = Consola(saida, redator)
+    try:
+        ledger = Ledger(comum or git_dir_comum(), redator)
+        if args.anotar:
+            tarefa = ledger.anotar(
+                args.anotar, desfecho=args.desfecho, intervencoes=args.intervencoes,
+                gates_necessarios=args.gates_necessarios,
+                gates_desnecessarios=args.gates_desnecessarios,
+                contexto_colado=args.contexto_colado, defeitos=args.defeitos, nota=args.nota)
+            consola(f"Anotada a tarefa {tarefa}: {args.desfecho}, "
+                    f"{args.intervencoes} intervenções de coordenação")
+        else:
+            consola(f"Ledger: {ledger.caminho}")
+            consola(resumo_do_ledger(ledger.ler(), ultimos=args.ultimos))
+    except (Abortar, ErroGit, ValueError, OSError) as exc:
+        consola(f"ERRO: {exc}")
+        return SAIDA_USO
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3542,6 +3852,24 @@ def _main(argv: list[str] | None) -> int:
                              "usa: nunca num ficheiro temporário)")
     origem.add_argument("--smoke", action="store_true",
                         help="chamadas reais mínimas para validar flags e autenticação")
+    origem.add_argument("--ledger", action="store_true",
+                        help="resumo do ledger dos runs (V0.5): decisões, tempos, tokens, ICT")
+    origem.add_argument("--anotar", metavar="TAREFA",
+                        help="anota no ledger o desfecho de uma tarefa (id da tarefa ou de um run)")
+    parser.add_argument("--classe", choices=CLASSES, help="a classe da tarefa, para o ledger")
+    parser.add_argument("--id-tarefa", help="agrupa no ledger os runs de uma mesma tarefa")
+    anotacao = parser.add_argument_group("anotação (com --anotar)")
+    anotacao.add_argument("--desfecho", choices=DESFECHOS)
+    anotacao.add_argument("--intervencoes", type=int,
+                          help="ações humanas de coordenação entre o input e a decisão final")
+    anotacao.add_argument("--gates-necessarios", type=int, default=0)
+    anotacao.add_argument("--gates-desnecessarios", type=int, default=0)
+    anotacao.add_argument("--contexto-colado", action="store_true",
+                          help="foi preciso colar contexto que devia estar no repositório")
+    anotacao.add_argument("--defeitos", type=int, default=0,
+                          help="defeitos atribuídos à tarefa descobertos depois de integrada")
+    anotacao.add_argument("--nota", default="")
+    parser.add_argument("--ultimos", type=int, default=20, help="runs na tabela do --ledger")
     parser.add_argument("--dry-run", action="store_true",
                         help="só preflight e comandos; não corre agentes nem testes")
     parser.add_argument("--complexa", action="store_true",
@@ -3555,6 +3883,10 @@ def _main(argv: list[str] | None) -> int:
     parser.add_argument("--timeout-codex", type=float, default=900, help="segundos")
     parser.add_argument("--timeout-testes", type=float, default=900, help="segundos, por suite")
     args = parser.parse_args(argv)
+    if args.anotar and (args.desfecho is None or args.intervencoes is None):
+        parser.error("--anotar precisa de --desfecho e --intervencoes")
+    if args.ledger or args.anotar:
+        return comando_ledger(args, sys.stdout)
     tarefa = args.tarefa or ""
     try:
         if args.ficheiro_tarefa is not None:
@@ -3571,7 +3903,8 @@ def _main(argv: list[str] | None) -> int:
                  modelo_claude=args.modelo_claude, esforco_claude=args.esforco_claude,
                  modelo_codex=args.modelo_codex, esforco_codex=args.esforco_codex,
                  timeout_claude=args.timeout_claude, timeout_codex=args.timeout_codex,
-                 timeout_testes=args.timeout_testes)
+                 timeout_testes=args.timeout_testes, classe=args.classe,
+                 id_tarefa=args.id_tarefa)
     return executar(cfg)
 
 
