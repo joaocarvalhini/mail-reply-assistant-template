@@ -86,7 +86,7 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
     aqui = Path.cwd()
     texto = "Alterei a.py e criei novo.py. Testes: python -m unittest, OK."
     negacoes: list[dict] = []
-    if cenario in ("edita", "fuga", "negado", "chave-api", "usa-bash"):
+    if cenario in ("edita", "fuga", "negado", "chave-api", "usa-bash", "edita-depois-do-resultado"):
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / "novo.py").write_text("y = 3\n", encoding="utf-8")
     if cenario == "fuga":
@@ -254,7 +254,7 @@ def claude(argv: list[str]) -> int:
     emitir(resultado)
     if cenario == "dois-resultados":
         emitir(resultado)
-    if cenario == "depois-do-resultado":
+    if cenario in ("depois-do-resultado", "edita-depois-do-resultado"):
         emitir({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Write", "input": {"file_path": "b.py"}}]}})
     return 1 if erro else 0

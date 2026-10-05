@@ -2916,6 +2916,122 @@ class RegressoesDaR7(Run):
                           codex_corre=True)
 
 
+def prazo_de_leitura_curto(segundos: float = 0.3) -> contextlib.ExitStack:
+    """Encurta a espera pelos leitores dos pipes. Em 308da43 era a
+    ESPERA_DA_MORTE; agora é a ESPERA_DOS_LEITORES (create: 308da43 não a
+    tinha). Um leitor preso num Event passa o prazo sem sleep nenhum."""
+    pilha = contextlib.ExitStack()
+    pilha.enter_context(mock.patch.object(ds, "ESPERA_DA_MORTE", segundos))
+    pilha.enter_context(mock.patch.object(ds, "ESPERA_DOS_LEITORES", segundos, create=True))
+    return pilha
+
+
+class LeitorAtrasado(Base):
+    """O finding da r8: a decisão nunca vê um stream cujo leitor ainda o possa
+    mudar. Determinístico: o leitor fica preso num Event, e o prazo de leitura
+    é curto; nada depende de um sleep longo."""
+
+    def test_leitor_vivo_no_prazo_deixa_a_saida_incompleta_e_parada(self) -> None:
+        liberar, preso = threading.Event(), threading.Event()
+        vistas: list[str] = []
+
+        def leitor(linha: str) -> None:
+            vistas.append(linha)
+            if linha == "2":
+                preso.set()
+                liberar.wait(30)
+        codigo = "import os\nprint(os.getpid(), flush=True)\nfor n in range(1, 6): print(n, flush=True)\n"
+        antes = set(threading.enumerate())
+        try:
+            with prazo_de_leitura_curto(), sem_resource_warning(self):
+                r = ds.correr([sys.executable, "-S", "-c", codigo], redator=REDATOR, cwd=self.wt,
+                              env=self.env, timeout=30, ao_linha=leitor)
+            self.assertTrue(preso.is_set())
+            self.assertTrue(r.leitura_incompleta)
+            self.assertEqual((r.codigo, r.expirou), (0, False))  # o processo, esse, acabou bem
+            self.assertFalse(vivo(int(vistas[0])), "o filho ficou vivo")
+        finally:
+            liberar.set()
+            for thread in set(threading.enumerate()) - antes:
+                thread.join(5)
+                self.assertFalse(thread.is_alive(), "uma thread do correr ficou órfã")
+        # Solto depois da decisão, o leitor já não entrega mais nada.
+        self.assertEqual(vistas[1:], ["1", "2"])
+
+    def test_quem_decide_com_uma_saida_incompleta_falha_fechado(self) -> None:
+        # Cada consumidor do correr: uma saída por acabar de ler não prova
+        # nada, mesmo que pareça boa.
+        def incompleto(stdout: str) -> ds.Processo:
+            return ds.Processo(argv=[], codigo=0, stdout=stdout, stderr="", saida=stdout,
+                               leitura_incompleta=True)
+        cfg = ds.Config(repo=self.wt, ambiente=self.env, tarefa="x")
+        with mock.patch.object(ds, "correr", return_value=incompleto("2.1.289 (Claude Code)")):
+            with self.assertRaises(ds.Abortar):
+                ds._versao(["claude"], cfg, self.env, REDATOR)
+        estado = json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"})
+        with mock.patch.object(ds, "correr", return_value=incompleto(estado)):
+            with self.assertRaises(ds.Abortar):
+                ds.verificar_auth_claude(["claude"], self.wt, self.env, REDATOR)
+        with mock.patch.object(ds, "correr", return_value=incompleto("Logged in using ChatGPT")):
+            with self.assertRaises(ds.Abortar):
+                ds.verificar_auth_codex(["codex"], self.wt, self.env, REDATOR)
+        ctx = mock.Mock(redator=REDATOR, raiz=self.wt, env=self.env, sandbox=[],
+                        git_dir=self.git_dir(), cfg=mock.Mock(timeout_testes=60))
+        isolada = incompleto(json.dumps({"rede": 10013, "escrita": "recusada"}))
+        with mock.patch.object(ds, "correr", return_value=isolada), \
+                self.assertRaises(ds.Abortar):
+            ds.verificar_isolamento(ctx)
+        with mock.patch.object(ds, "correr", return_value=incompleto("123 456")):
+            self.assertEqual(ds.sondar_descendentes(ctx), ([], []))
+        reg = mock.Mock()
+        with mock.patch.object(ds, "correr", return_value=incompleto("OK")):
+            r = ds.correr_suite(ctx, reg, suite("verde", "verde"), "depois")
+        self.assertEqual((r.estado, r.detalhe), ("erro", "a saída não acabou de ser lida no prazo"))
+
+
+class LeitorAtrasadoNoRun(Run):
+    """O caso da r8, de ponta a ponta: o leitor fica preso na linha que vem
+    depois da conclusão (a que tirava a confiança ao stream). Em 308da43 o
+    correr devolvia no fim da espera, a fase decidia com o que o leitor tinha
+    visto até ali, e o run aprovava."""
+
+    def correr_com_o_leitor_preso(self, leitor_cls, depois_de: str) -> int:
+        liberar, preso = threading.Event(), threading.Event()
+        original = leitor_cls.__call__
+
+        def lento(leitor, linha: str) -> None:
+            if leitor.protocolo.contagem.get(depois_de) and not preso.is_set():
+                preso.set()
+                liberar.wait(30)
+            return original(leitor, linha)
+        antes = set(threading.enumerate())
+        try:
+            with prazo_de_leitura_curto(), mock.patch.object(leitor_cls, "__call__", lento):
+                codigo = self.correr_run()
+            self.assertTrue(preso.is_set(), "o leitor não chegou a ficar preso")
+            return codigo
+        finally:
+            liberar.set()
+            for thread in set(threading.enumerate()) - antes:
+                thread.join(5)
+                self.assertFalse(thread.is_alive(), "uma thread do correr ficou órfã")
+
+    def test_o_caso_da_r8_nunca_aprova(self) -> None:
+        self.env["FAKE_CODEX"] = "mensagem-depois-da-conclusao"
+        codigo = self.correr_com_o_leitor_preso(ds.LeitorCodex, "turn.completed")
+        self.assertHumano(codigo, "o stream do Codex não acabou de ser lido no prazo",
+                          codex_corre=True)
+        self.assertEqual(self.run_json()["decisao"], "HUMAN")
+
+    def test_o_stream_do_claude_por_acabar_de_ler_nunca_aprova(self) -> None:
+        # O mesmo no Claude: uma ação depois do result, por ler no fim da
+        # espera, escapava à auditoria do stream.
+        self.env["FAKE_CLAUDE"] = "edita-depois-do-resultado"
+        codigo = self.correr_com_o_leitor_preso(ds.LeitorClaude, "result")
+        self.assertHumano(codigo, "o stream não acabou de ser lido no prazo")
+        self.assertEqual(self.run_json()["decisao"], "HUMAN")
+
+
 class EvidenciaCompleta(Run):
     def test_corpo_acrescentado_a_uma_chave_versionada_nao_sai(self) -> None:
         # O cabeçalho está na base, a mais de três linhas do que o Claude

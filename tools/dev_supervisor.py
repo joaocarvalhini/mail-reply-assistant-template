@@ -403,9 +403,15 @@ class Processo:
     saida: str = ""    # os dois juntos, sanitizados juntos
     duracao: float = 0.0
     expirou: bool = False
+    # Um leitor (stdout ou stderr) ainda vivo no fim da espera: a saída e o
+    # que o callback viu não estão completos, e nada disso pode decidir.
+    leitura_incompleta: bool = False
 
 
 ESPERA_DA_MORTE = 10.0  # segundos, para o filho e para cada descendente
+# Segundos para cada leitor dos pipes acabar, depois de a árvore morrer. Um
+# leitor ainda vivo no fim deixa a saída incompleta (Processo.leitura_incompleta).
+ESPERA_DOS_LEITORES = ESPERA_DA_MORTE
 # CreateProcess (processthreadsapi.h): a thread principal nasce parada e
 # nenhum código do filho corre até ao ResumeThread.
 CREATE_SUSPENDED = 0x00000004
@@ -770,10 +776,16 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
         opcoes["start_new_session"] = True
     saida: list[str] = []
     erros: list[str] = []
+    # Posto quando o correr acaba de esperar: um leitor que ainda esteja vivo
+    # não entrega mais nada (nem ao callback, nem às listas), para não mudar
+    # o que a decisão vai ler depois de devolvermos.
+    fechado = threading.Event()
 
     def ler(fluxo, destino: list[str], callback) -> None:
         try:
             for bruto in iter(fluxo.readline, b""):
+                if fechado.is_set():
+                    break
                 linha = bruto.decode("utf-8", errors="replace")
                 if callback is not None:
                     callback(linha.rstrip("\r\n"))
@@ -850,13 +862,21 @@ def correr(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
         finally:
             for thread, pipe in trabalho:
                 if thread.ident is not None:
-                    thread.join(timeout=ESPERA_DA_MORTE)
+                    thread.join(timeout=ESPERA_DOS_LEITORES)
                 else:
                     _fechar_pipes(pipe)
             if not trabalho:
                 _fechar_pipes(proc.stdin, proc.stdout, proc.stderr)
+            # A espera tem limite (um hang não pendura o supervisor), mas um
+            # leitor ainda vivo no fim dela podia mudar o que a decisão vai
+            # ler: a saída fica marcada como incompleta, e o leitor deixa de
+            # entregar o que vier a seguir.
+            incompletos = [thread for thread, pipe in trabalho
+                           if pipe is not proc.stdin and thread.is_alive()]
+            fechado.set()
             adiado.repor()  # só não foi reposto se as threads não chegaram a arrancar
     resultado.codigo = proc.returncode
+    resultado.leitura_incompleta = bool(incompletos)
     bruto_saida, bruto_erros = "".join(saida), "".join(erros)
     resultado.stdout = redator.texto(bruto_saida)
     resultado.stderr = redator.texto(bruto_erros)
@@ -1049,7 +1069,7 @@ def resolver_executavel(nome: str, injetado: list[str] | None, env: dict[str, st
 def _versao(cmd: list[str], cfg: Config, env: dict[str, str], redator: Redator) -> str:
     p = correr([*cmd, "--version"], cwd=cfg.repo, env=env, timeout=60, redator=redator)
     achada = re.search(r"\d+\.\d+\.\d+", p.saida)
-    if p.codigo != 0 or achada is None:
+    if p.codigo != 0 or achada is None or p.leitura_incompleta:
         raise Abortar(f"não consegui ler a versão de {' '.join(cmd)}")
     return achada.group(0)
 
@@ -1059,6 +1079,8 @@ def verificar_auth_claude(cmd: list[str], raiz: Path, env: dict[str, str],
     """Subscrição claude.ai, nunca API: a verificação não gasta quota."""
     p = correr([*cmd, "auth", "status"], cwd=raiz, env=env, timeout=60, redator=redator)
     try:
+        if p.leitura_incompleta:
+            raise json.JSONDecodeError("saída por ler", "", 0)
         estado = json.loads(p.stdout)
     except json.JSONDecodeError:
         raise Abortar("claude auth status não devolveu JSON; inicia sessão com `claude auth login`")
@@ -1072,7 +1094,7 @@ def verificar_auth_codex(cmd: list[str], raiz: Path, env: dict[str, str],
                          redator: Redator) -> None:
     p = correr([*cmd, "login", "status"], cwd=raiz, env=env, timeout=60, redator=redator)
     texto = p.saida.strip()
-    if p.codigo != 0 or "ChatGPT" not in texto:
+    if p.codigo != 0 or "ChatGPT" not in texto or p.leitura_incompleta:
         raise Abortar(f"o Codex não está com sessão ChatGPT "
                       f"({redator.curto(texto, 120) or 'sem resposta'}); recuso faturar a API")
 
@@ -1798,8 +1820,12 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: PromptSe
         fluxo.fechar()
     reg.gravar("claude-stderr.txt", proc.stderr)
     r = leitor.resultado
+    # Uma cópia do que o leitor viu; com a leitura incompleta, um problema.
+    protocolo = leitor.problemas
+    if proc.leitura_incompleta:
+        protocolo.append("o stream não acabou de ser lido no prazo")
     d = DesfechoClaude(ok=False, duracao=proc.duracao, acoes=len(leitor.ferramentas),
-                       ferramentas=leitor.ferramentas, protocolo=leitor.problemas)
+                       ferramentas=list(leitor.ferramentas), protocolo=protocolo)
     if leitor.inicio is not None:
         d.inicio = leitor.inicio
         d.sessao = leitor.inicio.get("session_id")
@@ -2369,7 +2395,8 @@ def verificar_isolamento(ctx: Contexto) -> dict:
     if not isinstance(resultado, dict):
         resultado = {}
     isolada = (resultado.get("rede") in REDE_RECUSADA and resultado.get("escrita") == "recusada"
-               and not escreveu and p.codigo == 0 and not p.expirou)
+               and not escreveu and p.codigo == 0 and not p.expirou
+               and not p.leitura_incompleta)
     if not isolada:
         cauda = ctx.redator.cauda(p.stderr)
         raise Abortar(f"a sandbox dos testes não isola (rede: {resultado.get('rede', '?')}; "
@@ -2402,7 +2429,8 @@ def sondar_descendentes(ctx: Contexto) -> tuple[list[int], list[int]]:
     p = correr(na_sandbox(ctx, ctx.raiz, [sys.executable, "-c", SONDA_DESCENDENTES]),
                cwd=ctx.raiz, env=ctx.env, timeout=120, redator=ctx.redator)
     try:
-        pids = [int(x) for x in (p.stdout.strip().splitlines() or [""])[-1].split()]
+        pids = [] if p.leitura_incompleta else [
+            int(x) for x in (p.stdout.strip().splitlines() or [""])[-1].split()]
     except ValueError:
         pids = []
     return pids, [pid for pid in pids if processo_vivo(pid)]
@@ -2517,6 +2545,8 @@ def correr_suite(ctx: Contexto, reg: Registo, suite: Suite, fase: str) -> Result
     r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao, argv=argv)
     if p.expirou:
         r.estado, r.detalhe = "timeout", f"mais de {ctx.cfg.timeout_testes:.0f}s"
+    elif p.leitura_incompleta:
+        r.estado, r.detalhe = "erro", "a saída não acabou de ser lida no prazo"
     elif p.codigo != 0:
         r.falhas = falhas_na_saida(suite.formato, saida, p.codigo)
         if r.falhas:
@@ -2937,6 +2967,11 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
     reg.gravar("codex-stderr.txt", proc.stderr)
     if fotografar(ctx, reg.pasta) != antes:
         d.impor("HUMAN", "o reviewer alterou a árvore de trabalho (a sandbox devia impedi-lo)")
+    if proc.leitura_incompleta:
+        # O leitor podia ainda mudar os problemas e a mensagem: nada dele decide.
+        d.impor("HUMAN", "o stream do Codex não acabou de ser lido no prazo: a revisão não é fiável")
+        d.codex_motivo = "stream incompleto"
+        return
     if proc.expirou:
         d.impor("HUMAN", f"o Codex expirou ao fim de {ctx.cfg.timeout_codex / 60:.0f} min")
         d.codex_motivo = "timeout"
@@ -3352,7 +3387,8 @@ def fumo(ctx: Contexto) -> int:
         finally:
             fluxo.fechar()
         reg.gravar("codex-stderr.txt", proc.stderr)
-        verificar("codex terminou", proc.codigo == 0 and not proc.expirou and not leitor.problemas,
+        verificar("codex terminou", proc.codigo == 0 and not proc.expirou and not leitor.problemas
+                  and not proc.leitura_incompleta,
                   "; ".join(leitor.problemas) if proc.codigo == 0
                   else reg.redator.cauda(proc.stderr, 200))
         texto = reg.gravar_resposta("codex-review.json", leitor.mensagem_final or "")
