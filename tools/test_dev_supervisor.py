@@ -2832,6 +2832,90 @@ class CanarioEmTodasAsFontes(Run):
                     self.assertNotIn(pedaco, texto)
 
 
+class RegressoesDaR7(Run):
+    """Os findings da r7, cada um no sink ou na decisão onde aparecia (o do
+    wrapper está no WrapperPowerShell). Todos falham contra 899ff17, o HEAD
+    que a r7 reviu."""
+
+    TOKEN_A = "ghp_" + "A" * 30
+    TOKEN_B = "ghp_" + "B" * 30
+
+    def sinks(self) -> dict[str, str]:
+        """A consola, cada ficheiro do run e o argv e o stdin de cada filho."""
+        textos = {"consola": self.saida.getvalue(),
+                  **{f"{i['papel']} {n}": json.dumps(i, ensure_ascii=False)
+                     for n, i in enumerate(self.invocacoes())}}
+        textos.update({c.relative_to(self.pasta_do_run()).as_posix():
+                       c.read_text(encoding="utf-8", errors="replace")
+                       for c in self.pasta_do_run().rglob("*") if c.is_file()})
+        return textos
+
+    def test_2_linha_de_um_segredo_contada_como_chega(self) -> None:
+        # « shortpw » tem 9 caracteres como chega e 7 sem os espaços: o §4
+        # conta-os, e a linha sai do diff gravado, do relatório e da consola.
+        valor = "first-secret-line\n shortpw \nlast-secret-line"
+        acrescento = self.tmp / "acrescento.txt"
+        acrescento.write_text(valor + "\n", encoding="utf-8")
+        self.env.update(MRA_TESTE_PASSWORD=valor, FAKE_CLAUDE="acrescenta", FAKE_ALVO="a.py",
+                        FAKE_ACRESCENTO=str(acrescento))
+        self.assertHumano(self.correr_run(), "possível segredo em a.py")
+        for onde, texto in self.sinks().items():
+            with self.subTest(onde=onde):
+                self.assertNotIn("shortpw", texto)
+        self.assertIn(f"+{ds.REDIGIDO}\n", (self.pasta_do_run() / "diff.patch").read_text(
+            encoding="utf-8"))
+        # E no que segue para um agente (o PromptSeguro).
+        redator = ds.Redator({"MRA_TESTE_PASSWORD": valor})
+        prompt = redator.prompt("{diff}", diff="+first-secret-line\n+ shortpw \n+last-secret-line")
+        self.assertNotIn("shortpw", prompt)
+
+    def test_3_o_caso_da_r7_ja_nao_aprova(self) -> None:
+        # Depois de uma revisão APPROVE, a conclusão traz a sessão numa lista:
+        # contava, e a sessão fazia rebentar o leitor numa thread que o
+        # correr() não via; o run aprovava.
+        self.env["FAKE_CODEX"] = "conclusao-com-fio-em-lista"
+        self.assertHumano(self.correr_run(), "stream do Codex fora do protocolo", codex_corre=True)
+        self.assertIn("eventos fora da forma (turn.completed.thread_id)", self.relatorio())
+        self.assertEqual(self.run_json()["decisao"], "HUMAN")
+
+    def test_3_qualquer_excecao_do_leitor_e_um_problema(self) -> None:
+        # O leitor é total: uma exceção qualquer ao tirar alguma coisa de um
+        # evento (aqui, ao mostrar um comando do Codex) é um problema do
+        # protocolo, e a revisão que venha depois não conta.
+        class Rebenta:
+            def sub(self, *_: object) -> str:
+                raise RuntimeError("rebentou")
+        with mock.patch.object(ds, "_INVOLUCRO_POWERSHELL", Rebenta()):
+            self.assertHumano(self.correr_run(), "eventos que o leitor não conseguiu processar "
+                                                 "(RuntimeError)", codex_corre=True)
+        self.assertEqual(self.run_json()["decisao"], "HUMAN")
+
+    def test_4_sessoes_do_claude_que_a_sanitizacao_igualaria(self) -> None:
+        # Duas sessões diferentes, ambas com cara de token: redigidas, ficavam
+        # iguais e passavam por uma só. Uma identidade que a sanitização muda
+        # não se compara: é um problema.
+        self.env.update(FAKE_SESSAO=self.TOKEN_A, FAKE_SESSAO_FIM=self.TOKEN_B)
+        self.assertHumano(self.correr_run(), "stream do Claude fora do protocolo")
+        self.assertIn("eventos com a sessão alterada pela sanitização", self.relatorio())
+
+    def test_4_sessoes_do_codex_que_a_sanitizacao_igualaria(self) -> None:
+        self.env.update(FAKE_FIO=self.TOKEN_A, FAKE_FIO_REVISAO=self.TOKEN_B)
+        self.assertHumano(self.correr_run(), "stream do Codex fora do protocolo", codex_corre=True)
+        self.assertIn("eventos com a sessão alterada pela sanitização", self.relatorio())
+
+    def test_5_negacoes_fora_da_forma(self) -> None:
+        # As negações de permissão em texto: o supervisor lê-as, e perdiam-se.
+        self.env["FAKE_CLAUDE"] = "negacoes-em-texto"
+        self.assertHumano(self.correr_run(),
+                          "1 eventos fora da forma (result.permission_denials)")
+
+    def test_5_saida_de_comando_fora_da_forma(self) -> None:
+        self.env["FAKE_CODEX"] = "saida-numerica"
+        self.assertHumano(self.correr_run(), "1 eventos fora da forma "
+                                             "(item.completed.command_execution.aggregated_output)",
+                          codex_corre=True)
+
+
 class EvidenciaCompleta(Run):
     def test_corpo_acrescentado_a_uma_chave_versionada_nao_sai(self) -> None:
         # O cabeçalho está na base, a mais de três linhas do que o Claude
@@ -3076,6 +3160,58 @@ class GramaticaComum(unittest.TestCase):
                 leitor(linha)
             fluxo.fechar()
         return leitor.problemas
+
+    def test_campos_que_o_supervisor_le(self) -> None:
+        # Cada campo que o supervisor lê tem o seu contrato na gramática: o
+        # perfil no init, a entrada das ferramentas, os turnos e as negações
+        # no result, a sessão e as saídas no Codex.
+        sucesso = {"type": "result", "subtype": "success", "is_error": False, "result": "x"}
+        claude = {
+            "ferramentas que não são uma lista": ({"type": "system", "subtype": "init",
+                                                   "tools": "Bash"}, ("forma", "init.tools")),
+            "uma ferramenta que não é texto": ({"type": "system", "subtype": "init",
+                                                "tools": ["Read", 7]}, ("forma", "init.tools[]")),
+            "mcp_servers em texto": ({"type": "system", "subtype": "init", "mcp_servers": "x"},
+                                     ("forma", "init.mcp_servers")),
+            "permissionMode numérico": ({"type": "system", "subtype": "init",
+                                         "permissionMode": 1}, ("forma", "init.permissionMode")),
+            "caminho de uma ferramenta que não é texto": ({"type": "assistant", "message": {
+                "content": [{"type": "tool_use", "name": "Read", "input": {"file_path": ["a"]}}]}},
+                ("forma", "assistant.message.content.tool_use.input.file_path")),
+            "turnos em texto": (dict(sucesso, num_turns="4"), ("forma", "result.num_turns")),
+            "negações em texto": (dict(sucesso, permission_denials="Bash"),
+                                  ("forma", "result.permission_denials")),
+            "uma negação sem nome": (dict(sucesso, permission_denials=[{"tool_input": {}}]),
+                                     ("forma", "result.permission_denials[].tool_name")),
+            "uma negação com a entrada em texto": (
+                dict(sucesso, permission_denials=[{"tool_name": "Bash", "tool_input": "x"}]),
+                ("forma", "result.permission_denials[].tool_input")),
+        }
+        for nome, (evento, problema) in claude.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_claude(evento), problema)
+        codex = {
+            "sessão fora da abertura que não é texto": ({"type": "turn.completed", "thread_id": []},
+                                                        ("forma", "turn.completed.thread_id")),
+            "saída de um comando que não é texto": ({"type": "item.completed", "item": {
+                "type": "command_execution", "command": "x", "aggregated_output": 42}},
+                ("forma", "item.completed.command_execution.aggregated_output")),
+            "raciocínio que não é texto": ({"type": "item.completed", "item": {
+                "type": "reasoning", "text": ["x"]}}, ("forma", "item.completed.reasoning.text")),
+        }
+        for nome, (evento, problema) in codex.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_codex(evento), problema)
+        # O que os CLIs reais emitem, com e sem os campos opcionais, passa.
+        self.assertIsNone(ds._conferir_claude(dict(sucesso, num_turns=4, permission_denials=[
+            {"tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": "git status"}}])))
+        self.assertIsNone(ds._conferir_claude({"type": "system", "subtype": "init",
+                                               "tools": ["Read"], "mcp_servers": [],
+                                               "permissionMode": "dontAsk",
+                                               "apiKeySource": "none"}))
+        self.assertIsNone(ds._conferir_codex({"type": "item.completed", "item": {
+            "type": "command_execution", "command": "x", "aggregated_output": "ok",
+            "exit_code": 0, "status": "completed"}}))
 
     def test_as_mesmas_regras_nos_dois_agentes(self) -> None:
         for agente, (leitor_cls, g, ficheiro, campo) in self.AGENTES.items():
@@ -3342,6 +3478,26 @@ class WrapperPowerShell(unittest.TestCase):
         self.assertNotIn(token[4:], self.consola)
         r = self.recebido()  # o caminho segue absoluto para o Python, que o lê e o explica
         self.assertEqual(r["argv"][r["argv"].index("--ficheiro-tarefa") + 1], str(ficheiro))
+
+    def test_nenhum_erro_mostra_um_valor_recebido(self) -> None:
+        # O caso da r7 (um drive que não existe, com o nome de um token, no
+        # erro do próprio PowerShell) e os outros erros antes do Python: o
+        # binding de um interruptor com valor, uma opção desconhecida, uma
+        # opção sem valor. As mensagens daqui são fixas.
+        token = "ghp_" + "D1r2V3e4F5" * 3
+        casos = {
+            "drive que não existe": f'-FicheiroTarefa "{token}:\\tarefa.md"',
+            "interruptor com valor": f'"x" -DryRun:{token}',
+            "opção desconhecida": f'"x" -{token} y',
+            "opção sem valor": '"x" -ModeloClaude',
+        }
+        for nome, chamada in casos.items():
+            with self.subTest(nome):
+                self.registo.unlink(missing_ok=True)
+                self.assertEqual(self.wrapper(chamada), 2, self.consola)
+                self.assertNotIn(token[4:], self.consola)
+                self.assertIn("os valores nao se mostram", self.consola)
+                self.assertFalse(self.registo.exists(), "o Python não podia ter corrido")
 
     def test_ctrl_c_espera_pela_limpeza_do_python(self) -> None:
         # Numa consola própria e escondida, sem herdar o "ignorar Ctrl+C" de

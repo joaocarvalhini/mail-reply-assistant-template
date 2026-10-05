@@ -177,7 +177,8 @@ def claude(argv: list[str]) -> int:
     # (JSON) sobrepõe campos, para imitar um CLI que mudou; `null` tira o init.
     ferramentas = argv[argv.index("--tools") + 1].split(",") if "--tools" in argv else []
     modo = argv[argv.index("--permission-mode") + 1] if "--permission-mode" in argv else "default"
-    inicio = {"type": "system", "subtype": "init", "session_id": "sessao-falsa",
+    sessao = os.environ.get("FAKE_SESSAO", "sessao-falsa")
+    inicio = {"type": "system", "subtype": "init", "session_id": sessao,
               "apiKeySource": fonte, "tools": ferramentas, "permissionMode": modo,
               "mcp_servers": []}
     extra = json.loads(os.environ.get("FAKE_INIT", "{}"))
@@ -242,10 +243,14 @@ def claude(argv: list[str]) -> int:
     texto, negacoes = trabalhar(cenario)
     erro = cenario == "erro"
     resultado = {"type": "result", "subtype": "error_during_execution" if erro else "success",
-                 "is_error": erro, "result": texto, "session_id": "sessao-falsa", "num_turns": 4,
+                 "is_error": erro, "result": texto,
+                 "session_id": os.environ.get("FAKE_SESSAO_FIM", sessao), "num_turns": 4,
                  "duration_ms": 1200, "permission_denials": negacoes}
     if cenario == "outra-sessao":
         resultado["session_id"] = "outra-sessao"
+    if cenario == "negacoes-em-texto":
+        # Um campo que o supervisor lê, fora da forma: as negações perdiam-se.
+        resultado["permission_denials"] = "Bash"
     emitir(resultado)
     if cenario == "dois-resultados":
         emitir(resultado)
@@ -292,7 +297,7 @@ def codex(argv: list[str]) -> int:
     if cenario == "turno-antes-do-fio":
         emitir({"type": "turn.started"})
     if cenario != "sem-abertura":
-        emitir({"type": "thread.started", "thread_id": "fio-falso"})
+        emitir({"type": "thread.started", "thread_id": os.environ.get("FAKE_FIO", "fio-falso")})
     if cenario not in ("sem-abertura", "turno-antes-do-fio"):
         emitir({"type": "turn.started"})
     if cenario == "fio-malformado":
@@ -303,6 +308,10 @@ def codex(argv: list[str]) -> int:
                                                    "text": "Vou ler o diff."}})
     emitir({"type": "item.started", "item": {"type": "command_execution",
                                              "command": "git diff --stat"}})
+    if cenario == "saida-numerica":
+        emitir({"type": "item.completed", "item": {"type": "command_execution",
+                                                   "command": "git diff --stat",
+                                                   "aggregated_output": 42}})
     # Uma chave que o redator conhece, montada aqui para não estar no código.
     segredo = "sk-" + "ant-" + "q1w2e3r4t5" * 3
     if cenario == "lento-com-segredo":
@@ -367,12 +376,19 @@ def codex(argv: list[str]) -> int:
         emitir({"type": "turn.started"})
     if cenario != "sem-resposta":
         texto = "isto não é json" if cenario == "invalido" else json.dumps(revisao, ensure_ascii=False)
-        emitir({"type": "item.completed", "item": {"type": "agent_message", "text": texto}})
+        evento = {"type": "item.completed", "item": {"type": "agent_message", "text": texto}}
+        if os.environ.get("FAKE_FIO_REVISAO"):
+            evento["thread_id"] = os.environ["FAKE_FIO_REVISAO"]
+        emitir(evento)
     if cenario == "falha-depois-da-revisao":
         print("erro: ligação perdida", file=sys.stderr)
         return 1
     if cenario == "falha-depois":
         emitir({"type": "turn.failed", "error": {"message": "stream interrompido"}})
+    elif cenario == "conclusao-com-fio-em-lista":
+        # O caso da r7: a conclusão conta e, a seguir, a sessão fazia
+        # rebentar o leitor; o run aprovava.
+        emitir({"type": "turn.completed", "thread_id": []})
     elif cenario != "sem-conclusao":
         emitir({"type": "turn.completed"})
     if cenario == "duas-conclusoes":

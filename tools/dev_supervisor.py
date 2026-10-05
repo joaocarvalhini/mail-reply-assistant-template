@@ -245,8 +245,10 @@ class Redator:
                 formas.add(valor)
                 # Num diff, no Read ou no grep, cada linha de um valor com
                 # várias leva o seu prefixo, e o valor inteiro já não aparece
-                # seguido: cada linha com 8 caracteres ou mais sai sozinha.
-                formas |= {linha for linha in valor.splitlines() if len(linha.strip()) >= 8}
+                # seguido: cada linha com 8 caracteres ou mais, contados como
+                # a linha chega (espaços incluídos, como no modelo de
+                # ameaças §4), sai sozinha.
+                formas |= {linha for linha in valor.splitlines() if len(linha) >= 8}
         for _ in range(2):
             formas |= {forma for valor in formas for forma in (
                 json.dumps(valor)[1:-1], json.dumps(valor, ensure_ascii=False)[1:-1],
@@ -1498,25 +1500,60 @@ SUBTIPOS_CLAUDE = frozenset({"init", "session_title_changed", "thinking_tokens",
 # blocos); num tuplo, serve qualquer das alternativas (None: o campo pode
 # faltar). Os campos de um bloco são os que o supervisor lê e os que trazem
 # o conteúdo; os ids e os metadados são livres.
+@dataclass(frozen=True, eq=False)
+class Objeto:
+    """Uma regra: um objeto JSON com estes campos (o mesmo formato dos campos
+    de um bloco); os que não estão aqui são livres."""
+    campos: dict
+
+
+@dataclass(frozen=True, eq=False)
+class ListaDe:
+    """Uma regra: uma lista em que cada elemento cumpre `regra`."""
+    regra: object
+
+
+NADA = type(None)  # numa alternativa: o campo pode faltar ou vir a null
+# O que o supervisor lê da entrada de uma ferramenta, para o resumo das ações.
+ENTRADA_DE_FERRAMENTA = Objeto({"command": (str, NADA), "file_path": (str, NADA),
+                                "pattern": (str, NADA), "path": (str, NADA)})
 BLOCOS_DO_RESULTADO = {"text": {"text": str}}
 BLOCOS_CLAUDE = {"text": {"text": str},
                  "thinking": {"thinking": str},
                  "redacted_thinking": {"data": str},
-                 "tool_use": {"name": str, "input": dict}}
+                 "tool_use": {"name": str, "input": ENTRADA_DE_FERRAMENTA}}
 BLOCOS_UTILIZADOR = {"text": {"text": str},
-                     "tool_result": {"content": (str, type(None), BLOCOS_DO_RESULTADO)}}
+                     "tool_result": {"content": (str, NADA, BLOCOS_DO_RESULTADO)}}
+# O que o supervisor lê do init (o perfil do run) e do result (o desfecho, os
+# turnos, as negações de permissão).
+CAMPOS_DO_INIT = {"tools": (ListaDe(str), NADA), "mcp_servers": (list, NADA),
+                  "permissionMode": (str, NADA), "apiKeySource": (str, NADA)}
+CAMPOS_DO_RESULTADO = {
+    "subtype": str, "is_error": bool, "result": (str, NADA), "num_turns": (int, NADA),
+    "permission_denials": (ListaDe(Objeto({"tool_name": str,
+                                           "tool_input": (ENTRADA_DE_FERRAMENTA, NADA)})), NADA)}
 
 Problema = tuple[str, str]  # ("forma" ou "vocabulário", onde)
 
 
 def _conferir_valor(valor: object, regra: object, onde: str) -> Problema | None:
     """`valor` contra `regra`: um tipo do JSON (exato: um bool não é um int),
-    um vocabulário de blocos (então `valor` é uma lista deles) ou um tuplo de
-    alternativas."""
+    um vocabulário de blocos (então `valor` é uma lista deles), um Objeto, uma
+    ListaDe ou um tuplo de alternativas."""
     for alternativa in regra if isinstance(regra, tuple) else (regra,):
         if isinstance(alternativa, dict):
-            if isinstance(valor, list):
+            if type(valor) is list:
                 return _conferir_blocos(valor, alternativa, onde)
+        elif isinstance(alternativa, Objeto):
+            if type(valor) is dict:
+                return _conferir_campos(valor, alternativa.campos, onde)
+        elif isinstance(alternativa, ListaDe):
+            if type(valor) is list:
+                for elemento in valor:
+                    problema = _conferir_valor(elemento, alternativa.regra, f"{onde}[]")
+                    if problema is not None:
+                        return problema
+                return None
         elif type(valor) is alternativa:
             return None
     return "forma", onde
@@ -1558,6 +1595,8 @@ def _conferir_claude(evento: dict) -> Problema | None:
             return "forma", "system"
         if evento["subtype"] not in SUBTIPOS_CLAUDE:
             return "vocabulário", f"system/{evento['subtype']}"
+        if evento["subtype"] == "init":
+            return _conferir_campos(evento, CAMPOS_DO_INIT, "init")
     elif tipo in ("assistant", "user"):
         mensagem = evento.get("message")
         if not isinstance(mensagem, dict) or mensagem.get("type", "message") != "message":
@@ -1565,7 +1604,7 @@ def _conferir_claude(evento: dict) -> Problema | None:
         regra = BLOCOS_CLAUDE if tipo == "assistant" else (str, BLOCOS_UTILIZADOR)
         return _conferir_valor(mensagem.get("content"), regra, f"{tipo}.message.content")
     elif tipo == "result":
-        campos = {"subtype": str, "is_error": bool}
+        campos = dict(CAMPOS_DO_RESULTADO)
         if evento.get("subtype") == "success":
             campos["result"] = str
         return _conferir_campos(evento, campos, "result")
@@ -1605,6 +1644,13 @@ class Protocolo:
         self.fora_de_ordem = 0
         self.depois_da_conclusao = 0
         self.sessoes: set[str] = set()
+        self.sessoes_redigidas = 0
+        self.falhas_do_leitor: list[str] = []
+
+    def falhou(self, exc: Exception) -> None:
+        """Uma linha que fez falhar a leitura (o evento limpo, o protocolo, o
+        que o leitor tira dele): um problema, e nunca uma conclusão de pé."""
+        self.falhas_do_leitor.append(type(exc).__name__)
 
     def ver(self, evento: dict | None) -> str | None:
         """A etapa do evento, para o leitor tirar dele o que precisa; None se
@@ -1630,7 +1676,12 @@ class Protocolo:
             self.fora_de_ordem += 1
         sessao = self.g.sessao(evento)
         if sessao is not None:
-            self.sessoes.add(sessao)
+            if REDIGIDO in sessao:
+                # A sanitização mudou a identidade: duas sessões diferentes
+                # podiam ficar iguais. Não se compara; é um problema.
+                self.sessoes_redigidas += 1
+            else:
+                self.sessoes.add(sessao)
         return etapa
 
     @property
@@ -1656,6 +1707,12 @@ class Protocolo:
             problemas.append(f"{self.depois_da_conclusao} eventos depois do {self.g.conclusao}")
         if len(self.sessoes) > 1:
             problemas.append(f"{len(self.sessoes)} sessões no mesmo stream")
+        if self.sessoes_redigidas:
+            problemas.append(f"{self.sessoes_redigidas} eventos com a sessão alterada pela "
+                             "sanitização (já não prova a identidade)")
+        if self.falhas_do_leitor:
+            problemas.append(f"{len(self.falhas_do_leitor)} eventos que o leitor não conseguiu "
+                             f"processar ({', '.join(sorted(set(self.falhas_do_leitor)))})")
         return problemas
 
 
@@ -1694,6 +1751,15 @@ class LeitorClaude:
         return self.protocolo.problemas + chave_por_fechar(self.fluxo)
 
     def __call__(self, linha: str) -> None:
+        # Total para o que vem do stream (Protocolo.falhou): uma linha que
+        # faça falhar a leitura é um problema, nunca uma exceção que matasse
+        # a thread e deixasse de pé o que já se tinha visto.
+        try:
+            self._ler(linha)
+        except Exception as exc:
+            self.protocolo.falhou(exc)
+
+    def _ler(self, linha: str) -> None:
         # Só o evento limpo, com o estado do stream: o que daqui se tira
         # (a mensagem final, as ferramentas, as negações) segue para sinks.
         # Uma linha vazia também não é um evento (os CLIs não as emitem).
@@ -2763,8 +2829,8 @@ _INVOLUCRO_POWERSHELL = re.compile(r'^"[^"]*powershell\.exe"\s+-Command\s+', re.
 # supervisor lê.
 EVENTOS_CODEX = frozenset({"thread.started", "turn.started", "turn.completed", "turn.failed",
                            "item.started", "item.updated", "item.completed", "error"})
-ITENS_CODEX = {"agent_message": {"text": str}, "reasoning": {},
-               "command_execution": {"command": str}}
+ITENS_CODEX = {"agent_message": {"text": str}, "reasoning": {"text": (str, NADA)},
+               "command_execution": {"command": str, "aggregated_output": (str, NADA)}}
 
 
 def _conferir_codex(evento: dict) -> Problema | None:
@@ -2775,8 +2841,11 @@ def _conferir_codex(evento: dict) -> Problema | None:
         return "forma", "evento"
     if tipo not in EVENTOS_CODEX:
         return "vocabulário", f"evento {tipo}"
-    if tipo == "thread.started":
-        return _conferir_campos(evento, {"thread_id": str}, tipo)
+    # A sessão: obrigatória no thread.started e, onde vier, sempre texto.
+    problema = _conferir_campos(evento, {"thread_id": str if tipo == "thread.started"
+                                         else (str, NADA)}, tipo)
+    if problema is not None:
+        return problema
     if tipo.startswith("item."):
         item = evento.get("item")
         if not isinstance(item, dict) or not isinstance(item.get("type"), str):
@@ -2821,6 +2890,12 @@ class LeitorCodex:
         return self.protocolo.problemas + chave_por_fechar(self.fluxo)
 
     def __call__(self, linha: str) -> None:
+        try:  # total, como o LeitorClaude
+            self._ler(linha)
+        except Exception as exc:
+            self.protocolo.falhou(exc)
+
+    def _ler(self, linha: str) -> None:
         evento = self.fluxo.escrever(linha)  # só o evento limpo, como no LeitorClaude
         tipo = self.protocolo.ver(evento)
         if tipo is None:
