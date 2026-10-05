@@ -2,7 +2,7 @@
 type: validation
 project: MRA Dev Supervisor
 phase: V0
-status: bloqueada — HUMAN BLOCKER na r7, à espera de decisão humana
+status: bloqueada — HUMAN BLOCKER na r8, à espera de decisão humana
 updated: 2026-10-05
 ---
 
@@ -14,9 +14,10 @@ as fases e os gates, no [roadmap](ROADMAP.md) canónico.
 
 **Estado: bloqueada (HUMAN BLOCKER).** A r6 foi uma falha de abstração; o
 João aprovou a ronda 2 por construção e a regra da r7. A r7 fechou duas das
-quatro classes (derivação em bruto e chaves privadas), mas as outras duas
-(saída fora da fronteira e protocolo) voltaram com violações concretas de
-garantias do §3: pela regra da r7, a V0 termina em HUMAN BLOCKER (ver «r7»,
+quatro classes (derivação em bruto e chaves privadas); a ronda 3, autorizada
+pelo João só para os cinco findings da r7, fechou quatro deles. A r8 (GPT-6
+Sol, XHigh) encontrou um MEDIUM em G10, na mesma raiz do finding 3 da r7: pela
+regra da r8, sem r9 nem patches, a V0 termina em HUMAN BLOCKER (ver «r8»,
 abaixo). O fecho (commit validado, smoke e E2E no HEAD final, veredito da
 review independente, merge local em `main`) acrescenta-se a este registo no
 próprio merge.
@@ -42,6 +43,9 @@ de correção depois da refatoração da fronteira de confiança.
 
 | — | 05/10 | — | decisão do João: ronda 2 por construção (opção A) e a regra da r7 |
 | r7 | 05/10 | NOT READY | review da ronda 2 (`a875d94`, `899ff17`), a última. Fechadas: a derivação de nomes (r6 #1) e os corpos de chave (r6 #2). Abertas: o wrapper de PowerShell mostra um token num erro de drive (G1, HIGH); as linhas de um valor do ambiente com espaços nas pontas ficam em claro (G1, HIGH); uma exceção no leitor deixa aprovar um stream malformado, sessões que a sanitização iguala passam por uma, campos lidos fora da forma (G10, três MEDIUM bloqueantes) |
+
+| — | 05/10 | — | decisão do João: ronda 3, só os cinco findings da r7; r8 só com o GPT-6 Sol em XHigh; um MEDIUM central na r8 termina em HUMAN BLOCKER |
+| r8 | 05/10 | NOT READY | review da ronda 3 (`b6b1eee`, `308da43`), GPT-6 Sol / XHigh. Fechados os findings 1, 2, 4 e 5 da r7. Aberto o 3: o `correr()` espera no máximo 10 s pela thread de leitura e devolve sem ver se ela acabou; uma linha depois da conclusão que leve mais do que isso a processar fica fora da decisão, e a fase do Codex pode aprovar (G10, MEDIUM central) |
 
 A r5 correu duas vezes: a primeira morreu com «Selected model is at
 capacity» (transitório, como já tinha acontecido na r4). A r6 morreu assim
@@ -101,3 +105,33 @@ Codex e correu outra vez depois da reposição.
   (`turn.failed`), já decisão humana antes.
 - Os CLIs reais (claude 2.1.289, codex 0.159.3) não emitem linhas vazias no
   stream: tratá-las como inválidas não cria falsos HUMAN.
+
+## r8: a análise pedida pela regra
+
+- **Finding:** `correr()` junta cada thread de leitura com
+  `thread.join(timeout=ESPERA_DA_MORTE)` (10 s) e devolve sem verificar se ela
+  terminou; quem chama (`fase_codex`, `correr_claude`) decide com o que o
+  leitor viu até ali. Se as linhas depois do `turn.completed` levarem mais de
+  10 s a processar, `leitor.problemas` ainda está vazio e uma revisão APPROVE
+  conta. O reviewer reproduziu-o com um leitor atrasado 11 s.
+- **Garantia violada:** G10 (os protocolos são fail-closed; a conclusão é o
+  último evento) e, com ela, «um APPROVE só com evidência íntegra».
+- **Nova classe ou recorrência:** recorrência da raiz do finding 3 da r7: o
+  destino da thread de leitura não entra na decisão. Na r7 a thread morria
+  com uma exceção sem ninguém ver; na r8 ainda está a trabalhar sem ninguém
+  ver. A ronda 3 fechou o primeiro caminho (o leitor é total), não o segundo.
+- **Porque escapou à ronda 3:** a correção do finding 3 ficou, como a ronda
+  pedia, no sítio que o finding apontava (o leitor); a espera limitada no
+  `correr()` é um mecanismo do G11 (não pendurar o supervisor num neto que
+  segure os pipes) e não foi vista como parte do caminho da decisão; os testes
+  usam leitores rápidos, e o caso só aparece com uma linha que leve mais de
+  10 s a processar.
+
+Verificações em `308da43`: suite da ferramenta 230 testes OK, também com
+`-X dev -W error` (zero avisos); nenhum processo órfão depois da suite;
+`git diff --check` limpo; smoke real 14/14
+(`20261005T163446Z-smoke-feat-dev-supervisor`); E2E real APPROVE em 2m59s
+(`20261005T163535Z-sup-e2e-r8`); refs e worktree da feature iguais antes e
+depois do smoke e do E2E; os 46 streams reais gravados passam a gramática,
+menos o da falha real por capacidade. Cada um dos cinco findings da r7 tem um
+teste regressivo que falha contra `899ff17` (23 falhas) e passa em `308da43`.
