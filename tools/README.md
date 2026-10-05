@@ -1,4 +1,4 @@
-# MRA Dev Supervisor (V0)
+# MRA Dev Supervisor (V1)
 
 Ferramenta interna de desenvolvimento: tira o transporte manual entre Claude
 Code, testes, Git e Codex. Não é produto e nunca chega a um servidor (o
@@ -11,11 +11,14 @@ onde passa tudo o que vai para disco, consola e agentes:
 fecho da V0, baseline do V0.5:
 [V0-VALIDATION.md](../docs/dev-supervisor/V0-VALIDATION.md).
 
-Uma passagem, sem loop:
+Em rondas (V1), dentro de limites:
 
 ```
-preflight → testes de baseline → Claude Code (1×) → guardas → testes depois
-          → Codex read-only (1×) → decisão APPROVE / REVISE / HUMAN → relatório
+preflight → testes de baseline (1×) → Claude Code → guardas → testes
+          → falhas novas? → de volta ao Claude, sem gastar o Codex
+          → Codex read-only → APPROVE (fim) / HUMAN (fim)
+          → REVISE → os findings voltam ao Claude → testes → Codex …
+          → relatório, journal e ledger
 ```
 
 Nada é commitado, enviado, integrado ou publicado. As alterações do Claude
@@ -53,12 +56,44 @@ Codex **gpt-6-sol**, esforço high.
 | Saída | Significado |
 |---|---|
 | 0 | APPROVE: o reviewer aprovou e o supervisor não impôs nada |
-| 10 | REVISE: findings corrigíveis, ou falhas novas nos testes |
+| 10 | REVISE: já não acaba um run (V1): os findings e as falhas novas voltam ao Claude, e o que não convergir é HUMAN |
 | 20 | HUMAN: decisão humana necessária (ver o relatório) |
 | 30 | ABORT: o preflight ou a baseline falharam; nenhum agente correu |
 | 130 | Cancelado (Ctrl+C); as alterações ficam onde estão |
 
 APPROVE é a opinião do reviewer mais as guardas, não uma autorização de merge.
+
+## O ciclo (V1)
+
+Uma tarefa corre em rondas, no mesmo processo, sobre a mesma base e com a
+baseline corrida uma vez. Cada ronda tem as guardas, os testes e a review da
+V0, sobre o diff da tarefa inteira (base → árvore):
+
+- **Falhas novas nos testes** voltam ao Claude com os nomes e o fim dos logs
+  (já sanitizados), sem chamar o Codex; no máximo 2 correções por ronda. Se
+  persistirem, a decisão é humana.
+- **REVISE:** os findings validados voltam ao Claude como dados delimitados,
+  numerados (`F1 [P2] ficheiro:linha — título: detalhe`), na mesma sessão
+  (`--resume`, com as mesmas flags restritas: o perfil e o protocolo
+  verificam-se outra vez no stream, e o smoke prova a retoma). O Claude
+  responde a cada um com `F<n>: CORRIGIDO` ou `F<n>: CONTESTADO — razão`.
+- **Cada review é uma sessão nova do Codex**, com o diff inteiro, o histórico
+  das reviews anteriores (findings e respostas) e as duas árvores para ver o
+  que mudou. Um diff que tira ou desativa testes que já existiam leva um
+  alerta explícito.
+- **Limites** (roadmap V1, constantes no código): 2 revisões (3 reviews), 2
+  correções de testes por ronda, 6 invocações do Claude e 120 min por tarefa.
+- **Paragem antecipada, sempre HUMAN:** um P0; o mesmo finding (ficheiro,
+  título normalizado e severidade) em duas reviews seguidas; um finding
+  contestado que o reviewer mantém (não há segunda discussão); os P0/P1 que
+  não descem entre rondas; qualquer limite.
+- **Journal** em `<run>/journal.jsonl`, só acrescentado e pela fronteira: os
+  estados do roadmap (PREPARING, IMPLEMENTING, TESTING, REVIEWING, REVISING,
+  READY, WAITING_HUMAN, BLOCKED, FAILED, CANCELLED), escritos antes de cada
+  transição. A retoma de um run interrompido é do V2.
+
+O relatório e o `run.json` trazem as rondas; o ledger, as rondas, as revisões
+e as invocações e os tokens somados.
 
 ## Guardas
 
