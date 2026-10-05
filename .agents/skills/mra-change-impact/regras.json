@@ -157,8 +157,8 @@
       "dominios": ["onboarding", "control-plane"],
       "risco": "medium",
       "contexto": ["Onboarding/loja", "Dashboard/control plane"],
-      "checks": ["teste:test_projecao_app.py"],
-      "porque": "Projeção do domínio Python para o app; paridade verificada por test_projecao_app."
+      "checks": ["teste:test_projecao_app.py", "npm:app"],
+      "porque": "Projeção do domínio Python e conteúdo de ajuda do app; o app lê a pasta inteira (paridade por test_projecao_app e pelos testes do app)."
     },
     {
       "padroes": ["app/ui/**"],

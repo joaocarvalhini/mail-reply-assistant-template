@@ -139,8 +139,12 @@ class Discriminacao(unittest.TestCase):
     def test_literal_de_caminho_traz_o_teste_que_le_o_ficheiro(self):
         r = classificar("app/content/campos.json")
         self.assertIn("py:test_projecao_app", ids(r))
-        self.assertTrue(any(ch["id"] == "node:app" and "campos.test.js" in ch["cmd"]
-                            for ch in r["checks"]["alvo"]))
+        # o app lê a pasta inteira (ajuda.test.js): a regra pede o npm test do
+        # app, que absorve o `node --test tests/campos.test.js` do literal
+        self.assertIn("npm:app", ids(r))
+        self.assertNotIn("node:app", ids(r))
+        r = classificar("admissao/projecao_app.py")
+        self.assertIn("py:test_projecao_app", ids(r))
 
     def test_desconhecido_sobe_para_medium_e_pede_revisao(self):
         r = classificar("pasta-nova/coisa.xyz")
