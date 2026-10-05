@@ -2279,7 +2279,8 @@ def recolher_evidencia(ctx: Contexto, reg: Registo, ronda: int = 1) -> Evidencia
         diff=redigir_chaves(bruto, chaves),
         binarios=_binarios(diff("--numstat", "-z")),
         segredos=segredos_no_diff(bruto, chaves, reg.redator),
-        novos=[n for n in diff("--name-only", "--diff-filter=A", "-z").split("\0") if n],
+        # Só aqui com a deteção de renames: um ficheiro movido não é obra nova.
+        novos=[n for n in diff("-M", "--name-only", "--diff-filter=A", "-z").split("\0") if n],
     )
     sufixo = "" if ronda == 1 else f"-r{ronda}"
     reg.gravar(f"diff{sufixo}.patch", ev.diff)
@@ -3365,9 +3366,9 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str, ronda: int 
         # O motivo vem do stderr ou, sem ele, da última mensagem de erro do
         # stream (já limpa à entrada): o humano sabe o que aconteceu.
         erro = leitor.erros[-1] if leitor.erros else ""
-        if LIMITE_DE_USO.search(erro):
+        if LIMITE_DE_USO.search(erro) or LIMITE_DE_USO.search(proc.stderr):
             d.impor("HUMAN", "o Codex atingiu o limite de uso da subscrição ("
-                    + reg.redator.curto(erro, 240) + ")")
+                    + (reg.redator.curto(erro, 240) or reg.redator.cauda(proc.stderr)) + ")")
             d.codex_motivo = "limite de uso"
             return
         motivo = reg.redator.cauda(proc.stderr) or reg.redator.curto(erro, 240) or "sem stderr"
@@ -3434,6 +3435,10 @@ class Desfecho:
     invocacoes_claude: int = 0
     usos_claude: list[dict] = field(default_factory=list)
     usos_codex: list[dict] = field(default_factory=list)
+    # As suites com falhas novas numa ronda: têm de voltar a correr nas
+    # seguintes, até ficarem verdes (uma suite que a tarefa criou podia
+    # desaparecer com o ficheiro, e a falha com ela).
+    suites_com_falhas: set[str] = field(default_factory=set)
 
     def impor(self, decisao: str, motivo: str) -> None:
         self.imposicoes.append((decisao, motivo))
@@ -3613,6 +3618,7 @@ CODIGOS_DOS_MOTIVOS = tuple((re.compile(padrao), codigo) for padrao, codigo in (
     (r"o Codex expirou", "codex-expirou"),
     (r"o Codex saiu com", "codex-falhou"),
     (r"o Codex atingiu o limite de uso", "codex-limite-de-uso"),
+    (r"uma suite que falhou numa ronda anterior já não corre", "suite-desaparecida"),
     (r"stream do Codex fora do protocolo", "codex-fora-do-protocolo"),
     (r"o Codex não devolveu a revisão", "codex-sem-revisao"),
     (r"revisão do Codex inválida", "codex-revisao-invalida"),
@@ -4185,10 +4191,17 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
     ctx.consola("Testes depois do Claude…")
     inicio = time.monotonic()
     suites = selecionar_suites(ctx, d.evidencia.ficheiros)
+    desaparecidas = sorted(d.suites_com_falhas - {s.nome for s in suites})
+    if desaparecidas:
+        d.impor("HUMAN", "uma suite que falhou numa ronda anterior já não corre: "
+                + ", ".join(desaparecidas))
+        d.codex_motivo = "suite desaparecida"
+        return "fim"
     depois = correr_suites(no_orcamento(ctx, d), reg, suites, _fase_dos_testes(ronda))
     d.fases["testes"] = d.fases.get("testes", 0.0) + time.monotonic() - inicio
     d.testes = analisar_testes(resultados_baseline, depois, frozenset(
         s.nome for s in suites if s.ficheiro is not None and s.ficheiro in d.evidencia.novos))
+    d.suites_com_falhas |= set(d.testes.novas)
     # Os testes correm código que o Claude acabou de escrever. Se mexeram na
     # árvore ou no Git, o que está no disco já não é o que foi recolhido, e o
     # reviewer leria o que os testes lá deixaram: pára aqui, sem Codex.

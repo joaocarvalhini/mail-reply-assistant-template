@@ -2368,6 +2368,13 @@ class FaseCodex(Run):
         [run] = ds.Ledger(self.principal / ".git", ds.Redator({})).ler()
         self.assertEqual(run["motivo_humano"], "codex-limite-de-uso")
 
+    def test_limite_de_uso_so_no_stderr_tambem_se_reconhece(self) -> None:
+        stderr = self.tmp / "stderr.txt"
+        stderr.write_text("You've hit your usage limit. Try again at 9:54 PM.", encoding="utf-8")
+        self.env.update(FAKE_CODEX="falha", FAKE_STDERR=str(stderr))
+        self.assertHumano(self.correr_run(), "o Codex atingiu o limite de uso da subscrição",
+                          codex_corre=True)
+
     def test_codex_sempre_sem_capacidade_nao_repete_mais(self) -> None:
         self.env["FAKE_CODEX"] = "sem-capacidade"
         self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
@@ -3679,14 +3686,29 @@ class CicloDeRevisao(Run):
         self.assertParou(batimento)
 
     def test_a_evidencia_sabe_que_ficheiros_a_tarefa_criou(self) -> None:
+        # Um ficheiro de testes que já existia e foi movido não é obra nova.
+        (self.wt / "test_velho.py").write_text("import unittest\n" * 20, encoding="utf-8")
+        git(self.wt, "add", "test_velho.py")
+        git(self.wt, "commit", "-qm", "um teste que já existia")
         ctx = ds.preflight(self.cfg())
         (self.wt / "a.py").write_text("x = 2\n", encoding="utf-8")
         (self.wt / "test_novo.py").write_text("import unittest\n", encoding="utf-8")
+        (self.wt / "test_velho.py").rename(self.wt / "test_movido.py")
         reg = ds.Registo(ctx)
         with ds.objetos_isolados(ctx):
             ev = ds.recolher_evidencia(ctx, reg)
         self.assertEqual(ev.novos, ["test_novo.py"])
-        self.assertIn("a.py", ev.ficheiros)
+        self.assertIn("test_movido.py", ev.ficheiros)
+
+    def test_uma_suite_que_falhou_nao_pode_desaparecer(self) -> None:
+        # O Claude cria um teste que falha, recebe a falha e apaga o ficheiro:
+        # a suite deixava de correr, e o run aprovava sem ela ter ficado verde.
+        self.env.update(FAKE_CLAUDE="cria-teste-e-edita", FAKE_CLAUDE_RONDAS="apaga-o-teste")
+        codigo = self.correr_run(suites=[
+            suite("verde", "verde"),
+            suite("test_novo", "parte-se-x2", gatilho=r"^test_novo\.py$", ficheiro="test_novo.py")])
+        self.assertHumano(codigo, "uma suite que falhou numa ronda anterior já não corre: test_novo")
+        self.assertEqual(len(self.invocacoes("claude")), 2)
 
     def test_cada_suite_desconta_o_que_as_anteriores_gastaram(self) -> None:
         # O prazo é um instante: cada suite recebe o que resta quando
