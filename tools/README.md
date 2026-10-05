@@ -5,7 +5,10 @@ Code, testes, Git e Codex. Não é produto e nunca chega a um servidor (o
 `deploy/enviar.sh` envia uma allowlist que não inclui `tools/`).
 
 Fases, princípios e gates: o [roadmap do Dev Supervisor](../docs/dev-supervisor/ROADMAP.md),
-canónico. A validação de fecho da V0, baseline do V0.5:
+canónico. O que a V0 garante e não promete, e a fronteira de confiança por
+onde passa tudo o que vai para disco, consola e agentes:
+[THREAT-MODEL.md](../docs/dev-supervisor/THREAT-MODEL.md). A validação de
+fecho da V0, baseline do V0.5:
 [V0-VALIDATION.md](../docs/dev-supervisor/V0-VALIDATION.md).
 
 Uma passagem, sem loop:
@@ -35,6 +38,11 @@ onde esta cópia de `tools/` vive:
 Opções: `-ModeloClaude`, `-EsforcoClaude`, `-ModeloCodex`, `-EsforcoCodex`,
 `-TimeoutClaude` (segundos). Fora do Windows, ou para as restantes opções:
 `python tools/dev_supervisor.py --help`.
+
+O wrapper entrega a tarefa ao Python pelo stdin do processo, em memória e em
+UTF-8 (`--tarefa-stdin`): nunca num ficheiro temporário nem como argumento. Não
+usa um pipe do PowerShell (`$t | & python …`): com ele, o PowerShell matava o
+Python ao primeiro Ctrl+C, a meio da limpeza; assim espera por ela.
 
 Modelos por omissão: Claude **Sonnet**, esforço high; Opus só com `-Complexa`
 (tarefa classificada explicitamente como complexa) ou `-ModeloClaude opus`.
@@ -94,9 +102,14 @@ Durante o run:
   prompt. `--restricted` ignora as definições e os hooks do utilizador
   e do projeto e não carrega o `CLAUDE.md`: o supervisor põe o `AGENTS.md`
   dentro da prompt. Cada run confirma o perfil no stream (o CLI atualiza-se
-  sozinho e uma flag ignorada não dá erro): um init só, com `apiKeySource`,
-  `dontAsk`, sem servidores MCP e só aquelas ferramentas, declaradas e usadas;
-  qualquer desvio é decisão humana.
+  sozinho e uma flag ignorada não dá erro): o init com `apiKeySource`,
+  `dontAsk`, sem servidores MCP e só aquelas ferramentas, declaradas e usadas.
+  O stream é fail-closed, como o do Codex: uma linha que não é um evento, um
+  evento fora da forma ou de um tipo desconhecido, um init ou um result que
+  falte ou se repita, trabalho antes do init, qualquer evento depois do
+  result ou duas sessões tiram-lhe a confiança. Qualquer desvio, do perfil ou
+  do protocolo, é decisão humana, e o run pára aí: o diff fica na evidência,
+  mas nem os testes nem o Codex correm.
 - **Testes**: só uma lista fechada (a da CI, mais suites ligadas aos caminhos
   alterados), corrida pelo supervisor dentro de `codex sandbox -P :workspace`
   (sandbox do Windows, local, sem quota): sem rede externa, sem escrita no
@@ -110,19 +123,22 @@ Durante o run:
   plugins, apps, browser nem computer use. Recebe a tarefa, os testes, os
   alertas e o diff inteiro (sem deteção de renames, para que a origem de um
   rename também conte, e sem diff externo nem textconv), mais a fotografia
-  exata da árvore para a ler com git. O prompt sai redigido: um segredo nas
-  linhas acrescentadas já impediu o Codex, e o que reste com essa cara (linhas
-  versionadas do diff, a mensagem do Claude) vai como `<redigido>`. Uma
-  linha acrescentada dentro de uma chave privada conta como segredo mesmo
-  com o cabeçalho fora do hunk: a guarda decide sobre o diff com o ficheiro
-  inteiro de contexto (corpo acrescentado a uma chave versionada, terminador
-  que a fecha, cabeçalho removido com o corpo a ficar).
-  A resposta é lida do stream em memória e só vai para disco redigida. O
-  stream falha fechado: uma linha que não é um evento JSON, um `turn.failed`
-  ou um turno sem exatamente um `turn.completed` tiram a aprovação (HUMAN),
-  mesmo com uma revisão APPROVE válida.
-- **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, não
-  altera nada ou diz `BLOQUEADO:`; quando o diff toca em governação
+  exata da árvore para a ler com git. O prompt passa pela fronteira: cada
+  parte sanitizada antes de entrar no molde, e o prompt composto verificado
+  outra vez. Um segredo nas linhas acrescentadas já impediu o Codex, e o que
+  reste com essa cara (linhas versionadas do diff, a mensagem do Claude, a
+  tarefa) vai como `<redigido>`. Uma linha acrescentada dentro de uma chave
+  privada conta como segredo mesmo com o cabeçalho fora do hunk: a guarda
+  decide sobre o diff com o ficheiro inteiro de contexto (corpo acrescentado
+  a uma chave versionada, terminador que a fecha, cabeçalho removido com o
+  corpo a ficar, terminador sem cabeçalho).
+  A resposta é lida do stream em memória e só vai para disco sanitizada. O
+  stream falha fechado: uma linha que não é um evento JSON, um `turn.failed`,
+  um turno sem exatamente um `turn.completed` ou um evento depois dele tiram
+  a aprovação (HUMAN), mesmo com uma revisão APPROVE válida.
+- **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, sai
+  do perfil ou do protocolo, não altera nada ou diz `BLOQUEADO:`; quando o
+  diff toca em governação
   (`AGENTS.md`, `CLAUDE.md`, o mapa `docs/project-memory/README.md`, o
   `ROADMAP.md` do produto, as iniciativas aprovadas, `docs/decisoes/` e
   `docs/dev-supervisor/`), CI, deploy, migrations, dependências, configuração
@@ -165,20 +181,25 @@ nas definições das contas que estão desligados.
 Cada run grava em `<git-dir da worktree>/dev-supervisor/runs/<id>/` (fora da
 árvore de trabalho: não aparece no `git status` e desaparece com
 `git worktree remove`): `report.md`, `run.json`, a tarefa e as prompts, o
-stream do Claude, `diff.patch`, os logs dos testes, a revisão do Codex. Tudo
-passa por redação de segredos antes de ir para disco, chaves privadas
-inteiras incluídas (PEM e PGP): também em linhas reais no stdout dos agentes
-(nos streams só ficam eventos JSON, e o resto é uma marca `linha_invalida`
-sem o texto), truncadas ou repartidas por vários eventos (uma leitura em
-duas partes, com outros eventos de permeio), com os números de linha ou o
-`caminho:N:` que as ferramentas põem à frente. O JSON (`claude-result.json`,
-`codex-review.json`, `run.json`, os eventos dos streams e a revisão dentro do
-evento do Codex) é redigido na estrutura, texto a texto, antes de ser
-serializado: serializado, o texto perdia as quebras de linha e o corpo de
-uma chave escondia-se atrás dos prefixos. O `diff.patch` e o diff do Codex
-saem sem as linhas das chaves privadas, versionadas incluídas, e, nos
-ficheiros com chaves, sem o texto de "função" que o git põe no `@@` (pode
-ser uma linha do corpo).
+stream do Claude, `diff.patch`, os logs dos testes, a revisão do Codex.
+
+Tudo o que vai para disco, para a consola (o dry-run incluído) ou para um
+agente passa por uma fronteira única, o `Redator` (a tabela está no
+[modelo de ameaças](../docs/dev-supervisor/THREAT-MODEL.md), §2): a tarefa é
+sanitizada à entrada, as respostas dos agentes também, e cada sink só
+escreve pela `Consola`, pelo `Registo` ou pelo `Redator.prompt`. Numa chave
+privada decidem os marcadores, que nenhum escape muda: do cabeçalho ao
+terminador sai tudo, seja qual for a forma do corpo (linhas reais no stdout,
+`\n` de JSON ou de repr, JSON citado num texto, os prefixos `N\t` ou
+`caminho:N:` das ferramentas); sem terminador, sai o resto do texto. Nos
+streams só ficam eventos JSON (o resto é uma marca `linha_invalida` sem o
+texto), e uma chave repartida por vários eventos sai até ao terminador, sem
+engolir o resto do stream. O JSON (`claude-result.json`, `codex-review.json`,
+`run.json`, os eventos e a revisão dentro do evento do Codex) é sanitizado na
+estrutura, texto a texto, antes de ser serializado. O `diff.patch` e o diff
+do Codex saem sem as linhas das chaves privadas, versionadas incluídas, e,
+nos ficheiros com chaves, sem o texto de "função" que o git põe no `@@`
+(pode ser uma linha do corpo).
 
 A fotografia da árvore (`git add -A` contra um índice temporário e
 `git write-tree`) não é só leitura: escreve blobs e árvores como objetos
@@ -198,13 +219,18 @@ python -m unittest discover -s tools
 Sem rede e sem quota: agentes e sandbox falsos (`testdata/fake_agent.py`) e
 repositórios git temporários. O `-Smoke` é o complemento com os CLIs reais:
 uma chamada a cada agente para provar as flags; que o Claude arranca pela
-subscrição (`apiKeySource` `none`), em `dontAsk` e sem servidores MCP; as
-suas permissões (Write permitido; só as ferramentas de ficheiros, e nenhum
-comando corre); a sandbox dos testes (sem rede, sem escrita no git-dir, e um
-neto deixado em segundo plano morre com o job) e a do Codex (escrita recusada,
-stream dentro do protocolo).
+subscrição (`apiKeySource` `none`), em `dontAsk` e sem servidores MCP, com o
+stream dentro do protocolo (um tipo de evento novo apanha-se aqui, antes dos
+runs); as suas permissões (Write permitido; só as ferramentas de ficheiros, e
+nenhum comando corre); a sandbox dos testes (sem rede, sem escrita no
+git-dir, e um neto deixado em segundo plano morre com o job) e a do Codex
+(escrita recusada, stream dentro do protocolo).
 
 ## Limites da V0
+
+O que a sanitização não promete (segredos ofuscados, base64 sem marcador,
+formatos não listados) e a dívida aceite estão no
+[modelo de ameaças](../docs/dev-supervisor/THREAT-MODEL.md), §5 e §6.
 
 - Uma passagem só; o ciclo REVISE → Claude → Codex é a V1 do roadmap
   (Auto-Revision Loop), com limites de ciclos e gate humano (o `session_id`

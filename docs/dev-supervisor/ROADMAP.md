@@ -172,9 +172,12 @@ worktree.
 
 ## 5. Estado atual — V0
 
-Factos verificados no fecho da V0, 2026-10-04. O registo da validação final
-(commit, versões dos CLIs, testes, smoke, E2E, review e dívida) está em
-[`V0-VALIDATION.md`](V0-VALIDATION.md), que é a baseline do V0.5.
+Factos verificados no fecho da V0, 2026-10-04, e na refatoração da fronteira
+de confiança, 2026-10-05. O registo da validação final (commit, versões dos
+CLIs, testes, smoke, E2E, review e dívida) está em
+[`V0-VALIDATION.md`](V0-VALIDATION.md), que é a baseline do V0.5. O modelo de
+ameaças da V0 (garantias, formatos suportados, o que fica fora, critério das
+reviews) está em [`THREAT-MODEL.md`](THREAT-MODEL.md).
 
 **Implementado** (`tools/dev_supervisor.py`, só biblioteca padrão; `tools/dev-supervisor.ps1`;
 `tools/test_dev_supervisor.py` com agentes falsos; [`tools/README.md`](../../tools/README.md)):
@@ -191,8 +194,10 @@ Factos verificados no fecho da V0, 2026-10-04. O registo da validação final
   A baseline tem de estar verde e não pode deixar ficheiros sensíveis.
 - **Claude:** `-p --restricted --permission-mode dontAsk`, só `Read, Grep, Glob,
   Edit, Write`, sem MCP e sem shell. O `AGENTS.md` vai injetado na prompt. Cada
-  run confirma esse perfil no stream do Claude (init e ferramentas usadas); um
-  desvio dá HUMAN, mesmo sem smoke.
+  run confirma esse perfil no stream do Claude (init e ferramentas usadas), e o
+  stream é fail-closed como o do Codex (linhas, forma e tipos dos eventos, um
+  init e um result, ordem, sessão); um desvio dá HUMAN, mesmo sem smoke, e o
+  run pára antes dos testes e do Codex.
 - **Testes:** uma allowlist fechada (a da CI mais suites por gatilho), corrida
   pelo Supervisor dentro de `codex sandbox -P :workspace`. A deteção de
   alterações ao estado depois dos testes resulta em HUMAN.
@@ -211,8 +216,11 @@ Factos verificados no fecho da V0, 2026-10-04. O registo da validação final
   do Nível 1 que todos os agentes carregam: escolha de implementação no fecho,
   já que a decisão pede «pelo menos» os roadmaps (§16).
 - **Ambiente dos filhos sem credenciais.** As variáveis de faturação, com nome de
-  credencial, de configuração git e da sessão-mãe são removidas. A redação de
-  segredos (PEM incluído) acontece antes de qualquer escrita em disco.
+  credencial, de configuração git e da sessão-mãe são removidas.
+- **Fronteira de confiança única.** Tudo o que vai para disco, consola ou
+  agentes passa pelo mesmo `Redator` (a tarefa à entrada, os prompts parte a
+  parte e compostos, as respostas, os streams, os erros, o dry-run); o
+  wrapper entrega a tarefa por stdin, sem ficheiro temporário.
 - **Processos:** Job Object com o filho criado suspenso. A morte da árvore de
   processos é verificada; o smoke prova-a com os executáveis reais (um neto
   deixado na sandbox dos testes morre com o job). Timeouts: Claude 30 min,
@@ -829,6 +837,10 @@ Se o local continuar melhor, fica local.
   dado, nunca como instrução;
 - os agentes não alteram as suas próprias instruções, a governação nem o
   Supervisor sem HUMAN.
+
+O detalhe destes invariantes (a fronteira de confiança, as garantias, os
+formatos de segredo suportados, o que fica fora e o critério das reviews) está
+no [modelo de ameaças da V0](THREAT-MODEL.md), aprovado a 2026-10-05.
 
 **Superfícies novas, avaliadas antes de a fase entrar:**
 
