@@ -279,6 +279,34 @@ def abrir(caminho: Path) -> sqlite3.Connection:
     return con
 
 
+def abrir_para_leitura(caminho: Path) -> sqlite3.Connection:
+    """O ledger como está, sem lhe tocar. Nunca cria, nunca migra, nunca
+    escreve -- o mesmo contrato do `abrir_db_para_leitura()` do núcleo.
+
+    O `abrir()` cria o ficheiro, corre o DDL e faz commit: certo para quem vai
+    escrever, errado para quem só quer olhar (o preflight e os gates do host
+    não podem alterar o ledger que verificam). `mode=ro` é do próprio SQLite:
+    uma escrita por esta ligação rebenta com `OperationalError`.
+
+    Só devolve uma base que é do livro: o pré-exame é o mesmo do `abrir()`.
+    Falta de ficheiro, SQLite ilegível, tabelas que não são as nossas, meta
+    sem a versão do esquema e uma base sem tabelas nenhumas -- que o `abrir()`
+    inicializaria, mas que aqui não há nada para ler -- são `ErroLivro`.
+
+    Quem lê por aqui tem de tolerar uma base mais antiga do que o código: sem
+    migração, uma coluna ou tabela acrescentada depois pode não existir.
+    """
+    if not caminho.is_file():
+        raise ErroLivro(f"Não há ledger em {caminho}. Não se cria para ler.")
+    if _inspecionar_existente(caminho) < 1:
+        raise ErroLivro(
+            f"A base {caminho} não tem tabelas: não é um ledger para ler. "
+            "Não se inicializa por uma ligação só de leitura."
+        )
+    return sqlite3.connect(
+        f"file:{quote(caminho.as_posix(), safe='/:')}?mode=ro", uri=True)
+
+
 def _para_tentativa(linha: tuple) -> Tentativa:
     return Tentativa(**dict(zip(_COLUNAS_TENTATIVA, linha)))
 

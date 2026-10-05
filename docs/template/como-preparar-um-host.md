@@ -575,8 +575,10 @@ for abrir, nome in ((registo.abrir_db_para_leitura, "assistente.db"),
 PY
 ```
 
-O snippet G5 lê o ledger diretamente em `mode=ro` porque o `nucleo/livro.py`
-não tem um acessor de leitura (o `livro.abrir()` cria/migra) — lacuna L12.
+O snippet G5 lê o ledger diretamente em `mode=ro` porque, quando foi validado
+num host real, o `nucleo/livro.py` não tinha um acessor de leitura (o
+`livro.abrir()` cria/migra). O acessor já existe — `livro.abrir_para_leitura()`,
+lacuna L12 fechada — mas o G5 **não mudou**: só se muda com nova validação.
 
 **Snippet G14 — journal sem tokens:**
 
@@ -913,6 +915,7 @@ de cada fecho está no
 | L9 | Resposta de claim perdida — risco aceite (~35 min) | Risco aceite, sem ação; não ocorreu no ensaio (claim e conclusão em 3 s) |
 | L10 | `ProtectSystem=strict` + `sudo` + `systemctl enable` nunca exercitados juntos | O passo `sincronizar_timer` correu pelo helper via `sudo` e o G10 deu os dois timers `enabled`/`active`, sem units falhadas (também depois de reboot) |
 | L11 | Tudo o que é Pass 2 por revalidar contra o código congelado | R1–R7 PASS contra o freeze `8ca1760` ([decisão](../decisoes/2026-09-29-freeze-m2-e.md)); a R8 continua aberta (abaixo) |
+| L12 | O `nucleo/livro.py` não tinha acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | Fechada a 2026-10-05: `abrir_para_leitura()` em `nucleo/livro.py` (`mode=ro`; nunca cria, migra nem escreve; recusa com `ErroLivro` base inexistente, não-SQLite, de outra estrutura, sem versão do esquema ou vazia, pelo mesmo pré-exame do `abrir()`) e os testes `test_leitura_*` em `test_provisionador.py` (classes `Livro` e `LivroCaminhoComCaracteresDeUri`). Verificada por leitura do código e dos testes, sem execução; o procedimento G5 não foi alterado (continua o validado no host real) |
 
 ### Abertas
 
@@ -922,7 +925,6 @@ de cada fecho está no
 | L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para a beta (no ensaio o rollback não foi preciso; a aceitação não está registada) |
 | L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1. No ensaio, cada SQL manual (revogar um `HOST_TOKEN` pré-GO; passar o job M1 vencido a `expired`, com audit) teve aprovação humana caso a caso |
 | L8 | Pool `beta` partilhado: o host reclama qualquer job `pending` | Um host de ensaio podia provisionar uma loja real | C6 obrigatório (aplicado no ensaio); ou pool dedicado ao ensaio (implica criar o job nesse pool — hoje só `POOL_PADRAO`) |
-| L12 | O `nucleo/livro.py` não tem acessor read-only (ao contrário do `nucleo/registo.py` e do `descoberta/registo.py`) | O G5 lê o ledger em `mode=ro` por fora do dono, e o preflight não o pode verificar | Acrescentar `abrir_para_leitura()` ao dono do ledger |
 | L13 | Não há forma suportada de atualizar o runtime de um host depois do GO: o `preparar-host.sh` é só pré-GO (D.3) | O runtime corre de uma árvore gravável pelo `assistente`, que nenhuma sequência de verificações prova estável; um host em produção fica no código do seu bootstrap. O E2E real do M2-F no `beta-1` só foi possível por exceção única, a 2026-10-01 (secção O); **a lacuna geral continua aberta** | Pós-beta: releases imutáveis root-owned (uma pasta por release, só leitura para o `assistente`), com publicação e troca controladas (ex.: symlink `current` trocado por root com o runtime parado) — desenho à parte, não aprovado |
 
 ## Related

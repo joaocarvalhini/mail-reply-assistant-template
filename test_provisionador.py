@@ -115,6 +115,80 @@ class Livro(unittest.TestCase):
             livro.abrir(self.caminho)
         self.assertEqual(self.caminho.read_bytes(), b"isto nao e sqlite")
 
+    # ── abrir_para_leitura ──────────────────────────────────────────────
+
+    def test_leitura_de_base_inexistente_nao_cria_nada(self) -> None:
+        inexistente = self.raiz / "outra" / "provisionador.db"
+        with self.assertRaises(livro.ErroLivro):
+            livro.abrir_para_leitura(inexistente)
+        self.assertFalse(inexistente.exists())
+        self.assertFalse(inexistente.parent.exists())
+
+    def test_leitura_le_a_base_do_abrir(self) -> None:
+        self.tentativa()
+        self.con.close()
+        ro = livro.abrir_para_leitura(self.caminho)
+        self.addCleanup(ro.close)
+        lida = livro.obter(ro, JOB, NONCE_1)
+        self.assertIsNotNone(lida)
+        self.assertEqual(lida.estado, "running")  # type: ignore[union-attr]
+        pendente = livro.tentativa_pendente(ro)
+        self.assertEqual(pendente.chave, (JOB, NONCE_1))  # type: ignore[union-attr]
+
+    def test_leitura_nao_escreve(self) -> None:
+        self.con.close()
+        antes = self.caminho.read_bytes()
+        ro = livro.abrir_para_leitura(self.caminho)
+        self.addCleanup(ro.close)
+        with self.assertRaises(sqlite3.OperationalError):
+            ro.execute(
+                "INSERT INTO tentativas (job_id, claim_nonce, loja, estado, "
+                "criado_em, atualizado_em) "
+                "VALUES (?, ?, 'loja-x', 'running', 'x', 'x')",
+                (JOB, NONCE_1))
+        with self.assertRaises(sqlite3.OperationalError):
+            ro.execute("UPDATE meta SET valor='99' WHERE chave='esquema'")
+        ro.close()
+        self.assertEqual(self.caminho.read_bytes(), antes)
+
+    def test_leitura_recusa_estrutura_que_nao_e_nossa(self) -> None:
+        self.con.close()
+        estranha = self.raiz / "estranha.db"
+        con = sqlite3.connect(estranha)
+        con.execute("CREATE TABLE outra (id INTEGER)")
+        con.commit()
+        con.close()
+        antes = estranha.read_bytes()
+        with self.assertRaises(livro.ErroLivro):
+            livro.abrir_para_leitura(estranha)
+        self.assertEqual(estranha.read_bytes(), antes)
+
+    def test_leitura_recusa_ficheiro_que_nao_e_sqlite(self) -> None:
+        self.con.close()
+        self.caminho.write_bytes(b"isto nao e sqlite")
+        with self.assertRaises(livro.ErroLivro):
+            livro.abrir_para_leitura(self.caminho)
+        self.assertEqual(self.caminho.read_bytes(), b"isto nao e sqlite")
+
+    def test_leitura_recusa_meta_sem_versao_do_esquema(self) -> None:
+        self.con.execute("DELETE FROM meta WHERE chave='esquema'")
+        self.con.commit()
+        self.con.close()
+        with self.assertRaises(livro.ErroLivro):
+            livro.abrir_para_leitura(self.caminho)
+
+    def test_leitura_recusa_base_vazia(self) -> None:
+        """Sem tabelas o `abrir()` inicializava; para quem só lê não há nada
+        para ler, e a base continua vazia."""
+        self.con.close()
+        vazia = self.raiz / "vazia.db"
+        sqlite3.connect(vazia).close()
+        self.assertTrue(vazia.is_file())
+        antes = vazia.read_bytes()
+        with self.assertRaises(livro.ErroLivro):
+            livro.abrir_para_leitura(vazia)
+        self.assertEqual(vazia.read_bytes(), antes)
+
     def test_bootstrap_inicial_e_tudo_ou_nada(self) -> None:
         """HIGH 2 — um crash depois de qualquer statement do bootstrap não
         publica schema parcial: ou a base nasce completa (tabelas + versão),
@@ -375,6 +449,18 @@ class LivroCaminhoComCaracteresDeUri(unittest.TestCase):
 
                 with self.assertRaises(livro.ErroLivro):
                     livro.abrir(caminho)
+
+    def test_leitura_abre_a_base_certa(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.raiz / nome / "provisionador.db"
+                con = livro.abrir(caminho)
+                livro.registar_tentativa(con, JOB, NONCE_1, "loja-x", None)
+                con.close()
+
+                ro = livro.abrir_para_leitura(caminho)
+                self.addCleanup(ro.close)
+                self.assertIsNotNone(livro.obter(ro, JOB, NONCE_1))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
