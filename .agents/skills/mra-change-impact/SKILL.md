@@ -18,7 +18,8 @@ nem a revisão.
 ## Quando não usar
 
 - Perguntas sem ficheiros do repositório em jogo.
-- Prioridades da beta: `mra-beta-readiness`.
+- Prioridades da beta: ler as fontes canónicas (`ROADMAP.md`,
+  `docs/architecture/BETA-ARCHITECTURE.md`); não há skill para isso nesta V1.
 - Dentro de um run do Supervisor: ele já corre a porta.
 
 ## Workflow

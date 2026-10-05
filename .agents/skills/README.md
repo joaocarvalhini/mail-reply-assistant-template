@@ -6,7 +6,7 @@ standard Agent Skills):
 - **Direção visual do website** (`browser-visual-qa`, `motion-interaction-director`,
   `premium-r3f-3d`, `premium-web-art-director`): anteriores a esta camada, só
   `SKILL.md`, sem cópia para o Claude Code.
-- **Camada MRA** (`mra-*`), descrita aqui: quatro skills pequenas com scripts
+- **Camada MRA** (`mra-*`), descrita aqui: três skills pequenas com scripts
   determinísticos que tiram do raciocínio dos agentes o trabalho mecânico de
   classificar uma alteração, escolher testes e evals, provar propriedades de
   segurança e situar a beta.
@@ -16,7 +16,6 @@ standard Agent Skills):
 | `mra-change-impact` | Que domínio, risco, contexto, testes, eval e aprovação esta alteração pede? | `classificar.py` (+ `regras.json`) |
 | `mra-email-evals` | Qual é a avaliação mínima suficiente, e quantas chamadas pagas custa? | `subconjunto.py` |
 | `mra-control-plane-safety` | Que testes existentes provam as propriedades multi-loja em jogo, e o que falta? | `propriedades.py` (+ `propriedades.json`) |
-| `mra-beta-readiness` | Qual é o próximo trabalho com mais impacto para a beta, e o que não é para agora? | `estado_beta.py` |
 
 ## Como funciona
 
@@ -32,7 +31,7 @@ tarefa ─► mra-change-impact (classificar.py, determinístico)
   nunca enviar, ações irreversíveis, identidade antes de dados de encomenda)
   continuam no `AGENTS.md`, sempre carregado. As skills só apontam para as fontes
   canónicas e nunca as copiam.
-- **Progressive disclosure.** Nesta V1 as quatro skills são **explicit-only**
+- **Progressive disclosure.** Nesta V1 as três skills são **explicit-only**
   (Claude `disable-model-invocation: true`; Codex `allow_implicit_invocation:
   false`). Custo fixo medido no Claude: zero (ver Medições). Um `SKILL.md` só
   entra quando é invocado (2,3–3,9 k caracteres). Os scripts devolvem resumos
@@ -50,9 +49,8 @@ tarefa ─► mra-change-impact (classificar.py, determinístico)
 - `.claude/skills/mra-*/SKILL.md` é **gerado** (`python .agents/skills/gerar_copias_claude.py`)
   e diz que não se edita. Não há symlinks (`core.symlinks=false` no Windows).
   O Claude Code só lê `.claude/skills/`.
-- Diferença entre agentes, assumida: a `mra-beta-readiness` corre no Claude como
-  subagente Explore isolado (`context: fork`). No Codex corre na conversa. As
-  instruções são as mesmas; nenhuma regra de segurança vive só numa extensão.
+- A `mra-beta-readiness` saiu da V1 (review independente): comprimia fontes normativas
+  e podia perder informação ou frescura decisiva. Prioridades leem-se nas fontes canónicas.
 
 ## Comandos
 
@@ -99,7 +97,6 @@ fora desta branch). O `classificar.py` pede-os sempre que a alteração toca em
 | Risco por commit (337) | low 22 · medium 68 · high 221 · critical 26. 104 dos 247 high/critical vêm só de caminhos que o Supervisor já marca como sensíveis (governança, `tools/`) |
 | Tempo estimado dos checks, mediana por commit | alvo 52,9 s; porta 44,5 s |
 | Custo fixo de contexto no Claude (prompt trivial, sonnet) | 24 311 tokens sem as skills, 24 300 com as quatro: **0** |
-| Saída do `estado_beta.py` vs fontes que resume | 4,4 k vs 213 k caracteres |
 | Saída do `classificar.py --texto` (um ficheiro de código) | 0,8–1,0 k caracteres |
 | Baseline vs skill, n=1, a mesma pergunta («testes para `nucleo/agente_http.py`»), sonnet | sem skill: 5 turnos, 82,6 k tokens de input, $0,088, falhou `test_verificar_host`. Com `/mra-change-impact`: 4 turnos, 107,2 k, $0,083, os 3 checks dirigidos, a porta e o risco |
 

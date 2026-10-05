@@ -6,26 +6,43 @@ há symlinks (core.symlinks=false no Windows). Este script escreve
 `.claude/skills/<skill>/SKILL.md` com o mesmo corpo, o frontmatter canónico, o
 frontmatter só do Claude de `agents/claude.json` e um aviso de que é gerado.
 
-    python .agents/skills/gerar_copias_claude.py              # escreve
-    python .agents/skills/gerar_copias_claude.py --verificar  # falha se diferirem
+- Valida todas as fontes antes de escrever o que quer que seja.
+- Escreve cada cópia de forma atómica (ficheiro temporário + os.replace),
+  em UTF-8 e LF.
+- Remove cópias órfãs (skill removida ou renomeada) só quando são
+  inequivocamente geradas: pasta `mra-*` com apenas um SKILL.md que traz o
+  cabeçalho deste script. Qualquer outra coisa é erro e nada se escreve.
+
+    python .agents/skills/gerar_copias_claude.py              # gera e limpa órfãos gerados
+    python .agents/skills/gerar_copias_claude.py --verificar  # falha se houver diferenças
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 FONTE = Path(__file__).resolve().parent
 RAIZ = FONTE.parents[1]
 DESTINO = RAIZ / ".claude" / "skills"
 PREFIXO = "mra-"
+MARCA = "# GERADO a partir de .agents/skills/"
+_ESCALAR_SIMPLES = re.compile(r"^[A-Za-z0-9 ._/-]+$")
+
+
+class FonteInvalida(ValueError):
+    pass
 
 
 def _escalar(valor) -> str:
     if isinstance(valor, bool):
         return "true" if valor else "false"
-    if isinstance(valor, str) and valor and all(ch.isalnum() or ch in "-_./ " for ch in valor):
+    if isinstance(valor, str) and _ESCALAR_SIMPLES.match(valor):
         return valor
     return json.dumps(valor, ensure_ascii=False)
 
@@ -33,23 +50,29 @@ def _escalar(valor) -> str:
 def dividir(texto: str) -> tuple[list[str], str]:
     """(linhas do frontmatter, corpo). O SKILL.md tem de abrir com ---."""
     if not texto.startswith("---\n"):
-        raise ValueError("o SKILL.md não abre com frontmatter")
-    fim = texto.index("\n---\n", 4)
+        raise FonteInvalida("o SKILL.md não abre com frontmatter")
+    try:
+        fim = texto.index("\n---\n", 4)
+    except ValueError:
+        raise FonteInvalida("o frontmatter do SKILL.md não fecha") from None
     return texto[4:fim].split("\n"), texto[fim + 5:]
 
 
 def copia(skill: Path) -> str:
-    texto = (skill / "SKILL.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    texto = (skill / "SKILL.md").read_bytes().decode("utf-8").replace("\r\n", "\n")
     frontmatter, corpo = dividir(texto)
+    if f"name: {skill.name}" not in frontmatter:
+        raise FonteInvalida(f"{skill.name}: o name do SKILL.md não é o nome da pasta")
     extra_f = skill / "agents" / "claude.json"
     extra = json.loads(extra_f.read_text(encoding="utf-8")) if extra_f.is_file() else {}
+    if not isinstance(extra, dict):
+        raise FonteInvalida(f"{skill.name}: agents/claude.json tem de ser um objeto")
     chaves = {l.split(":", 1)[0] for l in frontmatter if ":" in l and not l.startswith(" ")}
     repetidas = chaves & set(extra)
     if repetidas:
-        raise ValueError(f"{skill.name}: claude.json repete chaves do SKILL.md: {sorted(repetidas)}")
-    origem = f".agents/skills/{skill.name}/SKILL.md"
+        raise FonteInvalida(f"{skill.name}: claude.json repete chaves do SKILL.md: {sorted(repetidas)}")
     linhas = ["---",
-              f"# GERADO a partir de {origem} por .agents/skills/gerar_copias_claude.py.",
+              f"{MARCA}{skill.name}/SKILL.md por .agents/skills/gerar_copias_claude.py.",
               "# Não editar: editar a fonte e voltar a gerar.",
               *frontmatter,
               *(f"{k}: {_escalar(v)}" for k, v in extra.items()),
@@ -57,24 +80,91 @@ def copia(skill: Path) -> str:
     return "\n".join(linhas) + "\n" + corpo
 
 
-def skills() -> list[Path]:
-    return sorted(p for p in FONTE.iterdir()
+def skills(fonte: Path = FONTE) -> list[Path]:
+    return sorted(p for p in fonte.iterdir()
                   if p.is_dir() and p.name.startswith(PREFIXO) and (p / "SKILL.md").is_file())
 
 
-def diferencas() -> list[str]:
-    erros = []
-    esperadas = {s.name: copia(s) for s in skills()}
-    for nome, texto in esperadas.items():
-        f = DESTINO / nome / "SKILL.md"
+def e_gerada(pasta: Path) -> bool:
+    """Uma pasta de cópia só se remove se for inequivocamente desta ferramenta:
+    só um SKILL.md, ficheiro regular, com o cabeçalho de gerado na 2.ª linha."""
+    if pasta.is_symlink() or not pasta.is_dir():
+        return False
+    conteudo = list(pasta.iterdir())
+    f = pasta / "SKILL.md"
+    if conteudo != [f] or f.is_symlink() or not f.is_file():
+        return False
+    linhas = f.read_bytes().decode("utf-8", errors="replace").split("\n")
+    return len(linhas) > 1 and linhas[0] == "---" and linhas[1].startswith(f"{MARCA}{pasta.name}/SKILL.md ")
+
+
+@dataclass
+class Plano:
+    escrever: dict[Path, str] = field(default_factory=dict)
+    remover: list[Path] = field(default_factory=list)
+    erros: list[str] = field(default_factory=list)
+
+
+def planear(fonte: Path = FONTE, destino: Path = DESTINO) -> Plano:
+    """Tudo o que gerar faria, validado antes de tocar no disco."""
+    plano = Plano()
+    for s in skills(fonte):
+        try:
+            plano.escrever[destino / s.name / "SKILL.md"] = copia(s)
+        except (FonteInvalida, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            plano.erros.append(f"{s.name}: {exc}")
+    if destino.is_dir():
+        nomes = {s.name for s in skills(fonte)}
+        for p in sorted(destino.iterdir()):
+            if p.name.startswith(PREFIXO) and p.name not in nomes:
+                if e_gerada(p):
+                    plano.remover.append(p)
+                else:
+                    plano.erros.append(f"{p.name}: em .claude/skills sem fonte e não marcada como gerada "
+                                       "(não se remove; rever à mão)")
+    for f in plano.escrever:
+        if f.parent.is_symlink() or f.is_symlink():
+            plano.erros.append(f"{f.parent.name}: o destino é um symlink")
+    return plano
+
+
+def _escrever_atomico(f: Path, texto: str) -> None:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".gerar-", dir=f.parent)
+    try:
+        with os.fdopen(fd, "wb") as saida:
+            saida.write(texto.encode("utf-8"))
+        os.replace(tmp, f)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def gerar(fonte: Path = FONTE, destino: Path = DESTINO) -> tuple[Plano, list[str]]:
+    plano = planear(fonte, destino)
+    feito: list[str] = []
+    if plano.erros:
+        return plano, feito
+    for f, texto in plano.escrever.items():
+        if not f.is_file() or f.read_bytes() != texto.encode("utf-8"):
+            _escrever_atomico(f, texto)
+            feito.append(f"escrito {f.parent.name}/SKILL.md")
+    for p in plano.remover:
+        (p / "SKILL.md").unlink()
+        p.rmdir()
+        feito.append(f"removido órfão gerado {p.name}")
+    return plano, feito
+
+
+def diferencas(fonte: Path = FONTE, destino: Path = DESTINO) -> list[str]:
+    plano = planear(fonte, destino)
+    erros = list(plano.erros)
+    for f, texto in plano.escrever.items():
         if not f.is_file():
-            erros.append(f"{nome}: cópia em falta")
+            erros.append(f"{f.parent.name}: cópia em falta")
         elif f.read_bytes() != texto.encode("utf-8"):
-            erros.append(f"{nome}: a cópia difere da fonte")
-    if DESTINO.is_dir():
-        for p in DESTINO.iterdir():
-            if p.is_dir() and p.name.startswith(PREFIXO) and p.name not in esperadas:
-                erros.append(f"{p.name}: cópia sem fonte em .agents/skills/")
+            erros.append(f"{f.parent.name}: a cópia difere da fonte")
+    erros += [f"{p.name}: cópia órfã (a fonte foi removida ou renomeada)" for p in plano.remover]
     return erros
 
 
@@ -82,17 +172,20 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Gera .claude/skills/mra-* a partir de .agents/skills/")
     p.add_argument("--verificar", action="store_true", help="não escreve; falha se houver diferenças")
     a = p.parse_args(argv)
+    for fluxo in (sys.stdout, sys.stderr):
+        if hasattr(fluxo, "reconfigure"):
+            fluxo.reconfigure(encoding="utf-8")
     if a.verificar:
         erros = diferencas()
         for e in erros:
             print(e, file=sys.stderr)
         return 1 if erros else 0
-    for s in skills():
-        f = DESTINO / s.name / "SKILL.md"
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(copia(s).encode("utf-8"))
-        print(f"escrito {f.relative_to(RAIZ).as_posix()}")
-    return 0
+    plano, feito = gerar()
+    for e in plano.erros:
+        print(f"erro: {e}", file=sys.stderr)
+    for linha in feito:
+        print(linha)
+    return 1 if plano.erros else 0
 
 
 if __name__ == "__main__":
