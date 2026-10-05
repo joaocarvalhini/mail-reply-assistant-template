@@ -44,6 +44,13 @@ def imprimir_pem_fisico() -> None:
             print(linha, flush=True)
 
 
+def segredo_na_resposta() -> str:
+    """O texto de FAKE_SEGREDO_RESPOSTA (um ficheiro), que o agente põe nas
+    suas mensagens: chaves privadas com os prefixos das ferramentas."""
+    origem = os.environ.get("FAKE_SEGREDO_RESPOSTA")
+    return Path(origem).read_text(encoding="utf-8") if origem else ""
+
+
 def esperar_muito() -> None:
     """Fica vivo a bater no FAKE_BATIMENTO: quem o matar vê-o parar."""
     batimento = os.environ.get("FAKE_BATIMENTO")
@@ -109,6 +116,9 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
     if cenario == "cria-env":
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / ".env").write_text("SEGREDO=1\n", encoding="utf-8")
+    segredo = segredo_na_resposta()
+    if segredo:
+        texto += "\n" + segredo
     return texto, negacoes
 
 
@@ -144,6 +154,11 @@ def claude(argv: list[str]) -> int:
         inicio.update(extra)
         emitir(inicio)
     imprimir_pem_fisico()
+    if segredo_na_resposta():
+        # Uma mensagem a meio do trabalho: chega ao stream mesmo que o run
+        # expire ou seja cancelado antes do resultado.
+        emitir({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "A ler a chave:\n" + segredo_na_resposta()}]}})
     if cenario == "lento-com-neto":
         # Um neto que bate até ser morto, como um shell lançado pelo claude.
         subprocess.Popen([sys.executable, "-S", str(Path(__file__).resolve()), "folha",
@@ -222,6 +237,11 @@ def codex(argv: list[str]) -> int:
     if cenario == "lento-com-segredo":
         emitir({"type": "item.completed", "item": {"type": "agent_message",
                                                    "text": f"rascunho com {segredo}"}})
+    if segredo_na_resposta():
+        # Um rascunho da revisão, já em JSON, com a chave dentro: JSON num
+        # texto de um evento JSON.
+        emitir({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(
+            {"decision": "REVISE", "summary": "Rascunho:\n" + segredo_na_resposta()})}})
     if cenario in ("lento", "lento-com-segredo"):
         esperar_muito()
         return 0
@@ -246,6 +266,9 @@ def codex(argv: list[str]) -> int:
         revisao.update(decision="REVISE")
     elif cenario == "approve-com-segredo":
         revisao.update(summary=f"Cumpre a tarefa; vi {segredo} num ficheiro.")
+    if segredo_na_resposta():
+        revisao.update(summary=revisao["summary"] + "\n" + segredo_na_resposta(),
+                       tests_assessment="Verdes. A saída mostrava:\n" + segredo_na_resposta())
     # Violações de protocolo com uma revisão APPROVE válida e saída 0: só o
     # stream denuncia o problema.
     if cenario == "falha-antes":
@@ -255,6 +278,9 @@ def codex(argv: list[str]) -> int:
     if cenario != "sem-resposta":
         texto = "isto não é json" if cenario == "invalido" else json.dumps(revisao, ensure_ascii=False)
         emitir({"type": "item.completed", "item": {"type": "agent_message", "text": texto}})
+    if cenario == "falha-depois-da-revisao":
+        print("erro: ligação perdida", file=sys.stderr)
+        return 1
     if cenario == "falha-depois":
         emitir({"type": "turn.failed", "error": {"message": "stream interrompido"}})
     elif cenario != "sem-conclusao":

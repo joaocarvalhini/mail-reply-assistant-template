@@ -132,6 +132,7 @@ PADROES_DE_SEGREDO = (
 )
 
 REDIGIDO = "<redigido>"
+OMITIDO = "<omitido: estrutura JSON demasiado funda para redigir>"
 
 
 class Redator:
@@ -159,6 +160,53 @@ class Redator:
 
     def encontra(self, texto: str) -> bool:
         return self(texto) != texto
+
+    def dados(self, valor: object, aberta: bool = False) -> tuple[object, bool]:
+        """`valor` (uma estrutura JSON, ou um texto) com cada texto redigido
+        antes de ser serializado, e se uma chave privada fica aberta no fim.
+
+        Serializado, um texto perde as quebras de linha reais (ficam `\\n`
+        escapados) e as linhas de corpo de uma chave deixam de se ver atrás
+        dos prefixos. Por isso a redação é feita aqui, texto a texto, chaves
+        dos objetos incluídas e por ordem, com uma chave aberta num texto a
+        continuar no seguinte. Um texto que é ele próprio um documento JSON
+        (a revisão do Codex dentro do evento agent_message) percorre-se da
+        mesma maneira e só volta a ser serializado se mudou."""
+        if isinstance(valor, dict):
+            limpo = {}
+            for chave, item in valor.items():
+                chave, aberta = self.dados(chave, aberta)
+                limpo[chave], aberta = self.dados(item, aberta)
+            return limpo, aberta
+        if isinstance(valor, (list, tuple)):
+            lista = []
+            for item in valor:
+                item, aberta = self.dados(item, aberta)
+                lista.append(item)
+            return lista, aberta
+        if not isinstance(valor, str):
+            return valor, aberta
+        interno = _documento_json(valor)
+        if interno is not None:
+            limpo, aberta = self.dados(interno, aberta)
+            return (valor if limpo == interno else json.dumps(limpo, ensure_ascii=False)), aberta
+        valor, aberta = _sem_corpo(valor, aberta)
+        return self(valor), aberta
+
+    def texto(self, texto: str) -> str:
+        """Um texto pronto para disco: se for um documento JSON, redigido na
+        estrutura; senão, cada linha que o seja também, e depois o texto
+        inteiro. Uma estrutura funda demais para percorrer não sai de todo."""
+        try:
+            if _documento_json(texto) is not None:
+                return self.dados(texto)[0]
+            linhas = texto.split("\n")
+            for n, linha in enumerate(linhas):
+                if _documento_json(linha) is not None:
+                    linhas[n] = self.dados(linha)[0]
+            return self("\n".join(linhas))
+        except RecursionError:
+            return OMITIDO
 
 
 # --------------------------------------------------------------------------
@@ -881,18 +929,28 @@ class Trinco:
 
 _INICIO_CHAVE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _FIM_CHAVE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
-# Uma linha do corpo de uma chave: só base64 (16 caracteres ou mais), com o
-# que as ferramentas põem à frente: o número de linha do Read do Claude
-# (`N\t`) ou do `cat -n`, o `N:` ou `caminho:N:` do grep e do Select-String.
-# Um hash ou um identificador a meio de um texto não é uma linha destas.
-_CORPO_CHAVE = re.compile(r"(?m)^([ \t]*(?:\d+[\t:→]|[^\n]*?:\d+:)?)[A-Za-z0-9+/=]{16,}([ \t\r]*)$")
+# Uma linha do corpo de uma chave: base64 (16 caracteres ou mais) até ao fim
+# da linha, com o que as ferramentas e os formatos põem à frente: indentação;
+# o `+`, `-` ou espaço de um diff, o `+ `/`? ` do ndiff (as mensagens do
+# unittest) e o `> ` de uma citação; o número de linha do Read do Claude ou
+# do `cat -n` (`N\t`, `N→`); o `N:`, `caminho:N:` ou `caminho:` do grep, do
+# rg e do Select-String; o `N-` ou `caminho-N-` das linhas de contexto do
+# grep e do rg. Um texto com palavras antes de um hash (`feito em 6df3…`),
+# um identificador (`toolu_01…`) ou um URL não é uma linha destas.
+_CORPO_CHAVE = re.compile(r"(?m)^([ \t>?+\-]*(?:[^\n]*?:|[^\n]*?-\d+-|\d+[\t→-])?)"
+                          r"[A-Za-z0-9+/=]{16,}([ \t\r]*)$")
 
 
-def _evento_json(linha: str) -> bool:
+def _documento_json(texto: str) -> dict | list | None:
+    """O objeto ou a lista JSON que `texto` é, inteiro; None se não for (um
+    número ou uma estrutura funda demais também não contam)."""
+    if texto.lstrip()[:1] not in ("{", "["):
+        return None
     try:
-        return isinstance(json.loads(linha), dict)
-    except ValueError:
-        return False
+        dados = json.loads(texto)
+    except (ValueError, RecursionError):
+        return None
+    return dados if isinstance(dados, (dict, list)) else None
 
 
 def _chave_aberta(texto: str) -> bool:
@@ -934,11 +992,12 @@ class FluxoRedigido:
     no disco. Daí o estado entre linhas. Só os eventos JSON (um objeto por
     linha) chegam ao disco; o que não for JSON é substituído por uma marca, sem
     o texto, e um cabeçalho PEM apaga as linhas seguintes até ao terminador.
-    Nos eventos JSON a seguir a um cabeçalho sem terminador, as linhas de
-    corpo saem dos textos até ao terminador, com os eventos de permeio (o
-    pedido da segunda leitura, o início de um comando) incluídos. Só linhas
-    inteiras de base64 contam como corpo: uma chave truncada não engole o
-    resto do stream.
+    Cada evento JSON é redigido na estrutura, texto a texto (Redator.dados,
+    revisão do Codex dentro do agent_message incluída): a seguir a um
+    cabeçalho sem terminador, as linhas de corpo saem dos textos até ao
+    terminador, com os eventos de permeio (o pedido da segunda leitura, o
+    início de um comando) incluídos. Só linhas de base64 até ao fim contam
+    como corpo: uma chave truncada não engole o resto do stream.
     """
 
     def __init__(self, caminho: Path, redator: Redator) -> None:
@@ -947,36 +1006,22 @@ class FluxoRedigido:
         self.em_chave = False
 
     def escrever(self, linha: str) -> None:
-        if not _evento_json(linha):
-            chave = self.em_chave or bool(_INICIO_CHAVE.search(linha))
-            self.em_chave = _chave_aberta(linha) or (self.em_chave and not _FIM_CHAVE.search(linha))
-            self._gravar(json.dumps({"linha_invalida": True,
-                                     "motivo": "chave privada PEM" if chave else "não é JSON"}))
-            return
-        if self.em_chave or _INICIO_CHAVE.search(linha):
-            linha = self._sem_corpo_de_chave(linha)
-        self._gravar(self.redator(linha))
-
-    def _sem_corpo_de_chave(self, linha: str) -> str:
-        """O evento com os textos sem as linhas de corpo de chave: as da chave
-        que um evento ou linha anterior deixou aberta e as das que começam
-        aqui. A chave só fecha no terminador; `em_chave` diz se ficou aberta."""
-        aberta = self.em_chave
-
-        def limpar(valor: object) -> object:
-            nonlocal aberta
-            if isinstance(valor, dict):
-                return {chave: limpar(v) for chave, v in valor.items()}
-            if isinstance(valor, list):
-                return [limpar(v) for v in valor]
-            if not isinstance(valor, str):
-                return valor
-            valor, aberta = _sem_corpo(valor, aberta)
-            return valor
-
-        dados = limpar(json.loads(linha))
-        self.em_chave = aberta
-        return json.dumps(dados, ensure_ascii=False)
+        evento = _documento_json(linha)
+        motivo = "não é JSON"
+        if isinstance(evento, dict):
+            try:
+                limpo, aberta = self.redator.dados(evento, self.em_chave)
+                mudou = limpo != evento
+            except RecursionError:  # fica só a marca, como o que não é JSON
+                motivo = "JSON demasiado fundo para redigir"
+            else:
+                self.em_chave = aberta
+                self._gravar(self.redator(json.dumps(limpo, ensure_ascii=False) if mudou else linha))
+                return
+        chave = self.em_chave or bool(_INICIO_CHAVE.search(linha))
+        self.em_chave = _chave_aberta(linha) or (self.em_chave and not _FIM_CHAVE.search(linha))
+        self._gravar(json.dumps({"linha_invalida": True,
+                                 "motivo": "chave privada PEM" if chave else motivo}))
 
     def _gravar(self, texto: str) -> None:
         self.ficheiro.write(texto + "\n")
@@ -991,7 +1036,10 @@ class Registo:
 
     Fora da árvore de trabalho: não aparece no git status, nunca entra num
     commit, fica fora do alcance das ferramentas de ficheiros do Claude e
-    desaparece com `git worktree remove`. Tudo passa pelo Redator.
+    desaparece com `git worktree remove`. Tudo passa pelo Redator antes de
+    chegar ao disco: os textos como texto (e o JSON que tenham dentro na
+    estrutura), as estruturas antes de serializadas, os streams evento a
+    evento.
     """
 
     def __init__(self, ctx: Contexto, prefixo: str = "") -> None:
@@ -1015,11 +1063,21 @@ class Registo:
     def gravar(self, nome: str, texto: str) -> Path:
         destino = self.pasta / nome
         destino.parent.mkdir(parents=True, exist_ok=True)
-        destino.write_text(self.redator(texto), encoding="utf-8", newline="\n")
+        destino.write_text(self.redator.texto(texto), encoding="utf-8", newline="\n")
         return destino
 
     def gravar_json(self, nome: str, dados: object) -> Path:
-        return self.gravar(nome, json.dumps(dados, ensure_ascii=False, indent=2) + "\n")
+        """Redigido na estrutura, antes de serializar (ver Redator.dados)."""
+        limpo, _ = self.redator.dados(dados)
+        return self.gravar(nome, json.dumps(limpo, ensure_ascii=False, indent=2) + "\n")
+
+    def gravar_resposta(self, nome: str, texto: str) -> str:
+        """A resposta de um agente, JSON ou não, redigida e gravada. Devolve a
+        versão redigida: é a única que circula daqui em diante (validação,
+        relatório, run.json)."""
+        limpo = self.redator.texto(texto)
+        self.gravar(nome, limpo)
+        return limpo
 
     def fluxo(self, nome: str) -> FluxoRedigido:
         return FluxoRedigido(self.pasta / nome, self.redator)
@@ -1172,7 +1230,7 @@ class LeitorClaude:
         self.fluxo.escrever(linha)
         try:
             evento = json.loads(linha)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             self.invalidas += 1
             return
         if not isinstance(evento, dict):
@@ -1226,10 +1284,13 @@ def correr_claude(ctx: Contexto, reg: Registo, argv: list[str], prompt: str,
         if fonte not in (None, "none"):
             d.chave_api = str(fonte)
     if r is not None:
-        d.texto = str(r.get("result") or "")
+        # Redigida já aqui: a mensagem segue para o relatório (citada com
+        # `> `, um prefixo que esconderia as linhas de corpo de uma chave),
+        # para o run.json e para o prompt do Codex.
+        d.texto = reg.redator.texto(str(r.get("result") or ""))
         d.sessao = r.get("session_id") or d.sessao
         d.turnos = r.get("num_turns")
-        d.negacoes = _negacoes(r)
+        d.negacoes = [reg.redator.texto(n) for n in _negacoes(r)]
         reg.gravar_json("claude-result.json", r)
     if proc.expirou:
         d.motivo = f"timeout ao fim de {timeout / 60:.0f} min"
@@ -2062,7 +2123,7 @@ class LeitorCodex:
         self.fluxo.escrever(linha)
         try:
             evento = json.loads(linha)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             self.invalidas += 1
             return
         if not isinstance(evento, dict):
@@ -2130,7 +2191,10 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
         d.impor("HUMAN", "o Codex não devolveu a revisão")
         d.codex_motivo = "sem revisão"
         return
-    reg.gravar("codex-review.json", texto)  # redigida; a original só existiu em memória
+    # A original só existiu em memória. A redação não muda o que decide (a
+    # decisão, as severidades, as linhas, os campos vazios ou não): a
+    # validação da versão redigida dá o mesmo veredito.
+    texto = reg.gravar_resposta("codex-review.json", texto)
     revisao, erro = validar_revisao(texto)
     if revisao is None:
         d.impor("HUMAN", f"revisão do Codex inválida: {erro}")
@@ -2430,8 +2494,10 @@ def fumo(ctx: Contexto) -> int:
     fora do job. Correr depois de atualizar um CLI."""
     escrever = lambda texto: print(texto, file=ctx.cfg.saida, flush=True)  # noqa: E731
     resultados: list[dict] = []
+    redator = Redator(ctx.cfg.ambiente)
 
     def verificar(nome: str, ok: bool, detalhe: str = "") -> None:
+        detalhe = redator.texto(detalhe)  # vem dos agentes (a resposta, as ferramentas)
         resultados.append({"verificacao": nome, "ok": ok, "detalhe": detalhe})
         escrever(f"  {'PASS' if ok else 'FAIL'}  {nome}" + (f" — {detalhe}" if detalhe else ""))
 
@@ -2505,8 +2571,7 @@ def fumo(ctx: Contexto) -> int:
         verificar("codex terminou", proc.codigo == 0 and not proc.expirou and not leitor.problemas,
                   "; ".join(leitor.problemas) if proc.codigo == 0
                   else reg.redator(cauda)[:200])
-        texto = leitor.mensagem_final or ""
-        reg.gravar("codex-review.json", texto)
+        texto = reg.gravar_resposta("codex-review.json", leitor.mensagem_final or "")
         revisao, erro = validar_revisao(texto)
         verificar("revisão do Codex segue o esquema (lida do stream)", revisao is not None, erro)
         verificar("sandbox do Codex recusou a escrita", not canario.exists(),
@@ -2556,7 +2621,10 @@ def mostrar_plano(ctx: Contexto) -> None:
 
 
 def executar(cfg: Config) -> int:
-    escrever = lambda texto="": print(texto, file=cfg.saida, flush=True)  # noqa: E731
+    # Um motivo de ABORT pode trazer texto de um processo (a cauda de um
+    # stderr, a resposta de um CLI): a consola também só o vê redigido.
+    redator = Redator(cfg.ambiente)
+    escrever = lambda texto="": print(redator.texto(texto), file=cfg.saida, flush=True)  # noqa: E731
     try:
         ctx = preflight(cfg)
     except (Abortar, ErroGit) as exc:

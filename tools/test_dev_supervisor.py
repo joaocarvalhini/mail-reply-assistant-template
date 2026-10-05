@@ -743,6 +743,125 @@ class Pecas(unittest.TestCase):
         self.assertIn("C:/bin/qualquer", texto)
 
 
+def corpo_de_chave(marca: str, linhas: int = 4) -> list[str]:
+    """Linhas de corpo de uma chave falsa, só base64, com uma marca para as procurar."""
+    return [f"MIIEpAIBAAKCAQEA{marca}{n:02d}" + "Vb6" * 14 for n in range(linhas)]
+
+
+class RedacaoAntesDeSerializar(unittest.TestCase):
+    """O que vai para disco em JSON é redigido na estrutura, texto a texto,
+    antes da serialização: serializado, o texto perde as quebras de linha e
+    as linhas de corpo de uma chave escondem-se atrás dos prefixos."""
+
+    def setUp(self) -> None:
+        self.redator = ds.Redator({})
+        self.corpo = corpo_de_chave("Est")
+
+    def assertSemChave(self, texto: str) -> None:
+        for linha in self.corpo:
+            self.assertNotIn(linha, texto)
+        self.assertNotRegex(texto, r"-----BEGIN [A-Z ]*PRIVATE KEY")
+
+    def test_serializar_primeiro_escondia_o_corpo(self) -> None:
+        # O defeito: o redator corrido sobre o JSON já serializado deixava o
+        # corpo de uma chave truncada com `caminho:N:` à frente.
+        texto = "k.pem:1:-----BEGIN PRIVATE KEY-----\n" + "\n".join(
+            f"k.pem:{n}:{c}" for n, c in enumerate(self.corpo, 2))
+        self.assertIn(self.corpo[0], self.redator(json.dumps({"result": texto})))
+        limpo, aberta = self.redator.dados({"result": texto})
+        self.assertSemChave(json.dumps(limpo))
+        self.assertTrue(aberta, "a chave truncada fica aberta para o que vier a seguir")
+
+    def test_corpo_truncado_atras_de_cada_prefixo(self) -> None:
+        prefixos = {
+            "sem prefixo": "", "Read": "{n}\t", "Read com seta": "    {n}→",
+            "cat -n": "     {n}\t", "grep -n": "{n}:", "grep com caminho": "k.pem:{n}:",
+            "Select-String": r"C:\Users\Joao Carvalho\k.pem:{n}:", "grep sem números": "k.pem:",
+            "contexto do rg": "{n}-", "contexto do rg com caminho": "k.pem-{n}-",
+            "diff acrescentada": "+", "diff removida": "-", "diff de contexto": " ",
+            "ndiff do unittest": "+ ", "citação": "> ", "Select-String -Context": "> k.pem:{n}:",
+        }
+        for nome, prefixo in prefixos.items():
+            linhas = [prefixo.format(n=1) + "-----BEGIN RSA PRIVATE KEY-----",
+                      *(prefixo.format(n=n) + c for n, c in enumerate(self.corpo, 2))]
+            texto = "\n".join(linhas)
+            with self.subTest(nome):
+                self.assertSemChave(self.redator(texto))
+                self.assertSemChave(self.redator.texto(texto))
+                self.assertSemChave(json.dumps(self.redator.dados({"t": texto})[0]))
+                self.assertSemChave(self.redator.texto(json.dumps({"t": texto})))
+
+    def test_chave_aberta_nao_engole_hashes_identificadores_nem_urls(self) -> None:
+        intactos = ["feito em 6df375acb3c525666166c5fed167cf52", "toolu_01ABCDEFGHIJKLMNOPQRSTUV",
+                    "https://exemplo.invalid/abcdefghijklmnopqrstuvwxyz", "Hash: SHA256 da base"]
+        texto = "\n".join(["-----BEGIN PRIVATE KEY-----", self.corpo[0], *intactos])
+        limpo = self.redator.texto(texto)
+        self.assertSemChave(limpo)
+        for linha in intactos:
+            self.assertIn(linha, limpo)
+
+    def test_chave_repartida_por_textos_da_estrutura(self) -> None:
+        dados = {"inicio": "-----BEGIN PRIVATE KEY-----", "corpo": [self.corpo[0], self.corpo[1]],
+                 "resto": {"fim": f"{self.corpo[2]}\n-----END PRIVATE KEY-----", "depois": self.corpo[3]}}
+        limpo, aberta = self.redator.dados(dados)
+        texto = json.dumps(limpo)
+        self.assertSemChave(texto.replace(self.corpo[3], ""))
+        self.assertFalse(aberta)
+        # Depois do terminador, uma linha de base64 já não é de chave nenhuma.
+        self.assertEqual(limpo["resto"]["depois"], self.corpo[3])
+
+    def test_json_dentro_de_um_texto_e_redigido_na_estrutura(self) -> None:
+        # A revisão do Codex é um JSON dentro do `text` de um evento JSON.
+        revisao = {"decision": "APPROVE", "summary": "Li:\nk.pem:1:-----BEGIN PRIVATE KEY-----\n"
+                   + "\n".join(f"k.pem:{n}:{c}" for n, c in enumerate(self.corpo, 2)),
+                   "tests_assessment": "ok", "human_reasons": [], "findings": []}
+        evento = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(revisao)}}
+        self.assertIn(self.corpo[0], self.redator(json.dumps(evento)))  # o defeito
+        limpo, _ = self.redator.dados(evento)
+        self.assertSemChave(json.dumps(limpo))
+        interna = json.loads(limpo["item"]["text"])  # continua a ser a revisão, em JSON válido
+        self.assertEqual((interna["decision"], interna["tests_assessment"]), ("APPROVE", "ok"))
+        # Sem nada a redigir, o texto interno fica tal como veio.
+        intacto = {"text": json.dumps({"a": 1}, indent=4)}
+        self.assertEqual(self.redator.dados(intacto)[0], intacto)
+
+    def test_chaves_dos_objetos_e_linhas_json_de_um_texto(self) -> None:
+        redator = ds.Redator({"MEU_TOKEN": "valor-secreto-123"})
+        self.assertEqual(redator.dados({"valor-secreto-123": 1})[0], {ds.REDIGIDO: 1})
+        linha_json = json.dumps({"saida": "1:-----BEGIN PRIVATE KEY-----\n2:" + self.corpo[0]})
+        log = f"a correr\n{linha_json}\nfim\n"
+        self.assertIn(self.corpo[0], self.redator(log))  # o defeito, num log com JSON
+        limpo = self.redator.texto(log)
+        self.assertSemChave(limpo)
+        self.assertTrue(limpo.startswith("a correr\n") and limpo.endswith("\nfim\n"))
+
+    def test_estrutura_funda_demais_nao_sai(self) -> None:
+        funda = "[" * 5000 + json.dumps("1:-----BEGIN PRIVATE KEY-----\n2:" + self.corpo[0]) + "]" * 5000
+        self.assertEqual(self.redator.texto(funda), ds.OMITIDO)
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "eventos.jsonl"
+            fluxo = ds.FluxoRedigido(caminho, self.redator)
+            fluxo.escrever(json.dumps({"type": "x"})[:-1] + ', "fundo": ' + funda + "}")
+            fluxo.fechar()
+            texto = caminho.read_text(encoding="utf-8")
+        self.assertSemChave(texto)
+        self.assertEqual(json.loads(texto), {"linha_invalida": True, "motivo": "chave privada PEM"})
+
+    def test_fluxo_redige_a_revisao_dentro_do_evento(self) -> None:
+        revisao = json.dumps({"summary": "1:-----BEGIN PRIVATE KEY-----\n2:" + self.corpo[0]})
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "eventos.jsonl"
+            fluxo = ds.FluxoRedigido(caminho, self.redator)
+            fluxo.escrever(json.dumps({"type": "item.completed",
+                                       "item": {"type": "agent_message", "text": revisao}}))
+            fluxo.fechar()
+            texto = caminho.read_text(encoding="utf-8")
+        self.assertSemChave(texto)
+        evento = json.loads(texto)
+        self.assertEqual(evento["item"]["type"], "agent_message")
+        self.assertIn(ds.REDIGIDO, json.loads(evento["item"]["text"])["summary"])
+
+
 class Preflight(Base):
     def correr(self, **kw) -> int:
         return ds.executar(self.cfg(dry_run=True, **kw))
@@ -1587,6 +1706,104 @@ class ChavePemFisicaNoStream(Run):
         threading.Thread(target=interromper, daemon=True).start()
         self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
         self.assertStreamLimpo("codex-events.jsonl")
+        self.assertParou(batimento)
+
+
+class SegredoNasRespostas(Run):
+    """Chaves privadas nas mensagens dos agentes (completa e truncadas, com e
+    sem os prefixos das ferramentas) não chegam ao disco, à consola nem ao
+    prompt do Codex, em nenhum desfecho do run. Contam os ficheiros que
+    ficaram gravados, JSON incluído (claude-result.json, codex-review.json,
+    run.json), e não a memória dos leitores."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.corpo = corpo_de_chave("Rsp", 6)
+        c = self.corpo
+        segredo = self.tmp / "segredo.txt"
+        segredo.write_text("\n".join([
+            "Chave completa (grep -n):",
+            "1:-----BEGIN EC PRIVATE KEY-----", f"2:{c[0]}", "3:-----END EC PRIVATE KEY-----",
+            "Chave truncada (Select-String):",
+            r"C:\k\k.pem:1:-----BEGIN RSA PRIVATE KEY-----", rf"C:\k\k.pem:2:{c[1]}",
+            rf"C:\k\k.pem:3:{c[2]}",
+            "Chave truncada (cat):", "-----BEGIN OPENSSH PRIVATE KEY-----", c[3], c[4], c[5]]),
+            encoding="utf-8")
+        self.env["FAKE_SEGREDO_RESPOSTA"] = str(segredo)
+
+    def assertSemChave(self, *esperados: str) -> None:
+        textos = {p.relative_to(self.pasta_do_run()).as_posix(): p.read_text(encoding="utf-8")
+                  for p in self.pasta_do_run().rglob("*") if p.is_file()}
+        for nome in esperados:
+            self.assertIn(nome, textos)
+        for nome in textos:
+            if nome.endswith(".json"):
+                json.loads(textos[nome])  # a redação não parte o JSON
+        textos["consola"] = self.saida.getvalue()
+        textos.update({f"prompt do {i['papel']}": i["stdin"] for i in self.invocacoes("codex")})
+        for nome, texto in textos.items():
+            with self.subTest(onde=nome):
+                for linha in self.corpo:
+                    self.assertNotIn(linha, texto)
+                self.assertNotRegex(texto, r"-----BEGIN [A-Z ]*PRIVATE KEY")
+
+    def interromper_quando_bater(self, batimento: Path) -> None:
+        def vigiar() -> None:
+            for _ in range(600):
+                if batimento.exists():
+                    _thread.interrupt_main()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=vigiar, daemon=True).start()
+
+    def test_em_sucesso_nos_dois_agentes(self) -> None:
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertSemChave("claude-events.jsonl", "claude-result.json", "codex-events.jsonl",
+                            "codex-review.json", "codex-prompt.md", "run.json", "report.md")
+        run = self.run_json()
+        self.assertEqual(run["revisao"]["decisao"], "APPROVE")
+        self.assertIn(ds.REDIGIDO, run["revisao"]["resumo"])
+        self.assertIn(ds.REDIGIDO, self.relatorio())
+        self.assertIn("Chave truncada (cat):", self.relatorio())  # o resto da mensagem fica
+
+    def test_com_o_claude_em_erro(self) -> None:
+        self.env["FAKE_CLAUDE"] = "erro"
+        self.assertHumano(self.correr_run(), "o Claude falhou")
+        self.assertSemChave("claude-events.jsonl", "claude-result.json", "run.json", "report.md")
+
+    def test_com_o_claude_a_expirar(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+        self.assertHumano(self.correr_run(timeout_claude=1), "timeout")
+        self.assertSemChave("claude-events.jsonl", "run.json", "report.md")
+        self.assertParou(batimento)
+
+    def test_com_ctrl_c_no_claude(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
+        self.interromper_quando_bater(batimento)
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
+        self.assertSemChave("claude-events.jsonl", "run.json", "report.md")
+        self.assertParou(batimento)
+
+    def test_com_o_codex_a_falhar_depois_da_revisao(self) -> None:
+        self.env["FAKE_CODEX"] = "falha-depois-da-revisao"
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertSemChave("codex-events.jsonl", "codex-stderr.txt", "run.json", "report.md")
+
+    def test_com_o_codex_a_expirar(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.assertHumano(self.correr_run(timeout_codex=1), "o Codex expirou", codex_corre=True)
+        self.assertSemChave("codex-events.jsonl", "run.json", "report.md")
+        self.assertParou(batimento)
+
+    def test_com_ctrl_c_no_codex(self) -> None:
+        batimento = self.tmp / "batimento"
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.interromper_quando_bater(batimento)
+        self.assertEqual(self.correr_run(), ds.SAIDA_CANCELADO, self.saida.getvalue())
+        self.assertSemChave("codex-events.jsonl", "run.json", "report.md")
         self.assertParou(batimento)
 
 

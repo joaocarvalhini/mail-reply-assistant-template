@@ -164,7 +164,14 @@ inteiras incluídas (PEM e PGP): também em linhas reais no stdout dos agentes
 (nos streams só ficam eventos JSON, e o resto é uma marca `linha_invalida`
 sem o texto), truncadas ou repartidas por vários eventos (uma leitura em
 duas partes, com outros eventos de permeio), com os números de linha ou o
-`caminho:N:` que as ferramentas põem à frente.
+`caminho:N:` que as ferramentas põem à frente. O JSON (`claude-result.json`,
+`codex-review.json`, `run.json`, os eventos dos streams e a revisão dentro do
+evento do Codex) é redigido na estrutura, texto a texto, antes de ser
+serializado: serializado, o texto perdia as quebras de linha e o corpo de
+uma chave escondia-se atrás dos prefixos. O `diff.patch` e o diff do Codex
+saem sem as linhas das chaves privadas, versionadas incluídas, e, nos
+ficheiros com chaves, sem o texto de "função" que o git põe no `@@` (pode
+ser uma linha do corpo).
 
 A fotografia da árvore (`git add -A` contra um índice temporário e
 `git write-tree`) não é só leitura: escreve blobs e árvores como objetos
