@@ -20,8 +20,10 @@ from __future__ import annotations
 import argparse
 import ast
 import importlib.util
+import inspect
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -151,32 +153,104 @@ def alteracoes(raiz: Path, base: str) -> tuple[list[str], str, str]:
 # Supervisor (import read-only)
 # --------------------------------------------------------------------------
 
-def carregar_supervisor(raiz: Path) -> ModuleType | None:
+# O que se usa do Supervisor: nomes e parâmetros. tools/dev_supervisor.py não
+# tem (ainda) uma fronteira pública e pura para isto; até ter, este contrato é
+# verificado em cada carregamento e qualquer desvio falha fechado.
+CONTRATO_SUPERVISOR = {
+    "suites_do_repositorio": ["python"],
+    "selecionar_suites": ["ctx", "ficheiros"],
+    "caminhos_sensiveis": ["ficheiros"],
+    "caminho_sensivel": ["caminho"],
+    "testes_retirados": ["diff"],
+}
+_SUPERVISOR: dict[Path, tuple[ModuleType | None, str]] = {}
+
+
+def contrato_do_supervisor(mod: ModuleType, raiz: Path) -> list[str]:
+    """Os desvios do contrato: funções e parâmetros, constantes, a forma das
+    suites e três sondas semânticas. Lista vazia = contrato cumprido."""
+    erros = []
+    for nome, params in CONTRATO_SUPERVISOR.items():
+        f = getattr(mod, nome, None)
+        if not callable(f):
+            erros.append(f"{nome} em falta")
+            continue
+        reais = [x.name for x in inspect.signature(f).parameters.values()][:len(params)]
+        if reais != params:
+            erros.append(f"{nome}({', '.join(reais)}) em vez de {nome}({', '.join(params)})")
+    for nome in ("CI_PYTHON", "CAMINHOS_SENSIVEIS", "PASTAS_SENSIVEIS"):
+        valor = getattr(mod, nome, None)
+        if not (isinstance(valor, tuple) and valor and all(isinstance(x, str) for x in valor)):
+            erros.append(f"{nome} em falta ou fora do formato")
+    if erros:
+        return erros
+    try:
+        suites = mod.suites_do_repositorio("python")
+        for x in suites:
+            if not (isinstance(x.nome, str) and isinstance(x.argv, list)
+                    and all(isinstance(a, str) for a in x.argv) and isinstance(x.pasta, str)
+                    and isinstance(x.env, dict) and (x.gatilho is None or isinstance(x.gatilho, str))):
+                erros.append(f"suite {getattr(x, 'nome', '?')} fora do formato")
+        ctx = SimpleNamespace(suites=suites, cfg=SimpleNamespace(suites=None), raiz=raiz)
+        escolhidas = mod.selecionar_suites(ctx, ["docs/README.md"])
+        if not isinstance(escolhidas, list) or not all(e in suites for e in escolhidas):
+            erros.append("selecionar_suites devolveu suites fora da lista do repositório")
+        if mod.caminhos_sensiveis(["AGENTS.md", "docs/README.md"]) != ["AGENTS.md"]:
+            erros.append("caminhos_sensiveis já não marca AGENTS.md (ou marca docs/README.md)")
+        if mod.caminho_sensivel(".env") is not True or mod.caminho_sensivel("docs/README.md") is not False:
+            erros.append("caminho_sensivel mudou de semântica (.env / docs/README.md)")
+        if not isinstance(mod.testes_retirados(""), list):
+            erros.append("testes_retirados não devolve uma lista")
+    except Exception as exc:  # qualquer sonda que rebente é contrato quebrado
+        erros.append(f"sonda falhou: {type(exc).__name__}: {exc}")
+    return erros
+
+
+def supervisor(raiz: Path) -> tuple[ModuleType | None, str]:
     """Importa tools/dev_supervisor.py sem o pôr no sys.path nem escrever
-    bytecode. Qualquer falha devolve None e o chamador falha fechado."""
+    bytecode, e verifica o contrato. (módulo, "") ou (None, motivo)."""
+    raiz = raiz.resolve()
+    if raiz in _SUPERVISOR:
+        return _SUPERVISOR[raiz]
     caminho = raiz / "tools" / "dev_supervisor.py"
-    nome = "_mra_dev_supervisor"
-    if nome in sys.modules:
-        return sys.modules[nome]
+    nome = f"_mra_dev_supervisor_{abs(hash(str(raiz)))}"
     antes = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
         spec = importlib.util.spec_from_file_location(nome, caminho)
-        if spec is None or spec.loader is None:
-            return None
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[nome] = mod  # as dataclasses resolvem o módulo por nome
-        spec.loader.exec_module(mod)
-        for simbolo in ("suites_do_repositorio", "selecionar_suites", "caminhos_sensiveis",
-                        "caminho_sensivel", "testes_retirados"):
-            if not callable(getattr(mod, simbolo, None)):
-                raise AttributeError(simbolo)
-        return mod
-    except Exception:
-        sys.modules.pop(nome, None)
-        return None
+        if spec is None or spec.loader is None or not caminho.is_file():
+            resultado = (None, f"{caminho.as_posix()} não existe ou não é importável")
+        else:
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[nome] = mod  # as dataclasses resolvem o módulo por nome
+            spec.loader.exec_module(mod)
+            erros = contrato_do_supervisor(mod, raiz)
+            resultado = (None, "contrato quebrado: " + "; ".join(erros)) if erros else (mod, "")
+    except Exception as exc:
+        resultado = (None, f"import falhou: {type(exc).__name__}: {exc}")
     finally:
         sys.dont_write_bytecode = antes
+    if resultado[0] is None:
+        sys.modules.pop(nome, None)
+    _SUPERVISOR[raiz] = resultado
+    return resultado
+
+
+def carregar_supervisor(raiz: Path) -> ModuleType | None:
+    return supervisor(raiz)[0]
+
+
+def _argv_portatil(argv: list[str]) -> list[str]:
+    """O argv de uma suite do Supervisor sem caminhos desta máquina: o Python
+    em uso passa a `python` e o `cmd /c npm test` do Windows a `npm test`."""
+    argv = list(argv)
+    if argv and argv[-1] == "npm test":
+        return ["npm", "test"]
+    if argv and Path(argv[0]).stem.casefold() == "npm":
+        return ["npm", *argv[1:]]
+    if argv and Path(argv[0]).name.casefold().startswith("python"):
+        argv[0] = "python"
+    return argv
 
 
 def porta_do_supervisor(sup: ModuleType, raiz: Path, caminhos: list[str]) -> list[dict]:
@@ -185,16 +259,10 @@ def porta_do_supervisor(sup: ModuleType, raiz: Path, caminhos: list[str]) -> lis
     ctx = SimpleNamespace(suites=sup.suites_do_repositorio("python"),
                           cfg=SimpleNamespace(suites=None), raiz=raiz)
     saida = []
-    for s in sup.selecionar_suites(ctx, caminhos):
-        argv = list(s.argv)
-        if argv and argv[-1] == "npm test":
-            argv = ["npm", "test"]
-        elif argv and Path(argv[0]).stem.casefold() == "npm":
-            argv = ["npm", *argv[1:]]
-        elif argv and Path(argv[0]).name.casefold().startswith("python"):
-            argv[0] = "python"
-        saida.append({"nome": s.nome, "cmd": " ".join(argv), "cwd": s.pasta,
-                      "env": dict(s.env) if s.formato != "tap" else {}})
+    for x in sup.selecionar_suites(ctx, caminhos):
+        argv = _argv_portatil(x.argv)
+        saida.append({"nome": x.nome, "argv": argv, "cwd": x.pasta, "env": dict(x.env),
+                      "humano": _humano(argv, dict(x.env))})
     return saida
 
 
@@ -338,12 +406,18 @@ class Grafo:
 # Checks
 # --------------------------------------------------------------------------
 
-def _check(id_: str, cmd: str, cwd: str = ".", env: dict | None = None,
+def _humano(argv: list[str], env: dict | None = None) -> str:
+    """Linha para ler, derivada da estrutura com quoting POSIX. Executar
+    sempre a partir de `argv`, `cwd` e `env`, nunca desta linha."""
+    prefixo = [f"{k}={shlex.quote(v)}" for k, v in (env or {}).items()]
+    return " ".join([*prefixo, shlex.join(argv)])
+
+
+def _check(id_: str, argv: list[str], cwd: str = ".", env: dict | None = None,
            etiquetas: tuple[str, ...] = (), requer: str | None = None) -> dict:
-    c = {"id": id_, "cmd": cmd, "cwd": cwd, "etiquetas": list(etiquetas),
-         "tempo_s": TEMPO_S.get(id_, _TEMPO_POR_OMISSAO)}
-    if env:
-        c["env"] = env
+    c = {"id": id_, "argv": list(argv), "cwd": cwd, "env": dict(env or {}),
+         "etiquetas": list(etiquetas), "tempo_s": TEMPO_S.get(id_, _TEMPO_POR_OMISSAO),
+         "humano": _humano(argv, env)}
     if requer:
         c["requer"] = requer
     return c
@@ -352,24 +426,28 @@ def _check(id_: str, cmd: str, cwd: str = ".", env: dict | None = None,
 # Suites Python que lançam scripts locais (bash, PowerShell) em subprocesso.
 _COM_SUBPROCESSOS = {"test_assistente", "test_verificar_host", "test_ativacao", "test_sincronizar",
                      "test_descoberta"}
+_LOJA_SEGURA = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_MODULO_SEGURO = re.compile(r"^test_[A-Za-z0-9_]+$")
 
 
 def check_nomeado(id_: str) -> dict:
     if id_ == "npm:app":
-        return _check(id_, "npm test", "app")
+        return _check(id_, ["npm", "test"], "app")
     if id_ == "npm:website":
-        return _check(id_, "npm test", "website")
+        return _check(id_, ["npm", "test"], "website")
     if id_ == "npm:app-ui":
-        return _check(id_, "npm test", "app/ui", requer="app/ui/node_modules")
+        return _check(id_, ["npm", "test"], "app/ui", requer="app/ui/node_modules")
     if id_ == "npm:app-ui-build":
-        return _check(id_, "npm run build", "app/ui", requer="app/ui/node_modules")
+        return _check(id_, ["npm", "run", "build"], "app/ui", requer="app/ui/node_modules")
     if id_ == "supervisor":
-        return _check(id_, "python -m unittest discover -s tools")
+        return _check(id_, ["python", "-m", "unittest", "discover", "-s", "tools"])
     if id_ == "skills":
-        return _check(id_, "python .agents/skills/test_skills_mra.py")
+        return _check(id_, ["python", ".agents/skills/test_skills_mra.py"])
     if id_.startswith("eval-triagem:"):
         loja = id_.split(":", 1)[1]
-        return _check(id_, "python eval.py --triagem", env={"LOJA_DIR": f"lojas/{loja}"},
+        if not _LOJA_SEGURA.match(loja):
+            raise ValueError(f"nome de loja fora do formato: {loja!r}")
+        return _check(id_, ["python", "eval.py", "--triagem"], env={"LOJA_DIR": f"lojas/{loja}"},
                       etiquetas=("escreve_estado",))
     if id_.startswith("teste:"):
         return check_de_teste(id_.split(":", 1)[1])
@@ -379,7 +457,9 @@ def check_nomeado(id_: str) -> dict:
 def check_de_teste(teste: str) -> dict:
     if "/" not in teste:
         mod = teste[:-3]
-        return _check(f"py:{mod}", f"python -m unittest {mod}",
+        if not _MODULO_SEGURO.match(mod):
+            raise ValueError(f"módulo de teste fora do formato: {teste!r}")
+        return _check(f"py:{mod}", ["python", "-m", "unittest", mod],
                       etiquetas=("subprocessos",) if mod in _COM_SUBPROCESSOS else ())
     if teste.startswith("tools/"):
         return check_nomeado("supervisor")
@@ -387,8 +467,7 @@ def check_de_teste(teste: str) -> dict:
         if teste.startswith(pasta + "/"):
             if pkg == "app/ui":
                 return check_nomeado("npm:app-ui")
-            rel = teste[len(pkg) + 1:]
-            return _check(f"node:{pkg}", f"node --test {rel}", pkg, etiquetas=())
+            return _check(f"node:{pkg}", ["node", "--test", teste[len(pkg) + 1:]], pkg)
     raise ValueError(f"teste sem comando conhecido: {teste}")
 
 
@@ -400,7 +479,7 @@ def juntar_checks(checks: list[dict]) -> list[dict]:
     for c in checks:
         if c["id"].startswith("node:"):
             ficheiros_node.setdefault(c["cwd"], [])
-            for f in c["cmd"].split()[2:]:
+            for f in c["argv"][2:]:
                 if f not in ficheiros_node[c["cwd"]]:
                     ficheiros_node[c["cwd"]].append(f)
         else:
@@ -410,7 +489,7 @@ def juntar_checks(checks: list[dict]) -> list[dict]:
             continue
         id_ = f"node:{pkg}"
         tempo = TEMPO_S.get(f"node:{pkg}:1", 2.0) * len(fs)
-        c = _check(id_, "node --test " + " ".join(sorted(fs)), pkg)
+        c = _check(id_, ["node", "--test", *sorted(fs)], pkg)
         c["tempo_s"] = round(min(tempo, TEMPO_S.get(f"npm:{pkg}", tempo)), 1)
         por_id[id_] = c
     return sorted(por_id.values(), key=lambda c: (("pago" in c["etiquetas"]), c["tempo_s"], c["id"]))
@@ -506,10 +585,11 @@ def lojas_do_repo(raiz: Path) -> list[str]:
 
 
 def classificar(caminhos: list[str], raiz: Path, regras: list[dict], *, diff: str | None = None,
-                sup: ModuleType | None | bool = True, grafo: Grafo | None = None) -> dict:
+                sup: ModuleType | None | bool = True, grafo: Grafo | None = None,
+                motivo_sup: str = "Dev Supervisor indisponível") -> dict:
     caminhos = list(dict.fromkeys(_limpar(c) for c in caminhos if c.strip()))
     if sup is True:
-        sup = carregar_supervisor(raiz)
+        sup, motivo_sup = supervisor(raiz)
     grafo = grafo or Grafo(raiz, extra=caminhos)
     mapa = mapa_do_nivel2(raiz)
     todas_as_lojas = lojas_do_repo(raiz)
@@ -541,16 +621,23 @@ def classificar(caminhos: list[str], raiz: Path, regras: list[dict], *, diff: st
             if i not in lista:
                 lista.append(i)
 
+    porta = None
+    if sup is not None:
+        try:
+            sensiveis = sup.caminhos_sensiveis(caminhos)
+            proibidos = [c for c in caminhos if sup.caminho_sensivel(c)]
+            porta = porta_do_supervisor(sup, raiz, caminhos)
+        except Exception as exc:  # o contrato passou no carregamento mas falhou em uso
+            motivo_sup = f"falhou em uso: {type(exc).__name__}: {exc}"
+            sup = None
     if sup is None:
         humano = True
-        subir("high", "governanca_desconhecida: não foi possível importar o Dev Supervisor; "
-                      "caminhos sensíveis por verificar")
+        subir("high", f"governanca_desconhecida: {motivo_sup}; caminhos sensíveis e porta do "
+                      "Supervisor por verificar")
     else:
-        sensiveis = sup.caminhos_sensiveis(caminhos)
         if sensiveis:
             humano = True
             subir("high", "caminho sensível do Supervisor (decisão HUMAN): " + _resumo(sensiveis))
-        proibidos = [c for c in caminhos if sup.caminho_sensivel(c)]
         if proibidos:
             humano = True
             subir("critical", "nunca versionar (segredo, base de dados ou casos reais): "
@@ -639,7 +726,7 @@ def classificar(caminhos: list[str], raiz: Path, regras: list[dict], *, diff: st
         "propriedades": sorted(propriedades),
         "checks": {
             "alvo": alvo,
-            "porta": porta_do_supervisor(sup, raiz, caminhos) if sup else None,
+            "porta": porta,
         },
         "eval": {
             "nivel": NIVEIS_EVAL[nivel],
@@ -679,10 +766,9 @@ def texto(r: dict) -> str:
         linhas.append("ORÁCULO ALTERADO: " + "; ".join(r["oraculo_alterado"]))
     linhas.append("checks dirigidos (do mais barato):")
     for c in r["checks"]["alvo"]:
-        env = " ".join(f"{k}={v}" for k, v in c.get("env", {}).items())
         etq = f" [{', '.join(c['etiquetas'])}]" if c["etiquetas"] else ""
         req = f" (requer {c['requer']})" if c.get("requer") else ""
-        linhas.append(f"  ~{c['tempo_s']:>5}s  ({c['cwd']}) {env + ' ' if env else ''}{c['cmd']}{etq}{req}")
+        linhas.append(f"  ~{c['tempo_s']:>5}s  ({c['cwd']}) {c['humano']}{etq}{req}")
     porta = r["checks"]["porta"]
     if porta is None:
         linhas.append("porta do Supervisor: INDISPONÍVEL (import falhou)")

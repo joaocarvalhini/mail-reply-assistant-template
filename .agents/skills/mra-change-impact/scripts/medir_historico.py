@@ -55,7 +55,7 @@ def cobertos_pelo_alvo(r: dict) -> set[str]:
     for ch in r["checks"]["alvo"]:
         if ch["id"].startswith("node:"):
             ids.add("npm:" + ch["cwd"])  # node --test dirigido ao pacote
-            ids |= {f"{ch['cwd']}/{f}" for f in ch["cmd"].split()[2:]}
+            ids |= {f"{ch['cwd']}/{f}" for f in ch["argv"][2:]}
         ids.add(ch["id"])
     return ids
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -35,8 +36,8 @@ def ids(r: dict) -> set[str]:
     return {ch["id"] for ch in r["checks"]["alvo"]}
 
 
-def comandos(r: dict) -> set[str]:
-    return {ch["cmd"] for ch in r["checks"]["alvo"]}
+def argvs(r: dict) -> list[list[str]]:
+    return [ch["argv"] for ch in r["checks"]["alvo"]]
 
 
 class Padroes(unittest.TestCase):
@@ -121,7 +122,8 @@ class Discriminacao(unittest.TestCase):
         self.assertIn("membership-fail-closed", r["propriedades"])
         node = [ch for ch in r["checks"]["alvo"] if ch["id"] == "node:app"]
         self.assertEqual(len(node), 1)  # um só `node --test` por pacote
-        self.assertIn("tests/autorizacao.test.js", node[0]["cmd"].split())
+        self.assertEqual(node[0]["argv"][:2], ["node", "--test"])
+        self.assertIn("tests/autorizacao.test.js", node[0]["argv"])
 
     def test_migration_e_critical_e_humana(self):
         r = classificar("app/migrations/0007_nova.sql")
@@ -242,12 +244,126 @@ class Supervisor(unittest.TestCase):
                 self.assertIn(r["risco"], ("high", "critical"))
                 self.assertTrue(r["humano"])
 
+    def test_supervisor_que_rebenta_em_uso_falha_fechado(self):
+        class Partido:
+            def caminhos_sensiveis(self, ficheiros):
+                raise RuntimeError("interno mudou")
+        r = classificar("docs/README.md", sup=Partido())
+        self.assertEqual(r["risco"], "high")
+        self.assertTrue(r["humano"])
+        self.assertIsNone(r["checks"]["porta"])
+        self.assertTrue(any("falhou em uso" in m for m in r["motivos"]))
+
     def test_sem_supervisor_falha_fechado(self):
         r = classificar("docs/README.md", sup=None)
         self.assertEqual(r["risco"], "high")
         self.assertTrue(r["humano"])
         self.assertIsNone(r["checks"]["porta"])
         self.assertTrue(any(m.startswith("governanca_desconhecida") for m in r["motivos"]))
+
+
+class ContratoDoSupervisor(unittest.TestCase):
+    """O import do Supervisor é validado antes de se confiar nele."""
+
+    BOM = """
+import re
+from dataclasses import dataclass, field
+CI_PYTHON = ("test_a",)
+CAMINHOS_SENSIVEIS = ("AGENTS.md",)
+PASTAS_SENSIVEIS = ("tools/",)
+@dataclass
+class Suite:
+    nome: str
+    argv: list
+    pasta: str = "."
+    env: dict = field(default_factory=dict)
+    gatilho: str | None = None
+def suites_do_repositorio(python):
+    return [Suite("python", [python, "-m", "unittest", "test_a"])]
+def selecionar_suites(ctx, ficheiros):
+    return [s for s in ctx.suites if s.gatilho is None]
+def caminhos_sensiveis(ficheiros):
+    return [f for f in ficheiros if f in CAMINHOS_SENSIVEIS]
+def caminho_sensivel(caminho):
+    return caminho == ".env"
+def testes_retirados(diff):
+    return []
+"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mra-sup-"))
+        (self.tmp / "tools").mkdir()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def com(self, codigo: str):
+        (self.tmp / "tools" / "dev_supervisor.py").write_text(codigo, encoding="utf-8")
+        c._SUPERVISOR.pop(self.tmp.resolve(), None)
+        return c.supervisor(self.tmp)
+
+    def test_o_real_cumpre_o_contrato(self):
+        mod, motivo = c.supervisor(RAIZ)
+        self.assertIsNotNone(mod, motivo)
+
+    def test_falso_conforme_passa(self):
+        mod, motivo = self.com(self.BOM)
+        self.assertIsNotNone(mod, motivo)
+
+    def test_desvios_falham_fechado_com_motivo(self):
+        casos = {
+            "função em falta": self.BOM.replace("def testes_retirados(diff):", "def outra(diff):"),
+            "parâmetro renomeado": self.BOM.replace("def selecionar_suites(ctx, ficheiros):",
+                                                    "def selecionar_suites(contexto, ficheiros):"),
+            "constante em falta": self.BOM.replace('PASTAS_SENSIVEIS = ("tools/",)', ""),
+            "semântica mudada": self.BOM.replace('return caminho == ".env"', "return False"),
+            "suite fora do formato": self.BOM.replace('[python, "-m", "unittest", "test_a"]', '"python"'),
+            "import rebenta": self.BOM + "\nraise RuntimeError('boom')\n",
+            "sintaxe": "def (:\n",
+        }
+        for nome, codigo in casos.items():
+            with self.subTest(nome):
+                mod, motivo = self.com(codigo)
+                self.assertIsNone(mod)
+                self.assertTrue(motivo)
+
+    def test_ficheiro_em_falta(self):
+        mod, motivo = c.supervisor(self.tmp)
+        self.assertIsNone(mod)
+        self.assertIn("não existe", motivo)
+
+    def test_contrato_quebrado_chega_ao_resultado(self):
+        mod, motivo = self.com(self.BOM.replace('return caminho == ".env"', "return False"))
+        r = c.classificar(["docs/README.md"], RAIZ, REGRAS, sup=mod, motivo_sup=motivo, grafo=GRAFO)
+        self.assertEqual(r["risco"], "high")
+        self.assertTrue(any("contrato quebrado" in m for m in r["motivos"]))
+
+
+class ComandosEstruturados(unittest.TestCase):
+    def test_todo_o_check_tem_argv_e_humano_coerentes(self):
+        r = classificar("nucleo/modelo.py", "app/src/autorizacao.js", "website/styles.css", "tools/x.py")
+        for ch in r["checks"]["alvo"] + r["checks"]["porta"]:
+            with self.subTest(ch=ch.get("id", ch.get("nome"))):
+                self.assertIsInstance(ch["argv"], list)
+                partes = shlex.split(ch["humano"])
+                env = [f"{k}={v}" for k, v in ch.get("env", {}).items()]
+                self.assertEqual(partes, env + ch["argv"])
+
+    def test_nomes_com_caracteres_de_shell(self):
+        for nome in ("a b.test.js", "a&b.test.js", "a;b.test.js", "a'b.test.js", 'a"b.test.js', "a$(x).test.js"):
+            with self.subTest(nome=nome):
+                ch = c.check_de_teste(f"app/tests/{nome}")
+                self.assertEqual(ch["argv"], ["node", "--test", f"tests/{nome}"])
+                self.assertEqual(shlex.split(ch["humano"]), ch["argv"])
+
+    def test_nomes_que_nao_sao_modulos_ou_lojas_sao_recusados(self):
+        for mau in ("test_a b.py", "test_a;rm.py", "teste.py"):
+            with self.subTest(mau=mau), self.assertRaises(ValueError):
+                c.check_de_teste(mau)
+        for loja in ("a b", "../x", "A;B"):
+            with self.subTest(loja=loja), self.assertRaises(ValueError):
+                c.check_nomeado(f"eval-triagem:{loja}")
 
 
 class Fontes(unittest.TestCase):
@@ -281,7 +397,7 @@ class Fontes(unittest.TestCase):
                     ch = c.check_nomeado(id_)
                     if id_.startswith("teste:"):
                         self.assertTrue((RAIZ / id_.split(":", 1)[1]).is_file())
-                    self.assertTrue(ch["cmd"])
+                    self.assertTrue(ch["argv"])
 
     def test_todos_os_ficheiros_versionados_tem_regra(self):
         sem = [f for f in c._ficheiros(RAIZ) if not c.regras_que_casam(REGRAS, f)]

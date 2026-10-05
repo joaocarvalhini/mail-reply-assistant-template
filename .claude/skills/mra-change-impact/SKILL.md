@@ -36,6 +36,8 @@ nem a revisão.
 4. `NÃO CLASSIFICADOS`: rever esses caminhos à mão; nunca os tratar como low.
 5. Correr os checks dirigidos por ordem (do mais barato) enquanto itera. Antes
    de passar a vez, correr também a porta do Supervisor (o que ele correria).
+   - Executar a partir de `argv`, `cwd` e `env` do JSON; a linha `humano` (e a do
+     `--texto`) só serve para ler.
    - `escreve_estado` cria `estado/<loja>/`; `subprocessos` lança scripts locais;
      `requer` é uma pasta que tem de existir; `pago` nunca sem confirmar o custo.
 6. Eval `pago_*`: invocar `mra-email-evals`. `pago_condicional` traz uma
@@ -53,5 +55,8 @@ nem a revisão.
   dinâmicos nem subprocessos.
 - A tabela é um pré-manifesto do V4 do Supervisor, não o manifesto aprovado.
   Mudá-la é caminho sensível: decisão humana.
-- Se o import do Supervisor falhar, o resultado sobe para high e HUMAN
-  (`governanca_desconhecida`); não tentar contornar.
+- O Supervisor ainda não tem uma fronteira pública para isto: o script usa
+  funções internas e valida o contrato (nomes, parâmetros, forma das suites,
+  sondas) antes de confiar nelas. Import falhado, contrato quebrado ou falha em
+  uso → high e HUMAN (`governanca_desconhecida`, com o motivo); não contornar.
+- Mede recall de testes, não precisão: pode pedir checks que não eram precisos.
