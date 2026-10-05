@@ -5812,11 +5812,19 @@ class AlertarPorCaminhoAbsoluto(unittest.TestCase):
         return base
 
     def _correr(self, **ambiente_extra: str) -> subprocess.CompletedProcess:
+        # O filho e a leitura combinam a codificação do stderr: o filho
+        # escreve em UTF-8 (PYTHONIOENCODING só mexe nos fluxos padrão, não no
+        # sys.path, no import nem no cwd) e o `text=True` lê em UTF-8. Sem
+        # isto, o filho usava a página de código do sistema (cp1252) e o
+        # processo de teste a sua própria -- UTF-8 com PYTHONUTF8=1 -- e a
+        # thread de leitura falhava com UnicodeDecodeError no «ã».
+        ambiente = self._ambiente_minimo(PYTHONIOENCODING="utf-8")
+        ambiente.update(ambiente_extra)
         return subprocess.run(
             [sys.executable, str(self.SCRIPT)],
             cwd=str(self.RAIZ),  # o WorkingDirectory=/opt/assistente da unidade
-            env=self._ambiente_minimo(**ambiente_extra),
-            capture_output=True, text=True, timeout=15,
+            env=ambiente,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
 
     def test_corre_por_caminho_absoluto_sem_pythonpath(self) -> None:
