@@ -58,6 +58,11 @@ class Camada(unittest.TestCase):
                 self.assertIn(f"name: {s.name}", fm)
                 descricao = next(l for l in fm if l.startswith("description:"))
                 self.assertLessEqual(len(descricao), 1024)
+                valor = descricao.split(":", 1)[1].strip()
+                # escalar YAML simples: «: » ou « #» partiriam o parsing
+                self.assertNotIn(": ", valor)
+                self.assertNotIn(" #", valor)
+                self.assertFalse(valor.startswith(("'", '"', "[", "{", "&", "*", "!", "|", ">")))
                 claude = json.loads((s / "agents" / "claude.json").read_text(encoding="utf-8"))
                 self.assertIs(claude.get("disable-model-invocation"), True)
                 openai = (s / "agents" / "openai.yaml").read_text(encoding="utf-8")
