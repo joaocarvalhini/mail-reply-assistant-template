@@ -909,6 +909,7 @@ de cada fecho está no
 | L2 | Rota `agente.mailreplyassistant.com/v1/*` + DNS por configurar | Rota path-qualified e DNS proxied em produção, Worker M2 deployado; C4 e G2 → `401` JSON |
 | L3 | Estado real das migrations na APP D1 desconhecido | C2: `d1_migrations` 0001–0005, nenhuma pendente |
 | L4 | O bootstrap único do host (`deploy/preparar-host.sh` + `deploy/enviar-referencia.sh`, D.3) nunca tinha corrido num host real | Corrido a 2026-09-29 (Ubuntu 26.04.1, `7bdc652`): D.3.1/D.3.3 verdes, `pre` e `pre --rede` PASS |
+| L5 | BETA-ARCHITECTURE §7.2 dizia «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Linha «Timers e units» da §7.2 corrigida a 2026-10-05 (o código manda): Fase 1 = só `sincronizar@<loja>.timer`, pelo helper root-owned com regra sudoers fixa (`HELPER_SINCRONIZAR` e E.6 em `provisionador.py`, `deploy/ativar-sincronizar.sh`, `deploy/preparar-host.sh`); Fase 2 = `deploy/instalar-loja.sh`. Coerente com o parágrafo «Duas fases». Verificado por leitura do código, sem execução |
 | L9 | Resposta de claim perdida — risco aceite (~35 min) | Risco aceite, sem ação; não ocorreu no ensaio (claim e conclusão em 3 s) |
 | L10 | `ProtectSystem=strict` + `sudo` + `systemctl enable` nunca exercitados juntos | O passo `sincronizar_timer` correu pelo helper via `sudo` e o G10 deu os dois timers `enabled`/`active`, sem units falhadas (também depois de reboot) |
 | L11 | Tudo o que é Pass 2 por revalidar contra o código congelado | R1–R7 PASS contra o freeze `8ca1760` ([decisão](../decisoes/2026-09-29-freeze-m2-e.md)); a R8 continua aberta (abaixo) |
@@ -918,7 +919,6 @@ de cada fecho está no
 | # | Lacuna | Porque importa | Decisão necessária |
 |---|---|---|---|
 | **R8** | G15 ao vivo com uma segunda loja de teste (o token da loja A recebe `404`/`403` sobre dados da B) | Não bloqueia o M2-D (opcional pelos critérios H), mas **bloqueia pôr uma segunda loja no mesmo host** | Correr a R8 antes da segunda loja num host |
-| L5 | BETA-ARCHITECTURE §7.2 diz «Timers e units: `deploy/instalar-loja.sh`, via sudoers»; o código (M2-C) usa o helper `ativar-sincronizar` só para `sincronizar@` | Divergência doc ↔ código (o código manda) | Atualizar a §7.2 (não feito aqui) |
 | L6 | O job `desprovisionar` (§7.2) não está implementado | O rollback K é manual | Aceitar o rollback manual para a beta (no ensaio o rollback não foi preciso; a aceitação não está registada) |
 | L7 | Revogar `AGENT_TOKEN`, apagar hosts e limpar a loja/job de teste em D1 só por SQL manual | Ações sobre a base de produção | Quem aprova e executa; destino da loja de teste em D1. No ensaio, cada SQL manual (revogar um `HOST_TOKEN` pré-GO; passar o job M1 vencido a `expired`, com audit) teve aprovação humana caso a caso |
 | L8 | Pool `beta` partilhado: o host reclama qualquer job `pending` | Um host de ensaio podia provisionar uma loja real | C6 obrigatório (aplicado no ensaio); ou pool dedicado ao ensaio (implica criar o job nesse pool — hoje só `POOL_PADRAO`) |

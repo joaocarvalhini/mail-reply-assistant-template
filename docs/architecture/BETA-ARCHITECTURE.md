@@ -1532,7 +1532,7 @@ ligar ao host.
 | `lojas/<loja>/` | `admissao/gerar.py` a partir do molde `lojas/exemplo`, com as guardas todas. Não há cópia manual |
 | Bases de dados | `nucleo.registo.abrir_db()` e `descoberta.registo.abrir_db()`, chamados explicitamente no provisionamento para a falha aparecer aqui e não às 04:30 |
 | Agent token | Gerado pelo **control plane**, que é dono do hash; entregue uma vez no payload do job; escrito pelo provisionador em `env/<loja>.env`. Rotação = job novo |
-| Timers e units | `deploy/instalar-loja.sh`, invocado via uma entrada `sudoers` fixa (NOPASSWD, comando exato) |
+| Timers e units | **Fase 1 (provisionamento):** só `sincronizar@<loja>.timer`, com `systemctl enable --now`, através do helper `deploy/ativar-sincronizar.sh`: root-owned, instalado em `/usr/local/libexec/mail-reply-assistant/ativar-sincronizar` pelo bootstrap humano do host (`deploy/preparar-host.sh`), com uma regra `sudoers` fixa (NOPASSWD, só esse ficheiro) e recebendo apenas o slug. Antes do `sudo`, o provisionador verifica por `lstat` o helper e a cadeia até `/usr`. As units `sincronizar@` já estão instaladas pelo bootstrap; o provisionador não copia units. **Fase 2 (ativação):** `deploy/instalar-loja.sh <loja>`, comando de operador corrido como root depois das integrações (ver abaixo) |
 | `ENV_FILE` operacional | Escrito pelo provisionador, modo 600, dono `assistente`. **Sem segredos de cliente** (3.13) |
 | Estado do provisionamento | O vocabulário de comandos da secção 5, mais um `passo` nomeado. Sem máquina de estados nova |
 | Retries idempotentes | Cada passo é idempotente por construção. Reexecutar do passo 1 é seguro |
