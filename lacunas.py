@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import unicodedata
 from collections import Counter
 
 import assistente as a
@@ -26,6 +27,12 @@ import assistente as a
 def _normalizar(tema: str) -> str:
     """Agrupa temas escritos de forma diferente para o mesmo assunto."""
     t = " ".join(str(tema or "").lower().split())
+    # hífen e apóstrofo dentro da palavra juntam-na ("e-mail" == "email")
+    t = re.sub(r"['’-]", "", t)
+    # o resto da pontuação separa palavras ("prazo/entrega" == "prazo entrega")
+    t = "".join(" " if c != "_" and unicodedata.category(c).startswith("P")
+                else c for c in t)
+    # o que não é pontuação (símbolos, marcas combinantes...) sai, como antes
     t = re.sub(r"[^\wáàâãéêíóôõúç ]", "", t)
     # tira palavras vazias que só variam a redação
     return " ".join(w for w in t.split() if w not in {
