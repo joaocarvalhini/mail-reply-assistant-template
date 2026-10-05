@@ -10,44 +10,43 @@ Ponto de retoma entre sessões (diretiva principal de 2026-10-05, §24). Os
 factos da validação estão no [registo da V0](V0-VALIDATION.md); as fases, no
 [roadmap](ROADMAP.md); as garantias, no [modelo de ameaças](THREAT-MODEL.md).
 
-## Estado: HUMAN DECISION REQUIRED
+## Estado: HUMAN BLOCKER
 
-A V0 está bloqueada por uma **falha de abstração** (r6): voltaram os quatro
-tipos de finding da r5. Pela diretiva (§7) e pelo modelo de ameaças (§7),
-pára-se e reporta-se; a decisão é do João. O diagnóstico e as construções
-propostas estão em [V0-VALIDATION.md](V0-VALIDATION.md#falha-de-abstração-r6).
+A V0 está bloqueada pela regra da r7 (João, 2026-10-05): a review da ronda 2,
+a última, trouxe findings das classes «saída fora da fronteira» e «protocolo»
+com violações concretas de garantias da V0 (G1 e G10). As outras duas classes
+(derivação em bruto e chaves privadas) ficaram fechadas. Os cinco findings e
+a aplicação da regra estão em
+[V0-VALIDATION.md](V0-VALIDATION.md#r7-a-regra-do-joão).
 
 ## Fase e gates
 
-- **Fase:** V0, hardening. Uma das duas rondas de correção depois da
-  refatoração da fronteira já foi gasta (`d222868`, `c79c115`).
-- **Passaram em `c79c115`:** suite da ferramenta (200 testes, sem warnings);
-  smoke real 14/14; E2E real APPROVE. **Falhou:** review independente r6,
-  NOT READY (2 BLOCKER, 1 HIGH, 2 MEDIUM bloqueantes).
-- **Reviews independentes:** seis, todas NOT READY (r1–r6).
+- **Fase:** V0, hardening. As duas rondas de correção depois da refatoração
+  da fronteira estão gastas.
+- **Passaram em `899ff17`:** suite da ferramenta (221 testes, `-X dev -W error`);
+  smoke real 14/14; E2E real APPROVE (3m19s); os 46 streams reais gravados
+  passam a gramática. **Falhou:** review r7, NOT READY (2 HIGH, 3 MEDIUM
+  bloqueantes).
 
-## Branches locais (nada foi enviado)
+## Branches locais (nada foi enviado nem integrado)
 
 | Branch | HEAD | O que é |
 |---|---|---|
-| `main` | `abeb157` | intacta; a V0 ainda não entrou |
-| `feat/dev-supervisor` | este commit | a V0, validada até à r6 |
-| `feat/dev-supervisor-gramatica` | `63b2b54` | candidata do G10 (uma gramática para os dois streams), por validar |
-| `feat/dev-supervisor-v05` | `a0680cd` | V0.5: ledger e resumo (211 testes); por rever |
-| `feat/dev-supervisor-v1` | `b1f902a` | V1: ciclo de revisão (222 testes); por rever |
-| `docs/c1-context-audit` | `7c73498` | candidatos do C1 em `docs/project-memory/inbox/` |
+| `main` | `abeb157` | intacta |
+| `feat/dev-supervisor` | este commit | a V0, com a ronda 2 (`a875d94`, `899ff17`) |
+| `feat/dev-supervisor-v05` | `0a8c609` | V0.5 (ledger, repetição por falta de capacidade), rebaseada sobre `899ff17`; 232 testes OK |
+| `feat/dev-supervisor-v1` | `69076fe` | V1 (ciclo de revisão), rebaseada sobre a V0.5; 244 testes OK |
+| `docs/c1-context-audit` | `5e41627` | C1 promovido (Jev, estado do roadmap, §0 da beta, mapa); falta a linha do Jev no roadmap do Supervisor, que só existe em `main` depois do merge da V0 |
 
-As worktrees `sup/e2e-*` (11) são evidência dos E2E; saem no fecho da V0.
+As worktrees `sup/e2e-*` (12) são evidência dos E2E; o script de fecho
+preserva os runs e remove-as quando a V0 fechar.
 
 ## Próxima ação, conforme a decisão
 
-- **Ronda 2 por construção (a recomendada):** aplicar as quatro construções
-  do registo da V0 sobre `feat/dev-supervisor` (a candidata do G10 já está
-  feita), suite, smoke e E2E reais, review r7 com o mesmo modelo de ameaças.
-  READY TO MERGE → fecho da V0 (`fecho_v0`: evidência, worktrees `sup/e2e-*`,
-  merge local sem push). Depois, rebase e review do V0.5, dogfood, V1.
-- **Fechar a V0 com os cinco findings como dívida aceite:** registar a
-  aceitação (quem, data, âmbito) no modelo de ameaças §6 e no registo da V0, e
-  seguir para o fecho.
-- **C1:** com as respostas do João, aplicar o que for aprovado nas fontes
-  canónicas e tirar os candidatos do inbox na mesma alteração.
+- **Fechar a V0 com os cinco como dívida e corrigi-los na V0.5 (recomendada):**
+  registar a aceitação no modelo de ameaças §6 e no registo da V0, fechar a V0
+  (evidência, worktrees `sup/e2e-*`, merge local sem push), integrar o C1;
+  depois corrigir os cinco por construção na V0.5, antes de qualquer dogfood,
+  e rever a V0.5 (a review passa a cobrir só o diff novo).
+- **Uma ronda 3 só para estes cinco:** corrigir, suite, smoke, E2E, review r8
+  com o mesmo modelo de ameaças, e a regra que o João der para a r8.

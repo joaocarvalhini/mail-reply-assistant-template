@@ -2,7 +2,7 @@
 type: validation
 project: MRA Dev Supervisor
 phase: V0
-status: bloqueada — falha de abstração, à espera de decisão humana
+status: bloqueada — HUMAN BLOCKER na r7, à espera de decisão humana
 updated: 2026-10-05
 ---
 
@@ -12,12 +12,14 @@ Registo factual da validação da V0 e, quando fechar, baseline do V0.5. O que a
 V0 garante, e o que não promete, está no [modelo de ameaças](THREAT-MODEL.md);
 as fases e os gates, no [roadmap](ROADMAP.md) canónico.
 
-**Estado: bloqueada.** A r6 trouxe outra vez os quatro tipos de finding da
-r5: pelo critério (§7 do modelo de ameaças), é uma falha de abstração, que se
-reporta em vez de se remendar caso a caso. A V0 não fecha sem uma decisão do
-João (ver «Falha de abstração», abaixo). O fecho (commit validado, smoke e E2E
-no HEAD final, veredito da review independente, merge local em `main`)
-acrescenta-se a este registo no próprio merge.
+**Estado: bloqueada (HUMAN BLOCKER).** A r6 foi uma falha de abstração; o
+João aprovou a ronda 2 por construção e a regra da r7. A r7 fechou duas das
+quatro classes (derivação em bruto e chaves privadas), mas as outras duas
+(saída fora da fronteira e protocolo) voltaram com violações concretas de
+garantias do §3: pela regra da r7, a V0 termina em HUMAN BLOCKER (ver «r7»,
+abaixo). O fecho (commit validado, smoke e E2E no HEAD final, veredito da
+review independente, merge local em `main`) acrescenta-se a este registo no
+próprio merge.
 
 ## Critério de fecho
 
@@ -38,6 +40,9 @@ de correção depois da refatoração da fronteira de confiança.
 | r5 | 05/10 | NOT READY | valores derivados de pedaços em bruto (cauda de stderr, nome de uma falha de teste); última linha curta de uma chave repartida; linhas vazias e tipos desconhecidos aceites nos dois protocolos. Os cinco findings da r4 ficaram fechados (o 1 e o 5 só no caso original) |
 | r6 | 05/10 | NOT READY | review da ronda 1 de 2 (`d222868`, `c79c115`: derivar só da fonte sanitizada por inteiro; vocabulário fechado nos dois protocolos). Voltaram os quatro tipos da r5: um nome de suite derivado do nome de um ficheiro alterado, em bruto (G1, BLOCKER); o corpo de uma chave numa forma fora das heurísticas, numa continuação (`Resultado: {"texto": "AQID…"}`) e antes de um terminador sem cabeçalho (G2, BLOCKER); o erro de leitura de `--ficheiro-tarefa` impresso num traceback, fora da Consola (G1, HIGH); blocos aninhados e campos fora da forma aceites no Claude, e sessões misturadas (`thread.started` repetido) aceites no Codex (G10, dois MEDIUM bloqueantes). Só o finding 5 da r5 (o link) ficou fechado |
 
+| — | 05/10 | — | decisão do João: ronda 2 por construção (opção A) e a regra da r7 |
+| r7 | 05/10 | NOT READY | review da ronda 2 (`a875d94`, `899ff17`), a última. Fechadas: a derivação de nomes (r6 #1) e os corpos de chave (r6 #2). Abertas: o wrapper de PowerShell mostra um token num erro de drive (G1, HIGH); as linhas de um valor do ambiente com espaços nas pontas ficam em claro (G1, HIGH); uma exceção no leitor deixa aprovar um stream malformado, sessões que a sanitização iguala passam por uma, campos lidos fora da forma (G10, três MEDIUM bloqueantes) |
+
 A r5 correu duas vezes: a primeira morreu com «Selected model is at
 capacity» (transitório, como já tinha acontecido na r4). A r6 morreu assim
 cinco vezes com o `gpt-6-sol` e correu com o `gpt-6-astra` (xhigh, o mesmo
@@ -56,9 +61,34 @@ por uma lista de casos, e cada review encontra o caso seguinte.
 | Protocolo (G10) | dois leitores escritos à mão, cada um com as suas verificações, só ao primeiro nível | uma gramática para os dois (`Protocolo`: abertura, trabalho, conclusão, falhas, sessão) e a forma e o vocabulário verificados em toda a profundidade do evento |
 | Sinks fora da fronteira (G1) | o inventário AST vê chamadas, não a saída automática de uma exceção | um ponto de entrada guardado: a tarefa lê-se dentro da proteção do `executar`, e um `excepthook` passa qualquer exceção pela Consola; um teste do CLI inteiro com um token em cada argumento |
 
-A candidata da gramática do G10 está na branch local
-`feat/dev-supervisor-gramatica` (`63b2b54`, por validar). Nada disto entrou em
-`feat/dev-supervisor`.
+As quatro construções entraram em `a875d94` (código e testes) e `899ff17`
+(modelo de ameaças), na ronda 2 aprovada pelo João.
+
+## r7: a regra do João
+
+A regra (2026-10-05): um finding da mesma classe só se aceita como dívida se
+estiver claramente fora do modelo ou não violar um invariante central; se
+demonstrar uma violação concreta de algo que a V0 promete proteger, a V0
+termina em HUMAN BLOCKER.
+
+| Finding da r7 | Classe | Violação concreta | Verificado à parte |
+|---|---|---|---|
+| 1. `GetUnresolvedProviderPathFromPSPath` lança com o valor recebido (um drive chamado `ghp_…`), e o PowerShell mostra-o | saída fora da fronteira (r6 #3) | G1: um token do §4 na consola, contra «o wrapper nunca mostra um valor recebido» | — |
+| 2. `len(linha.strip()) >= 8` deixa a linha ` shortpw ` (9 caracteres) de um valor com várias linhas | formas de um valor do ambiente (mecanismo novo da ronda 2) | G1: o §4 diz «8 caracteres ou mais», sem tirar os espaços | — |
+| 3. `{"type": "turn.completed", "thread_id": []}` rebenta o leitor depois de contar a conclusão; o `correr()` não propaga a exceção e a fase do Codex dá APPROVE | protocolo (r5 #4, r6 #5) | G10: APPROVE com um stream que o leitor não conseguiu ler | sim: `problemas=[]`, revisão APPROVE |
+| 4. Duas sessões com ids com cara de token ficam as duas `<redigido>` e passam por uma | protocolo | G10: «uma só sessão» | — |
+| 5. `permission_denials: "Bash"` e `aggregated_output: 42` passam a gramática | protocolo (r6 #4) | G10: um campo que o Supervisor lê fora da forma | — |
+
+Os findings 1 e 3 demonstram violações concretas de garantias da V0 (G1 e
+G10): pela regra, HUMAN BLOCKER. Nada entrou em `main`.
+
+Verificações em `899ff17`: suite da ferramenta 221 testes OK com
+`-X dev -W error`; smoke real 14/14 (`20261005T151440Z-smoke-feat-dev-supervisor`);
+E2E real APPROVE em 3m19s (`20261005T151532Z-sup-e2e-r7`); os 46 streams reais
+gravados (23 do Claude, 23 do Codex) passam a gramática nova, menos o da falha
+real por capacidade do modelo, que a gramática rejeita como deve. A r7 correu
+com o `gpt-6-astra` (xhigh); a primeira tentativa parou no limite de uso do
+Codex e correu outra vez depois da reposição.
 
 ## Verificações registadas até aqui
 
