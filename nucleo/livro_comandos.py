@@ -59,6 +59,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from nucleo.ficheiros import sincronizar_ficheiro
 from nucleo.texto import agora
@@ -253,7 +254,8 @@ def _inspecionar_existente(caminho: Path) -> int:
     confiar.
     """
     try:
-        ro = sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+        ro = sqlite3.connect(
+            f"file:{quote(caminho.as_posix(), safe='/:')}?mode=ro", uri=True)
     except sqlite3.Error:
         # Uma pasta, um ficheiro sem leitura: existe e não é um ledger.
         raise ErroLivroComandos(

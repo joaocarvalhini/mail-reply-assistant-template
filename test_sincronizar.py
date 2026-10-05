@@ -1325,6 +1325,69 @@ class Livro(unittest.TestCase):
         self.addCleanup(self.con.close)
 
 
+class LivroCaminhoComCaracteresDeUri(unittest.TestCase):
+    """Uma pasta como `loja #1`: num URI, o `#` e o `?` fecham o caminho e o
+    `%` abre uma sequência de escape.
+
+    O pré-exame read-only de uma base que já existe monta um URI com o
+    caminho. Sem o caminho escrito (percent-encoding), o SQLite abria outro
+    ficheiro, que com `mode=ro` não existe e o ledger era dado por ilegível.
+    O `?` não é um nome de pasta válido no Windows, por isso só entra nos
+    sistemas onde o é.
+    """
+
+    NOMES = ("loja #1", "loja 100%41") + (("loja ?1",) if os.name != "nt" else ())
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.raiz = Path(pasta.name) / "estado"
+
+    def caminho(self, nome: str) -> Path:
+        caminho = self.raiz / nome / "comandos.db"
+        caminho.parent.mkdir(parents=True)
+        return caminho
+
+    def test_reabrir_uma_base_que_existe_le_o_pre_exame_certo(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.caminho(nome)
+                con = livro_comandos.abrir(caminho)
+                livro_comandos.receber(
+                    con, command_id=CMD, claim_nonce=NONCE_1, tipo=TIPO_TESTE,
+                    impressao="i1", numero=1, lease_expira_em=LEASE)
+                con.close()
+
+                # Existe: passa pelo pré-exame read-only em vez de criar.
+                con = livro_comandos.abrir(caminho)
+                self.addCleanup(con.close)
+                self.assertIsNotNone(livro_comandos.obter_efeito(con, CMD))
+                self.assertIsNotNone(
+                    livro_comandos.obter_tentativa(con, CMD, NONCE_1))
+
+    def test_recusa_continua_a_ver_a_base_certa(self) -> None:
+        """A versão mais nova só se recusa se o pré-exame ler *esta* base."""
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.caminho(nome)
+                livro_comandos.abrir(caminho).close()
+                con = sqlite3.connect(caminho)
+                con.execute("UPDATE meta SET valor = '99' WHERE chave = 'esquema'")
+                con.commit()
+                con.close()
+                antes = caminho.read_bytes()
+
+                with self.assertRaises(livro_comandos.ErroLivroComandos):
+                    livro_comandos.abrir(caminho)
+                self.assertEqual(caminho.read_bytes(), antes)
+
+    def test_pasta_em_falta_continua_a_dar_erro(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                with self.assertRaises(livro_comandos.ErroLivroComandos):
+                    livro_comandos.abrir(self.raiz / nome / "comandos.db")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # E — concorrência
 # ─────────────────────────────────────────────────────────────────────────────

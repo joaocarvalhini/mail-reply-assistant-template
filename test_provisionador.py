@@ -316,6 +316,67 @@ class Livro(unittest.TestCase):
         self.assertEqual(gravada.ultimo_erro, "erro 2")  # type: ignore[union-attr]
 
 
+class LivroCaminhoComCaracteresDeUri(unittest.TestCase):
+    """Uma pasta como `.host #1`: num URI, o `#` e o `?` fecham o caminho e o
+    `%` abre uma sequência de escape.
+
+    O pré-exame read-only de uma base que já existe monta um URI com o
+    caminho. Sem o caminho escrito (percent-encoding), o SQLite abria outro
+    ficheiro, que com `mode=ro` não existe. O `?` não é um nome de pasta
+    válido no Windows, por isso só entra nos sistemas onde o é.
+    """
+
+    NOMES = (".host #1", ".host 100%41") + (
+        (".host ?1",) if os.name != "nt" else ())
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.raiz = Path(pasta.name)
+
+    def test_reabrir_uma_base_que_existe_le_o_pre_exame_certo(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.raiz / nome / "provisionador.db"
+                con = livro.abrir(caminho)
+                livro.registar_tentativa(con, JOB, NONCE_1, "loja-x", None)
+                con.close()
+
+                # Existe: passa pelo pré-exame read-only em vez de criar.
+                con = livro.abrir(caminho)
+                self.addCleanup(con.close)
+                gravada = livro.obter(con, JOB, NONCE_1)
+                self.assertIsNotNone(gravada)
+
+    def test_recusa_continua_a_ver_a_base_certa(self) -> None:
+        """A versão mais nova só se recusa se o pré-exame ler *esta* base."""
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.raiz / nome / "provisionador.db"
+                con = livro.abrir(caminho)
+                con.execute("UPDATE meta SET valor='99' WHERE chave='esquema'")
+                con.commit()
+                con.close()
+                antes = caminho.read_bytes()
+
+                with self.assertRaises(livro.ErroLivro):
+                    livro.abrir(caminho)
+                self.assertEqual(caminho.read_bytes(), antes)
+
+    def test_estrutura_que_nao_e_nossa_continua_a_ser_recusada(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.raiz / nome / "estranha.db"
+                caminho.parent.mkdir(parents=True)
+                con = sqlite3.connect(caminho)
+                con.execute("CREATE TABLE outra (id INTEGER)")
+                con.commit()
+                con.close()
+
+                with self.assertRaises(livro.ErroLivro):
+                    livro.abrir(caminho)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # J.2 — validação e redação
 # ─────────────────────────────────────────────────────────────────────────────
