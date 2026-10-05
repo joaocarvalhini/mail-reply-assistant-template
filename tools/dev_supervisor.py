@@ -1461,7 +1461,7 @@ def definicoes_claude() -> dict:
 
 # Um session_id que o supervisor aceita passar ao --resume: começa por letra
 # ou algarismo (nunca por `-`, que o CLI leria como opção) e não tem espaços.
-_SESSAO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
+_SESSAO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")  # sempre com fullmatch
 
 
 def argv_claude(ctx: Contexto, definicoes: Path, nome: str,
@@ -1479,7 +1479,7 @@ def argv_claude(ctx: Contexto, definicoes: Path, nome: str,
             "--model", ctx.modelo_claude, "--effort", ctx.cfg.esforco_claude,
             "-n", nome]
     if sessao is not None:
-        if not _SESSAO.match(sessao):
+        if not _SESSAO.fullmatch(sessao):
             raise ErroInterno("um session_id do Claude fora da forma esperada não se retoma")
         argv += ["--resume", sessao]
     return argv
@@ -1571,6 +1571,13 @@ regras desta execução são as mesmas: só ferramentas de ficheiros, sem shell,
 sem Git e sem commits; se a correção precisar de uma decisão humana, começa a
 mensagem final por "BLOQUEADO:".
 """
+
+def como_dado(texto: str) -> str:
+    """Um texto de uma fonte (um finding, uma falha de teste, uma resposta)
+    que vai de um agente para o outro dentro de um bloco <<< … >>>: os
+    delimitadores que ele traga deixam de o poder fechar."""
+    return texto.replace("<<<", "‹‹‹").replace(">>>", "›››")
+
 
 # Uma resposta do Claude a um finding, numa linha: `F2: CONTESTADO — razão`.
 _RESPOSTA = re.compile(r"(?m)^[ \t>*]*F(\d+)\s*:\s*(CORRIGIDO|CONTESTADO)\b[ \t]*[—–:-]?[ \t]*(.*)$")
@@ -2078,7 +2085,7 @@ def fase_claude(ctx: Contexto, reg: Registo, ronda: int = 1, pedido: PromptSegur
     definicoes = reg.gravar_json("claude-settings.json", definicoes_claude())
     if pedido is None:
         prompt = prompt_claude(ctx, politica_do_repositorio(ctx.raiz))
-    elif sessao is not None and _SESSAO.match(sessao):
+    elif sessao is not None and _SESSAO.fullmatch(sessao):
         prompt = pedido
     else:
         prompt, sessao = ctx.redator.prompt(
@@ -3031,7 +3038,9 @@ def _historico_para_prompt(d: Desfecho, arvore: str) -> str:
             linhas.append("  Resposta do implementador: " + (
                 f"{resposta[0]} — {resposta[1]}" if resposta else "sem resposta"))
         linhas.append("")
-    return "<<<\n" + "\n".join(linhas).rstrip() + "\n>>>" if linhas else "(nenhuma: é a primeira review)"
+    if not linhas:
+        return "(nenhuma: é a primeira review)"
+    return "<<<\n" + como_dado("\n".join(linhas).rstrip()) + "\n>>>"
 
 
 @dataclass
@@ -3502,7 +3511,7 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
         "invocacoes": {"claude": d.invocacoes_claude, "codex": d.codex_invocacoes},
         "decisao": final,
     })
-    erro = any(m.startswith("erro interno do supervisor") for _, m in d.imposicoes)
+    erro = any(codigo_do_motivo(m) == "erro-interno" for _, m in d.imposicoes)
     diario(reg, d, "FAILED" if erro else ESTADOS_FINAIS.get(final, "WAITING_HUMAN"),
            decisao=final)
     registar_no_ledger(ctx, reg, d, final)
@@ -3556,6 +3565,15 @@ CODIGOS_DOS_MOTIVOS = tuple((re.compile(padrao), codigo) for padrao, codigo in (
     (r"possível segredo em", "possivel-segredo"),
     (r"alterações binárias", "alteracoes-binarias"),
     (r"o Git mudou durante a review", "git-mudou-na-review"),
+    # As paragens antecipadas e os tetos do ciclo (V1).
+    (r"o reviewer encontrou um P0", "codex-p0"),
+    (r"o reviewer pediu correções pela", "limite-de-revisoes"),
+    (r"o reviewer manteve um finding que o implementador contestou", "contestado-mantido"),
+    (r"o mesmo finding em duas reviews seguidas", "finding-repetido"),
+    (r"os findings P0/P1 não desceram", "p0-p1-sem-descer"),
+    (r"o Claude já correu \d+ vezes", "limite-de-invocacoes"),
+    (r"a tarefa passou os \d+ min", "limite-de-tempo"),
+    (r"as falhas novas nos testes continuam", "testes-sem-convergir"),
     (r"erro interno do supervisor", "erro-interno"),
     # Os ABORT de dentro de um run (os do preflight vêm antes de haver run).
     (r"a baseline não está verde", "baseline-vermelha"),
@@ -3894,6 +3912,14 @@ def orcamento_esgotado(d: Desfecho) -> str | None:
     return None
 
 
+def testes_sem_convergir(d: Desfecho) -> str | None:
+    """O teto das correções de testes numa ronda (roadmap V1)."""
+    if d.correcoes_testes >= MAX_CORRECOES_TESTES:
+        return (f"as falhas novas nos testes continuam depois de {d.correcoes_testes} "
+                "correções")
+    return None
+
+
 def _fase_dos_testes(ronda: int) -> str:
     return "depois" if ronda == 1 else f"depois-r{ronda}"
 
@@ -3907,7 +3933,7 @@ def prompt_de_testes(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int) -> Pr
         log = reg.caminho(f"testes/{_fase_dos_testes(ronda)}/{nome}.log")
         if log.is_file():
             partes += ["", *log.read_text(encoding="utf-8", errors="replace").splitlines()[-60:], ""]
-    return ctx.redator.prompt(PROMPT_CORRECAO_TESTES, falhas="\n".join(partes).rstrip())
+    return ctx.redator.prompt(PROMPT_CORRECAO_TESTES, falhas=como_dado("\n".join(partes).rstrip()))
 
 
 def prompt_de_revisao(ctx: Contexto, d: Desfecho) -> PromptSeguro:
@@ -3916,7 +3942,8 @@ def prompt_de_revisao(ctx: Contexto, d: Desfecho) -> PromptSeguro:
     for n, a in enumerate(d.revisao.achados, 1):
         onde = a.ficheiro + (f":{a.linha}" if a.linha is not None else "")
         linhas.append(f"F{n} [{a.severidade}] {onde} — {a.titulo}: {a.detalhe}")
-    return ctx.redator.prompt(PROMPT_REVISAO, numero=d.revisoes, achados="\n".join(linhas))
+    return ctx.redator.prompt(PROMPT_REVISAO, numero=d.revisoes,
+                              achados=como_dado("\n".join(linhas)))
 
 
 def _resumo_da_ronda(d: Desfecho, ronda: int, motivo: str) -> dict:
@@ -3962,11 +3989,8 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         d.rondas.append(_resumo_da_ronda(d, ronda, motivo))
         if desfecho == "fim":
             return
-        limite = orcamento_esgotado(d)
         if desfecho == "testes":
-            if d.correcoes_testes >= MAX_CORRECOES_TESTES:
-                limite = limite or (f"as falhas novas nos testes continuam depois de "
-                                    f"{d.correcoes_testes} correções")
+            limite = orcamento_esgotado(d) or testes_sem_convergir(d)
             if limite:
                 d.impor("HUMAN", limite)
                 d.codex_motivo = "falhas novas nos testes por corrigir"
@@ -3974,7 +3998,7 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
             d.correcoes_testes += 1
             pedido, motivo = prompt_de_testes(ctx, reg, d, ronda), "testes"
         else:
-            limite = paragem_antecipada(d) or limite
+            limite = paragem_antecipada(d) or orcamento_esgotado(d)
             if limite:
                 d.impor("HUMAN", limite)
                 return
@@ -4226,7 +4250,7 @@ def fumo(ctx: Contexto) -> int:
         # A retoma das rondas (V1): a mesma sessão, com as mesmas flags. O
         # perfil e o protocolo provam-se outra vez no stream novo, e a sessão
         # lembra-se do que fez.
-        if c.sessao is not None and _SESSAO.match(c.sessao):
+        if c.sessao is not None and _SESSAO.fullmatch(c.sessao):
             c2 = correr_claude(ctx, reg, argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}",
                                                      sessao=c.sessao),
                                ctx.redator.prompt(PROMPT_SMOKE_RETOMA), timeout=600,

@@ -73,12 +73,12 @@ sanitização canónica, o `Redator`. Não há outro caminho:
 |---|---|---|
 | Texto em disco | `Registo.gravar` | `Redator.texto` antes de escrever |
 | JSON em disco | `Registo.gravar_json` | `Redator.dados` na estrutura, antes de serializar, e `texto` no resultado |
-| Ledger em disco (V0.5) | `Ledger.acrescentar` | `Redator.dados` na estrutura e `texto` na linha, como o `Registo.gravar_json`; e só métricas, nomes e códigos: um motivo entra pelo código do seu início fixo (`codigo_do_motivo`), nunca com o texto de uma fonte; o id da tarefa passa a porta dos nomes, o modelo que o stream declara só entra com a forma de um nome e a anotação humana não tem texto livre |
+| Ledger e journal em disco (V0.5, V1) | `RegistoJsonl.acrescentar` (o `Ledger` e o `journal.jsonl` de cada run) | `Redator.dados` na estrutura e `texto` na linha, como o `Registo.gravar_json`. O journal é evidência do run; o ledger, só métricas, nomes e códigos: um motivo entra pelo código do seu início fixo (`codigo_do_motivo`), nunca com o texto de uma fonte; o id da tarefa passa a porta dos nomes, o modelo que o stream declara só entra com a forma de um nome e a anotação humana não tem texto livre |
 | Streams em disco | `Registo.fluxo` (`FluxoRedigido`) | cada evento na estrutura, com o estado de uma chave aberta entre eventos; o que não é JSON fica só como marca |
 | Consola | `Consola` | `Redator.texto`, e só depois o corte (`limite`) |
 | Saída do processo | `SaidaRedigida`, posta no stdout e no stderr pelo `main` antes de tudo | linha a linha, com o estado de uma chave aberta: um traceback, um erro do argparse, um aviso também passam |
 | Filhos (stdin) | `Redator.prompt` → `PromptSeguro` | cada parte sanitizada antes do molde, o composto verificado outra vez (se ainda mudar, nada segue); `correr()` recusa qualquer outra entrada |
-| Filhos (argv) | o Supervisor | só valores do Supervisor e nomes que passaram a porta dos nomes (abaixo) |
+| Filhos (argv) | o Supervisor | só valores do Supervisor e nomes que passaram a porta dos nomes (abaixo); e, na V1, o session_id do `--resume`, tirado do stream já sanitizado e só na forma `_SESSAO` (letras, algarismos e hífenes) |
 | A tarefa | `preflight` | sanitizada à entrada (`ctx.tarefa`); a original não circula |
 | O wrapper | `dev-supervisor.ps1` | a tarefa vai pelo stdin do processo, em memória; os argumentos leem-se no próprio script, sem `param()` (o PowerShell não faz binding nenhum antes dele), e tudo corre dentro de um `try` com mensagens fixas: nenhum erro mostra um valor recebido (quem os valida e explica é o Python) |
 
@@ -115,6 +115,15 @@ for uma falha limpa (lido até ao fim, a abertura certa, só os eventos de
 falha e nada depois deles); qualquer outro problema dá a decisão humana da V0
 à primeira, e a repetição é uma review nova, com todas as verificações. As
 garantias do §3 e o critério do §7 não mudam.
+
+A V1 acrescenta as rondas, avaliadas antes de a fase entrar (roadmap §11): a
+sessão do Claude retoma-se (`--resume`) com as mesmas flags restritas, e o
+perfil e o protocolo verificam-se em cada stream (o smoke prova a retoma); os
+findings do Codex e as falhas dos testes vão ao Claude, e as respostas dele
+ao Codex seguinte, sempre pela fronteira (`Redator.prompt`) e delimitados
+como dados, nunca como instruções; cada run tem um journal. Cada ronda tem as
+guardas da V0, sobre o diff da tarefa inteira; as paragens e os tetos dão
+sempre HUMAN. As garantias do §3 e o critério do §7 não mudam.
 
 ## 3. Garantias da V0
 
@@ -236,8 +245,9 @@ processo, cada linha.
 
 ## 8. Manutenção
 
-- Um sink novo passa pela `Consola`, pelo `Registo`, pelo `Ledger`, pelo
-  `Redator.prompt` ou pela `SaidaRedigida`; o `InventarioDeSinks` falha se não.
+- Um sink novo passa pela `Consola`, pelo `Registo`, pelo `RegistoJsonl` (o
+  ledger e o journal), pelo `Redator.prompt` ou pela `SaidaRedigida`; o
+  `InventarioDeSinks` falha se não.
 - Um motivo novo de uma decisão do Supervisor ganha um código no vocabulário
   do ledger (`CODIGOS_DOS_MOTIVOS`); o `CodigosDosMotivos` falha se não.
 - Uma fonte nova entra por uma das duas portas: o conteúdo pelo `correr()` (ou
