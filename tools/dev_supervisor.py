@@ -2232,6 +2232,7 @@ class Evidencia:
     diff: str  # já sem as linhas de chaves privadas (ver redigir_chaves)
     binarios: list[str] = field(default_factory=list)
     segredos: list[str] = field(default_factory=list)  # ficheiros com segredo nas linhas acrescentadas
+    novos: list[str] = field(default_factory=list)  # os ficheiros que a tarefa criou
     nomes_com_segredo: int = 0  # caminhos alterados recusados (nomes_com_segredo): nada se derivou
 
 
@@ -2278,6 +2279,7 @@ def recolher_evidencia(ctx: Contexto, reg: Registo, ronda: int = 1) -> Evidencia
         diff=redigir_chaves(bruto, chaves),
         binarios=_binarios(diff("--numstat", "-z")),
         segredos=segredos_no_diff(bruto, chaves, reg.redator),
+        novos=[n for n in diff("--name-only", "--diff-filter=A", "-z").split("\0") if n],
     )
     sufixo = "" if ronda == 1 else f"-r{ronda}"
     reg.gravar(f"diff{sufixo}.patch", ev.diff)
@@ -2712,6 +2714,7 @@ class Suite:
     formato: str = "unittest"   # unittest | tap | codigo (só o código de saída)
     gatilho: str | None = None  # regex sobre os caminhos alterados; None = corre sempre
     requer: str | None = None   # sem este caminho, a suite fica por verificar
+    ficheiro: str | None = None  # o ficheiro de testes de uma suite por módulo
 
 
 # As suites Python da CI (.github/workflows/testes.yml): sem rede nem
@@ -2762,7 +2765,8 @@ def suites_por_modulo(ficheiros: list[str], raiz: Path, python: str) -> list[Sui
         modulo = nome if nome.startswith("test_") else f"test_{nome}"
         if modulo not in CI_PYTHON and modulo not in modulos and (raiz / f"{modulo}.py").is_file():
             modulos.append(modulo)
-    return [Suite(m, [python, "-m", "unittest", m], gatilho=r"$^") for m in modulos]
+    return [Suite(m, [python, "-m", "unittest", m], gatilho=r"$^", ficheiro=f"{m}.py")
+            for m in modulos]
 
 
 @dataclass
@@ -2774,6 +2778,7 @@ class ResultadoSuite:
     duracao: float = 0.0
     detalhe: str = ""
     argv: list[str] = field(default_factory=list)
+    terminou: bool = False  # o processo acabou e a saída foi lida até ao fim
 
 
 _FALHA_UNITTEST = re.compile(r"^(?:FAIL|ERROR): (.+?)\s*$", re.MULTILINE)
@@ -2806,7 +2811,8 @@ def correr_suite(ctx: Contexto, reg: Registo, suite: Suite, fase: str) -> Result
     # suite fica em erro, que é decisão humana.
     saida = p.saida
     reg.gravar(f"testes/{fase}/{suite.nome}.log", saida)
-    r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao, argv=argv)
+    r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao, argv=argv,
+                       terminou=not p.expirou and not p.leitura_incompleta)
     if p.expirou:
         r.estado, r.detalhe = "timeout", f"mais de {timeout:.0f}s"
     elif p.leitura_incompleta:
@@ -2841,17 +2847,23 @@ class AnaliseTestes:
     problemas: list[str] = field(default_factory=list)
 
 
-def analisar_testes(baseline: dict[str, ResultadoSuite],
-                    depois: dict[str, ResultadoSuite]) -> AnaliseTestes:
+def analisar_testes(baseline: dict[str, ResultadoSuite], depois: dict[str, ResultadoSuite],
+                    criadas: frozenset[str] = frozenset()) -> AnaliseTestes:
     """A baseline está sempre verde (senão o run abortou antes do Claude), por
     isso qualquer falha numa suite com baseline é nova. Comparar falhas pelo
     identificador escondia uma regressão diferente num teste que já falhava.
 
     Uma suite que só corre por gatilho não tem baseline: uma falha nela pode
-    ser antiga, e não se atribui ao Claude. Fica para decisão humana."""
+    ser antiga, e não se atribui ao Claude. Fica para decisão humana. Uma
+    suite cujo ficheiro de testes a própria tarefa criou (`criadas`) também
+    não tem baseline, mas tudo o que lá falhe é obra da tarefa: depois de a
+    suite acabar e de a saída se ler até ao fim, uma falha ou uma saída com
+    erro é falha nova, e volta ao Claude."""
     a = AnaliseTestes(baseline, depois)
     for nome, r in depois.items():
-        if r.estado in ("erro", "timeout", "por-verificar"):
+        if nome in criadas and r.terminou and (r.falhas or r.codigo != 0):
+            a.novas[nome] = set(r.falhas) or {r.detalhe or f"saiu com {r.codigo}"}
+        elif r.estado in ("erro", "timeout", "por-verificar"):
             a.problemas.append(f"{nome}: {r.estado} ({r.detalhe})")
         elif r.falhas and nome in baseline:
             a.novas[nome] = set(r.falhas)
@@ -3273,6 +3285,9 @@ class LeitorCodex:
 # repete sozinha, uma vez, como o roadmap manda (§9): qualquer outra falha
 # continua a ser decisão humana à primeira.
 SEM_CAPACIDADE = re.compile(r"\bat capacity\b", re.IGNORECASE)
+# O limite de uso da subscrição (05/10, no dogfood): nada a corrigir no
+# código, nem a repetir já; o run fica humano e diz porquê.
+LIMITE_DE_USO = re.compile(r"\busage limit\b", re.IGNORECASE)
 
 
 def _sem_capacidade(proc: Processo, leitor: "LeitorCodex") -> bool:
@@ -3347,8 +3362,16 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str, ronda: int 
         d.codex_motivo = "timeout"
         return
     if proc.codigo != 0:
-        cauda = reg.redator.cauda(proc.stderr) or "sem stderr"
-        d.impor("HUMAN", f"o Codex saiu com {proc.codigo} ({cauda})")
+        # O motivo vem do stderr ou, sem ele, da última mensagem de erro do
+        # stream (já limpa à entrada): o humano sabe o que aconteceu.
+        erro = leitor.erros[-1] if leitor.erros else ""
+        if LIMITE_DE_USO.search(erro):
+            d.impor("HUMAN", "o Codex atingiu o limite de uso da subscrição ("
+                    + reg.redator.curto(erro, 240) + ")")
+            d.codex_motivo = "limite de uso"
+            return
+        motivo = reg.redator.cauda(proc.stderr) or reg.redator.curto(erro, 240) or "sem stderr"
+        d.impor("HUMAN", f"o Codex saiu com {proc.codigo} ({motivo})")
         d.codex_motivo = "falhou"
         return
     if leitor.problemas:
@@ -3589,6 +3612,7 @@ CODIGOS_DOS_MOTIVOS = tuple((re.compile(padrao), codigo) for padrao, codigo in (
     (r"o stream do Codex não acabou de ser lido", "codex-leitura-incompleta"),
     (r"o Codex expirou", "codex-expirou"),
     (r"o Codex saiu com", "codex-falhou"),
+    (r"o Codex atingiu o limite de uso", "codex-limite-de-uso"),
     (r"stream do Codex fora do protocolo", "codex-fora-do-protocolo"),
     (r"o Codex não devolveu a revisão", "codex-sem-revisao"),
     (r"revisão do Codex inválida", "codex-revisao-invalida"),
@@ -3834,13 +3858,21 @@ def resumo_do_ledger(entradas: list[dict], ultimos: int = 20) -> str:
                   f"cache lida {token('claude', 'cache_lida')}, saída {token('claude', 'saida')} · "
                   f"Codex entrada {token('codex', 'entrada')}, saída {token('codex', 'saida')}")
     revistos = [r for r in runs if (r.get("codex") or {}).get("decisao")]
+    invocacoes = sum((r.get("invocacoes") or {}).get("codex", 0) for r in runs)
     if revistos:
         aprovados = sum(1 for r in revistos if r["codex"]["decisao"] == "APPROVE")
-        linhas.append(f"Reviews do Codex: {len(revistos)} · APPROVE {aprovados} "
-                      f"({100 * aprovados // len(revistos)}%)")
+        linhas.append(f"Runs com uma review final do Codex: {len(revistos)} · APPROVE {aprovados} "
+                      f"({100 * aprovados // len(revistos)}%) · {invocacoes} invocações do Codex")
+    # À primeira: o primeiro run da tarefa aprovado sem nenhuma correção (na
+    # V1, numa ronda só; um run da V0.5 não tem rondas e conta como uma).
     primeira = [corridas[0] for corridas in tarefas.values()]
-    linhas.append(f"APPROVE à primeira: {sum(1 for r in primeira if r.get('decisao') == 'APPROVE')}"
-                  f" de {len(primeira)} tarefas")
+    a_primeira = sum(1 for r in primeira
+                     if r.get("decisao") == "APPROVE" and (r.get("rondas") or 1) == 1)
+    linhas.append(f"APPROVE à primeira: {a_primeira} de {len(primeira)} tarefas")
+    rondas = [r.get("rondas") or 1 for r in runs]
+    linhas.append(f"Rondas por run: média {sum(rondas) / len(rondas):.2f}, máximo {max(rondas)} · "
+                  f"revisões {sum(r.get('revisoes') or 0 for r in runs)} · correções de testes "
+                  f"{sum(r.get('correcoes_testes') or 0 for r in runs)}")
     entregues = [a for a in anotacoes.values() if a.get("desfecho") == "integrado"]
     if anotacoes:
         desfechos = ", ".join(f"{d} {sum(1 for a in anotacoes.values() if a.get('desfecho') == d)}"
@@ -4152,10 +4184,11 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
     diario(reg, d, "TESTING")
     ctx.consola("Testes depois do Claude…")
     inicio = time.monotonic()
-    depois = correr_suites(no_orcamento(ctx, d), reg, selecionar_suites(ctx, d.evidencia.ficheiros),
-                           _fase_dos_testes(ronda))
+    suites = selecionar_suites(ctx, d.evidencia.ficheiros)
+    depois = correr_suites(no_orcamento(ctx, d), reg, suites, _fase_dos_testes(ronda))
     d.fases["testes"] = d.fases.get("testes", 0.0) + time.monotonic() - inicio
-    d.testes = analisar_testes(resultados_baseline, depois)
+    d.testes = analisar_testes(resultados_baseline, depois, frozenset(
+        s.nome for s in suites if s.ficheiro is not None and s.ficheiro in d.evidencia.novos))
     # Os testes correm código que o Claude acabou de escrever. Se mexeram na
     # árvore ou no Git, o que está no disco já não é o que foi recolhido, e o
     # reviewer leria o que os testes lá deixaram: pára aqui, sem Codex.

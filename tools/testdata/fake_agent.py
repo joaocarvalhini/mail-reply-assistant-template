@@ -393,6 +393,13 @@ def codex(argv: list[str]) -> int:
         emitir({"type": "error", "message": mensagem})
         emitir({"type": "turn.failed", "error": {"message": mensagem}})
         return 1
+    if cenario == "limite-de-uso":
+        # O que o codex 0.159.3 emitiu a 05/10 com a quota da subscrição esgotada.
+        mensagem = ("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro)"
+                    " or try again at 9:54 PM.")
+        emitir({"type": "error", "message": mensagem})
+        emitir({"type": "turn.failed", "error": {"message": mensagem}})
+        return 1
     if cenario == "linha-vazia":
         print("", flush=True)
     if cenario == "evento-desconhecido":

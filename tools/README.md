@@ -160,7 +160,9 @@ Durante o run:
   `.git`, escrita só na pasta da suite e no `%TEMP%`. Antes de cada run, uma
   sonda prova o isolamento e aborta se ele falhar. A baseline tem de estar
   verde; depois, qualquer falha numa suite com baseline é nova (REVISE) e uma
-  falha numa suite sem baseline é decisão humana.
+  falha numa suite sem baseline é decisão humana, salvo se a própria tarefa
+  criou o ficheiro de testes: aí, uma falha ou uma saída com erro é obra
+  dela e também volta ao Claude.
 - **Depois dos testes**: se mexeram na árvore, no HEAD, na branch ou na ref
   remota, o run pára com HUMAN e o Codex não corre.
 - **Codex** corre com `exec --sandbox read-only --ignore-user-config`, sem
@@ -186,7 +188,10 @@ Durante o run:
   APPROVE válida. Uma única falha repete-se sozinha: o modelo do Codex sem
   capacidade («Selected model is at capacity», a falha transitória que os
   dados mostram), uma vez, ao fim de 60 s; as duas invocações contam no
-  ledger, e qualquer outra falha continua humana à primeira.
+  ledger, e qualquer outra falha continua humana à primeira. O relatório
+  diz o motivo de uma falha (do stderr ou, sem ele, da mensagem de erro do
+  stream); o limite de uso da subscrição tem um motivo próprio, também no
+  ledger.
 - **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, sai
   do perfil ou do protocolo, não altera nada ou diz `BLOQUEADO:`; quando o
   diff toca em governação
