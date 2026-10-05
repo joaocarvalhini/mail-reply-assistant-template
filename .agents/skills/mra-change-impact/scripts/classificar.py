@@ -539,9 +539,10 @@ def _normalizar(caminho: str) -> str:
 _EXPECT_ALTERADO = re.compile(r'^[+-]\s*"expect[\w]*"\s*:')
 
 
-def oraculo_alterado(diff: str, sup: ModuleType | None) -> list[str]:
+def oraculo_alterado(diff: str, retirados: list[str] | None) -> list[str]:
     """Alterações que enfraquecem o que prova a correção: expect* mudados em
-    casos.json, testes tirados ou desativados (testes_retirados do Supervisor)."""
+    casos.json, e os alertas de testes tirados ou desativados que o
+    testes_retirados do Supervisor já deu (None: não foi possível obtê-los)."""
     motivos: list[str] = []
     ficheiro = None
     expects: dict[str, int] = {}
@@ -554,12 +555,10 @@ def oraculo_alterado(diff: str, sup: ModuleType | None) -> list[str]:
             expects[ficheiro] = expects.get(ficheiro, 0) + 1
     for f, n in sorted(expects.items()):
         motivos.append(f"{f}: {n} linha(s) expect* alteradas")
-    if sup is not None:
-        try:
-            motivos += sup.testes_retirados(diff)
-        except Exception as exc:  # um patch fora do formato não prova nada
-            motivos.append(f"diff ilegível para o Supervisor ({type(exc).__name__}): "
-                           "testes retirados por verificar")
+    if retirados is None:
+        motivos.append("testes retirados ou desativados por verificar (Supervisor indisponível)")
+    else:
+        motivos += retirados
     return motivos
 
 
@@ -621,15 +620,25 @@ def classificar(caminhos: list[str], raiz: Path, regras: list[dict], *, diff: st
             if i not in lista:
                 lista.append(i)
 
+    # Todas as chamadas ao Supervisor num só bloco: qualquer exceção ou valor
+    # fora do contrato (incluindo testes_retirados) deixa o resultado sem
+    # porta e em governanca_desconhecida, high e HUMAN.
     porta = None
+    retirados: list[str] | None = None
     if sup is not None:
         try:
             sensiveis = sup.caminhos_sensiveis(caminhos)
-            proibidos = [c for c in caminhos if sup.caminho_sensivel(c)]
+            proibidos = [c for c in caminhos if sup.caminho_sensivel(c) is True]
+            if not (isinstance(sensiveis, list) and set(sensiveis) <= set(caminhos)):
+                raise TypeError("caminhos_sensiveis devolveu algo fora dos caminhos dados")
             porta = porta_do_supervisor(sup, raiz, caminhos)
+            if diff is not None:
+                retirados = sup.testes_retirados(diff)
+                if not (isinstance(retirados, list) and all(isinstance(x, str) for x in retirados)):
+                    raise TypeError("testes_retirados não devolveu uma lista de textos")
         except Exception as exc:  # o contrato passou no carregamento mas falhou em uso
             motivo_sup = f"falhou em uso: {type(exc).__name__}: {exc}"
-            sup = None
+            sup, porta, retirados = None, None, None
     if sup is None:
         humano = True
         subir("high", f"governanca_desconhecida: {motivo_sup}; caminhos sensíveis e porta do "
@@ -696,7 +705,7 @@ def classificar(caminhos: list[str], raiz: Path, regras: list[dict], *, diff: st
 
     oraculo: list[str] | None = None
     if diff is not None:
-        oraculo = oraculo_alterado(diff, sup if sup else None)
+        oraculo = oraculo_alterado(diff, retirados)
         if oraculo:
             subir("high", "oraculo_alterado: " + "; ".join(oraculo))
 

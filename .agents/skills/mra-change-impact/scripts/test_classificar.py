@@ -425,11 +425,48 @@ class Oraculo(unittest.TestCase):
         self.assertTrue(any("expect" in m for m in r["oraculo_alterado"]))
         self.assertTrue(any("tira testes" in m for m in r["oraculo_alterado"]))
 
-    def test_diff_ilegivel_falha_fechado(self):
+    def test_diff_ilegivel_falha_fechado_com_humano(self):
+        """M1: o testes_retirados do Supervisor rebenta num patch fora do
+        formato; o resultado fica em governanca_desconhecida, high e HUMAN."""
         diff = "\n".join(["diff --git a/x.py b/x.py", "@@ -1,5 +1,5 @@", "-a", ""])
         r = classificar("test_lacunas.py", diff=diff)
         self.assertEqual(r["risco"], "high")
-        self.assertTrue(any("ilegível" in m for m in r["oraculo_alterado"]))
+        self.assertTrue(r["humano"])
+        self.assertIsNone(r["checks"]["porta"])
+        self.assertTrue(any(m.startswith("governanca_desconhecida") and "falhou em uso" in m
+                            for m in r["motivos"]))
+        self.assertTrue(any("por verificar" in m for m in r["oraculo_alterado"]))
+
+    def test_testes_retirados_falso_que_rebenta(self):
+        class Falso:
+            def __getattr__(self, nome):
+                return getattr(SUP, nome)
+
+            def testes_retirados(self, diff):
+                raise RuntimeError("API mudou")
+        r = classificar("docs/README.md", diff="", sup=Falso())
+        self.assertEqual((r["risco"], r["humano"], r["checks"]["porta"]), ("high", True, None))
+        self.assertTrue(any(m.startswith("governanca_desconhecida") for m in r["motivos"]))
+
+    def test_valores_fora_do_contrato_em_uso(self):
+        class Falso:
+            def __init__(self, campo, valor):
+                self.campo, self.valor = campo, valor
+
+            def __getattr__(self, nome):
+                return getattr(SUP, nome)
+
+            def caminhos_sensiveis(self, ficheiros):
+                return self.valor if self.campo == "sensiveis" else SUP.caminhos_sensiveis(ficheiros)
+
+            def testes_retirados(self, diff):
+                return self.valor if self.campo == "retirados" else SUP.testes_retirados(diff)
+        for campo, valor in (("sensiveis", ["outro.py"]), ("sensiveis", None), ("retirados", "texto"),
+                             ("retirados", [1])):
+            with self.subTest(campo=campo, valor=valor):
+                r = classificar("docs/README.md", diff="", sup=Falso(campo, valor))
+                self.assertEqual((r["risco"], r["humano"]), ("high", True))
+                self.assertTrue(any(m.startswith("governanca_desconhecida") for m in r["motivos"]))
 
     def test_sem_diff_nao_avalia(self):
         self.assertIsNone(classificar("lojas/prova/casos.json")["oraculo_alterado"])
