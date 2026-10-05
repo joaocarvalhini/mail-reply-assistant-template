@@ -3512,6 +3512,8 @@ def resumo_do_ledger(entradas: list[dict], ultimos: int = 20) -> str:
     tarefas: dict[str, list[dict]] = {}
     for run in runs:
         tarefas.setdefault(run.get("tarefa") or run.get("id"), []).append(run)
+    # Só as anotações das tarefas medidas: a de um run de validação fica de fora.
+    anotacoes = {tarefa: a for tarefa, a in anotacoes.items() if tarefa in tarefas}
     linhas = [f"Runs: {len(runs)} em {len(tarefas)} tarefas · anotadas "
               f"{len([t for t in tarefas if t in anotacoes])}"]
     if validacao:

@@ -3312,9 +3312,13 @@ class LedgerDosRuns(Run):
         git(self.wt, "clean", "-qfd")
         self.env["FAKE_CODEX"] = "revise"
         self.correr_run(id_tarefa="T01", classe="bug")
+        # A anotação de um run de validação também fica fora das métricas.
+        self.ledger().anotar("E2E", desfecho="integrado", intervencoes=7, defeitos=2)
         resumo = ds.resumo_do_ledger(self.ledger().ler())
-        self.assertIn("Runs: 1 em 1 tarefas", resumo)
+        self.assertIn("Runs: 1 em 1 tarefas · anotadas 0", resumo)
         self.assertIn("Validação do Supervisor: 1 runs, fora das métricas", resumo)
+        for metrica in ("Desfechos", "ICT", "Regressões escapadas"):
+            self.assertNotIn(metrica, resumo)
         self.assertIn("APPROVE à primeira: 0 de 1 tarefas", resumo)
         self.assertNotIn("E2E", resumo.split("Últimos")[1])
 
