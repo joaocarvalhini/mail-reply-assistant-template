@@ -115,7 +115,7 @@ class Base(unittest.TestCase):
         opcoes = dict(repo=self.wt, ambiente=self.env, tarefa="Tarefa de teste", saida=self.saida,
                       claude_cmd=[sys.executable, "-S", str(FAKE), "claude"],
                       codex_cmd=[sys.executable, "-S", str(FAKE), "codex"],
-                      suites=[suite("verde", "verde")])
+                      suites=[suite("verde", "verde")], espera_codex=0)
         opcoes.update(kw)
         return ds.Config(**opcoes)
 
@@ -2318,6 +2318,25 @@ class FaseCodex(Run):
         if runs.exists():
             apagar(runs)
         self.registo.unlink(missing_ok=True)
+
+    def test_codex_sem_capacidade_repete_uma_vez(self) -> None:
+        # A falha transitória que os dados mostram: uma repetição, contada.
+        self.env.update(FAKE_CODEX="sem-capacidade-uma-vez", FAKE_MARCA=str(self.tmp / "marca"))
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertEqual(len(self.invocacoes("codex")), 2)
+        self.assertIn("o modelo do Codex estava sem capacidade", self.relatorio())
+        [run] = [e for e in ds.Ledger(self.principal / ".git", ds.Redator({})).ler()]
+        self.assertEqual(run["invocacoes"]["codex"], 2)
+
+    def test_codex_sempre_sem_capacidade_nao_repete_mais(self) -> None:
+        self.env["FAKE_CODEX"] = "sem-capacidade"
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 2)
+
+    def test_outras_falhas_do_codex_nao_se_repetem(self) -> None:
+        self.env["FAKE_CODEX"] = "falha"
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 1)
 
     def test_codex_lento_expira_e_morre(self) -> None:
         batimento = self.tmp / "batimento"

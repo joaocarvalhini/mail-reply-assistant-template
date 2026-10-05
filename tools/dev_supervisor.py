@@ -956,6 +956,7 @@ class Config:
     timeout_claude: float = 1800
     timeout_codex: float = 900
     timeout_testes: float = 900
+    espera_codex: float = 60  # antes de repetir um Codex sem capacidade (segundos)
     limite_diff: int = LIMITE_DIFF
     classe: str | None = None  # a classe da tarefa, declarada no intake (só para o ledger)
     id_tarefa: str | None = None  # agrupa no ledger os runs da mesma tarefa (omissão: o run)
@@ -2947,6 +2948,7 @@ class LeitorCodex:
         self.protocolo = Protocolo(GRAMATICA_CODEX)
         self.mensagem_final: str | None = None
         self.uso: dict | None = None  # turn.completed.usage
+        self.erros: list[str] = []  # as mensagens dos eventos error e turn.failed
 
     @property
     def problemas(self) -> list[str]:
@@ -2967,12 +2969,32 @@ class LeitorCodex:
         item = evento.get("item")
         if tipo == "turn.completed" and isinstance(evento.get("usage"), dict):
             self.uso = evento["usage"]
+        # As mensagens de erro do turno (do evento limpo): é por elas que se
+        # reconhece o modelo sem capacidade.
+        if tipo == "error" and isinstance(evento.get("message"), str):
+            self.erros.append(evento["message"])
+        erro = evento.get("error") if tipo == "turn.failed" else None
+        if isinstance(erro, dict) and isinstance(erro.get("message"), str):
+            self.erros.append(erro["message"])
         if tipo == "item.completed" and item["type"] == "agent_message":
             self.mensagem_final = item["text"]
         if tipo == "item.started" and item["type"] == "command_execution":
             # Em Windows cada comando chega embrulhado em `"...powershell.exe" -Command`.
             comando = _INVOLUCRO_POWERSHELL.sub("", item["command"])
             self.consola(f"  codex › {comando}", limite=120)
+
+
+# A falha transitória do Codex que os dados mostram (quatro vezes a 05/10):
+# o modelo sem capacidade, que acaba o turno em `turn.failed`. É a única que se
+# repete sozinha, uma vez, como o roadmap manda (§9): qualquer outra falha
+# continua a ser decisão humana à primeira.
+SEM_CAPACIDADE = re.compile(r"\bat capacity\b", re.IGNORECASE)
+
+
+def _sem_capacidade(proc: Processo, leitor: "LeitorCodex") -> bool:
+    return (not proc.expirou
+            and (proc.codigo != 0 or leitor.protocolo.contagem.get("turn.failed", 0) > 0)
+            and any(SEM_CAPACIDADE.search(erro) for erro in leitor.erros))
 
 
 def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
@@ -2991,20 +3013,30 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str) -> None:
                          f"{ctx.cfg.limite_diff}: sem prova de review completa")
     reg.gravar("codex-prompt.md", prompt)
     ctx.consola(f"Codex ({ctx.cfg.modelo_codex}, {ctx.cfg.esforco_codex}) a rever em read-only…")
-    fluxo = reg.fluxo("codex-events.jsonl")
-    leitor = LeitorCodex(fluxo, ctx.consola)
     aviso = lambda m: ctx.consola(f"  … codex a rever há {m} min")  # noqa: E731
     d.codex_invocado = True
     inicio = time.monotonic()
-    try:
-        proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
-                      timeout=ctx.cfg.timeout_codex, redator=ctx.redator, entrada=prompt,
-                      ao_linha=leitor, ao_minuto=aviso)
-    finally:
-        fluxo.fechar()
-        d.fases["codex"] = time.monotonic() - inicio
-        d.codex_uso = leitor.uso
-    reg.gravar("codex-stderr.txt", proc.stderr)
+    for tentativa in (1, 2):
+        sufixo = "" if tentativa == 1 else f"-{tentativa}"
+        fluxo = reg.fluxo(f"codex-events{sufixo}.jsonl")
+        leitor = LeitorCodex(fluxo, ctx.consola)
+        d.codex_invocacoes += 1
+        try:
+            proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
+                          timeout=ctx.cfg.timeout_codex, redator=ctx.redator, entrada=prompt,
+                          ao_linha=leitor, ao_minuto=aviso)
+        finally:
+            fluxo.fechar()
+            d.fases["codex"] = time.monotonic() - inicio
+            d.codex_uso = leitor.uso
+        reg.gravar(f"codex-stderr{sufixo}.txt", proc.stderr)
+        if tentativa == 2 or not _sem_capacidade(proc, leitor):
+            break
+        d.alertas.append(f"o modelo do Codex estava sem capacidade; repetido uma vez, ao fim de "
+                         f"{ctx.cfg.espera_codex:.0f} s")
+        ctx.consola(f"  … codex sem capacidade; nova tentativa daqui a "
+                    f"{ctx.cfg.espera_codex:.0f} s")
+        time.sleep(ctx.cfg.espera_codex)
     if fotografar(ctx, reg.pasta) != antes:
         d.impor("HUMAN", "o reviewer alterou a árvore de trabalho (a sandbox devia impedi-lo)")
     if proc.leitura_incompleta:
@@ -3069,6 +3101,7 @@ class Desfecho:
     inicio_utc: str = field(default_factory=lambda: agora_utc())
     fases: dict[str, float] = field(default_factory=dict)
     codex_invocado: bool = False
+    codex_invocacoes: int = 0
     codex_uso: dict | None = None
     baseline: str | None = None  # verde | falhou
 
@@ -3299,7 +3332,7 @@ def entrada_do_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
                     "esforco_claude": ctx.cfg.esforco_claude, "codex": ctx.cfg.modelo_codex,
                     "esforco_codex": ctx.cfg.esforco_codex, "complexa": ctx.cfg.complexa},
         "versoes": ctx.versoes,
-        "invocacoes": {"claude": 0 if c is None else 1, "codex": 1 if d.codex_invocado else 0},
+        "invocacoes": {"claude": 0 if c is None else 1, "codex": d.codex_invocacoes},
         "tokens": {"claude": _inteiros(c.uso if c else None, TOKENS_CLAUDE),
                    "codex": _inteiros(d.codex_uso, TOKENS_CODEX)},
         "custo_lista_usd": {"claude": c.custo_lista if c else None},

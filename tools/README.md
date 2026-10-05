@@ -147,7 +147,10 @@ Durante o run:
   por esta ordem) em falta, repetida ou trocada, um `turn.failed` ou um
   `error`, um turno sem exatamente um `turn.completed` ou um evento depois
   dele, ou duas sessões tiram a aprovação (HUMAN), mesmo com uma revisão
-  APPROVE válida.
+  APPROVE válida. Uma única falha repete-se sozinha: o modelo do Codex sem
+  capacidade («Selected model is at capacity», a falha transitória que os
+  dados mostram), uma vez, ao fim de 60 s; as duas invocações contam no
+  ledger, e qualquer outra falha continua humana à primeira.
 - **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, sai
   do perfil ou do protocolo, não altera nada ou diz `BLOQUEADO:`; quando o
   diff toca em governação
