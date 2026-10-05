@@ -40,7 +40,9 @@ Opções: `-ModeloClaude`, `-EsforcoClaude`, `-ModeloCodex`, `-EsforcoCodex`,
 `python tools/dev_supervisor.py --help`.
 
 O wrapper entrega a tarefa ao Python pelo stdin do processo, em memória e em
-UTF-8 (`--tarefa-stdin`): nunca num ficheiro temporário nem como argumento. Não
+UTF-8 (`--tarefa-stdin`): nunca num ficheiro temporário nem como argumento.
+Lê os argumentos ele próprio, sem `param()`, dentro de um `try` com mensagens
+fixas: nenhum erro, do script ou do PowerShell, mostra um valor recebido. Não
 usa um pipe do PowerShell (`$t | & python …`): com ele, o PowerShell matava o
 Python ao primeiro Ctrl+C, a meio da limpeza; assim espera por ela.
 

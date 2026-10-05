@@ -79,7 +79,7 @@ sanitização canónica, o `Redator`. Não há outro caminho:
 | Filhos (stdin) | `Redator.prompt` → `PromptSeguro` | cada parte sanitizada antes do molde, o composto verificado outra vez (se ainda mudar, nada segue); `correr()` recusa qualquer outra entrada |
 | Filhos (argv) | o Supervisor | só valores do Supervisor e nomes que passaram a porta dos nomes (abaixo) |
 | A tarefa | `preflight` | sanitizada à entrada (`ctx.tarefa`); a original não circula |
-| O wrapper | `dev-supervisor.ps1` | a tarefa vai pelo stdin do processo, em memória; nunca mostra um valor recebido (quem os valida e explica é o Python) |
+| O wrapper | `dev-supervisor.ps1` | a tarefa vai pelo stdin do processo, em memória; os argumentos leem-se no próprio script, sem `param()` (o PowerShell não faz binding nenhum antes dele), e tudo corre dentro de um `try` com mensagens fixas: nenhum erro mostra um valor recebido (quem os valida e explica é o Python) |
 
 **As fontes entram por duas portas, e nada se deriva antes delas:**
 
@@ -109,7 +109,7 @@ escrita fora desta tabela.
 
 | # | Garantia | Mecanismo | Prova |
 |---|---|---|---|
-| G1 | Os formatos do §4 não são persistidos nem enviados em claro | a fronteira do §2 em todos os sinks e as duas portas de entrada | `CanarioEmTodasAsFontes`, `PortasDeEntrada`, `SaidaDoProcesso`, `FronteiraDeConfianca`, `InventarioDeSinks`, `TarefaPelaFronteira`, `SegredoNasRespostas`, `ChavePemFisicaNoStream`, `RedacaoAntesDeSerializar` |
+| G1 | Os formatos do §4 não são persistidos nem enviados em claro | a fronteira do §2 em todos os sinks e as duas portas de entrada | `CanarioEmTodasAsFontes`, `RegressoesDaR7`, `PortasDeEntrada`, `SaidaDoProcesso`, `FronteiraDeConfianca`, `InventarioDeSinks`, `TarefaPelaFronteira`, `SegredoNasRespostas`, `ChavePemFisicaNoStream`, `RedacaoAntesDeSerializar` |
 | G2 | Chaves privadas completas e truncadas são redigidas | decidem só os marcadores (`_sem_chaves`), que nenhum escape muda: nada se decide pela forma do corpo; no diff, `chaves_no_diff` sobre o ficheiro inteiro | `ChavesPelosMarcadores`, `FronteiraDeConfianca`, `ChavesNoDiff`, `EvidenciaCompleta` |
 | G3 | Os tokens reconhecidos são redigidos | `PADROES_DE_SEGREDO`, também colados a um escape ou a um `_` | `FronteiraDeConfianca.test_tokens_depois_de_um_escape`, `PortasDeEntrada.test_tokens_colados_a_um_sublinhado` |
 | G4 | Tarefa, prompts e respostas passam pela mesma fronteira | `ctx.tarefa`, `Redator.prompt`, `gravar_resposta`, `FluxoRedigido`, `Consola` | `TarefaPelaFronteira`, `test_dry_run_nao_mostra_segredos_da_tarefa` |
@@ -118,7 +118,7 @@ escrita fora desta tabela.
 | G7 | Os testes correm na sandbox | `codex sandbox -P :workspace`, sonda de rede e de escrita no git-dir em cada run | `FaseTestes`, smoke |
 | G8 | O Codex é read-only | `--sandbox read-only --ignore-user-config`, fotografia da árvore antes e depois | `FaseCodex`, smoke |
 | G9 | Os agentes não fazem push, merge nem deploy | sem shell (Claude), read-only (Codex), ambiente sem credenciais, refs verificadas antes e depois | `FaseClaude`, `FaseTestes`, `FaseCodex` |
-| G10 | Os protocolos são fail-closed | uma gramática para os dois agentes (`Gramatica`, `Protocolo`; os leitores não têm regras suas): cada evento confere-se em toda a profundidade (`_conferir_claude`, `_conferir_codex`: tipos de evento, subtipos de sistema, os blocos de conteúdo de uma mensagem e os de dentro de um tool_result, tipos de item, cada um com os campos que trazem conteúdo ou que o Supervisor lê, e o tipo deles); uma linha que não seja um evento (vazia incluída) é um problema; a abertura (o init; o thread.started e o turn.started, por esta ordem) vem uma vez, antes de qualquer trabalho; a conclusão (o result; o turn.completed) uma vez e no fim; nenhum evento de falha (turn.failed, error); uma só sessão. No Claude, qualquer problema dá HUMAN sem testes nem Codex; no Codex, a revisão não conta. O smoke diz qual, quando o CLI muda | `GramaticaComum`, `test_stream_do_claude_fora_do_protocolo_nunca_aprova`, `test_stream_do_codex_fora_do_protocolo_nunca_aprova`, `SaidaReal`, smoke |
+| G10 | Os protocolos são fail-closed | uma gramática para os dois agentes (`Gramatica`, `Protocolo`; os leitores não têm regras suas): cada evento confere-se em toda a profundidade (`_conferir_claude`, `_conferir_codex`: tipos de evento, subtipos de sistema, os blocos de conteúdo de uma mensagem e os de dentro de um tool_result, tipos de item, e o contrato de cada campo que traz conteúdo ou que o Supervisor lê: o perfil no init, a entrada das ferramentas, os turnos e as negações no result, a sessão onde vier, as saídas dos comandos); o leitor é total: uma exceção ao ler um evento é um problema, nunca uma conclusão que fica de pé; uma sessão que a sanitização mudou já não prova a identidade e é um problema; uma linha que não seja um evento (vazia incluída) é um problema; a abertura (o init; o thread.started e o turn.started, por esta ordem) vem uma vez, antes de qualquer trabalho; a conclusão (o result; o turn.completed) uma vez e no fim; nenhum evento de falha (turn.failed, error); uma só sessão. No Claude, qualquer problema dá HUMAN sem testes nem Codex; no Codex, a revisão não conta. O smoke diz qual, quando o CLI muda | `GramaticaComum`, `RegressoesDaR7`, `test_stream_do_claude_fora_do_protocolo_nunca_aprova`, `test_stream_do_codex_fora_do_protocolo_nunca_aprova`, `SaidaReal`, smoke |
 | G11 | Os processos não ficam órfãos | Job Object com o filho criado parado, Ctrl+C guardado até ele estar no job, morte verificada; o wrapper espera pela limpeza do Python | `MorteDosProcessos`, `WrapperPowerShell`, smoke |
 | G12 | A evidência corresponde à árvore revista | fotografia (`write-tree`) recolhida, repetida depois dos testes e depois do Codex; refs da branch | `FaseTestes`, `FaseCodex`, `EvidenciaCompleta` |
 
@@ -134,8 +134,9 @@ processo, cada linha.
 - **Valores do ambiente** com nome de segredo (`KEY`, `TOKEN`, `SECRET`,
   `PASSWORD`, `PASSWD`, `AUTH`, `CREDENTIAL`, `COOKIE`) e 8 caracteres ou mais,
   em claro e em até dois níveis de escape de JSON ou de repr; num valor com
-  várias linhas, também cada linha com 8 caracteres ou mais, onde quer que
-  apareça (num diff ou no Read, cada linha leva o seu prefixo).
+  várias linhas, também cada linha com 8 caracteres ou mais, contados como a
+  linha chega (espaços incluídos), onde quer que apareça (num diff ou no Read,
+  cada linha leva o seu prefixo).
 - **Chaves privadas** com marcadores PEM, PKCS#8, OpenSSH e PGP
   (`-----BEGIN … PRIVATE KEY-----`, `-----BEGIN PGP PRIVATE KEY BLOCK-----`).
   Decidem só os marcadores, seja qual for a forma do corpo:
