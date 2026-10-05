@@ -3248,7 +3248,9 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
 # Ledger (V0.5): uma linha por run, durável e medível
 # --------------------------------------------------------------------------
 
-CLASSES = ("teste", "bug", "feature", "refactor", "docs", "outra")
+# `validacao`: um run que valida o próprio Supervisor (um smoke ou um E2E de
+# uma versão nova), e não trabalho do MRA: fica fora das métricas.
+CLASSES = ("teste", "bug", "feature", "refactor", "docs", "outra", "validacao")
 DESFECHOS = ("integrado", "rejeitado", "retrabalho", "pendente")
 
 
@@ -3394,13 +3396,19 @@ def _em_tempo(segundos: float | None) -> str:
 def resumo_do_ledger(entradas: list[dict], ultimos: int = 20) -> str:
     """O estado das métricas do roadmap (§3) a partir do ledger: decisões,
     tempos, tokens, APPROVE à primeira, ICT, falsos HUMAN, regressões."""
-    runs = [e for e in entradas if e.get("tipo") == "run"]
+    todos = [e for e in entradas if e.get("tipo") == "run"]
+    # As métricas medem o trabalho do MRA: os runs que validam o próprio
+    # Supervisor contam-se à parte.
+    runs = [r for r in todos if r.get("classe") != "validacao"]
+    validacao = len(todos) - len(runs)
     anotacoes = {e.get("tarefa"): e for e in entradas if e.get("tipo") == "anotacao"}
     tarefas: dict[str, list[dict]] = {}
     for run in runs:
         tarefas.setdefault(run.get("tarefa") or run.get("id"), []).append(run)
     linhas = [f"Runs: {len(runs)} em {len(tarefas)} tarefas · anotadas "
               f"{len([t for t in tarefas if t in anotacoes])}"]
+    if validacao:
+        linhas.append(f"Validação do Supervisor: {validacao} runs, fora das métricas")
     if not runs:
         return "\n".join(linhas)
     contagem = lambda chave: ", ".join(  # noqa: E731

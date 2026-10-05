@@ -192,7 +192,8 @@ retrabalho), as intervenções de coordenação entre o input e a decisão final
 os gates necessários e desnecessários, o contexto colado à mão e os defeitos
 descobertos depois. É daí que saem as métricas do roadmap (§3): a ICT, os
 falsos HUMAN e as regressões escapadas. Vale a anotação mais recente de cada
-tarefa.
+tarefa. Um run que valida o próprio Supervisor (o E2E de uma versão nova)
+leva `-Classe validacao` e fica fora das métricas, contado à parte.
 
 ## Custo
 

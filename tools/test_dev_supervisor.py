@@ -3208,6 +3208,19 @@ class LedgerDosRuns(Run):
             self.assertIn(esperado, resumo)
         self.assertNotIn("Por anotar", resumo)
 
+    def test_runs_de_validacao_ficam_fora_das_metricas(self) -> None:
+        # Um E2E que valida o próprio Supervisor não é trabalho do MRA.
+        self.correr_run(id_tarefa="E2E", classe="validacao")
+        git(self.wt, "checkout", "-q", "--", ".")
+        git(self.wt, "clean", "-qfd")
+        self.env["FAKE_CODEX"] = "revise"
+        self.correr_run(id_tarefa="T01", classe="bug")
+        resumo = ds.resumo_do_ledger(self.ledger().ler())
+        self.assertIn("Runs: 1 em 1 tarefas", resumo)
+        self.assertIn("Validação do Supervisor: 1 runs, fora das métricas", resumo)
+        self.assertIn("APPROVE à primeira: 0 de 1 tarefas", resumo)
+        self.assertNotIn("E2E", resumo.split("Últimos")[1])
+
     def test_comando_do_ledger(self) -> None:
         self.correr_run(id_tarefa="T09")
         saida = io.StringIO()
