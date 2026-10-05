@@ -32,6 +32,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 RAIZ = Path(__file__).resolve().parents[4]
@@ -229,16 +230,24 @@ def ler_triagem(stdout: str, codigo: int, selecionados: list[str]) -> dict:
     perdidos = any(l.startswith("CLIENTES PERDIDOS:") for l in linhas)
     if not perdidos and not any(l.startswith("clientes perdidos:") for l in linhas):
         problemas.append("linha de clientes perdidos ausente")
-    reprovada = bool(marcas.count("FALHA") or marcas.count("ERRO") or perdidos)
-    if codigo == 0 and reprovada:
-        problemas.append("código 0 com falhas na saída")
-    if codigo not in (0, 1) or (codigo == 1 and not reprovada):
+    erros_tecnicos = [i for i in selecionados if por_id.get(i) == "ERRO"]
+    reprovada = bool(marcas.count("FALHA") or perdidos)
+    # O eval.py sai com 1 por FALHA, clientes perdidos ou ERRO técnico.
+    sai_com_1 = reprovada or bool(erros_tecnicos)
+    if codigo == 0 and sai_com_1:
+        problemas.append("código 0 com falhas ou erros na saída")
+    if codigo not in (0, 1) or (codigo == 1 and not sai_com_1):
         problemas.append(f"eval.py saiu com {codigo}")
+    if erros_tecnicos:
+        # Sem veredito técnico para todos os casos, o conjunto não tem veredito:
+        # nunca se lê um ERRO como pior qualidade da triagem ou do modelo.
+        problemas.append(f"{len(erros_tecnicos)} caso(s) sem veredito técnico (ERRO): "
+                         + ", ".join(erros_tecnicos[:10]))
     resultado = {
         "codigo": codigo,
         "pass": [i for i in selecionados if por_id.get(i) == "PASS"],
         "falha": [i for i in selecionados if por_id.get(i) == "FALHA"],
-        "erro": [i for i in selecionados if por_id.get(i) == "ERRO"],
+        "erro": erros_tecnicos,
         "ao_modelo": [i for i in selecionados if por_id.get(i) == "----"],
         "perdidos": perdidos,
         "erro_de_execucao": "; ".join(problemas),
@@ -276,16 +285,52 @@ def comando(argv: list[str], cwd: str = ".", env: dict | None = None) -> dict:
 # CLI
 # --------------------------------------------------------------------------
 
-def preparar(a: argparse.Namespace) -> tuple[list[dict], list[dict], str, Path, str, dict]:
-    if not _LOJA.match(a.loja):
-        raise Recusa(f"--loja fora do formato: {a.loja!r}")
-    loja_dir = (a.loja_dir or f"lojas/{a.loja}").replace("\\", "/").rstrip("/")
-    if PureWindowsPath(loja_dir).is_absolute() or loja_dir.startswith("/") or ".." in loja_dir.split("/"):
-        raise Recusa("--loja-dir tem de ser relativo à raiz e sem `..` (o eval.py compara a marca "
-                     "de dono byte a byte)")
-    pasta_loja = RAIZ / loja_dir
-    if not (pasta_loja / "loja.toml").is_file():
+def loja_relativa(texto) -> str:
+    """O LOJA_DIR como o eval.py o quer: relativo à raiz, só segmentos simples
+    separados por `/`. Recusa qualquer unidade (`C:foo` incluído, que o
+    PureWindowsPath não dá como absoluto), raiz, UNC, `\\`, `:` e `..`."""
+    if not isinstance(texto, str) or not texto.strip("/"):
+        raise Recusa(f"--loja-dir inválido: {texto!r}")
+    janelas = PureWindowsPath(texto)
+    if ("\\" in texto or ":" in texto or janelas.drive or janelas.root
+            or PurePosixPath(texto).is_absolute()):
+        raise Recusa(f"--loja-dir tem de ser relativo à raiz, sem unidade, UNC nem `\\`: {texto!r}")
+    partes = texto.rstrip("/").split("/")
+    if any(p in (".", "..") or not _SEGMENTO.match(p) for p in partes):
+        raise Recusa(f"--loja-dir só aceita segmentos simples, sem `.` nem `..`: {texto!r}")
+    return "/".join(partes)
+
+
+def identidade_da_loja(loja_dir: str) -> tuple[Path, str]:
+    """(pasta, id canónico). A pasta tem de resolver dentro de lojas/ (nada de
+    symlinks para fora) e ter um loja.toml legível; o id é `[loja] id` ou, sem
+    ele, o nome da pasta, como Config.identificador."""
+    pasta = RAIZ / loja_dir
+    lojas = (RAIZ / "lojas").resolve()
+    if not dentro_de(pasta, lojas) or pasta.resolve() == lojas:
+        raise Recusa(f"{loja_dir} não resolve para uma loja dentro de lojas/")
+    ficha = pasta / "loja.toml"
+    if not ficha.is_file():
         raise Recusa(f"{loja_dir} não é uma loja (sem loja.toml)")
+    try:
+        dados = tomllib.loads(ficha.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise Recusa(f"{loja_dir}/loja.toml ilegível: {exc}") from None
+    declarado = str((dados.get("loja") or {}).get("id", "")).strip()
+    return pasta, declarado or pasta.resolve().name
+
+
+def preparar(a: argparse.Namespace) -> tuple[list[dict], list[dict], str, Path, str, dict, dict]:
+    if not a.loja and not a.loja_dir:
+        raise Recusa("indicar --loja, --loja-dir, ou os dois")
+    if a.loja is not None and not _LOJA.match(a.loja):
+        raise Recusa(f"--loja fora do formato: {a.loja!r}")
+    loja_dir = loja_relativa(a.loja_dir if a.loja_dir is not None else f"lojas/{a.loja}")
+    pasta_loja, id_loja = identidade_da_loja(loja_dir)
+    if a.loja is not None and a.loja not in (id_loja, pasta_loja.resolve().name):
+        raise Recusa(f"--loja {a.loja!r} contradiz --loja-dir {loja_dir!r} "
+                     f"(id canónico {id_loja!r}, pasta {pasta_loja.resolve().name!r})")
+    loja = {"id": id_loja, "pasta": loja_dir}
     banco, tipo = origem_do_banco(a.casos, pasta_loja, a.banco_externo)
     try:
         casos = json.loads(banco.read_text(encoding="utf-8"))
@@ -306,13 +351,14 @@ def preparar(a: argparse.Namespace) -> tuple[list[dict], list[dict], str, Path, 
     if not escolhidos:
         raise Recusa("nenhum caso corresponde aos filtros")
     fixtures = validar_fixtures(escolhidos, banco.parent / "fixtures")
-    return casos, escolhidos, loja_dir, banco, tipo, fixtures
+    return casos, escolhidos, loja_dir, banco, tipo, fixtures, loja
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Subconjunto de casos e chamadas lógicas previstas, antes de gastar.")
-    p.add_argument("--loja", required=True, help="nome da loja (pasta em lojas/, ou use --loja-dir)")
-    p.add_argument("--loja-dir", help="LOJA_DIR relativo à raiz (omissão: lojas/<loja>)")
+    p.add_argument("--loja", help="nome da loja: pasta em lojas/ ou id canónico ([loja] id); "
+                                   "com --loja-dir tem de coincidir")
+    p.add_argument("--loja-dir", help="LOJA_DIR relativo à raiz, dentro de lojas/ (omissão: lojas/<loja>)")
     p.add_argument("--casos", type=Path, help="banco de casos (omissão: <loja-dir>/casos.json)")
     p.add_argument("--banco-externo", action="store_true",
                    help="confirma que --casos está fora da pasta da loja (ex.: eval/ da instalação)")
@@ -330,8 +376,8 @@ def main(argv: list[str] | None = None) -> int:
             fluxo.reconfigure(encoding="utf-8")
 
     try:
-        casos, escolhidos, loja_dir, banco, tipo, fixtures = preparar(a)
-        destino = pasta_de_saida(a.saida, a.loja)
+        casos, escolhidos, loja_dir, banco, tipo, fixtures, loja = preparar(a)
+        destino = pasta_de_saida(a.saida, loja_dir.rsplit("/", 1)[-1])
         casos_json = gravar(escolhidos, fixtures, destino)
     except Recusa as exc:
         print(f"erro: {exc}", file=sys.stderr)
@@ -340,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     t = triagem(casos_json, loja_dir, selecionados)
 
     resultado = {
-        "loja": a.loja,
+        "loja": loja,
         "loja_dir": loja_dir,
         "banco": {"origem": "casos_da_loja" if tipo == "loja" else "casos_externos",
                   "caminho": str(banco), "casos": len(casos)},
@@ -357,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(resultado, ensure_ascii=False, indent=1))
     else:
         origem = "banco da loja" if tipo == "loja" else "BANCO EXTERNO"
-        print(f"{a.loja} ({origem}): {len(escolhidos)}/{len(casos)} casos selecionados → {casos_json}")
+        print(f"{loja['id']} [{loja_dir}] ({origem}): {len(escolhidos)}/{len(casos)} casos selecionados → {casos_json}")
         if t["estado"] == "erro_de_execucao":
             print(f"ERRO a correr ou a ler a triagem: {t['erro_de_execucao']}")
             if t.get("stderr"):

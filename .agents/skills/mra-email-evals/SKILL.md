@@ -53,8 +53,10 @@ Nunca «sem eval» por a alteração parecer pequena; nunca «completa» por omi
    nem de custo faturado: os retries do fornecedor podem aumentar os pedidos
    reais. Só correr com orçamento autorizado pela tarefa; senão, parar e pedir
    com esse número e essa ressalva.
-   Saída: 0 triagem verde; 1 triagem reprovada; 2 entrada recusada ou erro a
-   correr ou a ler o `eval.py` (nunca tratar 2 como verde).
+   Saída: 0 triagem verde; 1 triagem reprovada (FALHA ou clientes perdidos);
+   2 entrada recusada, erro a correr ou a ler o `eval.py`, ou qualquer caso
+   `ERRO` (sem veredito técnico: o conjunto não tem veredito, e um ERRO nunca
+   conta como pior qualidade). Nunca tratar 2 como verde.
 5. **Variância**: uma falha isolada repete-se 2–3 vezes antes de se chamar
    instabilidade. Comparar caso a caso: um agregado igual não prova ausência de
    regressão.
@@ -66,6 +68,9 @@ Nunca «sem eval» por a alteração parecer pequena; nunca «completa» por omi
 - No repositório só há bancos fictícios: `lojas/exemplo` (molde congelado) e
   `lojas/prova`. Têm poucos metadados, por isso hoje o recorte robusto é por
   loja.
+- A loja identifica-se por `--loja` (pasta em `lojas/` ou o `[loja] id`), por
+  `--loja-dir` (relativo, dentro de `lojas/`, sem unidade nem `..`) ou pelos dois,
+  que têm de coincidir. A identidade no relatório é o id canónico do `loja.toml`.
 - Os casos reais vivem na instalação (`eval/`, ignorado pelo Git). A eval paga
   com casos reais corre lá: `--casos <ficheiro> --banco-externo --loja-dir <LOJA_DIR relativo>`.
   Um banco fora da pasta da loja só é aceite com `--banco-externo`, e sai marcado

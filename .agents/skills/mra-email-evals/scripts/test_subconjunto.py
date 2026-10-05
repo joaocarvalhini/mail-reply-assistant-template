@@ -18,6 +18,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
@@ -186,9 +187,76 @@ class BancoDaLoja(Temp):
 
     def test_loja_dir_absoluto_traversal_ou_sem_loja(self):
         for extra in (["--loja-dir", str(RAIZ / "lojas" / "prova")], ["--loja-dir", "lojas/../lojas/prova"],
-                      ["--loja-dir", "docs"]):
+                      ["--loja-dir", "docs"], ["--loja-dir", "lojas"]):
             with self.subTest(extra=extra):
                 self.assertEqual(correr("--loja", "prova", *extra)[0], 2)
+
+
+class LojaDir(unittest.TestCase):
+    """H3: o LOJA_DIR é relativo, sem unidade de nenhuma forma."""
+
+    def test_recusados(self):
+        for texto in ("C:foo", "c:foo", "C:\\foo", "C:/foo", "C:", "\\\\srv\\partilha\\x", "//srv/partilha/x",
+                      "/abs/lojas/prova", "\\lojas\\prova", "lojas\\prova", "lojas/../exemplo", "lojas/./prova",
+                      "../lojas/prova", "lojas//prova", "lojas/prova:stream", "", "/", None):
+            with self.subTest(texto=texto), self.assertRaises(s.Recusa):
+                s.loja_relativa(texto)
+
+    def test_aceites_e_normalizados(self):
+        self.assertEqual(s.loja_relativa("lojas/prova"), "lojas/prova")
+        self.assertEqual(s.loja_relativa("lojas/prova/"), "lojas/prova")
+
+    def test_containment_resolvido_em_lojas(self):
+        tmp = Path(tempfile.mkdtemp(prefix="mra-lojadir-"))
+        try:
+            raiz = tmp / "repo"
+            (raiz / "lojas" / "a").mkdir(parents=True)
+            (raiz / "lojas" / "a" / "loja.toml").write_text('[loja]\nid = "a-id"\n', encoding="utf-8")
+            fora = tmp / "fora"
+            fora.mkdir()
+            (fora / "loja.toml").write_text("[loja]\n", encoding="utf-8")
+            os.symlink(fora, raiz / "lojas" / "ligada", target_is_directory=True)
+            (raiz / "lojas" / "partida").mkdir()
+            (raiz / "lojas" / "partida" / "loja.toml").write_text("isto não é toml = = =", encoding="utf-8")
+            with mock.patch.object(s, "RAIZ", raiz):
+                self.assertEqual(s.identidade_da_loja("lojas/a")[1], "a-id")
+                for rel in ("lojas/ligada", "lojas/partida", "lojas/nao-existe", "lojas"):
+                    with self.subTest(rel=rel), self.assertRaises(s.Recusa):
+                        s.identidade_da_loja(rel)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class IdentidadeDaLoja(Temp):
+    """M2: --loja e --loja-dir nunca se contradizem em silêncio."""
+
+    def json(self, *args: str) -> tuple[int, dict | None]:
+        codigo, out, _ = correr(*args, "--ids", "corpo-vazio", "--saida", str(self.tmp / "s"), "--json")
+        shutil.rmtree(self.tmp / "s", ignore_errors=True)
+        return codigo, (json.loads(out) if codigo != 2 else None)
+
+    def test_coerentes(self):
+        for args in (("--loja", "prova", "--loja-dir", "lojas/prova"),
+                     ("--loja", "prova-ceramica", "--loja-dir", "lojas/prova"),  # id canónico
+                     ("--loja-dir", "lojas/prova/"),                              # normalização
+                     ("--loja", "prova")):
+            with self.subTest(args=args):
+                codigo, r = self.json(*args)
+                self.assertEqual(codigo, 0)
+                self.assertEqual(r["loja"], {"id": "prova-ceramica", "pasta": "lojas/prova"})
+
+    def test_molde_sem_id_usa_o_nome_da_pasta(self):
+        codigo, r = self.json("--loja-dir", "lojas/exemplo")
+        self.assertEqual(codigo, 0)
+        self.assertEqual(r["loja"]["id"], "exemplo")
+
+    def test_divergentes_ou_nenhum(self):
+        for args in (("--loja", "prova", "--loja-dir", "lojas/exemplo"),
+                     ("--loja", "exemplo", "--loja-dir", "lojas/prova"),
+                     ("--loja", "outra", "--loja-dir", "lojas/prova"),
+                     ()):
+            with self.subTest(args=args):
+                self.assertEqual(self.json(*args)[0], 2)
 
 
 class LeituraDaTriagem(unittest.TestCase):
@@ -210,6 +278,30 @@ class LeituraDaTriagem(unittest.TestCase):
     def test_reprovada_com_codigo_1(self):
         out = self.saida(["FALHA  a  x", "PASS  b  x", "----  c  x"], "1/2 casos corretos", 1)
         self.assertEqual(s.ler_triagem(out, 1, self.IDS)["estado"], "reprovada")
+
+    def erro(self, linhas, corretos, adiados=None):
+        r = s.ler_triagem(self.saida(linhas, corretos, adiados), 1, self.IDS)
+        self.assertEqual(r["estado"], "erro_de_execucao")
+        return r
+
+    def test_erro_tecnico_nunca_e_reprovacao(self):
+        """H2: um ERRO (sem veredito) deixa o conjunto sem veredito, mesmo com
+        resumos coerentes e o código 1 que o eval.py dá."""
+        r = self.erro(["ERRO  a  x", "PASS  b  x", "PASS  c  x"], "2/2 casos corretos")  # ERRO único, PASS + ERRO
+        self.assertEqual(r["erro"], ["a"])
+        self.assertIn("sem veredito técnico", r["erro_de_execucao"])
+        r = self.erro(["ERRO  a  x", "FALHA  b  x", "----  c  x"], "0/1 casos corretos", 1)  # FAIL + ERRO
+        self.assertEqual((r["erro"], r["falha"]), (["a"], ["b"]))
+        r = self.erro(["ERRO  a  x", "ERRO  b  x", "ERRO  c  x"], "0/0 casos corretos")  # múltiplos ERRO
+        self.assertEqual(r["erro"], ["a", "b", "c"])
+
+    def test_erro_com_codigo_0_e_incoerente(self):
+        out = self.saida(["ERRO  a  x", "PASS  b  x", "PASS  c  x"], "2/2 casos corretos")
+        self.assertIn("código 0", s.ler_triagem(out, 0, self.IDS)["erro_de_execucao"])
+
+    def test_erro_parcial(self):
+        r = self.erro(["ERRO  a  x", "PASS  b  x"], "1/1 casos corretos")
+        self.assertIn("sem resultado", r["erro_de_execucao"])
 
     def test_incoerencias_sao_erro_de_execucao(self):
         completo = ["PASS  a  x", "PASS  b  x", "----  c  x"]
