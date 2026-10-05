@@ -104,14 +104,16 @@ Durante o run:
   dentro da prompt. Cada run confirma o perfil no stream (o CLI atualiza-se
   sozinho e uma flag ignorada não dá erro): o init com `apiKeySource`,
   `dontAsk`, sem servidores MCP e só aquelas ferramentas, declaradas e usadas.
-  O stream é fail-closed, como o do Codex, e com vocabulário fechado: uma
-  linha que não é um evento (vazia incluída), um evento fora da forma, um
-  tipo de evento, subtipo de sistema ou bloco de conteúdo que não esteja na
-  lista do supervisor, um init ou um result que falte ou se repita, trabalho
-  antes do init, qualquer evento depois do result ou duas sessões tiram-lhe a
-  confiança. Qualquer desvio, do perfil ou do protocolo, é decisão humana, e
-  o run pára aí: o diff fica na evidência, mas nem os testes nem o Codex
-  correm. Um CLI novo com um evento novo apanha-se no `-Smoke`.
+  O stream é fail-closed, com a mesma gramática do Codex (`Gramatica`,
+  `Protocolo`): cada evento confere-se em toda a profundidade (o tipo, o
+  subtipo de sistema, os blocos de conteúdo de uma mensagem e os de dentro
+  de um tool_result, com os campos que trazem conteúdo e o tipo deles); uma
+  linha que não é um evento (vazia incluída), um init ou um result que falte
+  ou se repita, trabalho antes do init, qualquer evento depois do result ou
+  duas sessões tiram-lhe a confiança. Qualquer desvio, do perfil ou do
+  protocolo, é decisão humana, e o run pára aí: o diff fica na evidência, mas
+  nem os testes nem o Codex correm. Um CLI novo com um evento novo apanha-se
+  no `-Smoke`.
 - **Testes**: só uma lista fechada (a da CI, mais suites ligadas aos caminhos
   alterados), corrida pelo supervisor dentro de `codex sandbox -P :workspace`
   (sandbox do Windows, local, sem quota): sem rede externa, sem escrita no
@@ -135,11 +137,13 @@ Durante o run:
   a uma chave versionada, terminador que a fecha, cabeçalho removido com o
   corpo a ficar, terminador sem cabeçalho).
   A resposta é lida do stream em memória e só vai para disco sanitizada. O
-  stream falha fechado, também com vocabulário fechado: uma linha que não é
-  um evento JSON (vazia incluída), um evento fora da forma, um tipo de evento
-  ou de item fora da lista, um `turn.failed`, um turno sem exatamente um
-  `turn.completed` ou um evento depois dele tiram a aprovação (HUMAN), mesmo
-  com uma revisão APPROVE válida.
+  stream falha fechado, com a gramática do Claude: uma linha que não é um
+  evento JSON (vazia incluída), um evento fora da forma ou um tipo de evento
+  ou de item fora da lista, a abertura (`thread.started` e `turn.started`,
+  por esta ordem) em falta, repetida ou trocada, um `turn.failed` ou um
+  `error`, um turno sem exatamente um `turn.completed` ou um evento depois
+  dele, ou duas sessões tiram a aprovação (HUMAN), mesmo com uma revisão
+  APPROVE válida.
 - **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, sai
   do perfil ou do protocolo, não altera nada ou diz `BLOQUEADO:`; quando o
   diff toca em governação
@@ -187,18 +191,25 @@ Cada run grava em `<git-dir da worktree>/dev-supervisor/runs/<id>/` (fora da
 `git worktree remove`): `report.md`, `run.json`, a tarefa e as prompts, o
 stream do Claude, `diff.patch`, os logs dos testes, a revisão do Codex.
 
-Tudo o que vai para disco, para a consola (o dry-run incluído) ou para um
-agente passa por uma fronteira única, o `Redator` (a tabela está no
-[modelo de ameaças](../docs/dev-supervisor/THREAT-MODEL.md), §2): a tarefa é
-sanitizada à entrada, as respostas dos agentes também, e cada sink só
-escreve pela `Consola`, pelo `Registo` ou pelo `Redator.prompt`. Numa chave
-privada decidem os marcadores, que nenhum escape muda: do cabeçalho ao
-terminador sai tudo, seja qual for a forma do corpo (linhas reais no stdout,
-`\n` de JSON ou de repr, JSON citado num texto, os prefixos `N\t` ou
-`caminho:N:` das ferramentas); sem terminador, sai o resto do texto. Nos
-streams só ficam eventos JSON (o resto é uma marca `linha_invalida` sem o
-texto), e uma chave repartida por vários eventos sai até ao terminador, sem
-engolir o resto do stream. O JSON (`claude-result.json`, `codex-review.json`,
+Tudo o que vai para disco, para a consola (o dry-run e a saída do próprio
+processo incluídos) ou para um filho passa por uma fronteira única, o
+`Redator` (a tabela está no
+[modelo de ameaças](../docs/dev-supervisor/THREAT-MODEL.md), §2): cada sink
+só escreve pela `Consola`, pelo `Registo`, pelo `Redator.prompt` ou pela
+`SaidaRedigida` (o stdout e o stderr do processo: um traceback ou um erro do
+argparse também saem sanitizados). As fontes entram por duas portas, e nada
+se deriva antes delas: o conteúdo sanitiza-se à entrada (a tarefa, as
+respostas, e a saída de qualquer filho, que o `correr()` só devolve
+sanitizada); um nome (um caminho alterado, a branch, a worktree, um modelo)
+com cara de segredo não se redige, recusa-se, e o run pára antes de alguma
+coisa se derivar dele. Numa chave privada decidem só os marcadores, que
+nenhum escape muda, seja qual for a forma do corpo: do cabeçalho ao
+terminador sai tudo; sem terminador, sai o resto do texto e, num stream ou
+numa estrutura, tudo o que vier até ao terminador; um terminador sem
+cabeçalho leva tudo o que o antecede. Uma chave que nunca fecha leva o resto
+do stream, que perde a forma, e o run fica para decisão humana. Nos streams
+só ficam eventos JSON (o resto é uma marca `linha_invalida` sem o texto). O
+JSON (`claude-result.json`, `codex-review.json`,
 `run.json`, os eventos e a revisão dentro do evento do Codex) é sanitizado na
 estrutura, texto a texto, antes de ser serializado. O `diff.patch` e o diff
 do Codex saem sem as linhas das chaves privadas, versionadas incluídas, e,
