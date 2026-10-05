@@ -46,7 +46,7 @@ Nenhuma linha deste documento descreve o futuro no presente.
 | `EXTERNAL` | Aprovado, mas depende de um terceiro. Não se resolve com engenharia. |
 | `DEFERRED` | Deliberadamente fora do âmbito da beta. |
 
-Estado das frentes a 2026-09-17:
+Estado das frentes a 2026-10-05, verificado linha a linha contra `main` @ `abeb157` (uma frente só implementada em parte está partida em duas linhas):
 
 | Frente | Estado | Onde |
 |---|---|---|
@@ -57,13 +57,16 @@ Estado das frentes a 2026-09-17:
 | Métricas, situação, frota, deriva, aprender, reprocessar, eval | `IMPLEMENTED` | `main` |
 | Medição de consumo e custo por loja (`consumo`, `nucleo/custo.py`) | `IMPLEMENTED` | `main` |
 | Knowledge Discovery V1 — fundação de candidatos (`descoberta/`) | `IMPLEMENTED` | `main` @ `403c496` |
-| Control plane / dashboard / APP D1 | `PLANNED` | — |
-| Claim de onboarding e wizard de instalação | `PLANNED` | — |
-| Agente de sincronização, por loja (`sincronizar.py`) | `PLANNED` | — |
-| Agente de provisionamento, por host (`provisionador.py`) | `PLANNED` | — |
-| Corretor de credenciais (OAuth + envelope encryption) | `PLANNED` | — |
+| Control plane / dashboard / APP D1 (`app/`) | `IMPLEMENTED` | `main` @ `86d4081` (M0, M1, M2-E) e `009779f` (M2-F); em produção desde o M1-E3, a 2026-09-21 |
+| Claim de onboarding e passo 1 do wizard («Loja») | `IMPLEMENTED` | `main` @ `86d4081`; validado em produção no M1-E3 |
+| Passos seguintes do wizard (Email, Shopify, Conhecimento, Testar, Ativar) | `PLANNED` | — |
+| Agente de sincronização, por loja (`sincronizar.py`) | `IMPLEMENTED` | `main` @ `86d4081` (M2-E); validado no host `beta-1` no E2E do M2-F, a 2026-10-01 |
+| Agente de provisionamento, por host (`provisionador.py`) | `IMPLEMENTED` | `main` @ `86d4081` (M2-C, fechado num host real no M2-D) |
+| Envelope encryption das credenciais (`app/src/cifra.js`) | `IMPLEMENTED` | `main` @ `86d4081` (M0); ainda sem credenciais de lojistas a guardar |
+| Corretor de credenciais por OAuth (Microsoft, Shopify) | `PLANNED` | — |
 | Publicação de conhecimento por versão imutável | `PLANNED` | — |
-| Metering, ledger de crédito e enforcement de utilização | `PLANNED` | — |
+| Ledger de crédito append-only, lease e liquidação (`app/src/ledger.js`) | `IMPLEMENTED` | `main` @ `86d4081` (M0) |
+| Enforcement de utilização no runtime (reserva local, custo máximo, sem orçamento) | `PLANNED` | — |
 | Adaptador Shopify em GraphQL Admin API (M3-R1) | `IMPLEMENTED` | `main` @ `f44cf42`; smokes de dev store por correr (gates de rollout, não do merge) |
 | Ajuda contextual, Setup Copilot, Support Bundle | `PLANNED` | — |
 | Descoberta real a partir de fontes (extração) | `PLANNED` | — |

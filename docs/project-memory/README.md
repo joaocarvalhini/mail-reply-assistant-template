@@ -16,6 +16,9 @@ No Nível 2, escolher só a entrada relevante:
 | Email/comércio/IA | [Protocolos](../../nucleo/protocolos.py), fábrica e adaptador em `correio/`, `comercio/`, `ia/` na raiz |
 | Website | [Guia](../../website/README.md), implementação e testes |
 | Deploy/frota | [Operação](../template/como-acrescentar-uma-loja.md), decisão relevante |
+| Dashboard/control plane | [Arquitetura da beta](../architecture/BETA-ARCHITECTURE.md), [contrato da API](../../app/CONTRATO-API.md), [guia](../../app/README.md) e testes |
+| Provisionamento/hosts | [Runbook de host](../template/como-preparar-um-host.md), `provisionador.py`, `sincronizar.py` e testes |
+| Knowledge Discovery | [Decisão V1](../decisoes/2026-09-16-knowledge-discovery-v1.md), [KD4](../decisoes/2026-09-19-knowledge-discovery-kd4.md), `descoberta/` e testes |
 | Prioridades | [ROADMAP.md](ROADMAP.md) |
 | Dev Supervisor (`tools/`) | [Roadmap do Dev Supervisor](../dev-supervisor/ROADMAP.md) (canónico), [guia](../../tools/README.md) e testes |
 | M4–M8 / Track S (tooling externo) | [Padrões externos](EXTERNAL-PATTERNS-AND-TOOLING.md), orientação não aprovada |

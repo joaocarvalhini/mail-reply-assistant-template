@@ -2,8 +2,8 @@
 type: roadmap
 project: Mail Reply Assistant
 status: active
-updated: 2026-09-17
-current_stage: "Beta Self-Service-First — arquitetura confirmada, execução a começar"
+updated: 2026-10-05
+current_stage: "Beta Self-Service-First — em execução"
 tags:
   - mail-reply-assistant
   - roadmap
@@ -35,6 +35,12 @@ tags:
 > O Website V3 fechou a Fase 1 — Creative Exploration + Creative Direction (commit `8aa8175`): a decisão criativa é **Personalização Operacional**. A próxima frente do website é a Fase 2 — Protótipo de Direção, ainda não iniciada.
 >
 > A **arquitetura da beta** está congelada desde 2026-09-16 e foi **emendada para self-service-first em 2026-09-17**. A fonte de verdade é [`docs/architecture/BETA-ARCHITECTURE.md`](docs/architecture/BETA-ARCHITECTURE.md), com registo em [`docs/decisoes/2026-09-16-arquitetura-da-beta.md`](docs/decisoes/2026-09-16-arquitetura-da-beta.md) e em [`docs/decisoes/2026-09-17-beta-self-service-first.md`](docs/decisoes/2026-09-17-beta-self-service-first.md), que a supersede em parte. É esse documento que manda em qualquer tarefa de dashboard, control plane, provisionamento, integrações, credenciais, knowledge, replay, learning loop ou utilização de IA.
+>
+> A execução da beta está em `main`, verificável nos commits:
+>
+> - **M2-D** fechado num host real e integrado a 2026-09-29 (`86d4081`), trazendo o control plane do M0/M1 (`app/`), o provisionador do M2-C e o runtime sync do M2-E;
+> - **M2-F** (pausar e retomar a loja pelo dashboard) integrado a 2026-10-01 (`009779f`), depois do E2E real no host `beta-1`;
+> - **M3-R1** (adaptador Shopify em GraphQL Admin API) integrado a 2026-10-01 (`f44cf42`); os smokes de dev store continuam gates de rollout.
 >
 > **A beta deixou de ser assistida.** O lojista percorre o caminho do convite até modo funcional sem que o operador toque em código, servidor, `.env`, base de dados, PowerShell ou commits por loja. O suporte humano existe para erro e exceção, nunca como passo do caminho normal.
 >
