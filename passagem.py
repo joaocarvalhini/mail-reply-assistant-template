@@ -591,6 +591,9 @@ def main(argv: list[str] | None = None) -> int:
     # Re-lançar é a parte que não se negoceia: o processo continua a falhar, o
     # systemd continua a ver a falha e o OnFailure continua a disparar. O que
     # muda é que fica escrito que aconteceu, e o quê.
+    #
+    # A ligação fecha-se no finally, depois de o batimento de erro ter sido
+    # gravado: todos os caminhos de saída passam por aqui.
     try:
         return _passagem(cfg, con, args)
     except SystemExit as exc:
@@ -603,6 +606,8 @@ def main(argv: list[str] | None = None) -> int:
         _batimento_seguro(con, "erro-inesperado",
                           f"{type(exc).__name__}: {exc}")
         raise
+    finally:
+        con.close()
 
 
 def _passagem(cfg: Config, con: sqlite3.Connection, args) -> int:

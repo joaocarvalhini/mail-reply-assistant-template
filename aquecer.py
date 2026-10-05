@@ -119,6 +119,14 @@ def main(argv: list[str] | None = None) -> int:
     # numa instalação acabada de montar a base ainda não existe. Falhar de 40
     # em 40 minutos até ao primeiro email seria acordar alguém por nada.
     con = a.abrir_db(cfg.db)
+    # Fecha-se em todos os caminhos de saída: retorno, SystemExit e exceção.
+    try:
+        return _aquecer(cfg, con, args)
+    finally:
+        con.close()
+
+
+def _aquecer(cfg, con, args) -> int:
     # O registo guarda UTC (ver agora() em assistente.py); compara-se com um
     # UTC sem fuso para o strptime da outra ponta bater certo.
     agora_utc = datetime.now(timezone.utc).replace(tzinfo=None)
