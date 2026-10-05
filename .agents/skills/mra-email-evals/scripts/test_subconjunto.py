@@ -333,6 +333,126 @@ class LeituraDaTriagem(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class FronteiraFisicaDasLojas(unittest.TestCase):
+    """H3/M2: casos_da_loja só para lojas fisicamente em <repo>/lojas, sem
+    aliases do sistema de ficheiros em lojas/, na loja, no loja.toml ou no
+    banco. Num repositório temporário (RAIZ trocado), nunca no real."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mra-fronteira-"))
+        self.raiz = self.tmp / "repo"
+        self.lojas = self.raiz / "lojas"
+        self.externo = self.tmp / "externo"
+        for base in (self.lojas, self.externo):
+            (base / "real").mkdir(parents=True)
+            (base / "real" / "loja.toml").write_text('[loja]\nid = "real-id"\n', encoding="utf-8")
+            (base / "real" / "casos.json").write_text("[]", encoding="utf-8")
+        (self.lojas / "semid").mkdir()
+        (self.lojas / "semid" / "loja.toml").write_text('[loja]\nnome = "x"\n', encoding="utf-8")
+        self.patch = mock.patch.object(s, "RAIZ", self.raiz)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_lojas_normal_e_loja_normal(self):
+        self.assertEqual(s.identidade_da_loja("lojas/real")[1], "real-id")       # [loja] id explícito
+        pasta, ident = s.identidade_da_loja("lojas/semid")
+        self.assertEqual(ident, "semid")                                         # nome lexical da pasta
+        banco, tipo = s.origem_do_banco(None, pasta, False)
+        self.assertEqual(tipo, "loja")
+
+    def trocar_lojas_por_symlink(self):
+        shutil.rmtree(self.lojas)
+        os.symlink(self.externo, self.lojas, target_is_directory=True)
+
+    def test_lojas_symlink_para_fora_e_recusado_sem_ler_nem_escrever(self):
+        self.trocar_lojas_por_symlink()
+        with self.assertRaises(s.Recusa):
+            s.identidade_da_loja("lojas/real")
+        saida = self.tmp / "saida"
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err), \
+                mock.patch("tomllib.loads", side_effect=AssertionError("leu o loja.toml externo")):
+            codigo = s.main(["--loja-dir", "lojas/real", "--saida", str(saida)])
+        self.assertEqual(codigo, 2)
+        self.assertIn("symlink", err.getvalue())
+        self.assertFalse(saida.exists())
+        self.assertEqual(sorted(x.name for x in (self.externo / "real").iterdir()), ["casos.json", "loja.toml"])
+
+    @unittest.skipUnless(os.name == "nt", "junctions NTFS só existem em Windows")
+    def test_lojas_junction_e_recusada(self):
+        shutil.rmtree(self.lojas)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.lojas), str(self.externo)],
+                       check=True, capture_output=True)
+        try:
+            self.assertFalse(self.lojas.is_symlink())  # não é symlink: é uma junction
+            self.assertTrue(s.e_ligacao(self.lojas))
+            with self.assertRaises(s.Recusa):
+                s.identidade_da_loja("lojas/real")
+        finally:
+            os.rmdir(self.lojas)  # remove a junction, não o alvo
+
+    def test_alias_de_loja_e_recusado(self):
+        """lojas/alias -> lojas/real: o runtime chamar-lhe-ia «alias», a resolução
+        «real»; a V1 não aceita aliases."""
+        os.symlink(self.lojas / "real", self.lojas / "alias", target_is_directory=True)
+        os.symlink(self.externo / "real", self.lojas / "fora", target_is_directory=True)
+        for rel in ("lojas/alias", "lojas/fora"):
+            with self.subTest(rel=rel), self.assertRaises(s.Recusa):
+                s.identidade_da_loja(rel)
+
+    def test_loja_toml_e_banco_symlink_sao_recusados(self):
+        ficha = self.lojas / "semid" / "loja.toml"
+        ficha.unlink()
+        os.symlink(self.externo / "real" / "loja.toml", ficha)
+        with self.assertRaises(s.Recusa):
+            s.identidade_da_loja("lojas/semid")
+        pasta = self.lojas / "real"
+        (pasta / "casos.json").unlink()
+        os.symlink(self.externo / "real" / "casos.json", pasta / "casos.json")
+        for casos in (None, pasta / "casos.json"):
+            with self.subTest(casos=casos), self.assertRaises(s.Recusa):
+                s.origem_do_banco(casos, pasta, False)
+
+    def test_lojas_ausente_ou_ficheiro(self):
+        shutil.rmtree(self.lojas)
+        with self.assertRaises(s.Recusa):
+            s.identidade_da_loja("lojas/real")
+        self.lojas.write_text("x", encoding="utf-8")
+        with self.assertRaises(s.Recusa):
+            s.identidade_da_loja("lojas/real")
+
+    def test_loja_dir_tem_de_comecar_em_lojas(self):
+        for rel in ("outra/real", "lojas"):
+            with self.subTest(rel=rel), self.assertRaises(s.Recusa):
+                s.identidade_da_loja(rel)
+
+
+class FimDeLinha(unittest.TestCase):
+    """LOW: a validação é integral (fullmatch); um \\n final já não passa."""
+
+    def test_loja_dir(self):
+        for texto in ("lojas/prova\n", "\nlojas/prova", "lojas/prova\r", "lojas/prova\r\n", "lojas/pro\nva"):
+            with self.subTest(texto=texto), self.assertRaises(s.Recusa):
+                s.loja_relativa(texto)
+        self.assertEqual(s.loja_relativa("lojas/prova"), "lojas/prova")
+
+    def test_formatos(self):
+        for rx, bom in ((s._SEGMENTO, "prova"), (s._LOJA, "prova"), (s._ID, "caso-1")):
+            for sufixo in ("\n", "\r", "\r\n"):
+                with self.subTest(rx=rx.pattern, sufixo=sufixo):
+                    self.assertIsNone(rx.fullmatch(bom + sufixo))
+                    self.assertIsNone(rx.fullmatch(sufixo + bom))
+            self.assertIsNotNone(rx.fullmatch(bom))
+
+    def test_loja_e_fixture_com_newline(self):
+        self.assertEqual(correr("--loja", "prova\n")[0], 2)
+        with self.assertRaises(s.Recusa):
+            s.fixture_relativa("a.png\n")
+
+
 class Comandos(unittest.TestCase):
     def test_argv_estruturado_e_humano_com_quoting(self):
         for caminho in ("/tmp/a b/casos.json", "/tmp/a&b;c/casos.json", "/tmp/a'b\"c/casos.json",

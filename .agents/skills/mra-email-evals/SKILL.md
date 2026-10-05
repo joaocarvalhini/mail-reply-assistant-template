@@ -68,9 +68,14 @@ Nunca «sem eval» por a alteração parecer pequena; nunca «completa» por omi
 - No repositório só há bancos fictícios: `lojas/exemplo` (molde congelado) e
   `lojas/prova`. Têm poucos metadados, por isso hoje o recorte robusto é por
   loja.
-- A loja identifica-se por `--loja` (pasta em `lojas/` ou o `[loja] id`), por
-  `--loja-dir` (relativo, dentro de `lojas/`, sem unidade nem `..`) ou pelos dois,
-  que têm de coincidir. A identidade no relatório é o id canónico do `loja.toml`.
+- A loja é a pasta `--loja-dir` (relativa, em `lojas/`, sem unidade nem `..`)
+  ou, sem ela, `lojas/<--loja>`. Um id diferente do nome da pasta exige
+  `--loja-dir`; `--loja` só verifica que coincide com o `[loja] id` ou com o nome
+  da pasta. A identidade no relatório é o `[loja] id` ou, sem ele, o nome da
+  pasta, como no runtime.
+- `casos_da_loja` só para lojas fisicamente em `<repo>/lojas`: `lojas/`, a loja,
+  o `loja.toml` e o banco não podem ser symlinks, junctions nem reparse points.
+  Dados fora disso entram só como banco externo.
 - Os casos reais vivem na instalação (`eval/`, ignorado pelo Git). A eval paga
   com casos reais corre lá: `--casos <ficheiro> --banco-externo --loja-dir <LOJA_DIR relativo>`.
   Um banco fora da pasta da loja só é aceite com `--banco-externo`, e sai marcado

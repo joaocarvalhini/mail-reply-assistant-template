@@ -102,8 +102,10 @@ fora desta branch). O `classificar.py` pede-os sempre que a alteração toca em
     exclusivo, nunca substituídos.
   - Loja: `--loja-dir` só aceita segmentos relativos simples (qualquer
     unidade, `C:foo` incluído, UNC, `\`, `:` e `..` são recusados), tem de
-    resolver dentro de `lojas/` e ter `loja.toml`. A identidade é o `[loja] id`
-    canónico (ou o nome da pasta); um `--loja` que não coincida é recusado.
+    estar fisicamente em `<repo>/lojas`, sem symlink, junction ou reparse point
+    em `lojas/`, na loja, no `loja.toml` ou no banco, e ter `loja.toml`. A
+    identidade é o `[loja] id` ou o nome lexical da pasta (como o runtime); um
+    `--loja` que não coincida é recusado.
   - Banco: um banco fora da pasta da loja exige `--banco-externo` e sai como
     `casos_externos`; o banco de outra loja do repositório é recusado.
   - Triagem: a saída do `eval.py` é lida de forma estrita, com exatamente um
