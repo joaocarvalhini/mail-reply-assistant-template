@@ -2,7 +2,7 @@
 type: validation
 project: MRA Dev Supervisor
 phase: V0
-status: em validação
+status: bloqueada — falha de abstração, à espera de decisão humana
 updated: 2026-10-05
 ---
 
@@ -12,9 +12,12 @@ Registo factual da validação da V0 e, quando fechar, baseline do V0.5. O que a
 V0 garante, e o que não promete, está no [modelo de ameaças](THREAT-MODEL.md);
 as fases e os gates, no [roadmap](ROADMAP.md) canónico.
 
-**Estado: em validação.** O fecho (commit validado, smoke e E2E no HEAD final,
-veredito da review independente, merge local em `main`) acrescenta-se a este
-registo no próprio merge.
+**Estado: bloqueada.** A r6 trouxe outra vez os quatro tipos de finding da
+r5: pelo critério (§7 do modelo de ameaças), é uma falha de abstração, que se
+reporta em vez de se remendar caso a caso. A V0 não fecha sem uma decisão do
+João (ver «Falha de abstração», abaixo). O fecho (commit validado, smoke e E2E
+no HEAD final, veredito da review independente, merge local em `main`)
+acrescenta-se a este registo no próprio merge.
 
 ## Critério de fecho
 
@@ -33,10 +36,29 @@ de correção depois da refatoração da fronteira de confiança.
 | r4 | 05/10 | NOT READY | JSON citado num texto; prompt do Codex sem interpretar JSON; `-Tarefa` num temporário; dry-run sem redação; linha inválida no stream do Claude só como alerta |
 | — | 05/10 | — | refatoração: fronteira de confiança única (`b985280`) e modelo de ameaças (`cad66cf`) |
 | r5 | 05/10 | NOT READY | valores derivados de pedaços em bruto (cauda de stderr, nome de uma falha de teste); última linha curta de uma chave repartida; linhas vazias e tipos desconhecidos aceites nos dois protocolos. Os cinco findings da r4 ficaram fechados (o 1 e o 5 só no caso original) |
-| r6 | 05/10 | em curso | ronda 1 de 2 depois da refatoração: derivar só da fonte sanitizada por inteiro; vocabulário fechado nos dois protocolos; unidade de continuação com cara de corpo sai inteira |
+| r6 | 05/10 | NOT READY | review da ronda 1 de 2 (`d222868`, `c79c115`: derivar só da fonte sanitizada por inteiro; vocabulário fechado nos dois protocolos). Voltaram os quatro tipos da r5: um nome de suite derivado do nome de um ficheiro alterado, em bruto (G1, BLOCKER); o corpo de uma chave numa forma fora das heurísticas, numa continuação (`Resultado: {"texto": "AQID…"}`) e antes de um terminador sem cabeçalho (G2, BLOCKER); o erro de leitura de `--ficheiro-tarefa` impresso num traceback, fora da Consola (G1, HIGH); blocos aninhados e campos fora da forma aceites no Claude, e sessões misturadas (`thread.started` repetido) aceites no Codex (G10, dois MEDIUM bloqueantes). Só o finding 5 da r5 (o link) ficou fechado |
 
 A r5 correu duas vezes: a primeira morreu com «Selected model is at
-capacity» (transitório, como já tinha acontecido na r4).
+capacity» (transitório, como já tinha acontecido na r4). A r6 morreu assim
+cinco vezes com o `gpt-6-sol` e correu com o `gpt-6-astra` (xhigh, o mesmo
+prompt e o mesmo modelo de ameaças).
+
+## Falha de abstração (r6)
+
+Os cinco findings da r6 reproduzem-se contra `c79c115` (verificado à parte,
+antes desta entrada). Cada tipo volta pela mesma razão: a garantia é cumprida
+por uma lista de casos, e cada review encontra o caso seguinte.
+
+| Tipo (r5 → r6) | Porque volta | Construção que fecha a classe |
+|---|---|---|
+| Derivação em bruto (G1) | a regra de derivação depende de cada sítio que deriva um valor a lembrar-se dela | sanitizar à entrada de cada fonte não confiável (git, nomes de ficheiros, CLIs, testes); um nome ou caminho que o Redator mude não se usa: é HUMAN |
+| Corpo de chave fora dos marcadores (G2) | a continuação e o terminador sem cabeçalho dependem de reconhecer a forma do corpo, e há sempre outra forma | decidem só os marcadores: de uma chave aberta até ao terminador sai tudo, em todas as unidades; um terminador sem cabeçalho leva tudo o que o antecede na sua unidade. Sem heurísticas de corpo. Custo: uma chave truncada num stream leva o resto do stream e o run fica HUMAN (o protocolo deixa de se ler); o código do produto em `main` não tem nenhum marcador PEM |
+| Protocolo (G10) | dois leitores escritos à mão, cada um com as suas verificações, só ao primeiro nível | uma gramática para os dois (`Protocolo`: abertura, trabalho, conclusão, falhas, sessão) e a forma e o vocabulário verificados em toda a profundidade do evento |
+| Sinks fora da fronteira (G1) | o inventário AST vê chamadas, não a saída automática de uma exceção | um ponto de entrada guardado: a tarefa lê-se dentro da proteção do `executar`, e um `excepthook` passa qualquer exceção pela Consola; um teste do CLI inteiro com um token em cada argumento |
+
+A candidata da gramática do G10 está na branch local
+`feat/dev-supervisor-gramatica` (`63b2b54`, por validar). Nada disto entrou em
+`feat/dev-supervisor`.
 
 ## Verificações registadas até aqui
 
