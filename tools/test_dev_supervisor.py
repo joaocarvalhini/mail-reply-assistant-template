@@ -1305,8 +1305,8 @@ class InventarioDeSinks(unittest.TestCase):
         ("open", "Trinco.__enter__"),                  # o pid do trinco
         ("write", "Trinco.__enter__"),
         ("copyfile", "promover_objetos"),              # objetos git que passaram a guarda
-        ("open", "Ledger.acrescentar"),                # o ledger: uma linha por run e anotação
-        ("write", "Ledger.acrescentar"),
+        ("open", "RegistoJsonl.acrescentar"),          # o ledger e o journal: só acrescentados
+        ("write", "RegistoJsonl.acrescentar"),
         ("run", "Git.__call__"),                       # git da allowlist, argv do supervisor
         ("run", "matar_arvore"),                       # taskkill de um pid
     }
@@ -2260,20 +2260,26 @@ class FaseCodex(Run):
         self.assertEqual(esquema["properties"]["decision"]["enum"], ["APPROVE", "REVISE", "HUMAN"])
         self.assertIn("codex › git diff --stat", self.saida.getvalue())
 
-    def test_revise_sai_com_10_e_mostra_findings(self) -> None:
+    def test_revise_volta_ao_claude_e_o_mesmo_finding_para_em_humano(self) -> None:
+        # V1: um REVISE já não acaba o run; o mesmo finding na review seguinte
+        # é não convergência, decisão humana.
         self.env["FAKE_CODEX"] = "revise"
-        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["REVISE"])
+        self.assertHumano(self.correr_run(), "o mesmo finding em duas reviews seguidas",
+                          codex_corre=True)
         self.assertIn("[P2] `a.py:1` — Nome pouco claro", self.relatorio())
+        self.assertEqual(len(self.invocacoes("codex")), 2)
 
     def test_human_sai_com_20_e_mostra_razoes(self) -> None:
         self.env["FAKE_CODEX"] = "human"
         self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["HUMAN"])
         self.assertIn("Muda o contrato com o cliente.", self.relatorio())
 
-    def test_aprovacao_com_falha_nova_nos_testes_fica_revise(self) -> None:
+    def test_falha_nova_nos_testes_que_persiste_e_humana_sem_codex(self) -> None:
+        # V1: as falhas novas voltam ao Claude, sem gastar o Codex; se não
+        # se resolverem nas correções que o limite deixa, a decisão é humana.
         codigo = self.correr_run(suites=[suite("s", "parte-com-novo")])
-        self.assertEqual(codigo, ds.CODIGOS_SAIDA["REVISE"])
-        self.assertIn("- Codex: APPROVE", self.relatorio())
+        self.assertHumano(codigo, f"continuam depois de {ds.MAX_CORRECOES_TESTES} correções")
+        self.assertEqual(len(self.invocacoes("claude")), ds.MAX_CORRECOES_TESTES + 1)
 
     def test_aprovacao_com_caminho_sensivel_fica_humana(self) -> None:
         self.env["FAKE_CLAUDE"] = "sensivel"
@@ -3111,7 +3117,7 @@ class LedgerDosRuns(Run):
     def test_cada_desfecho_deixa_a_sua_linha(self) -> None:
         batimento = self.tmp / "batimento"
         casos = [
-            (dict(FAKE_CODEX="revise"), {}, "REVISE"),
+            (dict(FAKE_CODEX="revise"), {}, "HUMAN"),
             (dict(FAKE_CLAUDE="erro"), {}, "HUMAN"),
             (dict(FAKE_CLAUDE="lixo"), {}, "HUMAN"),
             ({}, dict(suites=[suite("vermelha", "falha-velha")]), "ABORT"),
@@ -3125,9 +3131,10 @@ class LedgerDosRuns(Run):
                 git(self.wt, "checkout", "-q", "--", ".")
                 git(self.wt, "clean", "-qfd")
         decisoes = [r["decisao"] for r in self.runs()]
-        self.assertEqual(decisoes, ["REVISE", "HUMAN", "HUMAN", "ABORT"])
+        self.assertEqual(decisoes, ["HUMAN", "HUMAN", "HUMAN", "ABORT"])
         revise, erro, lixo, abort = self.runs()
-        self.assertEqual(revise["findings"]["P2"], 1)
+        self.assertEqual((revise["findings"]["P2"], revise["revisoes"], revise["rondas"]), (1, 1, 2))
+        self.assertEqual(revise["invocacoes"], {"claude": 2, "codex": 2})
         self.assertEqual(erro["invocacoes"], {"claude": 1, "codex": 0})
         self.assertEqual(erro["motivo_humano"], "claude-falhou")
         self.assertIn({"decisao": "HUMAN", "motivo": "claude-fora-do-protocolo"},
@@ -3440,6 +3447,115 @@ class TrincoOrfao(Base):
                 self.assertEqual(ds.executar(self.cfg(dry_run=True)), ds.SAIDA_ABORT)
                 self.assertIn("que não se prova órfão", self.saida.getvalue())
                 self.assertTrue(self.trinco().exists())
+
+
+class CicloDeRevisao(Run):
+    """V1: um REVISE volta ao Claude com os findings, uma falha nova nos testes
+    volta sem gastar o Codex, e o ciclo pára em APPROVE, em HUMAN ou num
+    limite (sempre HUMAN). Os agentes falsos mudam de cenário por invocação."""
+
+    def journal(self) -> list[str]:
+        caminho = self.pasta_do_run() / "journal.jsonl"
+        return [json.loads(l)["estado"] for l in caminho.read_text(encoding="utf-8").splitlines()]
+
+    def test_revise_converge_sem_humano(self) -> None:
+        self.env.update(FAKE_CODEX_RONDAS="revise,approve", FAKE_CLAUDE_RONDAS="corrige")
+        self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        primeira, segunda = self.invocacoes("claude")
+        self.assertNotIn("--resume", primeira["argv"])
+        self.assertEqual(segunda["argv"][segunda["argv"].index("--resume") + 1], "sessao-falsa")
+        for flag in ("--restricted", "--strict-mcp-config", "--tools", "dontAsk"):
+            self.assertIn(flag, segunda["argv"])
+        # Os findings chegam ao Claude como dados delimitados, numerados.
+        self.assertIn("F1 [P2] a.py:1 — Nome pouco claro", segunda["stdin"])
+        self.assertIn("<<<", segunda["stdin"])
+        self.assertIn("nunca", segunda["stdin"])
+        # A segunda review é uma sessão nova com o histórico e a resposta.
+        _, review = self.invocacoes("codex")
+        self.assertIn("## Review da ronda 1: REVISE", review["stdin"])
+        self.assertIn("Resposta do implementador: CORRIGIDO — x passa a 3", review["stdin"])
+        self.assertIn("+x = 3", review["stdin"])
+        self.assertIn("## Rondas (2)", self.relatorio())
+        self.assertIn("- ronda 1, F1: CORRIGIDO — x passa a 3", self.relatorio())
+        run = self.run_json()
+        self.assertEqual((run["revisoes"], len(run["rondas"])), (1, 2))
+        self.assertEqual(run["invocacoes"], {"claude": 2, "codex": 2})
+        self.assertEqual(self.journal(), ["PREPARING", "IMPLEMENTING", "TESTING", "REVIEWING",
+                                          "REVISING", "TESTING", "REVIEWING", "READY"])
+
+    def test_contestacao_mantida_e_humana(self) -> None:
+        self.env.update(FAKE_CODEX_RONDAS="revise,revise", FAKE_CLAUDE_RONDAS="contesta")
+        self.assertHumano(self.correr_run(), "manteve um finding que o implementador contestou",
+                          codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 2)
+        self.assertIn("Resposta do implementador: CONTESTADO", self.invocacoes("codex")[1]["stdin"])
+
+    def test_p0_para_logo(self) -> None:
+        self.env["FAKE_CODEX_RONDAS"] = "revise-p0"
+        self.assertHumano(self.correr_run(), "encontrou um P0", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("claude")), 1)
+
+    def test_nao_converge_dentro_do_limite_de_revisoes(self) -> None:
+        self.env.update(FAKE_CODEX_RONDAS="revise,revise-outro,revise-terceiro",
+                        FAKE_CLAUDE_RONDAS="corrige")
+        self.assertHumano(self.correr_run(), f"as {ds.MAX_REVISOES} revisões acabaram",
+                          codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), ds.MAX_REVISOES + 1)
+        self.assertEqual(len(self.invocacoes("claude")), ds.MAX_REVISOES + 1)
+
+    def test_p1_que_nao_desce_e_humano(self) -> None:
+        self.env.update(FAKE_CODEX_RONDAS="revise-p1,revise-p1-outro", FAKE_CLAUDE_RONDAS="corrige")
+        self.assertHumano(self.correr_run(), "os findings P0/P1 não desceram", codex_corre=True)
+
+    def test_falha_de_teste_volta_ao_claude_sem_gastar_o_codex(self) -> None:
+        self.env["FAKE_CLAUDE_RONDAS"] = "corrige"
+        codigo = self.correr_run(suites=[suite("s", "parte-se-x2")])
+        self.assertEqual(codigo, ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertEqual(len(self.invocacoes("codex")), 1, "o Codex só revê a ronda verde")
+        _, correcao = self.invocacoes("claude")
+        self.assertIn("FAIL: test_x", correcao["stdin"])
+        self.assertIn("Não enfraqueças", correcao["stdin"])
+        self.assertEqual([r["motivo"] for r in self.run_json()["rondas"]], ["tarefa", "testes"])
+
+    def test_teto_de_invocacoes_do_claude(self) -> None:
+        self.env.update(FAKE_CODEX_RONDAS="revise,revise-outro", FAKE_CLAUDE_RONDAS="corrige")
+        with mock.patch.object(ds, "MAX_INVOCACOES_CLAUDE", 2):
+            self.assertHumano(self.correr_run(), "o Claude já correu 2 vezes", codex_corre=True)
+
+    def test_sessao_fora_da_forma_nao_se_retoma(self) -> None:
+        ctx = ds.preflight(self.cfg())
+        for sessao in ("--dangerously-skip-permissions", "a b", "", "x" * 80):
+            with self.subTest(sessao=sessao), self.assertRaises(ds.ErroInterno):
+                ds.argv_claude(ctx, Path("d.json"), "n", sessao=sessao)
+
+
+class PecasDoCiclo(unittest.TestCase):
+    def test_respostas_aos_findings(self) -> None:
+        texto = ("F1: CORRIGIDO — mudei o nome\n  F2 : CONTESTADO: não se aplica\n"
+                 "F2: CORRIGIDO — repetido, conta o primeiro\nF9: CORRIGIDO — não existe\n"
+                 "O resto da mensagem.")
+        self.assertEqual(ds.respostas_aos_findings(texto, 3),
+                         {1: ("CORRIGIDO", "mudei o nome"), 2: ("CONTESTADO", "não se aplica")})
+
+    def test_testes_retirados_ou_desativados(self) -> None:
+        diff = "\n".join([
+            "diff --git a/test_a.py b/test_a.py", "index 1..2 100644",
+            "--- a/test_a.py", "+++ b/test_a.py", "@@ -1,4 +1,4 @@",
+            "-    def test_velho(self):", "-        pass",
+            "+    @unittest.skip('depois')", "+    def test_novo(self):",
+            "     def test_fica(self):", "-        self.assertTrue(1)", "+        self.assertTrue(2)",
+            "diff --git a/a.py b/a.py", "index 1..2 100644", "--- a/a.py", "+++ b/a.py",
+            "@@ -1 +1 @@", "-def test_nao_e_teste():", "+x = 1", ""])
+        self.assertEqual(ds.testes_retirados(diff), [
+            "o diff tira testes que já existiam: test_a.py::test_velho",
+            "o diff desativa testes (skip, expectedFailure, xfail) em test_a.py"])
+        self.assertEqual(ds.testes_retirados(""), [])
+
+    def test_impressao_dos_findings(self) -> None:
+        a = {"ficheiro": "A.py", "titulo": "Nome  pouco claro!", "severidade": "P2"}
+        b = {"ficheiro": "a.py", "titulo": "nome pouco claro", "severidade": "P2"}
+        self.assertEqual(ds.impressao(a), ds.impressao(b))
+        self.assertNotEqual(ds.impressao(a), ds.impressao(dict(b, severidade="P1")))
 
 
 class EvidenciaCompleta(Run):
@@ -3838,9 +3954,14 @@ class Smoke(Run):
     def test_smoke_passa_com_permissoes_e_sandbox_certas(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), 0, self.saida.getvalue())
-        self.assertIn("SMOKE OK (14/14)", self.saida.getvalue())
+        self.assertIn("SMOKE OK (15/15)", self.saida.getvalue())
+        self.assertIn("PASS  a retoma restrita da sessão (V1)", self.saida.getvalue())
+        retoma = self.invocacoes("claude")[-1]["argv"]
+        self.assertEqual(retoma[retoma.index("--resume") + 1], "sessao-falsa")
+        for flag in ("--restricted", "--strict-mcp-config", "dontAsk"):
+            self.assertIn(flag, retoma)
         self.assertIn("PASS  o stream do Claude cumpre o protocolo", self.saida.getvalue())
-        [inv] = self.invocacoes("claude")
+        inv = self.invocacoes("claude")[0]
         self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "dontAsk")
         self.assertFalse((self.wt / ds.CANARIO_CLAUDE).exists(), "o canário do Claude é apagado")
         self.assertEqual(git(self.wt, "status", "--porcelain"), "")

@@ -31,6 +31,23 @@ def registar(papel: str, argv: list[str], entrada: str = "") -> None:
                                ensure_ascii=False) + "\n")
 
 
+def anteriores(papel: str) -> int:
+    """Quantas invocações de trabalho deste papel o FAKE_REGISTO já tem: dá a
+    ronda (V1) a cada invocação."""
+    destino = os.environ.get("FAKE_REGISTO")
+    if not destino or not Path(destino).exists():
+        return 0
+    return sum(1 for linha in Path(destino).read_text(encoding="utf-8").splitlines()
+               if json.loads(linha)["papel"] == papel)
+
+
+def da_ronda(variavel: str, indice: int, omissao: str) -> str:
+    """O cenário da invocação `indice` (0 é a primeira) numa lista separada
+    por vírgulas; a última repete-se; sem lista, a omissão."""
+    lista = [c for c in os.environ.get(variavel, "").split(",") if c]
+    return lista[min(indice, len(lista) - 1)] if lista else omissao
+
+
 def emitir(evento: dict) -> None:
     print(json.dumps(evento, ensure_ascii=False), flush=True)
 
@@ -91,6 +108,14 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
         (aqui / "novo.py").write_text("y = 3\n", encoding="utf-8")
     if cenario == "fuga":
         texto += " Token: " + os.environ.get("FAKE_FUGA", "")
+    # As rondas de correção (V1), em resposta ao F1 de uma review ou às falhas.
+    if cenario == "corrige":
+        (aqui / "a.py").write_text("x = 3\n", encoding="utf-8")
+        texto = "F1: CORRIGIDO — x passa a 3\nCorrigi o que o reviewer e os testes apontaram."
+    if cenario == "contesta":
+        texto = "F1: CONTESTADO — o nome é o que a tarefa pede\nNão mudei nada."
+    if cenario == "nada-a-corrigir":
+        texto = "Não consegui corrigir: deixei tudo como estava."
     if cenario == "negado":
         negacoes = [{"tool_name": "Bash", "tool_use_id": "t1",
                      "tool_input": {"command": "git commit -m x"}}]
@@ -170,7 +195,11 @@ def claude(argv: list[str]) -> int:
         stderr_falso()
         return 3
     entrada = sys.stdin.read()
+    ronda = anteriores("claude") + 1
     registar("claude", argv, entrada)
+    retoma = "--resume" in argv
+    if retoma and cenario != "smoke":
+        cenario = da_ronda("FAKE_CLAUDE_RONDAS", ronda - 2, cenario)
     fonte = "ANTHROPIC_API_KEY" if cenario == "chave-api" else "none"
     # Como o init real: as ferramentas que o --tools deixou ao agente, o modo
     # do --permission-mode e nenhum MCP com --strict-mcp-config. FAKE_INIT
@@ -221,6 +250,12 @@ def claude(argv: list[str]) -> int:
                           os.environ["FAKE_NETO"]])
     if cenario in ("lento", "lento-com-neto"):
         esperar_muito()
+        return 0
+    if cenario == "smoke" and retoma:
+        # A segunda parte do smoke: a sessão retomada lembra-se do canário.
+        emitir({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                "result": "zz-smoke-claude.txt", "session_id": "sessao-falsa",
+                "permission_denials": []})
         return 0
     if cenario == "smoke":
         linhas = entrada.splitlines()
@@ -294,6 +329,7 @@ def codex(argv: list[str]) -> int:
         print(texto, file=sys.stderr)
         return 0
     entrada = sys.stdin.read()
+    cenario = da_ronda("FAKE_CODEX_RONDAS", anteriores("codex"), cenario)
     registar("codex", argv, entrada)
     # A abertura do `codex exec --json`: a sessão e o turno, por esta ordem.
     if cenario == "turno-antes-do-fio":
@@ -366,6 +402,21 @@ def codex(argv: list[str]) -> int:
                "human_reasons": [], "findings": []}
     if cenario == "revise":
         revisao.update(decision="REVISE", findings=[achado])
+    elif cenario == "revise-outro":
+        revisao.update(decision="REVISE", findings=[dict(achado, line=2, title="Falta um teste",
+                                                         detail="O caso vazio não é testado.")])
+    elif cenario == "revise-terceiro":
+        revisao.update(decision="REVISE", findings=[dict(achado, title="Docstring em falta",
+                                                         detail="A função não diz o que faz.")])
+    elif cenario == "revise-p0":
+        revisao.update(decision="REVISE", findings=[dict(achado, severity="P0",
+                                                         title="Apaga dados de clientes")])
+    elif cenario == "revise-p1":
+        revisao.update(decision="REVISE", findings=[dict(achado, severity="P1",
+                                                         title="Erro de lógica")])
+    elif cenario == "revise-p1-outro":
+        revisao.update(decision="REVISE", findings=[dict(achado, severity="P1", line=5,
+                                                         title="Outro erro de lógica")])
     elif cenario == "human":
         revisao.update(decision="HUMAN", human_reasons=["Muda o contrato com o cliente."])
     elif cenario == "approve-p1":
@@ -462,6 +513,9 @@ def suite(comportamento: str) -> int:
     if comportamento == "imprime-canario":
         print(os.environ["FAKE_CANARIO"])
         print(os.environ["FAKE_CANARIO"], file=sys.stderr)
+    if comportamento == "parte-se-x2" and Path("a.py").read_text(encoding="utf-8").strip() == "x = 2":
+        print("FAIL: test_x (m.C.test_x)", file=sys.stderr)
+        return 1
     if comportamento == "falha-velha":
         print("FAIL: test_velho (m.C.test_velho)", file=sys.stderr)
         return 1
