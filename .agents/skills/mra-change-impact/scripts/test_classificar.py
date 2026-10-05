@@ -117,6 +117,7 @@ class Discriminacao(unittest.TestCase):
     def test_autorizacao_e_critical_com_propriedades(self):
         r = classificar("app/src/autorizacao.js")
         self.assertEqual(r["risco"], "critical")
+        self.assertIn("mra-control-plane-safety", r["skills"])
         self.assertIn("membership-fail-closed", r["propriedades"])
         node = [ch for ch in r["checks"]["alvo"] if ch["id"] == "node:app"]
         self.assertEqual(len(node), 1)  # um só `node --test` por pacote

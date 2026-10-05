@@ -21,6 +21,7 @@
       "dominios": ["control-plane", "auth"],
       "risco": "critical",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["isolamento-entre-lojas", "membership-fail-closed", "autorizacao-alem-do-access"],
       "porque": "Membership e autorização do plano da app."
     },
@@ -29,6 +30,7 @@
       "dominios": ["control-plane", "auth"],
       "risco": "critical",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["token-invalido-fail-closed", "autorizacao-alem-do-access"],
       "porque": "Verificação do JWT do Cloudflare Access."
     },
@@ -37,6 +39,7 @@
       "dominios": ["control-plane", "auth"],
       "risco": "critical",
       "contexto": ["Dashboard/control plane", "Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["loja-derivada-do-token", "token-de-loja-confinado", "token-invalido-fail-closed", "host-token-sem-dados-de-loja"],
       "porque": "Plano do agente: AGENT_TOKEN/HOST_TOKEN e escopo derivado do token."
     },
@@ -45,6 +48,7 @@
       "dominios": ["control-plane", "segredos"],
       "risco": "critical",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["isolamento-entre-lojas"],
       "porque": "Envelope encryption (aad = store_id), segredos e auditoria."
     },
@@ -53,6 +57,7 @@
       "dominios": ["control-plane", "auth"],
       "risco": "critical",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["isolamento-entre-lojas", "membership-fail-closed", "loja-derivada-do-token", "token-invalido-fail-closed", "autorizacao-alem-do-access"],
       "porque": "Router do Worker: separa plano da app e plano do agente."
     },
@@ -61,6 +66,7 @@
       "dominios": ["control-plane", "comandos"],
       "risco": "high",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["replay-de-comando-idempotente", "token-de-loja-confinado", "retry-apos-resposta-perdida", "membership-fail-closed"],
       "porque": "Fila de comandos: lease, nonce, replay e confinamento por loja."
     },
@@ -69,6 +75,7 @@
       "dominios": ["control-plane", "runtime-sync"],
       "risco": "high",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["loja-derivada-do-token", "token-de-loja-confinado", "isolamento-entre-lojas"],
       "porque": "Estado reportado pelo runtime de cada loja."
     },
@@ -77,6 +84,7 @@
       "dominios": ["control-plane", "revisoes"],
       "risco": "high",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["revisao-desired-abaixo-da-effective", "revisao-igual-e-noop", "revisao-aplica-uma-vez", "isolamento-entre-lojas"],
       "porque": "desired_revision; a aplicação no runtime (effective) ainda não existe (BETA-ARCHITECTURE §3.10)."
     },
@@ -85,6 +93,7 @@
       "dominios": ["control-plane", "provisioning"],
       "risco": "high",
       "contexto": ["Dashboard/control plane", "Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["retry-apos-resposta-perdida", "membership-fail-closed"],
       "porque": "Jobs de provisionamento e wizard."
     },
@@ -93,6 +102,7 @@
       "dominios": ["control-plane", "creditos"],
       "risco": "high",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["isolamento-entre-lojas", "retry-apos-resposta-perdida"],
       "porque": "Ledger de créditos: nenhuma loja da beta chama IA real sem enforcement."
     },
@@ -101,6 +111,7 @@
       "dominios": ["control-plane"],
       "risco": "high",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "porque": "Qualquer código do Worker do control plane."
     },
     {
@@ -109,6 +120,7 @@
       "risco": "critical",
       "humano": true,
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["isolamento-entre-lojas", "membership-fail-closed"],
       "checks": ["npm:app"],
       "porque": "Migração D1: porta de sentido único; todos os testes do app aplicam as migrations reais."
@@ -119,6 +131,7 @@
       "risco": "critical",
       "humano": true,
       "contexto": ["Dashboard/control plane", "Deploy/frota"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["autorizacao-alem-do-access"],
       "checks": ["teste:app/tests/wrangler.test.js", "teste:app/tests/wrangler-agente.test.js"],
       "porque": "Rotas e bindings: custom_domain vs zone route é a fronteira do Access."
@@ -128,6 +141,7 @@
       "dominios": ["control-plane", "provisioning"],
       "risco": "high",
       "contexto": ["Dashboard/control plane", "Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
       "porque": "Operação do control plane (convites, registo de hosts, wrangler)."
     },
     {
@@ -135,6 +149,7 @@
       "dominios": ["control-plane"],
       "risco": "medium",
       "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
       "porque": "Contrato da API e guia do app: mudar o contrato muda o que os testes têm de provar."
     },
     {
@@ -158,6 +173,7 @@
       "dominios": ["runtime-sync", "auth"],
       "risco": "high",
       "contexto": ["Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["loja-derivada-do-token", "host-token-sem-dados-de-loja", "replay-de-comando-idempotente", "retry-apos-resposta-perdida", "token-invalido-fail-closed"],
       "checks": ["teste:test_sincronizar.py"],
       "porque": "Agente de sincronização por loja: só AGENT_TOKEN, ledger de comandos replay-safe."
@@ -167,6 +183,7 @@
       "dominios": ["provisioning", "auth"],
       "risco": "high",
       "contexto": ["Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["host-token-sem-dados-de-loja", "retry-apos-resposta-perdida", "token-invalido-fail-closed"],
       "checks": ["teste:test_provisionador.py"],
       "porque": "Provisionador do host: captura do AGENT_TOKEN, retoma por (job, nonce)."
@@ -182,6 +199,7 @@
       "padroes": ["deploy/verificar_host.py", "deploy/preparar-host.sh", "deploy/ativar-sincronizar.sh", "deploy/provisionador.*", "deploy/sincronizar@.*"],
       "dominios": ["provisioning"],
       "risco": "high",
+      "skills": ["mra-control-plane-safety"],
       "propriedades": ["host-token-sem-dados-de-loja"],
       "checks": ["teste:test_verificar_host.py"],
       "porque": "Preparação do host e verificação do contrato de ambiente (HOST_TOKEN fora do env da loja)."
