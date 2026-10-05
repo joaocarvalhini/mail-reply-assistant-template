@@ -7,15 +7,27 @@ standard Agent Skills):
   `premium-r3f-3d`, `premium-web-art-director`): anteriores a esta camada, só
   `SKILL.md`, sem cópia para o Claude Code.
 - **Camada MRA** (`mra-*`), descrita aqui: três skills pequenas com scripts
-  determinísticos que tiram do raciocínio dos agentes o trabalho mecânico de
-  classificar uma alteração, escolher testes e evals, provar propriedades de
-  segurança e situar a beta.
+  determinísticos. Tiram do raciocínio dos agentes o trabalho mecânico de
+  classificar uma alteração, escolher testes e evals e inventariar a evidência
+  de segurança do control plane.
 
 | Skill | Pergunta a que responde | Script |
 |---|---|---|
 | `mra-change-impact` | Que domínio, risco, contexto, testes, eval e aprovação esta alteração pede? | `classificar.py` (+ `regras.json`) |
-| `mra-email-evals` | Qual é a avaliação mínima suficiente, e quantas chamadas pagas custa? | `subconjunto.py` |
-| `mra-control-plane-safety` | Que testes existentes provam as propriedades multi-loja em jogo, e o que falta? | `propriedades.py` (+ `propriedades.json`) |
+| `mra-email-evals` | Qual é a avaliação mínima suficiente, e quantos casos chegam ao modelo? | `subconjunto.py` |
+| `mra-control-plane-safety` | Que testes existentes exercitam as propriedades multi-loja em jogo, com que alcance, e o que falta? | `propriedades.py` (+ `propriedades.json`) |
+
+## O que a V1 demonstrou, e o que não
+
+**A V1 não demonstrou poupança de tokens.** Na única comparação feita (n=1), a
+pergunta com a skill usou mais tokens de input do que sem ela. A ideia de que
+reduz a reconstrução manual de contexto continua por medir.
+
+O benefício medido até agora:
+
+- melhor seleção de testes no recorte histórico medido (ver Medições);
+- routing explícito: o classificador diz que skill e que contexto usar;
+- um inventário de evidência de segurança com deriva verificada.
 
 ## Como funciona
 
@@ -31,55 +43,87 @@ tarefa ─► mra-change-impact (classificar.py, determinístico)
   nunca enviar, ações irreversíveis, identidade antes de dados de encomenda)
   continuam no `AGENTS.md`, sempre carregado. As skills só apontam para as fontes
   canónicas e nunca as copiam.
-- **Progressive disclosure.** Nesta V1 as três skills são **explicit-only**
-  (Claude `disable-model-invocation: true`; Codex `allow_implicit_invocation:
-  false`). Custo fixo medido no Claude: zero (ver Medições). Um `SKILL.md` só
-  entra quando é invocado (2,3–3,9 k caracteres). Os scripts devolvem resumos
-  (`--texto`) em vez de documentos.
+- **Explicit-only.** Na V1 as três skills só correm quando invocadas (Claude
+  `disable-model-invocation: true`; Codex `allow_implicit_invocation: false`).
+  - Custo fixo de contexto medido no Claude: zero.
+  - Um `SKILL.md` só entra quando é invocado (3,4–4,7 k caracteres).
 - **Router explícito.** O campo `skills` do `classificar.py` diz que skill
   invocar. Hoje quem invoca é uma pessoa (`/mra-…` no Claude, `$mra-…` no Codex)
   ou o agente orquestrador. A ativação implícita só se liga se uma medição
   mostrar ganho líquido de contexto e triggers certos.
+- **Comandos estruturados.** Todo o comando que os scripts devolvem vem como
+  `argv`, `cwd` e `env`, mais uma linha `humano` derivada com quoting POSIX
+  (`shlex`). Executar sempre a partir da estrutura, nunca da linha.
 
-## Uma fonte, duas cópias
+## Uma fonte, cópias geradas
 
 - Editar só `.agents/skills/mra-*/SKILL.md` (portátil: `name`, `description`).
   O frontmatter do Claude fica em `agents/claude.json` e a política do Codex em
   `agents/openai.yaml`.
-- `.claude/skills/mra-*/SKILL.md` é **gerado** (`python .agents/skills/gerar_copias_claude.py`)
-  e diz que não se edita. Não há symlinks (`core.symlinks=false` no Windows).
-  O Claude Code só lê `.claude/skills/`.
-- A `mra-beta-readiness` saiu da V1 (review independente): comprimia fontes normativas
-  e podia perder informação ou frescura decisiva. Prioridades leem-se nas fontes canónicas.
+- `.claude/skills/mra-*/SKILL.md` é **gerado** e traz um cabeçalho «GERADO …
+  não editar». O Claude Code só lê `.claude/skills/` e não se usam symlinks
+  (`core.symlinks=false` no Windows). O gerador (`gerar_copias_claude.py`):
+  - valida todas as fontes antes de escrever e, se alguma falhar, não escreve nada;
+  - escreve cada cópia de forma atómica, em UTF-8 e LF;
+  - remove uma cópia órfã só se for inequivocamente gerada (pasta `mra-*` com
+    apenas o SKILL.md com o cabeçalho); uma cópia manual ou com ficheiros extra
+    dá erro e fica intacta;
+  - com `--verificar`, deteta diferenças e órfãos sem escrever.
+- A `mra-beta-readiness` saiu da V1 por decisão da review independente:
+  comprimia fontes normativas e podia perder informação ou frescura decisiva.
+  As prioridades leem-se nas fontes canónicas (`ROADMAP.md`, `BETA-ARCHITECTURE.md`).
 
 ## Comandos
 
 ```
 python .agents/skills/test_skills_mra.py                 # todos os testes da camada
 python .agents/skills/gerar_copias_claude.py [--verificar]
-python .agents/skills/mra-change-impact/scripts/medir_historico.py --ate main   # recall no histórico
+python .agents/skills/mra-change-impact/scripts/medir_historico.py --ate main   # recall retrospetivo
 ```
 
 Nem a CI nem o Supervisor correm os testes da camada (`.github/` e `tools/` ficam
 fora desta branch). O `classificar.py` pede-os sempre que a alteração toca em
 `.agents/skills/` ou `.claude/skills/`.
 
+## Segurança dos scripts
+
+- **`subconjunto.py`:**
+  - Fixtures: só nomes relativos simples, sem `..`, caminhos absolutos ou
+    symlinks, e resolvidos dentro da pasta de fixtures do banco.
+  - Saída: uma pasta **nova** fora do repositório; ficheiros criados em modo
+    exclusivo, nunca substituídos.
+  - Banco: um banco fora da pasta da loja exige `--banco-externo` e sai como
+    `casos_externos`; o banco de outra loja do repositório é recusado.
+  - Triagem: a saída do `eval.py` é lida de forma estrita, com exatamente um
+    resultado por caso e resumos coerentes. Qualquer código de saída
+    inesperado ou saída incompleta dá código 2, nunca verde.
+  - Nunca imprime corpos de email.
+- **`classificar.py`:**
+  - O contrato com o Supervisor é verificado antes de se confiar nele (ver
+    abaixo). Qualquer desvio dá high e HUMAN, com o motivo.
+  - Nomes de módulo e de loja que entram em `argv` são validados.
+- **`propriedades.py`:** só lê ficheiros e verifica o esquema; nomes de teste e
+  headings em falta dão erro.
+
 ## Integração com o Dev Supervisor
 
 - **Feito (contrato, sem tocar em `tools/`).** O `classificar.py` importa
-  `tools/dev_supervisor.py` só para leitura: `suites_do_repositorio`,
-  `selecionar_suites`, `caminhos_sensiveis`, `caminho_sensivel` e
-  `testes_retirados`.
+  `tools/dev_supervisor.py` só para leitura. Usa `suites_do_repositorio`,
+  `selecionar_suites`, `caminhos_sensiveis`, `caminho_sensivel`, `testes_retirados`
+  e as constantes `CI_PYTHON`, `CAMINHOS_SENSIVEIS` e `PASTAS_SENSIVEIS`.
+  - **São internals.** Por isso cada carregamento verifica nomes, parâmetros, a
+    forma das suites e sondas semânticas (AGENTS.md é sensível, `.env` nunca se
+    versiona).
+  - **Fail-closed.** Import falhado, contrato quebrado ou exceção em uso dão
+    `governanca_desconhecida`, high e HUMAN.
   - `checks.porta` é a seleção real do Supervisor.
-  - Os caminhos sensíveis dão HUMAN.
-  - Se o import falhar, o resultado sobe para high e HUMAN (`governanca_desconhecida`).
-  - Os testes falham se o contrato mudar, e verificam que `checks.alvo` cobre as
-    suites condicionais do Supervisor.
+  - Uma fronteira pública e pura no Supervisor é trabalho futuro e não é desta
+    branch.
 - **Isolamento verificado.** Num `--smoke` do Supervisor com `.claude/skills`
-  presente: 15/15. O Claude restrito do Supervisor não lista nenhuma skill do
-  projeto e mantém só `Edit, Glob, Grep, Read, Write`.
+  presente, o Claude restrito do Supervisor não lista nenhuma skill do projeto e
+  mantém só `Edit, Glob, Grep, Read, Write`.
 - **Para o V4 (Context Packs), não feito aqui.** O Supervisor monta o pacote a
-  partir de `mra-impacto/1`: `contexto` → fontes e `skills` → instruções a anexar,
+  partir de `mra-impacto/1`: `contexto` → fontes, `skills` → instruções a anexar,
   e grava «contexto usado» no ledger. `regras.json` é um pré-manifesto. Adotá-lo
   como o manifesto do V4 é decisão humana, e mudá-lo já é caminho sensível
   (`.agents/`).
@@ -88,31 +132,45 @@ fora desta branch). O `classificar.py` pede-os sempre que a alteração toca em
 
 ## Medições (2026-10-05, Windows, reais)
 
+**Recall retrospetivo.** No recorte histórico definido, com as regras e o grafo
+de hoje, contei os commits sem merge até `ae2c995` que alteram código e testes
+que ainda existem (186 de 337). Para cada um, verifiquei se os testes alterados
+nesse commit estão nos checks escolhidos:
+
+| | `checks.alvo` | porta do Supervisor |
+|---|---|---|
+| Testes alterados no mesmo commit | 196/198 | 167/198 |
+| O mesmo, sem as suites sempre ligadas (`test_assistente`, `test_shopify`, `test_descoberta`, `npm test` do app) | 64/65 | 34/65 |
+
+**Isto não é previsão de recall futuro.**
+
+- As regras foram escritas por quem conhece este histórico: pode haver overfitting.
+- Não mede falsos negativos que historicamente ninguém testou.
+- Não mede precisão global, e o alvo pode pedir checks desnecessários.
+- Só 196 das 895 unidades de teste escolhidas pelo alvo (22%) foram alteradas
+  no mesmo commit; a mediana é de 4 unidades por commit. É um limite inferior da
+  precisão: um teste escolhido e não alterado pode ter sido necessário.
+- As 2 falhas do alvo: `test_shopify` num commit só de `.github/`, e
+  `test_onboarding` num commit só de `.gitignore`.
+
+**Outras medições:**
+
 | O quê | Resultado |
 |---|---|
-| Recall da seleção de testes no histórico até `ae2c995`: 186 commits que mudam código e testes, testes do mesmo commit | `checks.alvo` **196/198**; porta do Supervisor 167/198 |
-| O mesmo, sem as suites sempre ligadas (`test_assistente`, `test_shopify`, `test_descoberta`, `npm test` do app) | `checks.alvo` **64/65**; porta 34/65 |
-| Falhas restantes do alvo | `test_shopify` num commit só de `.github/`; `test_onboarding` num commit só de `.gitignore` |
-| Risco por ficheiro versionado (436) | low 105 · medium 137 · high 176 · critical 18 |
-| Risco por commit (337) | low 22 · medium 68 · high 221 · critical 26. 104 dos 247 high/critical vêm só de caminhos que o Supervisor já marca como sensíveis (governança, `tools/`) |
-| Tempo estimado dos checks, mediana por commit | alvo 52,9 s; porta 44,5 s |
-| Custo fixo de contexto no Claude (prompt trivial, sonnet) | 24 311 tokens sem as skills, 24 300 com as quatro: **0** |
-| Saída do `classificar.py --texto` (um ficheiro de código) | 0,8–1,0 k caracteres |
-| Baseline vs skill, n=1, a mesma pergunta («testes para `nucleo/agente_http.py`»), sonnet | sem skill: 5 turnos, 82,6 k tokens de input, $0,088, falhou `test_verificar_host`. Com `/mra-change-impact`: 4 turnos, 107,2 k, $0,083, os 3 checks dirigidos, a porta e o risco |
+| Tempo estimado dos checks, mediana por commit | alvo 52,9 s; porta 44,5 s. O alvo não é mais barato, porque `test_assistente` importa quase tudo |
+| Risco por ficheiro versionado (432) | low 105 · medium 137 · high 172 · critical 18 |
+| Risco por commit (337) | low 22 · medium 68 · high 221 · critical 26. 104 dos 247 high/critical vêm só de caminhos que o Supervisor já marca como sensíveis |
+| Custo fixo de contexto no Claude (prompt trivial, sonnet, medido com as quatro skills da primeira ronda) | 24 311 tokens sem as skills, 24 300 com elas: 0 |
+| Baseline vs skill, n=1, «testes para `nucleo/agente_http.py`», sonnet | sem skill: 5 turnos, 82,6 k tokens de input, $0,088, falhou `test_verificar_host`. Com `/mra-change-impact`: 4 turnos, 107,2 k, $0,083, os 3 checks dirigidos, a porta e o risco. Indicativo: n=1 |
 
-Leitura honesta:
+**Não medido:**
 
-- O ganho medido do `mra-change-impact` é de **recall e completude**, não de tempo
-  de testes nem de tokens. Os checks dirigidos custam tanto como a porta, porque
-  `test_assistente` importa quase tudo. A pergunta com a skill gastou mais tokens
-  de input (o corpo da skill e a saída do script) e menos turnos.
-- n=1 é indicativo, não prova. Uma primeira tentativa do par tinha um defeito de
-  desenho (o prompt proibia correr o script) e foi descartada.
-- As regras foram escritas por quem conhece este histórico, por isso o recall é
-  um limite superior otimista.
-- Não medido: triggers no Codex; a poupança da `mra-email-evals` em chamadas
-  reais (não se fez nenhuma eval paga). O que se mediu foi que o número de
-  chamadas pagas previsto bate com o `eval.py --triagem`.
+- os triggers no Codex;
+- qualquer custo real de eval, porque não se fez nenhuma eval paga.
+
+O `subconjunto.py` prevê **chamadas lógicas** (casos que chegam ao modelo), que
+coincidem com o `eval.py --triagem`. Não são um limite de pedidos HTTP nem de
+custo faturado: os retries do fornecedor podem aumentar os pedidos reais.
 
 ## Skills externas (recomendação; nada instalado nem vendorizado)
 

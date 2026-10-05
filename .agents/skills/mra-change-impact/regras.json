@@ -285,7 +285,7 @@
       "dominios": ["runtime-email", "compromissos", "identidade"],
       "risco": "high",
       "contexto": ["Motor/triagem"],
-      "eval": [{"nivel": "nao_informativo", "lojas": "todas", "motivo": "o eval.py chama decidir(), não processar(): identidade, compromissos e fios provam-se pelos testes (Processar, ResolucaoDeIdentidade, RegistoDeCompromissos)"}],
+      "eval": [{"nivel": "nao_informativo", "lojas": "todas", "motivo": "o eval.py chama decidir(), não processar(): identidade, compromissos e fios são exercitados pelos testes (Processar, ResolucaoDeIdentidade, RegistoDeCompromissos)"}],
       "porque": "Composição da passagem: identidade antes de revelar encomendas, compromissos, rascunho."
     },
     {
@@ -293,7 +293,7 @@
       "dominios": ["email"],
       "risco": "high",
       "contexto": ["Email/comércio/IA"],
-      "eval": [{"nivel": "nao_informativo", "lojas": "todas", "motivo": "o eval não toca no Graph; os fios provam-se por HistoricoDoFio e GraphHistorico"}],
+      "eval": [{"nivel": "nao_informativo", "lojas": "todas", "motivo": "o eval não toca no Graph; os fios são exercitados por HistoricoDoFio e GraphHistorico"}],
       "porque": "Adaptador Graph: escopos mínimos, nunca Mail.Send."
     },
     {

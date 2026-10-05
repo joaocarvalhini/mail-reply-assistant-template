@@ -6,13 +6,20 @@ estão nos checks escolhidos? Compara com a seleção do Dev Supervisor para os
 mesmos caminhos (a baseline sem skill). Só conta caminhos que ainda existem
 em HEAD, porque o grafo e as regras são os de hoje.
 
-Também dá a distribuição de risco por commit e o tempo estimado dos checks
-dirigidos contra o da porta do Supervisor (tempos medidos em TEMPO_S).
+Também dá a distribuição de risco por commit, o tempo estimado dos checks
+dirigidos contra o da porta do Supervisor (tempos medidos em TEMPO_S) e um
+proxy de precisão: a fração das unidades de teste escolhidas pelo alvo que o
+commit também alterou. É um limite inferior: um teste escolhido e não
+alterado pode ter sido necessário na mesma.
 
     python .agents/skills/mra-change-impact/scripts/medir_historico.py [--ate REF] [--max N]
 
-Aviso: as regras foram escritas por quem conhece este histórico; o recall
-aqui é um limite superior otimista para alterações futuras.
+Isto é recall retrospetivo no recorte histórico definido, com as regras e o
+grafo de hoje e só sobre commits que alteraram código e testes que ainda
+existem. Não é previsão de recall futuro: as regras foram escritas por quem
+conhece este histórico (overfitting possível); não mede falsos negativos que
+historicamente ninguém testou; não mede precisão global; o alvo pode pedir
+checks desnecessários.
 """
 from __future__ import annotations
 
@@ -58,6 +65,18 @@ def cobertos_pelo_alvo(r: dict) -> set[str]:
             ids |= {f"{ch['cwd']}/{f}" for f in ch["argv"][2:]}
         ids.add(ch["id"])
     return ids
+
+
+def unidades_do_alvo(r: dict) -> set[str]:
+    """As unidades de teste do alvo no mesmo espaço que check_do_teste (py:X,
+    npm:<pacote>, supervisor); a triagem e os testes da camada ficam de fora."""
+    unidades = set()
+    for ch in r["checks"]["alvo"]:
+        if ch["id"].startswith(("py:", "npm:")) or ch["id"] == "supervisor":
+            unidades.add(ch["id"] if ch["id"] != "npm:app-ui-build" else "npm:app-ui")
+        elif ch["id"].startswith("node:"):
+            unidades.add("npm:" + ch["cwd"])
+    return unidades
 
 
 def cobertos_pela_porta(sup, raiz: Path, caminhos: list[str]) -> set[str]:
@@ -113,7 +132,9 @@ def medir(raiz: Path, ate: str, maximo: int | None) -> dict:
         alvo = cobertos_pelo_alvo(r)
         porta = cobertos_pela_porta(sup, raiz, codigo)
         esperados = {check_do_teste(t) for t in testes}
+        unidades = unidades_do_alvo(r)
         linhas.append({
+            "unidades_alvo": len(unidades), "unidades_alvo_alteradas": len(unidades & esperados),
             "sha": sha[:8], "codigo": len(codigo), "esperados": sorted(esperados),
             "alvo": sorted(esperados & alvo), "porta": sorted(esperados & porta),
             "nao_sempre": sorted(esperados - SEMPRE),
@@ -142,6 +163,9 @@ def medir(raiz: Path, ate: str, maximo: int | None) -> dict:
         "recall_porta": [p_ok, p_tot],
         "recall_alvo_fora_das_sempre_ligadas": [an_ok, an_tot],
         "recall_porta_fora_das_sempre_ligadas": [pn_ok, pn_tot],
+        "proxy_precisao_alvo": [sum(l["unidades_alvo_alteradas"] for l in linhas),
+                                sum(l["unidades_alvo"] for l in linhas)],
+        "unidades_alvo_medianas_por_commit": statistics.median(l["unidades_alvo"] for l in linhas) if linhas else None,
         "testes_falhados_pelo_alvo": dict(sorted(falhas.items(), key=lambda kv: -kv[1])),
         "tempo_mediano_alvo_s": statistics.median(l["tempo_alvo"] for l in linhas) if linhas else None,
         "tempo_mediano_porta_s": statistics.median(l["tempo_porta"] for l in linhas) if linhas else None,
