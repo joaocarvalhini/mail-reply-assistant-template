@@ -73,7 +73,7 @@ sanitização canónica, o `Redator`. Não há outro caminho:
 |---|---|---|
 | Texto em disco | `Registo.gravar` | `Redator.texto` antes de escrever |
 | JSON em disco | `Registo.gravar_json` | `Redator.dados` na estrutura, antes de serializar, e `texto` no resultado |
-| Ledger em disco (V0.5) | `Ledger.acrescentar` | `Redator.dados` na estrutura e `texto` na linha, como o `Registo.gravar_json`; e só métricas, nomes e códigos: um motivo entra pelo código do seu início fixo (`codigo_do_motivo`), nunca com o texto de uma fonte, e o id da tarefa é um nome |
+| Ledger em disco (V0.5) | `Ledger.acrescentar` | `Redator.dados` na estrutura e `texto` na linha, como o `Registo.gravar_json`; e só métricas, nomes e códigos: um motivo entra pelo código do seu início fixo (`codigo_do_motivo`), nunca com o texto de uma fonte; o id da tarefa passa a porta dos nomes, o modelo que o stream declara só entra com a forma de um nome e a anotação humana não tem texto livre |
 | Streams em disco | `Registo.fluxo` (`FluxoRedigido`) | cada evento na estrutura, com o estado de uma chave aberta entre eventos; o que não é JSON fica só como marca |
 | Consola | `Consola` | `Redator.texto`, e só depois o corte (`limite`) |
 | Saída do processo | `SaidaRedigida`, posta no stdout e no stderr pelo `main` antes de tudo | linha a linha, com o estado de uma chave aberta: um traceback, um erro do argparse, um aviso também passam |
@@ -109,8 +109,12 @@ escrita fora desta tabela.
 A V0.5 acrescenta um sink, o ledger, avaliado antes de a fase entrar como o
 roadmap manda (§11): dentro desta fronteira, só com métricas, nomes e códigos
 (nunca o texto da tarefa, das respostas dos agentes ou da saída dos
-processos, que fica na evidência de cada run). As garantias do §3 e o
-critério do §7 não mudam.
+processos, que fica na evidência de cada run). E uma repetição: uma review
+do Codex que falhou por falta de capacidade repete-se uma vez, só se o stream
+for uma falha limpa (lido até ao fim, a abertura certa, só os eventos de
+falha e nada depois deles); qualquer outro problema dá a decisão humana da V0
+à primeira, e a repetição é uma review nova, com todas as verificações. As
+garantias do §3 e o critério do §7 não mudam.
 
 ## 3. Garantias da V0
 

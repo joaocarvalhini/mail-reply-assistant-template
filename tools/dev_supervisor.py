@@ -1187,6 +1187,8 @@ def preflight(cfg: Config) -> Contexto:
     modelo = cfg.modelo_claude or (MODELO_CLAUDE_COMPLEXA if cfg.complexa else MODELO_CLAUDE)
     nomes = {"o caminho da worktree": str(raiz), "o git-dir": str(git_dir), "a branch": ramo,
              "o modelo do Claude": modelo, "o modelo do Codex": cfg.modelo_codex}
+    if cfg.id_tarefa is not None:
+        nomes["o id da tarefa"] = cfg.id_tarefa
     com_segredo = [o_que for o_que, nome in nomes.items() if nomes_com_segredo(redator, [nome])]
     if com_segredo:
         raise Abortar(f"{', '.join(com_segredo)}: o nome tem texto com cara de segredo; um nome "
@@ -1720,6 +1722,7 @@ class Protocolo:
         self.aberto = 0          # quantos eventos da abertura já vieram, pela ordem
         self.fora_de_ordem = 0
         self.depois_da_conclusao = 0
+        self.depois_da_falha = 0
         self.sessoes: set[str] = set()
         self.sessoes_redigidas = 0
         self.falhas_do_leitor: list[str] = []
@@ -1743,6 +1746,8 @@ class Protocolo:
             (self.malformados if problema[0] == "forma" else self.desconhecidos).append(problema[1])
             return None
         etapa = self.g.etapa(evento)
+        if etapa not in self.g.falhas and any(self.contagem.get(f) for f in self.g.falhas):
+            self.depois_da_falha += 1
         self.contagem[etapa] = self.contagem.get(etapa, 0) + 1
         if etapa in self.g.abertura:
             if self.g.abertura.index(etapa) == self.aberto:
@@ -1763,6 +1768,16 @@ class Protocolo:
 
     @property
     def problemas(self) -> list[str]:
+        return self._problemas(falhou=False)
+
+    def problemas_alem_de_uma_falha(self) -> list[str]:
+        """Num stream que acabou numa falha do turno, o que a falha não
+        explica: tudo menos os eventos de falha e a conclusão que não veio,
+        e nada depois da falha. Vazio só numa falha limpa, a única que se pode
+        repetir."""
+        return self._problemas(falhou=True)
+
+    def _problemas(self, falhou: bool) -> list[str]:
         problemas = []
         if self.invalidas:
             problemas.append(f"{self.invalidas} linhas que não são eventos JSON")
@@ -1772,11 +1787,17 @@ class Protocolo:
         if self.desconhecidos:
             problemas.append("fora do vocabulário: " + ", ".join(sorted(set(self.desconhecidos))))
         for etapa in (*self.g.abertura, self.g.conclusao):
-            if self.contagem.get(etapa, 0) != 1:
+            esperados = 0 if falhou and etapa == self.g.conclusao else 1
+            if self.contagem.get(etapa, 0) != esperados:
                 problemas.append(f"{self.contagem.get(etapa, 0)} eventos {etapa}")
-        for etapa in sorted(self.g.falhas):
-            if self.contagem.get(etapa):
-                problemas.append(f"{self.contagem[etapa]} eventos {etapa}")
+        if not falhou:
+            for etapa in sorted(self.g.falhas):
+                if self.contagem.get(etapa):
+                    problemas.append(f"{self.contagem[etapa]} eventos {etapa}")
+        elif not any(self.contagem.get(etapa) for etapa in self.g.falhas):
+            problemas.append("nenhum evento de falha")
+        elif self.depois_da_falha:
+            problemas.append(f"{self.depois_da_falha} eventos depois da falha")
         if self.fora_de_ordem:
             problemas.append(f"{self.fora_de_ordem} eventos fora de ordem (trabalho antes da "
                              "abertura, ou a abertura repetida ou trocada)")
@@ -2992,6 +3013,10 @@ class LeitorCodex:
         """O que torna o stream inaproveitável; vazio, só num stream íntegro."""
         return self.protocolo.problemas + chave_por_fechar(self.fluxo)
 
+    def problemas_alem_de_uma_falha(self) -> list[str]:
+        """O que uma falha do turno não explica (ver Protocolo)."""
+        return self.protocolo.problemas_alem_de_uma_falha() + chave_por_fechar(self.fluxo)
+
     def __call__(self, linha: str) -> None:
         try:  # total, como o LeitorClaude
             self._ler(linha)
@@ -3029,9 +3054,13 @@ SEM_CAPACIDADE = re.compile(r"\bat capacity\b", re.IGNORECASE)
 
 
 def _sem_capacidade(proc: Processo, leitor: "LeitorCodex") -> bool:
-    # Uma leitura incompleta não decide nada, nem uma repetição.
+    """Só uma falha limpa por falta de capacidade se repete: lida até ao fim,
+    com a abertura certa, sem conclusão e sem nada que a falha não explique.
+    Um stream com outro problema dá a decisão humana da V0 à primeira; a
+    repetição nunca o apaga."""
     return (not proc.expirou and not proc.leitura_incompleta
             and (proc.codigo != 0 or leitor.protocolo.contagem.get("turn.failed", 0) > 0)
+            and not leitor.problemas_alem_de_uma_falha()
             and any(SEM_CAPACIDADE.search(erro) for erro in leitor.erros))
 
 
@@ -3273,6 +3302,10 @@ CLASSES = ("teste", "bug", "feature", "refactor", "docs", "outra", "validacao")
 DESFECHOS = ("integrado", "rejeitado", "retrabalho", "pendente")
 # Um id de tarefa é um nome: agrupa os runs no ledger e aparece no resumo.
 ID_DE_TAREFA = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# O modelo que o init do Claude declara vem do stream, uma fonte: só entra no
+# ledger com a forma de um nome de modelo (`claude-sonnet-5-5`,
+# `claude-opus-5-5[1m]`); outra coisa fica `fora-da-forma`.
+NOME_DE_MODELO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
 
 # O ledger guarda métricas, nomes e códigos, nunca o texto de uma fonte: um
 # motivo do supervisor pode levar a cauda de um stderr, uma falha de teste ou
@@ -3366,10 +3399,12 @@ class Ledger:
         return entradas
 
     def anotar(self, alvo: str, *, desfecho: str, intervencoes: int, gates_necessarios: int = 0,
-               gates_desnecessarios: int = 0, contexto_colado: bool = False, defeitos: int = 0,
-               nota: str = "") -> str:
+               gates_desnecessarios: int = 0, contexto_colado: bool = False,
+               defeitos: int = 0) -> str:
         """Anota o desfecho de uma tarefa (pelo id da tarefa ou de um dos
-        seus runs). Devolve o id da tarefa. A anotação mais recente vale."""
+        seus runs). Devolve o id da tarefa. A anotação mais recente vale. Só
+        os campos do roadmap (V0.5), sem texto livre: o ledger guarda
+        métricas, nomes e códigos."""
         if desfecho not in DESFECHOS:
             raise ValueError(f"desfecho desconhecido: {desfecho}")
         numeros = (intervencoes, gates_necessarios, gates_desnecessarios, defeitos)
@@ -3384,8 +3419,7 @@ class Ledger:
             "tipo": "anotacao", "versao": 1, "tarefa": tarefa, "quando": agora_utc(),
             "desfecho": desfecho, "intervencoes": intervencoes,
             "gates": {"necessarios": gates_necessarios, "desnecessarios": gates_desnecessarios},
-            "contexto_colado": contexto_colado, "defeitos_depois": defeitos,
-            "nota": self.redator.curto(nota, 300)})
+            "contexto_colado": contexto_colado, "defeitos_depois": defeitos})
         return tarefa
 
 
@@ -3412,7 +3446,7 @@ def entrada_do_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
         "branch": ctx.ramo, "base": ctx.base,
         "arvore": d.evidencia.arvore if d.evidencia else None,
         "classe": ctx.cfg.classe,
-        "modelos": {"claude": ctx.modelo_claude, "claude_real": c.modelo_real if c else None,
+        "modelos": {"claude": ctx.modelo_claude, "claude_real": _nome_de_modelo(c),
                     "esforco_claude": ctx.cfg.esforco_claude, "codex": ctx.cfg.modelo_codex,
                     "esforco_codex": ctx.cfg.esforco_codex, "complexa": ctx.cfg.complexa},
         "versoes": ctx.versoes,
@@ -3434,6 +3468,12 @@ def entrada_do_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
         "cancelado": d.cancelado,
         "erro_interno": any(codigo_do_motivo(m) == "erro-interno" for _, m in d.imposicoes),
     }
+
+
+def _nome_de_modelo(c: DesfechoClaude | None) -> str | None:
+    if c is None or c.modelo_real is None:
+        return None
+    return c.modelo_real if NOME_DE_MODELO.fullmatch(c.modelo_real) else "fora-da-forma"
 
 
 def registar_no_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
@@ -3921,7 +3961,7 @@ def comando_ledger(args: argparse.Namespace, saida: TextIO, comum: Path | None =
                 args.anotar, desfecho=args.desfecho, intervencoes=args.intervencoes,
                 gates_necessarios=args.gates_necessarios,
                 gates_desnecessarios=args.gates_desnecessarios,
-                contexto_colado=args.contexto_colado, defeitos=args.defeitos, nota=args.nota)
+                contexto_colado=args.contexto_colado, defeitos=args.defeitos)
             consola(f"Anotada a tarefa {tarefa}: {args.desfecho}, "
                     f"{args.intervencoes} intervenções de coordenação")
         else:
@@ -3990,7 +4030,6 @@ def _main(argv: list[str] | None) -> int:
                           help="foi preciso colar contexto que devia estar no repositório")
     anotacao.add_argument("--defeitos", type=int, default=0,
                           help="defeitos atribuídos à tarefa descobertos depois de integrada")
-    anotacao.add_argument("--nota", default="")
     parser.add_argument("--ultimos", type=int, default=20, help="runs na tabela do --ledger")
     parser.add_argument("--dry-run", action="store_true",
                         help="só preflight e comandos; não corre agentes nem testes")

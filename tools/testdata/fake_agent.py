@@ -336,11 +336,14 @@ def codex(argv: list[str]) -> int:
         stderr_falso()
         return 1
     marca = os.environ.get("FAKE_MARCA")
-    if cenario == "sem-capacidade" or (cenario == "sem-capacidade-uma-vez" and marca
-                                       and not Path(marca).exists()):
+    if cenario == "sem-capacidade" or (cenario in ("sem-capacidade-uma-vez",
+                                                   "sem-capacidade-fora-do-protocolo")
+                                       and marca and not Path(marca).exists()):
         # O que o codex 0.159.3 emite quando o modelo está sem capacidade.
         if marca:
             Path(marca).write_text("1", encoding="utf-8")
+        if cenario == "sem-capacidade-fora-do-protocolo":
+            emitir({"type": "future_event"})
         mensagem = "Selected model is at capacity. Please try a different model."
         emitir({"type": "error", "message": mensagem})
         emitir({"type": "turn.failed", "error": {"message": mensagem}})

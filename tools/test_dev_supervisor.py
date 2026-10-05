@@ -1720,6 +1720,13 @@ class Preflight(Base):
             with self.subTest(bom=bom):
                 self.assertEqual(self.correr(id_tarefa=bom), 0, self.saida.getvalue())
 
+    def test_um_id_de_tarefa_com_cara_de_segredo_aborta(self) -> None:
+        # O id é um nome: passa a porta dos nomes, como os modelos.
+        token = "ghp_" + "l1e2d3g4e5" * 3
+        self.assertAborta(self.correr(id_tarefa=token),
+                          "o id da tarefa: o nome tem texto com cara de segredo")
+        self.assertNotIn(token, self.saida.getvalue())
+
     def test_recusa_trinco_existente(self) -> None:
         # Um pid vivo (o deste processo): o trinco não se prova órfão.
         (self.git_dir() / "dev-supervisor.lock").write_text(str(os.getpid()), encoding="utf-8")
@@ -2335,6 +2342,14 @@ class FaseCodex(Run):
         self.assertIn("o modelo do Codex estava sem capacidade", self.relatorio())
         [run] = [e for e in ds.Ledger(self.principal / ".git", ds.Redator({})).ler()]
         self.assertEqual(run["invocacoes"]["codex"], 2)
+
+    def test_uma_falha_por_capacidade_com_outro_problema_nao_se_repete(self) -> None:
+        # Outro problema no stream além da falha: a decisão humana da V0, à
+        # primeira; uma segunda tentativa limpa não a apaga.
+        self.env.update(FAKE_CODEX="sem-capacidade-fora-do-protocolo",
+                        FAKE_MARCA=str(self.tmp / "marca"))
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 1)
 
     def test_codex_sempre_sem_capacidade_nao_repete_mais(self) -> None:
         self.env["FAKE_CODEX"] = "sem-capacidade"
@@ -3171,6 +3186,14 @@ class LedgerDosRuns(Run):
         self.assertLessEqual(codigos, {c for _, c in ds.CODIGOS_DOS_MOTIVOS})
         self.assertIn("CANARIO-DO-STDERR", self.todo_o_registo_de_todos())
 
+    def test_o_modelo_declarado_so_entra_com_a_forma_de_um_nome(self) -> None:
+        # O init vem do stream, uma fonte: um modelo que não é um nome não entra.
+        self.env["FAKE_INIT"] = json.dumps({"model": "Cliente XPTO, encomenda 12345"})
+        self.correr_run()
+        [run] = self.runs()
+        self.assertEqual(run["modelos"]["claude_real"], "fora-da-forma")
+        self.assertNotIn("XPTO", self.ledger().caminho.read_text(encoding="utf-8"))
+
     def test_uma_falha_do_ledger_nao_muda_a_decisao(self) -> None:
         # É medição: nem um defeito a compor a linha muda o código de saída.
         with mock.patch.object(ds, "entrada_do_ledger", side_effect=RuntimeError("defeito")):
@@ -3221,15 +3244,38 @@ class LedgerDosRuns(Run):
         self.assertIsNone(ds._conferir_codex({"type": "turn.completed", "usage": {
             "input_tokens": 51000, "cached_input_tokens": 30000, "output_tokens": 900}}))
 
-    def test_uma_leitura_incompleta_nao_decide_a_repeticao(self) -> None:
-        # Mesmo com a mensagem «at capacity» já lida, um stream por acabar de
-        # ler não decide nada, nem a repetição.
-        leitor = ds.LeitorCodex(mock.Mock(), mock.Mock())
-        leitor.erros.append("Selected model is at capacity. Please try a different model.")
+    def leitor_codex(self, *eventos: dict) -> ds.LeitorCodex:
+        self.fluxos = getattr(self, "fluxos", 0) + 1
+        fluxo = ds.FluxoRedigido(self.tmp / f"codex-{self.fluxos}.jsonl", ds.Redator({}))
+        self.addCleanup(fluxo.fechar)
+        leitor = ds.LeitorCodex(fluxo, mock.Mock())
+        for evento in eventos:
+            leitor(json.dumps(evento))
+        return leitor
+
+    def test_so_uma_falha_limpa_se_repete(self) -> None:
+        # A falha real (codex 0.159.3): a abertura, o erro e o turn.failed. Com
+        # outro problema no stream, ou um stream por acabar de ler, a decisão
+        # é a da V0 à primeira: a repetição nunca o apaga.
+        capacidade = "Selected model is at capacity. Please try a different model."
+        abertura = [{"type": "thread.started", "thread_id": "fio"}, {"type": "turn.started"}]
+        falha = [{"type": "error", "message": capacidade},
+                 {"type": "turn.failed", "error": {"message": capacidade}}]
+        trabalho = {"type": "item.completed", "item": {"type": "agent_message", "text": "x"}}
         falhou = ds.Processo(argv=[], codigo=1)
-        self.assertTrue(ds._sem_capacidade(falhou, leitor))
-        falhou.leitura_incompleta = True
-        self.assertFalse(ds._sem_capacidade(falhou, leitor))
+        self.assertTrue(ds._sem_capacidade(falhou, self.leitor_codex(*abertura, trabalho, *falha)))
+        casos = {
+            "um evento fora do vocabulário": [*abertura, {"type": "future_event"}, *falha],
+            "trabalho depois da falha": [*abertura, *falha, trabalho],
+            "sem abertura": falha,
+            "uma conclusão também": [*abertura, {"type": "turn.completed"}, *falha],
+            "duas sessões": [*abertura, {"type": "thread.started", "thread_id": "outro"}, *falha],
+        }
+        for nome, eventos in casos.items():
+            with self.subTest(nome):
+                self.assertFalse(ds._sem_capacidade(falhou, self.leitor_codex(*eventos)))
+        incompleto = ds.Processo(argv=[], codigo=1, leitura_incompleta=True)
+        self.assertFalse(ds._sem_capacidade(incompleto, self.leitor_codex(*abertura, *falha)))
 
     def test_o_ledger_sobrevive_a_remocao_da_worktree(self) -> None:
         self.correr_run()
@@ -3244,10 +3290,12 @@ class LedgerDosRuns(Run):
             ledger.anotar("nao-existe", desfecho="integrado", intervencoes=0)
         self.assertEqual(ledger.anotar(run["id"], desfecho="retrabalho", intervencoes=3), "T07")
         self.assertEqual(ledger.anotar("T07", desfecho="integrado", intervencoes=1,
-                                       gates_necessarios=1, gates_desnecessarios=1,
-                                       nota=f"vi {'sk-' + 'ant-' + 'n0t4s3cr3t'}"), "T07")
-        texto = ledger.caminho.read_text(encoding="utf-8")
-        self.assertNotIn("n0t4s3cr3t", texto)
+                                       gates_necessarios=1, gates_desnecessarios=1), "T07")
+        # Só os campos do roadmap (V0.5): nenhum texto livre.
+        anotacao = [e for e in ledger.ler() if e["tipo"] == "anotacao"][-1]
+        self.assertEqual(set(anotacao), {"tipo", "versao", "tarefa", "quando", "desfecho",
+                                         "intervencoes", "gates", "contexto_colado",
+                                         "defeitos_depois"})
         resumo = ds.resumo_do_ledger(ledger.ler())
         for esperado in ("Runs: 1 em 1 tarefas · anotadas 1", "Decisões: APPROVE 1",
                          "Classes: bug 1", "APPROVE à primeira: 1 de 1 tarefas",
@@ -3275,7 +3323,7 @@ class LedgerDosRuns(Run):
         saida = io.StringIO()
         args = ds.argparse.Namespace(anotar="T09", desfecho="integrado", intervencoes=0,
                                      gates_necessarios=0, gates_desnecessarios=0,
-                                     contexto_colado=False, defeitos=0, nota="", ultimos=20)
+                                     contexto_colado=False, defeitos=0, ultimos=20)
         self.assertEqual(ds.comando_ledger(args, saida, comum=self.principal / ".git"), 0)
         self.assertIn("Anotada a tarefa T09: integrado", saida.getvalue())
         args.anotar = None
