@@ -1018,10 +1018,18 @@ class Contexto:
     alertas: list[str] = field(default_factory=list)
     objetos: tuple[Path, Path] | None = None  # (isolada, partilhada) durante o run
     comum: Path | None = None  # o git-dir comum: o ledger vive lá, fora das worktrees
+    prazo: float | None = None  # o fim do orçamento de relógio da tarefa (monotonic), numa ronda
 
     @property
     def trinco(self) -> Path:
         return self.git_dir / "dev-supervisor.lock"
+
+    def ate_ao_prazo(self, timeout: float) -> float:
+        """O timeout de um passo, cortado ao que resta até ao prazo da tarefa
+        no instante em que o passo arranca; sem prazo, o próprio timeout."""
+        if self.prazo is None:
+            return timeout
+        return max(1.0, min(timeout, self.prazo - time.monotonic()))
 
 
 def ramo_protegido(ramo: str) -> bool:
@@ -2106,7 +2114,7 @@ def fase_claude(ctx: Contexto, reg: Registo, ronda: int = 1, pedido: PromptSegur
                        sessao=sessao if pedido is not None else None)
     ctx.consola(f"Claude ({ctx.modelo_claude}, {ctx.cfg.esforco_claude}) a trabalhar"
                 + ("…" if ronda == 1 else f", ronda {ronda}…"))
-    return correr_claude(ctx, reg, argv, prompt, ctx.cfg.timeout_claude, sufixo)
+    return correr_claude(ctx, reg, argv, prompt, ctx.ate_ao_prazo(ctx.cfg.timeout_claude), sufixo)
 
 
 # --------------------------------------------------------------------------
@@ -2515,9 +2523,12 @@ _FICHEIRO_DE_TESTE = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(te
                                 r"|tests?/.*)$", re.IGNORECASE)
 _TESTE_DEFINIDO = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\("
                              r"|^\s*(?:it|test)\s*\(\s*['\"`](.+?)['\"`]")
+# Um teste desativado (skip, xfail) ou que isola os outros (.only, fit,
+# fdescribe: os do mesmo ficheiro deixam de correr).
 _TESTE_DESATIVADO = re.compile(r"@unittest\.(?:skip\w*|expectedFailure)|\bself\.skipTest\("
-                               r"|@pytest\.mark\.(?:skip|xfail)|\b(?:it|test|describe)\.skip\s*\("
-                               r"|\b(?:xit|xdescribe)\s*\(")
+                               r"|@pytest\.mark\.(?:skip|xfail)"
+                               r"|\b(?:it|test|describe)\.(?:skip|only)\s*\("
+                               r"|(?<![\w.])(?:xit|xdescribe|fit|fdescribe)\s*\(")
 _CABECALHO_DIFF = re.compile(r"^diff --git a/(.*) b/(.*)$")
 
 
@@ -2554,8 +2565,8 @@ def testes_retirados(diff: str) -> list[str]:
                        + ", ".join(f"{f} ({n})" for f, n in tirados[:10])
                        + "; os nomes estão no diff")
     if desativados:
-        alertas.append("o diff desativa testes (skip, expectedFailure, xfail) em "
-                       + ", ".join(desativados[:10]))
+        alertas.append("o diff desativa ou isola testes (skip, only, expectedFailure, xfail) "
+                       "em " + ", ".join(desativados[:10]))
     return alertas
 
 
@@ -2783,8 +2794,9 @@ def correr_suite(ctx: Contexto, reg: Registo, suite: Suite, fase: str) -> Result
     pasta = ctx.raiz / suite.pasta
     argv = na_sandbox(ctx, pasta, suite.argv)
     try:
+        timeout = ctx.ate_ao_prazo(ctx.cfg.timeout_testes)
         p = correr(argv, cwd=pasta, env={**ambiente_das_suites(ctx), **suite.env},
-                   timeout=ctx.cfg.timeout_testes, redator=ctx.redator)
+                   timeout=timeout, redator=ctx.redator)
     except OSError as exc:
         return ResultadoSuite(suite.nome, "erro", detalhe=f"não arrancou: {exc}", argv=argv)
     # Já sanitizada pelo correr, as duas saídas juntas: as falhas e a cauda
@@ -2796,7 +2808,7 @@ def correr_suite(ctx: Contexto, reg: Registo, suite: Suite, fase: str) -> Result
     reg.gravar(f"testes/{fase}/{suite.nome}.log", saida)
     r = ResultadoSuite(suite.nome, "ok", codigo=p.codigo, duracao=p.duracao, argv=argv)
     if p.expirou:
-        r.estado, r.detalhe = "timeout", f"mais de {ctx.cfg.timeout_testes:.0f}s"
+        r.estado, r.detalhe = "timeout", f"mais de {timeout:.0f}s"
     elif p.leitura_incompleta:
         r.estado, r.detalhe = "erro", "a saída não acabou de ser lida no prazo"
     elif p.codigo != 0:
@@ -3300,8 +3312,9 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str, ronda: int 
         leitor = LeitorCodex(fluxo, ctx.consola)
         d.codex_invocacoes += 1
         try:
+            timeout = ctx.ate_ao_prazo(ctx.cfg.timeout_codex)
             proc = correr(argv_codex(ctx, esquema), cwd=ctx.raiz, env=ctx.env,
-                          timeout=ctx.cfg.timeout_codex, redator=ctx.redator, entrada=prompt,
+                          timeout=timeout, redator=ctx.redator, entrada=prompt,
                           ao_linha=leitor, ao_minuto=aviso)
         finally:
             fluxo.fechar()
@@ -3311,8 +3324,11 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str, ronda: int 
             if leitor.uso:
                 d.usos_codex.append(leitor.uso)
         reg.gravar(f"codex-stderr{sufixo}.txt", proc.stderr)
+        # A repetição só com quota de reviews e se a espera couber no prazo.
         if (tentativa == 2 or not _sem_capacidade(proc, leitor)
-                or d.codex_invocacoes >= MAX_INVOCACOES_CODEX):
+                or d.codex_invocacoes >= MAX_INVOCACOES_CODEX
+                or (ctx.prazo is not None
+                    and time.monotonic() + ctx.cfg.espera_codex >= ctx.prazo)):
             break
         d.alertas.append(f"o modelo do Codex estava sem capacidade; repetido uma vez, ao fim de "
                          f"{ctx.cfg.espera_codex:.0f} s")
@@ -3327,7 +3343,7 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str, ronda: int 
         d.codex_motivo = "stream incompleto"
         return
     if proc.expirou:
-        d.impor("HUMAN", f"o Codex expirou ao fim de {ctx.cfg.timeout_codex / 60:.0f} min")
+        d.impor("HUMAN", f"o Codex expirou ao fim de {timeout / 60:.0f} min")
         d.codex_motivo = "timeout"
         return
     if proc.codigo != 0:
@@ -3946,12 +3962,10 @@ def invocacoes_esgotadas(d: Desfecho) -> str | None:
 
 def no_orcamento(ctx: Contexto, d: Desfecho) -> Contexto:
     """O contexto de um passo de uma ronda (o Claude, os testes, o Codex), com
-    os timeouts cortados ao que resta do orçamento de relógio da tarefa: o
-    teto conta também a meio de uma ronda."""
-    resta = max(1.0, ORCAMENTO_SEGUNDOS - (time.monotonic() - d.inicio))
-    return replace(ctx, cfg=replace(ctx.cfg, timeout_claude=min(ctx.cfg.timeout_claude, resta),
-                                    timeout_codex=min(ctx.cfg.timeout_codex, resta),
-                                    timeout_testes=min(ctx.cfg.timeout_testes, resta)))
+    o prazo da tarefa: cada invocação (o Claude, cada suite, cada tentativa do
+    Codex) corta o seu timeout ao que resta quando arranca (`ate_ao_prazo`),
+    e o teto conta também a meio de uma ronda."""
+    return replace(ctx, prazo=d.inicio + ORCAMENTO_SEGUNDOS)
 
 
 def sem_tempo(d: Desfecho) -> bool:

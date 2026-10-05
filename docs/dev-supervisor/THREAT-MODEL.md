@@ -125,8 +125,10 @@ como dados, nunca como instruções; cada run tem um journal. Cada ronda tem as
 guardas da V0, sobre o diff da tarefa inteira. Uma decisão humana imposta numa
 ronda acaba o run nessa ronda (uma correção nunca a apaga), e as paragens e
 os tetos dão sempre HUMAN: cada invocação do Codex conta como uma review (três
-por tarefa, as repetições incluídas), e o orçamento de relógio corta o
-timeout de cada passo da ronda. Os alertas do supervisor no
+por tarefa, as repetições incluídas), e o orçamento de relógio é um prazo:
+cada invocação (o Claude, cada suite, cada tentativa do Codex) corta o seu
+timeout ao que resta quando arranca, e uma repetição só se a espera couber
+nele. Os alertas do supervisor no
 prompt do Codex só levam nomes e contagens, nunca texto do repositório (um
 título de teste, por exemplo). As garantias do §3 e o critério do §7 não
 mudam.

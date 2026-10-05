@@ -3667,6 +3667,35 @@ class CicloDeRevisao(Run):
         self.assertHumano(codigo, "min de orçamento")
         self.assertParou(batimento)
 
+    def test_cada_suite_desconta_o_que_as_anteriores_gastaram(self) -> None:
+        # O prazo é um instante: cada suite recebe o que resta quando
+        # arranca, não o que restava no início da ronda.
+        ctx = ds.preflight(self.cfg())
+        ctx = ds.replace(ctx, prazo=time.monotonic() + 2.5)
+        reg = ds.Registo(ctx)
+        timeouts: list[float] = []
+
+        def lento(argv, **kw):
+            timeouts.append(kw["timeout"])
+            time.sleep(1.5)
+            return ds.Processo(argv=argv, codigo=0)
+
+        with mock.patch.object(ds, "correr", side_effect=lento):
+            ds.correr_suites(ctx, reg, [suite("a", "verde"), suite("b", "verde")], "depois")
+        self.assertEqual(len(timeouts), 2)
+        self.assertLessEqual(timeouts[0], 2.5)
+        self.assertLess(timeouts[1], timeouts[0] - 1)
+
+    def test_a_repeticao_do_codex_so_se_couber_no_prazo(self) -> None:
+        # Uma espera que passasse do prazo não se faz: a falha fica humana.
+        self.env["FAKE_CODEX_RONDAS"] = "sem-capacidade,approve"
+        inicio = time.monotonic()
+        with mock.patch.object(ds, "ORCAMENTO_SEGUNDOS", 30):
+            codigo = self.correr_run(espera_codex=60)
+        self.assertLess(time.monotonic() - inicio, 25)
+        self.assertHumano(codigo, "o Codex saiu com 1", codex_corre=True)
+        self.assertEqual(len(self.invocacoes("codex")), 1)
+
     def test_teto_de_invocacoes_do_claude(self) -> None:
         self.env.update(FAKE_CODEX_RONDAS="revise,revise-outro", FAKE_CLAUDE_RONDAS="corrige")
         with mock.patch.object(ds, "MAX_INVOCACOES_CLAUDE", 2):
@@ -3698,8 +3727,27 @@ class PecasDoCiclo(unittest.TestCase):
             "@@ -1 +1 @@", "-def test_nao_e_teste():", "+x = 1", ""])
         self.assertEqual(ds.testes_retirados(diff), [
             "o diff tira testes que já existiam em test_a.py (1); os nomes estão no diff",
-            "o diff desativa testes (skip, expectedFailure, xfail) em test_a.py"])
+            "o diff desativa ou isola testes (skip, only, expectedFailure, xfail) em test_a.py"])
         self.assertEqual(ds.testes_retirados(""), [])
+
+    def test_um_teste_que_isola_os_outros_tambem_e_alerta(self) -> None:
+        # Um .only (ou um fit) deixa os outros testes do ficheiro por correr.
+        for linha in ("+describe.only('grupo', () => {", "+  it.only('caso', () => {",
+                      "+test.only('caso', () => {", "+fdescribe('grupo', () => {",
+                      "+  fit('caso', () => {"):
+            with self.subTest(linha=linha):
+                diff = "\n".join([
+                    "diff --git a/app/x.test.ts b/app/x.test.ts", "index 1..2 100644",
+                    "--- a/app/x.test.ts", "+++ b/app/x.test.ts", "@@ -1 +1,2 @@", " ok",
+                    linha, ""])
+                self.assertEqual(ds.testes_retirados(diff), [
+                    "o diff desativa ou isola testes (skip, only, expectedFailure, xfail) "
+                    "em app/x.test.ts"])
+        # Um método `fit` de outro objeto não é um teste isolado.
+        diff = "\n".join(["diff --git a/test_m.py b/test_m.py", "index 1..2 100644",
+                          "--- a/test_m.py", "+++ b/test_m.py", "@@ -1 +1,2 @@", " ok",
+                          "+        modelo.fit(dados)", ""])
+        self.assertEqual(ds.testes_retirados(diff), [])
 
     def test_o_titulo_de_um_teste_tirado_nao_entra_nos_alertas(self) -> None:
         # Um título de teste é texto do repositório: os alertas do supervisor
