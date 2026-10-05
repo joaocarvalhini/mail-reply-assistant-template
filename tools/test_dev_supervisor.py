@@ -3141,6 +3141,47 @@ class LedgerDosRuns(Run):
         with mock.patch.object(ds, "REPO_DA_FERRAMENTA", self.wt):
             self.assertEqual(ds.git_dir_comum().resolve(), (self.principal / ".git").resolve())
 
+    def test_os_campos_que_o_ledger_le_tem_contrato(self) -> None:
+        # O que o ledger lê dos streams (o modelo, os tokens, o custo de lista,
+        # as mensagens de erro) está na gramática: fora da forma, é um
+        # problema do protocolo e não uma métrica perdida em silêncio.
+        sucesso = {"type": "result", "subtype": "success", "is_error": False, "result": "x"}
+        claude = {
+            "modelo que não é texto": ({"type": "system", "subtype": "init", "model": 4},
+                                       ("forma", "init.model")),
+            "tokens em texto": (dict(sucesso, usage={"input_tokens": "12"}),
+                                ("forma", "result.usage.input_tokens")),
+            "custo em texto": (dict(sucesso, total_cost_usd="0.01"),
+                               ("forma", "result.total_cost_usd")),
+        }
+        for nome, (evento, problema) in claude.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_claude(evento), problema)
+        codex = {
+            "tokens em texto": ({"type": "turn.completed", "usage": {"output_tokens": "9"}},
+                                ("forma", "turn.completed.usage.output_tokens")),
+            "erro sem texto": ({"type": "error", "message": ["x"]}, ("forma", "error.message")),
+            "falha com o erro em texto": ({"type": "turn.failed", "error": "x"},
+                                          ("forma", "turn.failed.error")),
+        }
+        for nome, (evento, problema) in codex.items():
+            with self.subTest(nome):
+                self.assertEqual(ds._conferir_codex(evento), problema)
+        self.assertIsNone(ds._conferir_claude(dict(sucesso, total_cost_usd=0.0125, usage={
+            "input_tokens": 12, "output_tokens": 220, "service_tier": "standard"})))
+        self.assertIsNone(ds._conferir_codex({"type": "turn.completed", "usage": {
+            "input_tokens": 51000, "cached_input_tokens": 30000, "output_tokens": 900}}))
+
+    def test_uma_leitura_incompleta_nao_decide_a_repeticao(self) -> None:
+        # Mesmo com a mensagem «at capacity» já lida, um stream por acabar de
+        # ler não decide nada, nem a repetição.
+        leitor = ds.LeitorCodex(mock.Mock(), mock.Mock())
+        leitor.erros.append("Selected model is at capacity. Please try a different model.")
+        falhou = ds.Processo(argv=[], codigo=1)
+        self.assertTrue(ds._sem_capacidade(falhou, leitor))
+        falhou.leitura_incompleta = True
+        self.assertFalse(ds._sem_capacidade(falhou, leitor))
+
     def test_o_ledger_sobrevive_a_remocao_da_worktree(self) -> None:
         self.correr_run()
         git(self.principal, "worktree", "remove", "--force", str(self.wt))

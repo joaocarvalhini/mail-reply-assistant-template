@@ -1574,14 +1574,22 @@ BLOCOS_CLAUDE = {"text": {"text": str},
                  "tool_use": {"name": str, "input": ENTRADA_DE_FERRAMENTA}}
 BLOCOS_UTILIZADOR = {"text": {"text": str},
                      "tool_result": {"content": (str, NADA, BLOCOS_DO_RESULTADO)}}
-# O que o supervisor lê do init (o perfil do run) e do result (o desfecho, os
-# turnos, as negações de permissão).
+# Os tokens que o ledger lê de cada agente (o nome no ledger → o do CLI).
+TOKENS_CLAUDE = {"entrada": "input_tokens", "cache_criada": "cache_creation_input_tokens",
+                 "cache_lida": "cache_read_input_tokens", "saida": "output_tokens"}
+TOKENS_CODEX = {"entrada": "input_tokens", "cache_lida": "cached_input_tokens",
+                "saida": "output_tokens", "raciocinio": "reasoning_output_tokens"}
+# O que o supervisor lê do init (o perfil do run, o modelo) e do result (o
+# desfecho, os turnos, as negações de permissão, os tokens e o custo de lista).
 CAMPOS_DO_INIT = {"tools": (ListaDe(str), NADA), "mcp_servers": (list, NADA),
-                  "permissionMode": (str, NADA), "apiKeySource": (str, NADA)}
+                  "permissionMode": (str, NADA), "apiKeySource": (str, NADA),
+                  "model": (str, NADA)}
 CAMPOS_DO_RESULTADO = {
     "subtype": str, "is_error": bool, "result": (str, NADA), "num_turns": (int, NADA),
     "permission_denials": (ListaDe(Objeto({"tool_name": str,
-                                           "tool_input": (ENTRADA_DE_FERRAMENTA, NADA)})), NADA)}
+                                           "tool_input": (ENTRADA_DE_FERRAMENTA, NADA)})), NADA),
+    "usage": (Objeto({nome: (int, NADA) for nome in TOKENS_CLAUDE.values()}), NADA),
+    "total_cost_usd": (int, float, NADA)}
 
 Problema = tuple[str, str]  # ("forma" ou "vocabulário", onde)
 
@@ -2893,6 +2901,14 @@ _INVOLUCRO_POWERSHELL = re.compile(r'^"[^"]*powershell\.exe"\s+-Command\s+', re.
 # supervisor lê.
 EVENTOS_CODEX = frozenset({"thread.started", "turn.started", "turn.completed", "turn.failed",
                            "item.started", "item.updated", "item.completed", "error"})
+# O que o supervisor lê dos eventos do Codex fora dos itens: os tokens da
+# conclusão e as mensagens de erro (é por elas que se reconhece o modelo sem
+# capacidade).
+CAMPOS_CODEX = {
+    "turn.completed": {"usage": (Objeto({nome: (int, NADA) for nome in TOKENS_CODEX.values()}),
+                                 NADA)},
+    "turn.failed": {"error": (Objeto({"message": (str, NADA)}), NADA)},
+    "error": {"message": (str, NADA)}}
 ITENS_CODEX = {"agent_message": {"text": str}, "reasoning": {"text": (str, NADA)},
                "command_execution": {"command": str, "aggregated_output": (str, NADA)}}
 
@@ -2908,6 +2924,8 @@ def _conferir_codex(evento: dict) -> Problema | None:
     # A sessão: obrigatória no thread.started e, onde vier, sempre texto.
     problema = _conferir_campos(evento, {"thread_id": str if tipo == "thread.started"
                                          else (str, NADA)}, tipo)
+    if problema is None:
+        problema = _conferir_campos(evento, CAMPOS_CODEX.get(tipo, {}), tipo)
     if problema is not None:
         return problema
     if tipo.startswith("item."):
@@ -2992,7 +3010,8 @@ SEM_CAPACIDADE = re.compile(r"\bat capacity\b", re.IGNORECASE)
 
 
 def _sem_capacidade(proc: Processo, leitor: "LeitorCodex") -> bool:
-    return (not proc.expirou
+    # Uma leitura incompleta não decide nada, nem uma repetição.
+    return (not proc.expirou and not proc.leitura_incompleta
             and (proc.codigo != 0 or leitor.protocolo.contagem.get("turn.failed", 0) > 0)
             and any(SEM_CAPACIDADE.search(erro) for erro in leitor.erros))
 
@@ -3244,11 +3263,6 @@ def _inteiros(dados: dict | None, campos: dict[str, str]) -> dict | None:
     return {nosso: dados[deles] for nosso, deles in campos.items()
             if isinstance(dados.get(deles), int) and not isinstance(dados.get(deles), bool)}
 
-
-TOKENS_CLAUDE = {"entrada": "input_tokens", "cache_criada": "cache_creation_input_tokens",
-                 "cache_lida": "cache_read_input_tokens", "saida": "output_tokens"}
-TOKENS_CODEX = {"entrada": "input_tokens", "cache_lida": "cached_input_tokens",
-                "saida": "output_tokens", "raciocinio": "reasoning_output_tokens"}
 
 
 class Ledger:
