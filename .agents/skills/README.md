@@ -63,8 +63,16 @@ tarefa ─► mra-change-impact (classificar.py, determinístico)
 - `.claude/skills/mra-*/SKILL.md` é **gerado** e traz um cabeçalho «GERADO …
   não editar». O Claude Code só lê `.claude/skills/` e não se usam symlinks
   (`core.symlinks=false` no Windows). O gerador (`gerar_copias_claude.py`):
+  - antes de tudo, exige que o destino seja exatamente `<raiz>/.claude/skills`,
+    sem symlink, junction ou reparse point em `.claude` nem em `.claude/skills`,
+    e que resolva para lá; senão não escreve nem lista nada;
   - valida todas as fontes antes de escrever e, se alguma falhar, não escreve nada;
-  - escreve cada cópia de forma atómica, em UTF-8 e LF;
+  - escreve cada cópia de forma atómica, em UTF-8 e LF. O conjunto não é
+    atómico: guarda o conteúdo original dos alvos geridos e, se algo falhar a
+    meio, repõe o que já mudou. Se a reposição também falhar, pára com
+    «ERRO FATAL» e a lista exata do que ficou por repor; `--verificar` deteta
+    o estado residual e uma nova execução repara-o;
+  - nunca toca em skills de `.claude/skills` que não são `mra-*` geradas;
   - remove uma cópia órfã só se for inequivocamente gerada (pasta `mra-*` com
     apenas o SKILL.md com o cabeçalho); uma cópia manual ou com ficheiros extra
     dá erro e fica intacta;
@@ -92,11 +100,17 @@ fora desta branch). O `classificar.py` pede-os sempre que a alteração toca em
     symlinks, e resolvidos dentro da pasta de fixtures do banco.
   - Saída: uma pasta **nova** fora do repositório; ficheiros criados em modo
     exclusivo, nunca substituídos.
+  - Loja: `--loja-dir` só aceita segmentos relativos simples (qualquer
+    unidade, `C:foo` incluído, UNC, `\`, `:` e `..` são recusados), tem de
+    resolver dentro de `lojas/` e ter `loja.toml`. A identidade é o `[loja] id`
+    canónico (ou o nome da pasta); um `--loja` que não coincida é recusado.
   - Banco: um banco fora da pasta da loja exige `--banco-externo` e sai como
     `casos_externos`; o banco de outra loja do repositório é recusado.
   - Triagem: a saída do `eval.py` é lida de forma estrita, com exatamente um
     resultado por caso e resumos coerentes. Qualquer código de saída
-    inesperado ou saída incompleta dá código 2, nunca verde.
+    inesperado, saída incompleta ou caso `ERRO` (sem veredito técnico) dá
+    código 2, nunca verde nem «reprovada»: um ERRO não é evidência de pior
+    qualidade.
   - Nunca imprime corpos de email.
 - **`classificar.py`:**
   - O contrato com o Supervisor é verificado antes de se confiar nele (ver
@@ -114,8 +128,9 @@ fora desta branch). O `classificar.py` pede-os sempre que a alteração toca em
   - **São internals.** Por isso cada carregamento verifica nomes, parâmetros, a
     forma das suites e sondas semânticas (AGENTS.md é sensível, `.env` nunca se
     versiona).
-  - **Fail-closed.** Import falhado, contrato quebrado ou exceção em uso dão
-    `governanca_desconhecida`, high e HUMAN.
+  - **Fail-closed.** Import falhado, contrato quebrado, ou exceção ou valor
+    fora do contrato em uso (incluindo `testes_retirados`) dão
+    `governanca_desconhecida`, high e HUMAN, e nenhuma porta.
   - `checks.porta` é a seleção real do Supervisor.
   - Uma fronteira pública e pura no Supervisor é trabalho futuro e não é desta
     branch.
@@ -146,10 +161,12 @@ nesse commit estão nos checks escolhidos:
 
 - As regras foram escritas por quem conhece este histórico: pode haver overfitting.
 - Não mede falsos negativos que historicamente ninguém testou.
-- Não mede precisão global, e o alvo pode pedir checks desnecessários.
-- Só 196 das 895 unidades de teste escolhidas pelo alvo (22%) foram alteradas
-  no mesmo commit; a mediana é de 4 unidades por commit. É um limite inferior da
-  precisão: um teste escolhido e não alterado pode ter sido necessário.
+- Não mede precisão, e o alvo pode pedir checks desnecessários.
+- Proxy de coincidência com testes alterados no mesmo commit: 196 das 895
+  unidades de teste escolhidas pelo alvo (mediana de 4 por commit). Não é
+  precisão nem um limite dela, porque erra nos dois sentidos: um teste
+  escolhido e não alterado pode ter sido necessário; um teste alterado pode ter
+  sido irrelevante para a mudança medida. Só diz que o alvo escolhe com folga.
 - As 2 falhas do alvo: `test_shopify` num commit só de `.github/`, e
   `test_onboarding` num commit só de `.gitignore`.
 

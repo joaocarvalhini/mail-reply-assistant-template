@@ -8,9 +8,10 @@ em HEAD, porque o grafo e as regras são os de hoje.
 
 Também dá a distribuição de risco por commit, o tempo estimado dos checks
 dirigidos contra o da porta do Supervisor (tempos medidos em TEMPO_S) e um
-proxy de precisão: a fração das unidades de teste escolhidas pelo alvo que o
-commit também alterou. É um limite inferior: um teste escolhido e não
-alterado pode ter sido necessário na mesma.
+proxy de coincidência: quantas das unidades de teste escolhidas pelo alvo o
+mesmo commit também alterou. Não é precisão nem um limite dela: erra nos dois
+sentidos (um teste escolhido e não alterado pode ter sido necessário; um
+teste alterado pode ter sido irrelevante para a mudança medida).
 
     python .agents/skills/mra-change-impact/scripts/medir_historico.py [--ate REF] [--max N]
 
@@ -163,7 +164,7 @@ def medir(raiz: Path, ate: str, maximo: int | None) -> dict:
         "recall_porta": [p_ok, p_tot],
         "recall_alvo_fora_das_sempre_ligadas": [an_ok, an_tot],
         "recall_porta_fora_das_sempre_ligadas": [pn_ok, pn_tot],
-        "proxy_precisao_alvo": [sum(l["unidades_alvo_alteradas"] for l in linhas),
+        "coincidencia_alvo_com_testes_alterados": [sum(l["unidades_alvo_alteradas"] for l in linhas),
                                 sum(l["unidades_alvo"] for l in linhas)],
         "unidades_alvo_medianas_por_commit": statistics.median(l["unidades_alvo"] for l in linhas) if linhas else None,
         "testes_falhados_pelo_alvo": dict(sorted(falhas.items(), key=lambda kv: -kv[1])),

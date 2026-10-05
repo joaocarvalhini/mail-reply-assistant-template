@@ -60,4 +60,5 @@ nem a revisão.
   funções internas e valida o contrato (nomes, parâmetros, forma das suites,
   sondas) antes de confiar nelas. Import falhado, contrato quebrado ou falha em
   uso → high e HUMAN (`governanca_desconhecida`, com o motivo); não contornar.
-- Mede recall de testes, não precisão: pode pedir checks que não eram precisos.
+- A medição histórica é de recall retrospetivo, não de precisão: pode pedir
+  checks que não eram precisos.
