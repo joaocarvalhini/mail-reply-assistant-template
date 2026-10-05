@@ -699,6 +699,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--raiz", type=Path, default=RAIZ_POR_OMISSAO, help=argparse.SUPPRESS)
     p.add_argument("--texto", action="store_true", help="resumo compacto em vez de JSON")
     a = p.parse_args(argv)
+    for fluxo in (sys.stdout, sys.stderr):
+        if hasattr(fluxo, "reconfigure"):
+            fluxo.reconfigure(encoding="utf-8")
     raiz = a.raiz.resolve()
     regras = carregar_regras()
     diff = None
@@ -718,8 +721,6 @@ def main(argv: list[str] | None = None) -> int:
         print("erro: nenhum caminho alterado", file=sys.stderr)
         return 2
     r = classificar(caminhos, raiz, regras, diff=diff)
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
     print(texto(r) if a.texto else json.dumps(r, ensure_ascii=False, indent=1))
     return 0
 

@@ -81,6 +81,7 @@ class Discriminacao(unittest.TestCase):
         self.assertEqual(r["risco"], "high")
         self.assertEqual(r["eval"]["nivel"], "pago_obrigatorio")
         self.assertEqual(r["eval"]["lojas"], c.lojas_do_repo(RAIZ))
+        self.assertIn("mra-email-evals", r["skills"])
         # a escada começa pela triagem grátis
         self.assertTrue({"eval-triagem:exemplo", "eval-triagem:prova"} <= ids(r))
 
