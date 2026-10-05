@@ -112,7 +112,11 @@ Durante o run:
   rename também conte, e sem diff externo nem textconv), mais a fotografia
   exata da árvore para a ler com git. O prompt sai redigido: um segredo nas
   linhas acrescentadas já impediu o Codex, e o que reste com essa cara (linhas
-  versionadas do diff, a mensagem do Claude) vai como `<redigido>`.
+  versionadas do diff, a mensagem do Claude) vai como `<redigido>`. Uma
+  linha acrescentada dentro de uma chave privada conta como segredo mesmo
+  com o cabeçalho fora do hunk: a guarda decide sobre o diff com o ficheiro
+  inteiro de contexto (corpo acrescentado a uma chave versionada, terminador
+  que a fecha, cabeçalho removido com o corpo a ficar).
   A resposta é lida do stream em memória e só vai para disco redigida. O
   stream falha fechado: uma linha que não é um evento JSON, um `turn.failed`
   ou um turno sem exatamente um `turn.completed` tiram a aprovação (HUMAN),

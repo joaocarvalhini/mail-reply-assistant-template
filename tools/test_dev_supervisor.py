@@ -16,6 +16,7 @@ import gc
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -860,6 +861,158 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
         evento = json.loads(texto)
         self.assertEqual(evento["item"]["type"], "agent_message")
         self.assertIn(ds.REDIGIDO, json.loads(evento["item"]["text"])["summary"])
+
+
+class ChavesNoDiff(unittest.TestCase):
+    """A guarda do diff vê as chaves privadas cujo cabeçalho fica fora do
+    hunk: decide sobre o diff com o ficheiro inteiro de contexto. Os diffs
+    são feitos pelo git, como no run."""
+
+    def setUp(self) -> None:
+        self.corpo = corpo_de_chave("Dif", 12)
+        self.codigo = [f"linha_{n} = {n}" for n in range(20)]
+        self.chave = ["-----BEGIN PRIVATE KEY-----", *self.corpo[:8], "-----END PRIVATE KEY-----"]
+
+    def diffs(self, antes: dict[str, str], depois: dict[str, str]) -> tuple[str, str]:
+        """O diff normal e o de contexto inteiro, de `antes` para `depois`."""
+        with tempfile.TemporaryDirectory() as pasta:
+            repo = Path(pasta)
+            git(repo, "init", "-q")
+            for nome, texto in antes.items():
+                (repo / nome).write_bytes(texto.encode("utf-8"))
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "base", "--allow-empty")
+            for nome in antes.keys() - depois.keys():
+                (repo / nome).unlink()
+            for nome, texto in depois.items():
+                (repo / nome).write_bytes(texto.encode("utf-8"))
+            git(repo, "add", "-A")
+            ler = ds.Git(repo, dict(os.environ))
+            opcoes = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+            return ler(*opcoes), ler(*opcoes, f"-U{ds.CONTEXTO_INTEIRO}")
+
+    def analisar(self, antes: list[str] | str, depois: list[str] | str) -> tuple[str, list[str], str]:
+        """(diff em bruto, ficheiros suspeitos, diff redigido) de um dados.txt."""
+        texto = lambda x: x if isinstance(x, str) else "\n".join(x) + "\n"  # noqa: E731
+        normal, completo = self.diffs({"dados.txt": texto(antes)}, {"dados.txt": texto(depois)})
+        chaves = ds.chaves_no_diff(completo, normal)
+        return (normal, ds.segredos_no_diff(normal, chaves, ds.Redator({})),
+                ds.redigir_chaves(normal, chaves))
+
+    def assertSemCorpo(self, diff: str) -> None:
+        for linha in self.corpo:
+            self.assertNotIn(linha, diff)
+
+    @staticmethod
+    def acrescentadas(diff: str) -> list[str]:
+        return [l for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++ ")]
+
+    def test_bloco_inteiramente_novo(self) -> None:
+        _, suspeitos, redigido = self.analisar(self.codigo, self.codigo + self.chave)
+        self.assertEqual(suspeitos, ["dados.txt"])
+        self.assertSemCorpo(redigido)
+        self.assertIn(f"+{ds.REDIGIDO}", redigido)
+
+    def test_cabecalho_na_base_e_corpo_acrescentado(self) -> None:
+        base = ["x = 1", "-----BEGIN PRIVATE KEY-----", *self.corpo[:8]]
+        bruto, suspeitos, redigido = self.analisar(base, base + self.corpo[8:10])
+        # O defeito: no hunk normal nenhuma linha tem cara de chave.
+        self.assertNotIn("BEGIN", bruto)
+        self.assertFalse(any(ds.Redator({}).encontra(l) for l in self.acrescentadas(bruto)))
+        self.assertEqual(suspeitos, ["dados.txt"])
+        self.assertSemCorpo(redigido)  # as linhas de contexto da chave também
+
+    def test_corpo_na_base_e_terminador_acrescentado(self) -> None:
+        base = ["-----BEGIN PRIVATE KEY-----", *self.corpo[:8]]
+        _, suspeitos, redigido = self.analisar(base, base + ["-----END PRIVATE KEY-----"])
+        self.assertEqual(suspeitos, ["dados.txt"])
+        self.assertSemCorpo(redigido)
+        self.assertNotIn("END PRIVATE KEY", redigido)
+
+    def test_bloco_truncado(self) -> None:
+        truncada = ["-----BEGIN PRIVATE KEY-----", *self.corpo[:3]]
+        _, suspeitos, redigido = self.analisar(self.codigo, self.codigo + truncada)
+        self.assertEqual(suspeitos, ["dados.txt"])
+        self.assertSemCorpo(redigido)
+        # Truncada na base: o que se acrescente depois dela conta como chave.
+        _, suspeitos, _ = self.analisar(self.codigo + truncada, self.codigo + truncada + ["y = 2"])
+        self.assertEqual(suspeitos, ["dados.txt"])
+
+    def test_bloco_completo_existente_nao_e_suspeito(self) -> None:
+        base = self.codigo[:10] + self.chave + self.codigo[10:]
+        longe = base[:-3] + ["mudou = 1"] + base[-2:]
+        bruto, suspeitos, redigido = self.analisar(base, longe)
+        self.assertEqual(suspeitos, [])
+        # Num ficheiro com chaves, só o texto de "função" do `@@` sai: o git
+        # podia ter escolhido uma linha do corpo.
+        self.assertRegex(bruto, r"(?m)^@@ -\S+ \+\S+ @@ linha_13 = 13$")
+        self.assertEqual(redigido, re.sub(r"(?m)^(@@ -\S+ \+\S+ @@).*$", r"\1", bruto))
+        # Logo a seguir ao terminador: a linha nova fica, o contexto da chave sai.
+        perto = base[:len(self.codigo[:10]) + len(self.chave)] + ["mudou = 1"] + base[21:]
+        bruto, suspeitos, redigido = self.analisar(base, perto)
+        self.assertEqual(suspeitos, [])
+        self.assertIn(self.corpo[7], bruto)
+        self.assertSemCorpo(redigido)
+        self.assertIn("+mudou = 1", redigido)
+        self.assertEqual(len(redigido.splitlines()), len(bruto.splitlines()))
+
+    def test_cabecalho_removido_nao_esconde_o_corpo_acrescentado(self) -> None:
+        base = self.codigo[:3] + self.chave + self.codigo[3:6]
+        sem_cabecalho = self.codigo[:3] + self.corpo[:4] + [self.corpo[11]] + self.chave[5:] + self.codigo[3:6]
+        _, suspeitos, redigido = self.analisar(base, sem_cabecalho)
+        self.assertEqual(suspeitos, ["dados.txt"])
+        self.assertSemCorpo(redigido)
+
+    def test_linhas_que_imitam_os_cabecalhos_do_diff(self) -> None:
+        # Uma linha acrescentada que começa por `++ b/` sai no diff como
+        # `+++ b/...`, e uma removida que começa por `-- a/` como `--- a/...`:
+        # são linhas do hunk, não cabeçalhos de outro ficheiro.
+        base = ["-- a/falso", "-----BEGIN PRIVATE KEY-----", *self.corpo[:6]]
+        depois = ["-----BEGIN PRIVATE KEY-----", *self.corpo[:6], "++ b/falso " + self.corpo[10]]
+        bruto, suspeitos, redigido = self.analisar(base, depois)
+        self.assertIn("+++ b/falso", bruto)
+        self.assertIn("--- a/falso", bruto)
+        self.assertEqual(suspeitos, ["dados.txt"])
+        self.assertSemCorpo(redigido)
+
+    def test_sem_fim_de_linha_e_crlf(self) -> None:
+        base = "\r\n".join(["-----BEGIN RSA PRIVATE KEY-----", *self.corpo[:8]])
+        bruto, suspeitos, redigido = self.analisar(base, base + "\r\n" + self.corpo[8])
+        self.assertIn("\\ No newline at end of file", bruto)
+        self.assertEqual(suspeitos, ["dados.txt"])
+        self.assertSemCorpo(redigido)
+        self.assertIn("\\ No newline at end of file", redigido)
+
+    def test_varios_ficheiros_pela_ordem_do_diff(self) -> None:
+        base = {"a.txt": "a = 1\n", "b.txt": "\n".join(["-----BEGIN PRIVATE KEY-----", *self.corpo[:8]]) + "\n",
+                "c.txt": "c = 1\n"}
+        depois = {"a.txt": "a = 2\n", "b.txt": base["b.txt"] + self.corpo[8] + "\n", "c.txt": "c = 2\n"}
+        normal, completo = self.diffs(base, depois)
+        chaves = ds.chaves_no_diff(completo, normal)
+        self.assertEqual(ds.segredos_no_diff(normal, chaves, ds.Redator({})), ["b.txt"])
+        redigido = ds.redigir_chaves(normal, chaves)
+        self.assertSemCorpo(redigido)
+        self.assertIn("+a = 2", redigido)
+        self.assertIn("+c = 2", redigido)
+
+    def test_sem_o_ficheiro_inteiro_nada_fica_provado(self) -> None:
+        # Dois hunks no diff "completo": o cabeçalho podia estar entre eles.
+        base = self.codigo + self.codigo
+        depois = ["mudou = 0", *self.codigo[1:], *self.codigo[:-1], "mudou = 1"]
+        normal, _ = self.diffs({"dados.txt": "\n".join(base) + "\n"},
+                               {"dados.txt": "\n".join(depois) + "\n"})
+        chaves = ds.chaves_no_diff(normal, normal)
+        self.assertFalse(chaves[0].provado)
+        self.assertEqual(ds.segredos_no_diff(normal, chaves, ds.Redator({})), ["dados.txt"])
+        self.assertNotIn("mudou", ds.redigir_chaves(normal, chaves))
+
+    def test_diffs_de_pares_diferentes_sao_erro_interno(self) -> None:
+        normal, _ = self.diffs({"a.txt": "1\n"}, {"a.txt": "2\n"})
+        _, completo = self.diffs({"b.txt": "1\n"}, {"b.txt": "2\n"})
+        with self.assertRaises(ds.ErroInterno):
+            ds.chaves_no_diff(completo, normal)
+        with self.assertRaises(ds.ErroInterno):
+            list(ds._linhas_de_patch("diff --git a/x b/x\n@@ -1 +1 @@\nlixo\n"))
 
 
 class Preflight(Base):
@@ -1808,6 +1961,24 @@ class SegredoNasRespostas(Run):
 
 
 class EvidenciaCompleta(Run):
+    def test_corpo_acrescentado_a_uma_chave_versionada_nao_sai(self) -> None:
+        # O cabeçalho está na base, a mais de três linhas do que o Claude
+        # acrescenta: o hunk normal só mostra base64.
+        corpo = corpo_de_chave("Ver", 12)
+        (self.wt / "dados.txt").write_text("\n".join(["-----BEGIN PRIVATE KEY-----", *corpo[:8]]) + "\n",
+                                           encoding="utf-8")
+        git(self.wt, "add", "dados.txt")
+        git(self.wt, "commit", "-qm", "dados de teste")
+        acrescento = self.tmp / "acrescento.txt"
+        acrescento.write_text("\n".join(corpo[8:]) + "\n", encoding="utf-8")
+        self.env.update(FAKE_CLAUDE="acrescenta", FAKE_ALVO="dados.txt", FAKE_ACRESCENTO=str(acrescento))
+        self.assertHumano(self.correr_run(), "possível segredo em dados.txt")
+        registo = self.todo_o_registo()
+        for linha in corpo:
+            self.assertNotIn(linha, registo)  # nem no diff.patch, nem no contexto da base
+        self.assertIn(f"+{ds.REDIGIDO}", (self.pasta_do_run() / "diff.patch").read_text(encoding="utf-8"))
+        self.assertEqual(self.run_json()["ficheiros"], ["dados.txt"])
+
     def test_rename_mostra_a_origem_sensivel(self) -> None:
         self.env["FAKE_CLAUDE"] = "renomeia"
         self.assertHumano(self.correr_run(), "caminhos sensíveis: deploy/x.sh", codex_corre=True)

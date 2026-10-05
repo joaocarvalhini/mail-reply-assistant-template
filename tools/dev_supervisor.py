@@ -1458,8 +1458,9 @@ class Evidencia:
     ficheiros: list[str]
     estado: str
     diffstat: str
-    diff: str
+    diff: str  # já sem as linhas de chaves privadas (ver redigir_chaves)
     binarios: list[str] = field(default_factory=list)
+    segredos: list[str] = field(default_factory=list)  # ficheiros com segredo nas linhas acrescentadas
 
 
 def _binarios(numstat_z: str) -> list[str]:
@@ -1478,17 +1479,24 @@ def recolher_evidencia(ctx: Contexto, reg: Registo) -> Evidencia:
     `deploy/x.sh -> outro/x.sh` aparecia só como `outro/x.sh`, e a origem
     escapava aos caminhos sensíveis e aos gatilhos das suites. Sem diff
     externo nem textconv: corriam programas configurados no git e mostravam
-    o que eles quisessem em vez do conteúdo."""
+    o que eles quisessem em vez do conteúdo.
+
+    O diff em bruto só vive aqui, em memória: o que chega ao disco e ao Codex
+    já vem sem as linhas das chaves privadas, que o diff com o ficheiro
+    inteiro de contexto mostra mesmo quando o cabeçalho fica longe do hunk."""
     arvore = fotografar(ctx, reg.pasta)
     diff = lambda *opcoes: ctx.git("diff", "--no-renames", "--no-ext-diff",  # noqa: E731
                                    "--no-textconv", *opcoes, ctx.base, arvore)
+    bruto = diff("--no-color")
+    chaves = chaves_no_diff(diff(f"-U{CONTEXTO_INTEIRO}", "--no-color"), bruto)
     ev = Evidencia(
         arvore=arvore,
         ficheiros=[n for n in diff("--name-only", "-z").split("\0") if n],
         estado=diff("--name-status"),
         diffstat=diff("--stat"),
-        diff=diff("--no-color"),
+        diff=redigir_chaves(bruto, chaves),
         binarios=_binarios(diff("--numstat", "-z")),
+        segredos=segredos_no_diff(bruto, chaves, reg.redator),
     )
     reg.gravar("diff.patch", ev.diff)
     reg.gravar("diffstat.txt", ev.diffstat)
@@ -1560,17 +1568,175 @@ def ficheiros_sensiveis(git: Git) -> list[str]:
             and caminho_sensivel(c)]
 
 
-def segredos_no_diff(diff: str, redator: Redator) -> list[str]:
-    """Ficheiros com linhas acrescentadas que parecem segredo. Um falso
-    positivo custa uma decisão humana; um verdadeiro não pode sair para o
-    Codex."""
+# Linhas de contexto que fazem de cada ficheiro alterado um hunk só, desde a
+# primeira linha de cada lado (ver chaves_no_diff).
+CONTEXTO_INTEIRO = 1_000_000
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _linhas_de_patch(diff: str):
+    """Cada linha de um patch do git como (ficheiro, linha, tipo, n.º antigo,
+    n.º novo). O ficheiro é o índice do `diff --git` a que a linha pertence;
+    o tipo é ` `, `+`, `-` ou `\\` dentro de um hunk, `@@` no início de um
+    hunk e `@` nos cabeçalhos; os números são os da linha em cada lado, onde
+    ela existe. São as contagens do `@@` que dizem que linhas são do hunk:
+    uma linha acrescentada que comece por `++ ` não é um cabeçalho `+++ `.
+    Um patch fora do formato é defeito do supervisor."""
+    ficheiro = -1
+    antigo = novo = faltam_antigo = faltam_novo = 0
+    for linha in diff.split("\n"):
+        tipo = linha[:1]
+        if faltam_antigo or faltam_novo:
+            if tipo == " " and faltam_antigo and faltam_novo:
+                yield ficheiro, linha, tipo, antigo, novo
+                antigo, faltam_antigo = antigo + 1, faltam_antigo - 1
+                novo, faltam_novo = novo + 1, faltam_novo - 1
+            elif tipo == "-" and faltam_antigo:
+                yield ficheiro, linha, tipo, antigo, None
+                antigo, faltam_antigo = antigo + 1, faltam_antigo - 1
+            elif tipo == "+" and faltam_novo:
+                yield ficheiro, linha, tipo, None, novo
+                novo, faltam_novo = novo + 1, faltam_novo - 1
+            elif tipo == "\\":
+                yield ficheiro, linha, tipo, None, None
+            else:
+                raise ErroInterno(f"diff fora do formato do git: {linha[:80]!r}")
+            continue
+        if tipo == "\\":  # `\ No newline at end of file` a seguir à última linha do hunk
+            yield ficheiro, linha, tipo, None, None
+            continue
+        hunk = _HUNK.match(linha) if ficheiro >= 0 else None
+        if hunk:
+            antigo, novo = int(hunk[1]), int(hunk[3])
+            faltam_antigo = 1 if hunk[2] is None else int(hunk[2])
+            faltam_novo = 1 if hunk[4] is None else int(hunk[4])
+            yield ficheiro, linha, "@@", antigo, novo
+            continue
+        if linha.startswith("diff --git "):
+            ficheiro += 1
+        yield ficheiro, linha, "@", None, None
+
+
+def _toca_em_chave(texto: str, aberta: bool) -> tuple[bool, bool]:
+    """Se a linha `texto` pertence a uma chave privada (`aberta`: havia uma
+    aberta antes dela), e se a chave fica aberta depois. O cabeçalho e o
+    terminador pertencem à chave."""
+    toca, pos = aberta, 0
+    while True:
+        if aberta:
+            fim = _FIM_CHAVE.search(texto, pos)
+            if fim is None:
+                return True, True
+            aberta, pos = False, fim.end()
+        else:
+            inicio = _INICIO_CHAVE.search(texto, pos)
+            if inicio is None:
+                return toca, False
+            toca, aberta, pos = True, True, inicio.end()
+
+
+@dataclass
+class ChavesNoFicheiro:
+    """As linhas de um ficheiro do diff que pertencem a uma chave privada."""
+    antigas: set[int] = field(default_factory=set)  # números do lado antigo
+    novas: set[int] = field(default_factory=set)    # e do lado novo
+    acrescentada: bool = False  # alguma linha acrescentada pertence a uma chave
+    hunks: int = 0
+    provado: bool = True  # um hunk só, desde a primeira linha de cada lado
+
+
+def chaves_no_diff(completo: str, diff: str) -> list[ChavesNoFicheiro]:
+    """Por ficheiro, as linhas que pertencem a uma chave privada: do
+    cabeçalho ao terminador, ou até ao fim do ficheiro numa chave truncada.
+
+    Olhar só para as linhas acrescentadas não chega: um corpo acrescentado a
+    uma chave cujo cabeçalho já estava na base, longe do hunk, ou o
+    terminador que fecha uma chave versionada não se reconhecem sozinhos.
+    `completo` é o diff com CONTEXTO_INTEIRO: um hunk por ficheiro, desde a
+    primeira linha de cada lado, por isso o cabeçalho aparece sempre antes
+    das linhas da sua chave. Uma linha acrescentada pertence também à chave
+    do lado antigo onde entra (tirar o cabeçalho não esconde o corpo que
+    fica). Um ficheiro com mais de um hunk, ou que não comece na primeira
+    linha, não prova nada: `provado` fica False. `diff` é o diff normal do
+    mesmo par, que tem de ter os mesmos ficheiros pela mesma ordem."""
+    ficheiros: list[ChavesNoFicheiro] = []
+    cabecalhos: list[str] = []
+    aberta_antiga = aberta_nova = False
+    for indice, linha, tipo, antigo, novo in _linhas_de_patch(completo):
+        if indice < 0:
+            continue
+        if indice == len(ficheiros):  # a linha `diff --git` de um ficheiro novo
+            ficheiros.append(ChavesNoFicheiro())
+            cabecalhos.append(linha)
+            aberta_antiga = aberta_nova = False
+        f = ficheiros[indice]
+        if tipo == "@@":
+            hunk = _HUNK.match(linha)
+            sem_antigo, sem_novo = hunk[2] == "0", hunk[4] == "0"  # ficheiro novo ou apagado
+            f.hunks += 1
+            f.provado = (f.provado and f.hunks == 1 and (antigo == 1 or sem_antigo)
+                         and (novo == 1 or sem_novo))
+        elif tipo == " ":
+            na_antiga, aberta_antiga = _toca_em_chave(linha[1:], aberta_antiga)
+            na_nova, aberta_nova = _toca_em_chave(linha[1:], aberta_nova)
+            if na_antiga or na_nova:
+                f.antigas.add(antigo)
+                f.novas.add(novo)
+        elif tipo == "-":
+            na_antiga, aberta_antiga = _toca_em_chave(linha[1:], aberta_antiga)
+            if na_antiga:
+                f.antigas.add(antigo)
+        elif tipo == "+":
+            no_meio = aberta_antiga
+            na_nova, aberta_nova = _toca_em_chave(linha[1:], aberta_nova)
+            if na_nova or no_meio:
+                f.novas.add(novo)
+                f.acrescentada = True
+    normais = [linha for _, linha, tipo, _, _ in _linhas_de_patch(diff)
+               if tipo == "@" and linha.startswith("diff --git ")]
+    if normais != cabecalhos:
+        raise ErroInterno("o diff normal e o de contexto inteiro não têm os mesmos ficheiros")
+    return ficheiros
+
+
+def redigir_chaves(diff: str, chaves: list[ChavesNoFicheiro]) -> str:
+    """O diff com o conteúdo de cada linha que pertence a uma chave privada
+    trocado por `<redigido>`, o prefixo mantido. As versionadas também: o
+    diff vai para o disco e para o Codex. Um ficheiro que não ficou provado
+    sai com todas as linhas dos hunks redigidas.
+
+    Num ficheiro com chaves, o `@@` perde também o texto que o git lhe põe
+    depois: é a primeira linha para trás que começa por letra (a "função"),
+    e uma linha de corpo de base64 serve."""
+    saida = []
+    for indice, linha, tipo, antigo, novo in _linhas_de_patch(diff):
+        if tipo in (" ", "-", "+", "@@"):
+            f = chaves[indice]
+            com_chaves = not f.provado or f.antigas or f.novas
+            if tipo == "@@" and com_chaves:
+                linha = _HUNK.match(linha).group(0)
+            elif tipo != "@@" and (not f.provado or antigo in f.antigas or novo in f.novas):
+                linha = tipo + REDIGIDO
+        saida.append(linha)
+    return "\n".join(saida)
+
+
+def segredos_no_diff(diff: str, chaves: list[ChavesNoFicheiro], redator: Redator) -> list[str]:
+    """Ficheiros com linhas acrescentadas que parecem segredo ou que
+    pertencem a uma chave privada (ver chaves_no_diff), no diff em bruto. Um
+    falso positivo custa uma decisão humana; um verdadeiro não pode sair
+    para o Codex."""
     achados: list[str] = []
     ficheiro = "?"
-    for linha in diff.splitlines():
-        if linha.startswith("+++ "):
+    for indice, linha, tipo, _antigo, novo in _linhas_de_patch(diff):
+        if tipo == "@" and linha.startswith("diff --git "):
+            ficheiro = "?"
+        elif tipo == "@" and linha.startswith("+++ "):
             ficheiro = linha[6:] if linha.startswith("+++ b/") else linha[4:]
-        elif linha.startswith("+") and redator.encontra(linha) and ficheiro not in achados:
-            achados.append(ficheiro)
+        elif tipo == "+" and ficheiro not in achados:
+            f = chaves[indice]
+            if not f.provado or novo in f.novas or redator.encontra(linha):
+                achados.append(ficheiro)
     return achados
 
 
@@ -2422,11 +2588,11 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
     for problema in d.testes.problemas:
         d.impor("HUMAN", f"testes por verificar — {problema}")
 
-    # O que não pode sair para o Codex: linhas com cara de segredo, ficheiros
-    # alterados com nome de segredo, e ficheiros sensíveis que o Claude ou os
-    # testes tenham deixado na worktree (ignorados não aparecem no diff, mas o
-    # reviewer lê o disco).
-    suspeitos = segredos_no_diff(d.evidencia.diff, reg.redator)
+    # O que não pode sair para o Codex: linhas acrescentadas com cara de
+    # segredo ou dentro de uma chave privada, ficheiros alterados com nome de
+    # segredo, e ficheiros sensíveis que o Claude ou os testes tenham deixado
+    # na worktree (ignorados não aparecem no diff, mas o reviewer lê o disco).
+    suspeitos = list(d.evidencia.segredos)
     suspeitos += [f for f in d.evidencia.ficheiros if caminho_sensivel(f) and f not in suspeitos]
     suspeitos += [f for f in ficheiros_sensiveis(ctx.git) if f not in suspeitos]
     if suspeitos:

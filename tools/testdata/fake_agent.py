@@ -116,6 +116,11 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
     if cenario == "cria-env":
         (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
         (aqui / ".env").write_text("SEGREDO=1\n", encoding="utf-8")
+    if cenario == "acrescenta":
+        # Acrescenta ao FAKE_ALVO (versionado) o conteúdo do ficheiro FAKE_ACRESCENTO.
+        alvo = aqui / os.environ["FAKE_ALVO"]
+        with open(alvo, "a", encoding="utf-8", newline="") as f:
+            f.write(Path(os.environ["FAKE_ACRESCENTO"]).read_text(encoding="utf-8"))
     segredo = segredo_na_resposta()
     if segredo:
         texto += "\n" + segredo
