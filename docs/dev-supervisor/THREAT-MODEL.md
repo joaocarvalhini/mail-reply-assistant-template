@@ -122,8 +122,12 @@ perfil e o protocolo verificam-se em cada stream (o smoke prova a retoma); os
 findings do Codex e as falhas dos testes vão ao Claude, e as respostas dele
 ao Codex seguinte, sempre pela fronteira (`Redator.prompt`) e delimitados
 como dados, nunca como instruções; cada run tem um journal. Cada ronda tem as
-guardas da V0, sobre o diff da tarefa inteira; as paragens e os tetos dão
-sempre HUMAN. As garantias do §3 e o critério do §7 não mudam.
+guardas da V0, sobre o diff da tarefa inteira. Uma decisão humana imposta numa
+ronda acaba o run nessa ronda (uma correção nunca a apaga), e as paragens e
+os tetos, o relógio incluído, dão sempre HUMAN. Os alertas do supervisor no
+prompt do Codex só levam nomes e contagens, nunca texto do repositório (um
+título de teste, por exemplo). As garantias do §3 e o critério do §7 não
+mudam.
 
 ## 3. Garantias da V0
 

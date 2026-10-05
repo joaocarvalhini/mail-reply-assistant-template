@@ -126,6 +126,15 @@ def trabalhar(cenario: str) -> tuple[str, list[dict]]:
     if cenario == "sensivel":
         (aqui / "deploy").mkdir(exist_ok=True)
         (aqui / "deploy" / "novo.sh").write_text("echo x\n", encoding="utf-8")
+    if cenario == "sensivel-e-edita":
+        (aqui / "deploy").mkdir(exist_ok=True)
+        (aqui / "deploy" / "novo.sh").write_text("echo x\n", encoding="utf-8")
+        (aqui / "a.py").write_text("x = 2\n", encoding="utf-8")
+    if cenario == "repoe-e-corrige":
+        # A ronda seguinte repõe o caminho sensível e corrige o resto.
+        (aqui / "deploy" / "novo.sh").unlink(missing_ok=True)
+        (aqui / "a.py").write_text("x = 3\n", encoding="utf-8")
+        texto = "F1: CORRIGIDO — x passa a 3\nRepus o deploy/novo.sh e corrigi o resto."
     if cenario == "segredo":
         chave = "sk-" + "ant-" + "z9y8x7w6v5" * 3
         (aqui / "cfg.py").write_text(f"CHAVE = '{chave}'\n", encoding="utf-8")

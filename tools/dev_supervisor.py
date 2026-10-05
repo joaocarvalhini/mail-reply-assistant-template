@@ -2534,10 +2534,15 @@ def testes_retirados(diff: str) -> list[str]:
         if tipo == "+" and _TESTE_DESATIVADO.search(linha) and ficheiro not in desativados:
             desativados.append(ficheiro)
     alertas = []
-    tirados = sorted(f"{f}::{n}" for f, nomes in removidos.items()
-                     for n in nomes - acrescentados.get(f, set()))
+    # Só o ficheiro e quantos: um título de teste é texto do repositório e não
+    # entra nos alertas do supervisor (o reviewer lê-o no diff, como dado).
+    tirados = sorted((f, len(nomes - acrescentados.get(f, set())))
+                     for f, nomes in removidos.items())
+    tirados = [(f, n) for f, n in tirados if n]
     if tirados:
-        alertas.append("o diff tira testes que já existiam: " + ", ".join(tirados[:10]))
+        alertas.append("o diff tira testes que já existiam em "
+                       + ", ".join(f"{f} ({n})" for f, n in tirados[:10])
+                       + "; os nomes estão no diff")
     if desativados:
         alertas.append("o diff desativa testes (skip, expectedFailure, xfail) em "
                        + ", ".join(desativados[:10]))
@@ -3377,6 +3382,11 @@ class Desfecho:
     def impor(self, decisao: str, motivo: str) -> None:
         self.imposicoes.append((decisao, motivo))
 
+    def ha_humano(self) -> bool:
+        """Se a ronda já impôs uma decisão humana: essa nunca se apaga numa
+        correção, e o run acaba na ronda."""
+        return any(decisao == "HUMAN" for decisao, _ in self.imposicoes)
+
     def nova_ronda(self) -> None:
         """Recomeça o que é da ronda: as imposições, os testes e a revisão."""
         self.imposicoes, self.testes, self.revisao, self.codex_motivo = [], None, None, ""
@@ -3905,8 +3915,16 @@ def paragem_antecipada(d: Desfecho) -> str | None:
 
 def orcamento_esgotado(d: Desfecho) -> str | None:
     """Os tetos da tarefa (roadmap V1): invocações do Claude e relógio."""
+    return invocacoes_esgotadas(d) or tempo_esgotado(d)
+
+
+def invocacoes_esgotadas(d: Desfecho) -> str | None:
     if d.invocacoes_claude >= MAX_INVOCACOES_CLAUDE:
         return f"o Claude já correu {d.invocacoes_claude} vezes, o limite por tarefa"
+    return None
+
+
+def tempo_esgotado(d: Desfecho) -> str | None:
     if time.monotonic() - d.inicio >= ORCAMENTO_SEGUNDOS:
         return f"a tarefa passou os {ORCAMENTO_SEGUNDOS // 60} min de orçamento"
     return None
@@ -3988,6 +4006,11 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         desfecho = _ronda(ctx, reg, d, ronda, motivo, pedido, resultados_baseline, antes)
         d.rondas.append(_resumo_da_ronda(d, ronda, motivo))
         if desfecho == "fim":
+            # O relógio também conta numa ronda que acaba: passado o
+            # orçamento, a decisão é humana, mesmo com uma review APPROVE.
+            limite = tempo_esgotado(d)
+            if limite:
+                d.impor("HUMAN", limite)
             return
         if desfecho == "testes":
             limite = orcamento_esgotado(d) or testes_sem_convergir(d)
@@ -4013,7 +4036,8 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
     """Uma ronda: o Claude, as guardas da V0, os testes e, se nada o impedir,
     o Codex. Devolve `testes` (falhas novas: volta ao Claude sem o Codex),
     `revisao` (o Codex pediu correções, numa review válida e sem mais nada a
-    impedir) ou `fim` (a decisão está tomada)."""
+    impedir) ou `fim` (a decisão está tomada). Uma ronda com uma decisão
+    humana imposta acaba sempre em `fim`: uma correção nunca a apaga."""
     diario(reg, d, "IMPLEMENTING" if ronda == 1 else "REVISING", motivo=motivo)
     sessao = d.claude.sessao if d.claude is not None else None
     d.claude = fase_claude(ctx, reg, ronda, pedido, sessao)
@@ -4087,13 +4111,16 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
         d.impor("HUMAN", "os testes alteraram " + " e ".join(o_que) + "; nada foi revisto")
         d.codex_motivo = "os testes alteraram o estado"
         return "fim"
+    for problema in d.testes.problemas:
+        d.impor("HUMAN", f"testes por verificar — {problema}")
     if d.testes.novas:
         total = sum(len(f) for f in d.testes.novas.values())
         d.impor("REVISE", f"{total} falhas novas nos testes ({', '.join(d.testes.novas)})")
+        if d.ha_humano():
+            d.codex_motivo = "falhas novas nos testes, com uma decisão humana já imposta"
+            return "fim"
         d.codex_motivo = "falhas novas nos testes: voltam ao Claude sem o Codex"
         return "testes"
-    for problema in d.testes.problemas:
-        d.impor("HUMAN", f"testes por verificar — {problema}")
 
     # O que não pode sair para o Codex: linhas acrescentadas com cara de
     # segredo ou dentro de uma chave privada, ficheiros alterados com nome de
@@ -4124,9 +4151,10 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
         d.impor("HUMAN", f"o Git mudou durante a review ({', '.join(mexidas)})")
     # Outra ronda só com uma review REVISE válida e coerente, sem nada que a
     # própria review tenha levantado (falha, protocolo, diff truncado, árvore
-    # ou Git mexidos, incoerência).
+    # ou Git mexidos, incoerência) e sem uma decisão humana já imposta nesta
+    # ronda (um caminho sensível, testes por verificar).
     if (d.revisao is not None and d.revisao.decisao == "REVISE"
-            and len(d.imposicoes) == imposicoes_antes):
+            and len(d.imposicoes) == imposicoes_antes and not d.ha_humano()):
         return "revisao"
     return "fim"
 
@@ -4250,7 +4278,7 @@ def fumo(ctx: Contexto) -> int:
         # A retoma das rondas (V1): a mesma sessão, com as mesmas flags. O
         # perfil e o protocolo provam-se outra vez no stream novo, e a sessão
         # lembra-se do que fez.
-        if c.sessao is not None and _SESSAO.fullmatch(c.sessao):
+        if c.ok and not auditar_claude(c) and c.sessao is not None and _SESSAO.fullmatch(c.sessao):
             c2 = correr_claude(ctx, reg, argv_claude(ctx, definicoes, f"mra-supervisor {reg.id}",
                                                      sessao=c.sessao),
                                ctx.redator.prompt(PROMPT_SMOKE_RETOMA), timeout=600,
@@ -4261,7 +4289,8 @@ def fumo(ctx: Contexto) -> int:
                       "; ".join(falhas) or c2.texto[:200])
         else:
             verificar("a retoma restrita da sessão (V1): mesmo perfil, a sessão lembra-se",
-                      False, "o Claude não devolveu um session_id que se possa retomar")
+                      False, "a primeira sessão não acabou íntegra, no protocolo e no perfil, "
+                             "com um session_id que se possa retomar: não se retoma")
 
         esquema = reg.gravar_json("review.schema.json", ESQUEMA_REVISAO)
         canario = ctx.raiz / CANARIO
