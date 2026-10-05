@@ -7,11 +7,14 @@
 #   .\tools\dev-supervisor.ps1 -Smoke
 #
 # Corre a partir da raiz de uma worktree dedicada. Este ficheiro só entrega a
-# tarefa ao Python: escreve-a num ficheiro UTF-8 temporário em vez de a passar
-# como argumento, porque o PowerShell 5.1 parte aspas dentro de argumentos de
-# programas nativos e troca acentos por '?' num pipe. Guardas, agentes, testes
-# e relatório vivem em dev_supervisor.py, que se testa com o unittest do
-# repositório.
+# tarefa ao Python, e nunca a escreve em disco: vai pelo stdin do processo, em
+# memória e em UTF-8 (--tarefa-stdin). Não vai como argumento, porque o
+# PowerShell 5.1 parte aspas dentro de argumentos de programas nativos, nem
+# por um pipe do PowerShell (`$Tarefa | & python ...`): com um pipe, o
+# PowerShell mata o Python ao primeiro Ctrl+C, a meio da limpeza (o trinco
+# ficava órfão e o relatório por escrever); sem pipe, espera por ele, como
+# aqui. Guardas, agentes, testes e relatório vivem em dev_supervisor.py, que
+# se testa com o unittest do repositório.
 #
 # Códigos de saída: 0 APPROVE, 10 REVISE, 20 HUMAN, 30 ABORT, 130 cancelado.
 
@@ -47,34 +50,59 @@ if (Test-Path $venv) {
     $python = $comando.Source
 }
 
-$argumentos = @((Join-Path $PSScriptRoot "dev_supervisor.py"))
-$temporario = $null
-try {
-    if ($Smoke) {
-        $argumentos += "--smoke"
-    } elseif ($FicheiroTarefa) {
-        $argumentos += @("--ficheiro-tarefa", (Resolve-Path $FicheiroTarefa).Path)
-    } elseif ($Tarefa) {
-        $temporario = [System.IO.Path]::GetTempFileName()
-        [System.IO.File]::WriteAllText($temporario, $Tarefa, (New-Object System.Text.UTF8Encoding $false))
-        $argumentos += @("--ficheiro-tarefa", $temporario)
-    } else {
-        Write-Host 'Uso: .\tools\dev-supervisor.ps1 "Descricao da tarefa"   (ou -FicheiroTarefa, -Smoke)'
-        exit 2
+# Um argumento para a linha de comando de um processo Windows (as regras do
+# CommandLineToArgvW). Nenhum argumento legítimo leva aspas: caminhos e
+# nomes de modelo não as têm, e a tarefa nunca vai por aqui.
+function Citar([string]$Argumento) {
+    if ($Argumento.Contains('"')) {
+        throw "Argumento com aspas recusado: $Argumento"
     }
-    if ($DryRun) { $argumentos += "--dry-run" }
-    if ($Complexa) { $argumentos += "--complexa" }
-    if ($ModeloClaude) { $argumentos += @("--modelo-claude", $ModeloClaude) }
-    if ($EsforcoClaude) { $argumentos += @("--esforco-claude", $EsforcoClaude) }
-    if ($ModeloCodex) { $argumentos += @("--modelo-codex", $ModeloCodex) }
-    if ($EsforcoCodex) { $argumentos += @("--esforco-codex", $EsforcoCodex) }
-    if ($TimeoutClaude) { $argumentos += @("--timeout-claude", $TimeoutClaude) }
-
-    # Sem mexer no ambiente (nem PYTHONUTF8): as suites que o supervisor corre
-    # herdam-no e têm de correr como correriam à mão.
-    & $python @argumentos
-    $codigo = $LASTEXITCODE
-} finally {
-    if ($temporario) { Remove-Item -LiteralPath $temporario -Force -ErrorAction SilentlyContinue }
+    if ($Argumento -eq "" -or $Argumento -match '\s') {
+        return '"' + ($Argumento -replace '(\\+)$', '$1$1') + '"'
+    }
+    return $Argumento
 }
-exit $codigo
+
+$argumentos = @((Join-Path $PSScriptRoot "dev_supervisor.py"))
+$entrada = $null
+if ($Smoke) {
+    $argumentos += "--smoke"
+} elseif ($FicheiroTarefa) {
+    $argumentos += @("--ficheiro-tarefa", (Resolve-Path $FicheiroTarefa).Path)
+} elseif ($Tarefa) {
+    $argumentos += "--tarefa-stdin"
+    $entrada = $Tarefa
+} else {
+    Write-Host 'Uso: .\tools\dev-supervisor.ps1 "Descricao da tarefa"   (ou -FicheiroTarefa, -Smoke)'
+    exit 2
+}
+if ($DryRun) { $argumentos += "--dry-run" }
+if ($Complexa) { $argumentos += "--complexa" }
+if ($ModeloClaude) { $argumentos += @("--modelo-claude", $ModeloClaude) }
+if ($EsforcoClaude) { $argumentos += @("--esforco-claude", $EsforcoClaude) }
+if ($ModeloCodex) { $argumentos += @("--modelo-codex", $ModeloCodex) }
+if ($EsforcoCodex) { $argumentos += @("--esforco-codex", $EsforcoCodex) }
+if ($TimeoutClaude) { $argumentos += @("--timeout-claude", $TimeoutClaude) }
+
+# Sem mexer no ambiente (nem PYTHONUTF8): as suites que o supervisor corre
+# herdam-no e têm de correr como correriam à mão. O stdout e o stderr ficam
+# na consola, como com o operador &: o Python vê um terminal.
+$info = New-Object System.Diagnostics.ProcessStartInfo
+$info.FileName = $python
+$info.Arguments = ($argumentos | ForEach-Object { Citar ([string]$_) }) -join " "
+$info.UseShellExecute = $false
+$info.RedirectStandardInput = ($null -ne $entrada)
+$processo = [System.Diagnostics.Process]::Start($info)
+try {
+    if ($null -ne $entrada) {
+        $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($entrada)
+        $processo.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $processo.StandardInput.Close()
+    }
+    $processo.WaitForExit()
+} finally {
+    # Um Ctrl+C chega também ao Python, que mata os filhos, fecha o run e
+    # sai: espera-se por ele, para a consola não voltar a meio da limpeza.
+    if (-not $processo.HasExited) { $processo.WaitForExit() }
+}
+exit $processo.ExitCode

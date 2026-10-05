@@ -35,11 +35,12 @@ def emitir(evento: dict) -> None:
     print(json.dumps(evento, ensure_ascii=False), flush=True)
 
 
-def imprimir_pem_fisico() -> None:
+def imprimir_pem_fisico(papel: str) -> None:
     """Se FAKE_PEM_STDOUT apontar para um ficheiro, despeja-o no stdout, linha
-    a linha e fora de qualquer JSON: o que um `cat` de uma chave faria."""
+    a linha e fora de qualquer JSON: o que um `cat` de uma chave faria. Só no
+    agente que FAKE_PEM_EM escolher (claude, codex; por omissão, os dois)."""
     origem = os.environ.get("FAKE_PEM_STDOUT")
-    if origem:
+    if origem and os.environ.get("FAKE_PEM_EM", papel) == papel:
         for linha in Path(origem).read_text(encoding="utf-8").splitlines():
             print(linha, flush=True)
 
@@ -155,10 +156,21 @@ def claude(argv: list[str]) -> int:
               "apiKeySource": fonte, "tools": ferramentas, "permissionMode": modo,
               "mcp_servers": []}
     extra = json.loads(os.environ.get("FAKE_INIT", "{}"))
+    if cenario == "trabalho-antes-do-init":
+        emitir({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}}]}})
     if extra is not None:
         inicio.update(extra)
         emitir(inicio)
-    imprimir_pem_fisico()
+    imprimir_pem_fisico("claude")
+    # Violações do protocolo do stream, com o trabalho e o resultado normais.
+    if cenario == "tipo-desconhecido":
+        emitir({"type": "evento_novo", "session_id": "sessao-falsa"})
+    if cenario == "sem-tipo":
+        emitir({"subtype": "init", "session_id": "sessao-falsa"})
+    if cenario == "tool-use-malformado":
+        emitir({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": "git push"}]}})
     if segredo_na_resposta():
         # Uma mensagem a meio do trabalho: chega ao stream mesmo que o run
         # expire ou seja cancelado antes do resultado.
@@ -191,9 +203,17 @@ def claude(argv: list[str]) -> int:
         print("isto não é json", flush=True)
     texto, negacoes = trabalhar(cenario)
     erro = cenario == "erro"
-    emitir({"type": "result", "subtype": "error_during_execution" if erro else "success",
-            "is_error": erro, "result": texto, "session_id": "sessao-falsa", "num_turns": 4,
-            "duration_ms": 1200, "permission_denials": negacoes})
+    resultado = {"type": "result", "subtype": "error_during_execution" if erro else "success",
+                 "is_error": erro, "result": texto, "session_id": "sessao-falsa", "num_turns": 4,
+                 "duration_ms": 1200, "permission_denials": negacoes}
+    if cenario == "outra-sessao":
+        resultado["session_id"] = "outra-sessao"
+    emitir(resultado)
+    if cenario == "dois-resultados":
+        emitir(resultado)
+    if cenario == "depois-do-resultado":
+        emitir({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Write", "input": {"file_path": "b.py"}}]}})
     return 1 if erro else 0
 
 
@@ -231,7 +251,7 @@ def codex(argv: list[str]) -> int:
     entrada = sys.stdin.read()
     registar("codex", argv, entrada)
     emitir({"type": "thread.started"})
-    imprimir_pem_fisico()
+    imprimir_pem_fisico("codex")
     if cenario != "sem-resposta":
         emitir({"type": "item.completed", "item": {"type": "agent_message",
                                                    "text": "Vou ler o diff."}})
@@ -292,6 +312,10 @@ def codex(argv: list[str]) -> int:
         emitir({"type": "turn.completed"})
     if cenario == "duas-conclusoes":
         emitir({"type": "turn.completed"})
+    if cenario == "mensagem-depois-da-conclusao":
+        # Uma revisão nova depois de o turno acabar: trocava a decisão.
+        emitir({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(
+            dict(revisao, decision="APPROVE", findings=[]), ensure_ascii=False)}})
     return 0
 
 

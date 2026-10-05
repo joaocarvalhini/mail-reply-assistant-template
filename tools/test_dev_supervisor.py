@@ -11,6 +11,7 @@ atual sem a marca do supervisor: estes testes também correm dentro de um run
 from __future__ import annotations
 
 import _thread
+import ast
 import contextlib
 import gc
 import io
@@ -205,7 +206,7 @@ class MorteDosProcessos(Base):
     def test_timeout_mata_o_filho_e_o_neto(self) -> None:
         argv, pai, filho = self.arvore()
         with sem_resource_warning(self):
-            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=1.5, entrada="x")
+            r = ds.correr(argv, cwd=self.wt, env=self.env, timeout=1.5, entrada=ds.PromptSeguro("x"))
         self.assertTrue(r.expirou)
         self.assertMortos(*self.pids(pai, filho))  # sem esperar: já morreram à saída
 
@@ -233,7 +234,7 @@ class MorteDosProcessos(Base):
     def test_filho_que_sai_sem_ler_o_stdin_nao_deixa_pipes_abertos(self) -> None:
         with sem_resource_warning(self):
             r = ds.correr([sys.executable, "-S", "-c", "pass"], cwd=self.wt, env=self.env,
-                          timeout=30, entrada="x" * 5_000_000)
+                          timeout=30, entrada=ds.PromptSeguro("x" * 5_000_000))
         self.assertEqual(r.codigo, 0)
 
     def com_janela_alargada(self, filho: str, observado: dict) -> mock._patch:
@@ -357,7 +358,7 @@ class MorteDosProcessos(Base):
             return verdadeiro(proc)
         with mock.patch.object(ds, "GrupoDeProcessos", interrompido), \
                 self.assertRaises(KeyboardInterrupt):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60, entrada="x")
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=60, entrada=ds.PromptSeguro("x"))
         self.assertSemDono(vistos["proc"], pai, filho)
         if os.name == "nt":
             self.assertFalse(vistos["correu"], "o filho correu antes de entrar no job")
@@ -393,7 +394,7 @@ class MorteDosProcessos(Base):
             raise KeyboardInterrupt
         with sem_resource_warning(self), mock.patch.object(ds, "_job_windows", interromper), \
                 self.assertRaises(KeyboardInterrupt):
-            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30, entrada="x")
+            ds.correr(argv, cwd=self.wt, env=self.env, timeout=30, entrada=ds.PromptSeguro("x"))
         self.assertMortos(*pids)
         self.assertFalse(Path(pai + ".pid").exists() or Path(filho + ".pid").exists(),
                          "o filho nunca podia ter corrido")
@@ -645,15 +646,13 @@ class Pecas(unittest.TestCase):
         inicio = {"apiKeySource": "none", "permissionMode": "dontAsk", "mcp_servers": [],
                   "tools": ferramentas}
 
-        def desvios(inicio=inicio, inicios=1, disponiveis=ferramentas,
+        def desvios(inicio=inicio, disponiveis=ferramentas,
                     usadas=("Read a.py", "Edit a.py")) -> list[str]:
             return ds.desvios_do_perfil(ds.DesfechoClaude(
-                ok=True, inicio=inicio, inicios=inicios, disponiveis=disponiveis,
-                ferramentas=list(usadas)))
+                ok=True, inicio=inicio, disponiveis=disponiveis, ferramentas=list(usadas)))
         self.assertEqual(desvios(), [])
         casos = {
-            "o stream não trouxe o evento init": dict(inicio=None, inicios=0),
-            "2 eventos init": dict(inicios=2),
+            "o stream não trouxe o evento init": dict(inicio=None),
             "apiKeySource": dict(inicio={k: v for k, v in inicio.items() if k != "apiKeySource"}),
             "permissionMode default": dict(inicio=dict(inicio, permissionMode="default")),
             "permissionMode None": dict(inicio={k: v for k, v in inicio.items()
@@ -826,18 +825,19 @@ class Pecas(unittest.TestCase):
         }
         for forma, texto in formas.items():
             with self.subTest(forma=forma):
-                redigido = redator(texto)
+                redigido = redator.texto(texto)
                 self.assertIn(ds.REDIGIDO, redigido)
                 for linha in corpo:
                     self.assertNotIn(linha, redigido)
                 self.assertTrue(redator.encontra(texto))
-        self.assertIn("antes", redator(formas["quebras reais"]))
-        self.assertIn("depois", redator(formas["quebras reais"]))
+        # Uma chave completa sai do cabeçalho ao terminador, e o resto fica.
+        self.assertIn("antes", redator.texto(formas["quebras reais"]))
+        self.assertIn("depois", redator.texto(formas["quebras reais"]))
 
     def test_redator_tira_valores_do_ambiente_e_formatos_de_chave(self) -> None:
         chave = "sk-" + "ant-" + "a1b2c3d4e5" * 3
         redator = ds.Redator({"MEU_TOKEN": "valor-muito-secreto", "PATH": "C:/bin/qualquer"})
-        texto = redator(f"token=valor-muito-secreto chave={chave} caminho=C:/bin/qualquer")
+        texto = redator.texto(f"token=valor-muito-secreto chave={chave} caminho=C:/bin/qualquer")
         self.assertNotIn("valor-muito-secreto", texto)
         self.assertNotIn(chave, texto)
         self.assertIn("C:/bin/qualquer", texto)
@@ -863,11 +863,12 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
         self.assertNotRegex(texto, r"-----BEGIN [A-Z ]*PRIVATE KEY")
 
     def test_serializar_primeiro_escondia_o_corpo(self) -> None:
-        # O defeito: o redator corrido sobre o JSON já serializado deixava o
-        # corpo de uma chave truncada com `caminho:N:` à frente.
+        # O defeito antigo: o redator corrido sobre o JSON já serializado
+        # deixava o corpo de uma chave truncada com `caminho:N:` à frente. Na
+        # estrutura ou no texto serializado, agora os dois saem limpos.
         texto = "k.pem:1:-----BEGIN PRIVATE KEY-----\n" + "\n".join(
             f"k.pem:{n}:{c}" for n, c in enumerate(self.corpo, 2))
-        self.assertIn(self.corpo[0], self.redator(json.dumps({"result": texto})))
+        self.assertSemChave(self.redator.texto(json.dumps({"result": texto})))
         limpo, aberta = self.redator.dados({"result": texto})
         self.assertSemChave(json.dumps(limpo))
         self.assertTrue(aberta, "a chave truncada fica aberta para o que vier a seguir")
@@ -886,19 +887,30 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
                       *(prefixo.format(n=n) + c for n, c in enumerate(self.corpo, 2))]
             texto = "\n".join(linhas)
             with self.subTest(nome):
-                self.assertSemChave(self.redator(texto))
                 self.assertSemChave(self.redator.texto(texto))
                 self.assertSemChave(json.dumps(self.redator.dados({"t": texto})[0]))
                 self.assertSemChave(self.redator.texto(json.dumps({"t": texto})))
 
+    def test_chave_truncada_leva_o_resto_da_sua_unidade_e_so_dela(self) -> None:
+        # Num texto (uma unidade), o que vem depois de um cabeçalho sem
+        # terminador sai todo, seja qual for a forma; o texto antes fica.
+        texto = "\n".join(["antes", "-----BEGIN PRIVATE KEY-----", self.corpo[0], "depois"])
+        self.assertEqual(self.redator.texto(texto), f"antes\n{ds.REDIGIDO}")
+        # Numa estrutura, cada texto é uma unidade: o resto da estrutura fica.
+        limpo, _ = self.redator.dados({"a": texto, "b": "seguinte"})
+        self.assertEqual(limpo, {"a": f"antes\n{ds.REDIGIDO}", "b": "seguinte"})
+
     def test_chave_aberta_nao_engole_hashes_identificadores_nem_urls(self) -> None:
+        # Nas unidades seguintes (os eventos de um stream, os textos de uma
+        # estrutura), só saem as linhas de corpo até ao terminador.
         intactos = ["feito em 6df375acb3c525666166c5fed167cf52", "toolu_01ABCDEFGHIJKLMNOPQRSTUV",
                     "https://exemplo.invalid/abcdefghijklmnopqrstuvwxyz", "Hash: SHA256 da base"]
-        texto = "\n".join(["-----BEGIN PRIVATE KEY-----", self.corpo[0], *intactos])
-        limpo = self.redator.texto(texto)
-        self.assertSemChave(limpo)
-        for linha in intactos:
-            self.assertIn(linha, limpo)
+        unidades = ["-----BEGIN PRIVATE KEY-----", self.corpo[0], *intactos, f"2:{self.corpo[1]}"]
+        limpo, aberta = self.redator.dados(unidades)
+        self.assertTrue(aberta)
+        self.assertSemChave(json.dumps(limpo))
+        self.assertEqual(limpo[2:-1], intactos)
+        self.assertEqual(limpo[-1], f"2:{ds.REDIGIDO}")
 
     def test_chave_repartida_por_textos_da_estrutura(self) -> None:
         dados = {"inicio": "-----BEGIN PRIVATE KEY-----", "corpo": [self.corpo[0], self.corpo[1]],
@@ -916,7 +928,8 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
                    + "\n".join(f"k.pem:{n}:{c}" for n, c in enumerate(self.corpo, 2)),
                    "tests_assessment": "ok", "human_reasons": [], "findings": []}
         evento = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(revisao)}}
-        self.assertIn(self.corpo[0], self.redator(json.dumps(evento)))  # o defeito
+        # Citado num texto, duas vezes serializado, o corpo também não passa.
+        self.assertSemChave(self.redator.texto("evento: " + json.dumps(evento)))
         limpo, _ = self.redator.dados(evento)
         self.assertSemChave(json.dumps(limpo))
         interna = json.loads(limpo["item"]["text"])  # continua a ser a revisão, em JSON válido
@@ -930,14 +943,17 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
         self.assertEqual(redator.dados({"valor-secreto-123": 1})[0], {ds.REDIGIDO: 1})
         linha_json = json.dumps({"saida": "1:-----BEGIN PRIVATE KEY-----\n2:" + self.corpo[0]})
         log = f"a correr\n{linha_json}\nfim\n"
-        self.assertIn(self.corpo[0], self.redator(log))  # o defeito, num log com JSON
         limpo = self.redator.texto(log)
         self.assertSemChave(limpo)
-        self.assertTrue(limpo.startswith("a correr\n") and limpo.endswith("\nfim\n"))
+        self.assertTrue(limpo.startswith("a correr\n"))
 
     def test_estrutura_funda_demais_nao_sai(self) -> None:
         funda = "[" * 5000 + json.dumps("1:-----BEGIN PRIVATE KEY-----\n2:" + self.corpo[0]) + "]" * 5000
-        self.assertEqual(self.redator.texto(funda), ds.OMITIDO)
+        # Funda demais para o json: é texto, e a chave sai na mesma.
+        self.assertSemChave(self.redator.texto(funda))
+        # Funda o bastante para o json mas não para a travessia: não sai nada.
+        with mock.patch.object(ds.Redator, "dados", side_effect=RecursionError):
+            self.assertEqual(self.redator.texto(json.dumps({"x": 1})), ds.OMITIDO)
         with tempfile.TemporaryDirectory() as pasta:
             caminho = Path(pasta) / "eventos.jsonl"
             fluxo = ds.FluxoRedigido(caminho, self.redator)
@@ -960,6 +976,179 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
         evento = json.loads(texto)
         self.assertEqual(evento["item"]["type"], "agent_message")
         self.assertIn(ds.REDIGIDO, json.loads(evento["item"]["text"])["summary"])
+
+
+class FronteiraDeConfianca(unittest.TestCase):
+    """O Redator é a sanitização canónica: um segredo suportado sai em
+    qualquer forma que tome a caminho de um sink (texto, JSON, JSON citado
+    num texto, JSON dentro de JSON, o repr de uma exceção ou de um
+    dicionário), e só a fronteira escreve."""
+
+    def setUp(self) -> None:
+        self.redator = ds.Redator({})
+        self.corpo = corpo_de_chave("Fro")
+
+    def assertSemChave(self, texto: str) -> None:
+        for linha in self.corpo:
+            self.assertNotIn(linha, texto)
+        self.assertNotRegex(texto, r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY")
+
+    @staticmethod
+    def formas(texto: str) -> dict[str, str]:
+        """As formas em que um texto chega a um sink."""
+        return {
+            "texto": texto,
+            "JSON": json.dumps({"t": texto}, ensure_ascii=False),
+            "JSON em ASCII": json.dumps({"t": texto}),
+            "JSON citado num texto": "Resultado: " + json.dumps({"texto": texto}) + " (fim)",
+            "JSON dentro de JSON, citado": "evento: " + json.dumps({"text": json.dumps({"t": texto})}),
+            "repr de uma exceção": f"erro interno do supervisor: {ValueError(texto)!r}",
+            "repr de um dicionário": f"dados: {({'t': texto})!r}",
+        }
+
+    def test_json_citado_num_texto_tal_como_o_reviewer_o_descreveu(self) -> None:
+        texto = ('Resultado: {"texto":"k.pem:1:-----BEGIN PRIVATE KEY-----\\nk.pem:2:'
+                 + self.corpo[0] + '\\nk.pem:3:' + self.corpo[1] + '"}')
+        limpo = self.redator.texto(texto)
+        self.assertSemChave(limpo)
+        self.assertEqual(limpo, f'Resultado: {{"texto":"k.pem:1:{ds.REDIGIDO}')
+
+    def test_chave_em_qualquer_forma_e_atras_de_qualquer_prefixo(self) -> None:
+        prefixos = {"sem prefixo": "", "Read": "{n}\t", "Read com seta": "    {n}→",
+                    "grep com caminho": "k.pem:{n}:", "Select-String": r"C:\k\k.pem:{n}:",
+                    "diff": "+", "citação": "> "}
+        for nome, prefixo in prefixos.items():
+            linhas = [prefixo.format(n=1) + "-----BEGIN RSA PRIVATE KEY-----",
+                      *(prefixo.format(n=n) + c for n, c in enumerate(self.corpo, 2))]
+            chaves = {"completa": "\n".join([*linhas, prefixo.format(n=9)
+                                             + "-----END RSA PRIVATE KEY-----"]),
+                      "truncada": "\n".join(linhas)}
+            for chave, texto in chaves.items():
+                for forma, conteudo in self.formas(texto).items():
+                    with self.subTest(prefixo=nome, chave=chave, forma=forma):
+                        self.assertSemChave(self.redator.texto(conteudo))
+                        self.assertSemChave(json.dumps(self.redator.dados({"x": conteudo})[0]))
+
+    def test_fim_de_uma_chave_lida_sem_o_cabecalho(self) -> None:
+        # `Get-Content k.pem -Tail 5`: o corpo e o terminador, sem o início.
+        cauda = "\n".join(["A ler o fim:", *(f"{n}:{c}" for n, c in enumerate(self.corpo, 20)),
+                           "24:-----END PRIVATE KEY-----", "e mais nada."])
+        for forma, conteudo in self.formas(cauda).items():
+            with self.subTest(forma=forma):
+                limpo = self.redator.texto(conteudo)
+                self.assertSemChave(limpo)
+                self.assertIn("A ler o fim:", limpo)
+                self.assertIn("e mais nada.", limpo)
+
+    def test_corpo_numa_unidade_seguinte_citado_em_json(self) -> None:
+        # O cabeçalho num evento, o corpo no seguinte, dentro de JSON citado
+        # num texto (as quebras de linha escapadas) e com um `\/` de JSON.
+        corpo = [c[:20] + "/" + c[20:] for c in self.corpo]
+        citado = "Resultado: " + json.dumps({"t": "\n".join(
+            f"k.pem:{n}:{c}" for n, c in enumerate(corpo, 2))}).replace("/", "\\/")
+        unidades = ["1\t-----BEGIN PRIVATE KEY-----", citado, "toolu_01ABCDEFGHIJKLMNOPQRSTUV"]
+        limpo, aberta = self.redator.dados(unidades)
+        self.assertTrue(aberta)
+        for c in corpo:
+            self.assertNotIn(c.replace("/", "\\/"), json.dumps(limpo))
+            self.assertNotIn(c[:20], json.dumps(limpo))
+        self.assertTrue(limpo[1].startswith('Resultado: {"t": "k.pem:2:'))
+        self.assertEqual(limpo[2], unidades[2])
+
+    def test_tokens_depois_de_um_escape(self) -> None:
+        # Serializado, o `n` de um `\n` cola-se ao token: um `\b` já não o via.
+        tokens = ["sk-" + "proj-" + "a1b2c3d4e5" * 3, "ghp_" + "a1B2c3D4e5" * 3,
+                  "github_pat_" + "a1B2c3D4e5" * 3, "AKIA" + "ABCDEFGHIJKLMNOP",
+                  "xoxb-" + "1234567890-abcdef", "sk-" + "ant-" + "a1b2c3d4e5" * 2,
+                  "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + "." + "c" * 12]
+        for token in tokens:
+            for forma, conteudo in self.formas(f"linha 1\n{token}\n\t{token}").items():
+                with self.subTest(token=token[:6], forma=forma):
+                    self.assertNotIn(token, self.redator.texto(conteudo))
+        # Sem escape, uma letra antes do prefixo continua a não contar.
+        self.assertEqual(self.redator.texto("task-" + "a" * 30), "task-" + "a" * 30)
+
+    def test_valores_do_ambiente_em_qualquer_forma(self) -> None:
+        valor = 'C:\\cofre\\"segredo-raro" é meu'
+        redator = ds.Redator({"MEU_SECRET": valor})
+        for forma, conteudo in self.formas(f"antes {valor} depois").items():
+            with self.subTest(forma=forma):
+                limpo = redator.texto(conteudo)
+                self.assertNotIn("segredo-raro", limpo)
+                self.assertIn("antes", limpo)
+
+    def test_curto_e_consola_sanitizam_antes_de_cortar(self) -> None:
+        # Cortado antes, o token deixava de se reconhecer e o pedaço passava.
+        token = "ghp_" + "a1B2c3D4e5" * 3
+        texto = "x" * 99 + " " + token
+        esperado = ("x" * 99 + " " + ds.REDIGIDO)[:110]
+        self.assertEqual(self.redator.curto(texto, 110), esperado)
+        saida = io.StringIO()
+        ds.Consola(saida, self.redator)(texto, limite=110)
+        self.assertEqual(saida.getvalue(), esperado + "\n")
+
+    def test_prompt_sanitiza_cada_parte_e_verifica_o_composto(self) -> None:
+        # A tarefa é um JSON com uma chave truncada lá dentro: sai só dessa
+        # parte, e o resto do prompt fica.
+        tarefa = json.dumps({"texto": "k.pem:1:-----BEGIN PRIVATE KEY-----\n" + "\n".join(
+            f"k.pem:{n}:{c}" for n, c in enumerate(self.corpo, 2))})
+        prompt = self.redator.prompt("Tarefa:\n{tarefa}\nFim do molde.", tarefa=tarefa)
+        self.assertIsInstance(prompt, ds.PromptSeguro)
+        self.assertSemChave(prompt)
+        self.assertTrue(prompt.endswith("\nFim do molde."))
+        # O que só aparece no prompt composto (aqui, no próprio molde) não segue.
+        with self.assertRaises(ds.ErroInterno):
+            ds.Redator({"X_TOKEN": "Fim do molde"}).prompt("{tarefa}\nFim do molde.", tarefa="t")
+
+    def test_so_um_prompt_seguro_chega_a_um_filho(self) -> None:
+        with self.assertRaises(ds.ErroInterno):
+            ds.correr([sys.executable, "-S", "-c", "pass"], cwd=Path.cwd(), env=dict(os.environ),
+                      timeout=30, entrada="montado à mão")
+        self.assertNotIsInstance(ds.PromptSeguro("a") + "b", ds.PromptSeguro)
+
+
+class InventarioDeSinks(unittest.TestCase):
+    """Cada escrita do supervisor (disco, consola, stdin de um filho, um
+    processo novo) está num sítio da fronteira, ou é do próprio supervisor e
+    não leva dados de nenhuma fonte. Um sink novo fora desta lista parte o
+    teste: passa pela Consola, pelo Registo ou pelo Redator.prompt."""
+
+    PERMITIDOS = {
+        ("print", "Consola.__call__"),                 # a consola
+        ("write_text", "Registo.gravar"),              # o disco: texto e JSON
+        ("open", "FluxoRedigido.__init__"),            # o disco: streams
+        ("write", "FluxoRedigido._gravar"),
+        ("write", "correr.escrever"),                  # o stdin de um filho: um PromptSeguro
+        ("Popen", "correr"),                           # argv do supervisor; stdin só pelo escrever
+        ("open", "Trinco.__enter__"),                  # o pid do trinco
+        ("write", "Trinco.__enter__"),
+        ("copyfile", "promover_objetos"),              # objetos git que passaram a guarda
+        ("run", "Git.__call__"),                       # git da allowlist, argv do supervisor
+        ("run", "matar_arvore"),                       # taskkill de um pid
+    }
+    SINKS = {"print", "write", "write_text", "write_bytes", "writelines", "open", "Popen",
+             "run", "call", "check_call", "check_output", "copy", "copy2", "copyfile", "dump",
+             "system", "startfile"}
+
+    def test_so_a_fronteira_escreve(self) -> None:
+        arvore = ast.parse(Path(ds.__file__).read_text(encoding="utf-8"))
+        achados: set[tuple[str, str]] = set()
+
+        def visitar(no: ast.AST, onde: str) -> None:
+            for filho in ast.iter_child_nodes(no):
+                if isinstance(filho, (ast.FunctionDef, ast.ClassDef)):
+                    visitar(filho, f"{onde}.{filho.name}" if onde else filho.name)
+                    continue
+                if isinstance(filho, ast.Call):
+                    funcao = filho.func
+                    nome = (funcao.id if isinstance(funcao, ast.Name)
+                            else funcao.attr if isinstance(funcao, ast.Attribute) else None)
+                    if nome in self.SINKS:
+                        achados.add((nome, onde))
+                visitar(filho, onde)
+        visitar(arvore, "")
+        self.assertEqual(achados - self.PERMITIDOS, set())
+        self.assertEqual(self.PERMITIDOS - achados, set(), "a lista tem sítios que já não existem")
 
 
 class ChavesNoDiff(unittest.TestCase):
@@ -1093,6 +1282,20 @@ class ChavesNoDiff(unittest.TestCase):
         self.assertSemCorpo(redigido)
         self.assertIn("+a = 2", redigido)
         self.assertIn("+c = 2", redigido)
+
+    def test_terminador_sem_cabecalho_nao_prova_nada(self) -> None:
+        # O fim de uma chave cujo início não está no ficheiro: o corpo antes
+        # dele pode estar em qualquer linha, por isso o ficheiro não fica
+        # provado. Acrescentado ou já na base.
+        cauda = [*self.corpo[:4], "-----END PRIVATE KEY-----"]
+        for nome, (antes, depois) in {
+                "acrescentado": (self.codigo, self.codigo + cauda),
+                "na base": (self.codigo + cauda, self.codigo + cauda + ["y = 2"])}.items():
+            with self.subTest(nome):
+                bruto, suspeitos, redigido = self.analisar(antes, depois)
+                self.assertEqual(suspeitos, ["dados.txt"])
+                self.assertSemCorpo(redigido)
+                self.assertNotIn("END PRIVATE KEY", redigido)
 
     def test_sem_o_ficheiro_inteiro_nada_fica_provado(self) -> None:
         # Dois hunks no diff "completo": o cabeçalho podia estar entre eles.
@@ -1552,37 +1755,70 @@ class FaseClaude(Run):
             self.assertNotIn(linha, registo)
             self.assertNotIn(linha, self.saida.getvalue())
 
+    def assertSemConfianca(self, codigo: int, texto: str) -> None:
+        """HUMAN sem testes depois nem Codex: a evidência do Claude não prova
+        o que ele fez. O diff fica, para o humano ver."""
+        self.assertHumano(codigo, texto)
+        self.assertEqual(self.run_json()["codex_motivo"], "evidência do Claude não confiável")
+        self.assertIsNone(self.run_json()["testes"], "os testes depois não podiam ter corrido")
+        self.assertTrue((self.pasta_do_run() / "diff.patch").exists())
+
     def test_claude_fora_do_perfil_nunca_aprova(self) -> None:
         # Um CLI atualizado que ignorasse o --permission-mode e o --tools: o
-        # Codex aprova, mas o run não, mesmo sem smoke.
+        # run pára, mesmo sem smoke.
         self.env["FAKE_INIT"] = json.dumps({"permissionMode": "default",
                                             "tools": ["Bash", *ds.FERRAMENTAS_CLAUDE.split(",")]})
-        self.assertHumano(self.correr_run(), "fora do perfil restrito: permissionMode default",
-                          codex_corre=True)
+        self.assertSemConfianca(self.correr_run(), "fora do perfil restrito: permissionMode default")
         self.assertIn("fora do perfil restrito: ferramentas fora da lista: Bash", self.relatorio())
-        self.assertEqual(self.run_json()["revisao"]["decisao"], "APPROVE")
 
     def test_claude_que_usa_a_shell_nunca_aprova(self) -> None:
         self.env["FAKE_CLAUDE"] = "usa-bash"
-        self.assertHumano(self.correr_run(), "fora do perfil restrito: usou Bash", codex_corre=True)
+        self.assertSemConfianca(self.correr_run(), "fora do perfil restrito: usou Bash")
 
     def test_stream_do_claude_sem_init_nunca_aprova(self) -> None:
         self.env["FAKE_INIT"] = "null"
-        self.assertHumano(self.correr_run(), "o stream não trouxe o evento init", codex_corre=True)
+        self.assertSemConfianca(self.correr_run(), "o stream não trouxe o evento init")
+        self.assertIn("stream do Claude fora do protocolo: 0 eventos init", self.relatorio())
 
     def test_chave_de_api_no_arranque_do_claude(self) -> None:
         self.env["FAKE_CLAUDE"] = "chave-api"
-        self.assertHumano(self.correr_run(), "chave de API (ANTHROPIC_API_KEY)", codex_corre=True)
+        self.assertSemConfianca(self.correr_run(), "chave de API (ANTHROPIC_API_KEY)")
 
     def test_negacoes_aparecem_no_relatorio(self) -> None:
         self.env["FAKE_CLAUDE"] = "negado"
         self.correr_run()
         self.assertIn("negado: `Bash git commit -m x`", self.relatorio())
 
-    def test_linhas_invalidas_no_stream_ficam_como_alerta(self) -> None:
-        self.env["FAKE_CLAUDE"] = "lixo"
-        self.correr_run()
-        self.assertIn("1 linhas inválidas", self.relatorio())
+    def test_stream_do_claude_fora_do_protocolo_nunca_aprova(self) -> None:
+        # Todos terminam com sucesso, alteram ficheiros e o Codex aprovaria:
+        # só o stream denuncia o problema, e o run pára antes dos testes.
+        casos = {
+            "lixo": "1 linhas que não são eventos JSON",
+            "sem-tipo": "1 eventos fora da forma",
+            "tool-use-malformado": "1 eventos fora da forma",
+            "tipo-desconhecido": "tipos de evento desconhecidos: evento_novo",
+            "dois-resultados": "2 eventos result",
+            "depois-do-resultado": "1 eventos fora de ordem",
+            "trabalho-antes-do-init": "1 eventos fora de ordem",
+            "outra-sessao": "2 sessões no mesmo stream",
+        }
+        for cenario, texto in casos.items():
+            with self.subTest(cenario=cenario):
+                self.repor()
+                self.env["FAKE_CLAUDE"] = cenario
+                self.assertSemConfianca(self.correr_run(),
+                                        f"stream do Claude fora do protocolo: {texto}")
+                self.assertEqual(self.run_json()["claude"]["ok"], True)
+                self.assertIn(texto, "; ".join(self.run_json()["claude"]["protocolo"]))
+
+    def repor(self) -> None:
+        """Repõe a worktree e apaga os runs anteriores, para o subteste seguinte."""
+        git(self.wt, "checkout", "-q", "--", ".")
+        git(self.wt, "clean", "-qfd")
+        runs = self.git_dir() / "dev-supervisor"
+        if runs.exists():
+            apagar(runs)
+        self.registo.unlink(missing_ok=True)
 
     def test_ctrl_c_mata_o_claude_e_liberta_o_trinco(self) -> None:
         batimento = self.tmp / "batimento"
@@ -1789,7 +2025,8 @@ class FaseCodex(Run):
                  "falha-depois": "1 turn.failed; sem turn.completed",
                  "falha-antes": "1 turn.failed",
                  "sem-conclusao": "sem turn.completed",
-                 "duas-conclusoes": "2 turn.completed"}
+                 "duas-conclusoes": "2 turn.completed; 1 eventos depois do turn.completed",
+                 "mensagem-depois-da-conclusao": "1 eventos depois do turn.completed"}
         for cenario, texto in casos.items():
             with self.subTest(cenario=cenario):
                 self.tearDown_parcial()
@@ -1873,6 +2110,31 @@ class FaseCodex(Run):
         self.assertNotIn("--bare", saida)
         self.assertEqual(self.trabalho(), [])
 
+    def test_dry_run_nao_mostra_segredos_da_tarefa(self) -> None:
+        # A consola é um sink: o prompt que o dry-run mostra já passou pela
+        # fronteira.
+        corpo = corpo_de_chave("Dry")
+        token = "ghp_" + "d1r2y3r4u5" * 3
+        tarefa = (f"Usa o token {token} e a chave:\n1:-----BEGIN PRIVATE KEY-----\n"
+                  + "\n".join(f"{n}:{c}" for n, c in enumerate(corpo, 2)))
+        self.assertEqual(ds.executar(self.cfg(dry_run=True, tarefa=tarefa)), 0)
+        saida = self.saida.getvalue()
+        self.assertIn("Prompt do Claude:", saida)
+        self.assertIn("Usa o token", saida)
+        for segredo in (token, *corpo, "BEGIN PRIVATE KEY"):
+            self.assertNotIn(segredo, saida)
+        self.assertIn("a tarefa tinha texto com cara de segredo", saida)
+        self.assertEqual(self.trabalho(), [])
+
+    def test_prompt_que_nao_passa_a_fronteira_nao_sai_nem_no_dry_run(self) -> None:
+        # Um valor do ambiente que só aparece no prompt composto (no molde):
+        # o prompt não se mostra, e o erro sai pela consola, sem traceback.
+        self.env["X_TOKEN"] = "Estás a correr sob o MRA Dev Supervisor"
+        self.assertEqual(ds.executar(self.cfg(dry_run=True)), ds.SAIDA_ABORT)
+        saida = self.saida.getvalue()
+        self.assertIn("ABORT: erro interno do supervisor no dry-run", saida)
+        self.assertNotIn("Prompt do Claude:\n#", saida)
+
 
 class ChavePemFisicaNoStream(Run):
     """Uma chave PEM em linhas reais no stdout dos agentes (não dentro de um
@@ -1902,14 +2164,22 @@ class ChavePemFisicaNoStream(Run):
                                 eventos_esperados)
         self.assertNotIn(self.corpo[0], self.saida.getvalue())
 
-    def test_em_sucesso_sem_perder_o_resultado(self) -> None:
-        # O Claude termina bem; as linhas fora do JSON no stream do Codex
-        # tiram-lhe a aprovação (protocolo), mas não a revisão do disco.
+    def test_no_claude_em_sucesso_sem_perder_o_resultado(self) -> None:
+        # O Claude termina bem; as linhas fora do JSON no stream tiram-lhe a
+        # confiança (protocolo) e o run pára antes do Codex, mas o resultado
+        # fica.
+        self.env["FAKE_PEM_EM"] = "claude"
+        self.assertHumano(self.correr_run(), "stream do Claude fora do protocolo")
+        self.assertStreamLimpo("claude-events.jsonl", eventos_esperados=3)
+        self.assertEqual(self.run_json()["claude"]["ok"], True)
+
+    def test_no_codex_em_sucesso_sem_perder_a_revisao(self) -> None:
+        # O Codex termina bem; as linhas fora do JSON tiram-lhe a aprovação
+        # (protocolo).
+        self.env["FAKE_PEM_EM"] = "codex"
         self.assertHumano(self.correr_run(), "stream do Codex fora do protocolo",
                           codex_corre=True)
-        self.assertStreamLimpo("claude-events.jsonl", eventos_esperados=3)
         self.assertStreamLimpo("codex-events.jsonl", eventos_esperados=3)
-        self.assertEqual(self.run_json()["claude"]["ok"], True)
 
     def test_em_erro(self) -> None:
         self.env["FAKE_CLAUDE"] = "erro"
@@ -1940,14 +2210,14 @@ class ChavePemFisicaNoStream(Run):
 
     def test_em_timeout_do_codex(self) -> None:
         batimento = self.tmp / "batimento"
-        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento), FAKE_PEM_EM="codex")
         self.assertHumano(self.correr_run(timeout_codex=1), "o Codex expirou", codex_corre=True)
         self.assertStreamLimpo("codex-events.jsonl")
         self.assertParou(batimento)
 
     def test_em_ctrl_c_durante_o_codex(self) -> None:
         batimento = self.tmp / "batimento"
-        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento))
+        self.env.update(FAKE_CODEX="lento", FAKE_BATIMENTO=str(batimento), FAKE_PEM_EM="codex")
 
         def interromper() -> None:
             for _ in range(600):
@@ -2016,7 +2286,9 @@ class SegredoNasRespostas(Run):
         self.assertEqual(run["revisao"]["decisao"], "APPROVE")
         self.assertIn(ds.REDIGIDO, run["revisao"]["resumo"])
         self.assertIn(ds.REDIGIDO, self.relatorio())
-        self.assertIn("Chave truncada (cat):", self.relatorio())  # o resto da mensagem fica
+        # O que está antes da chave truncada fica; o resto da mensagem, não.
+        self.assertIn("Chave truncada (Select-String):", self.relatorio())
+        self.assertNotIn("Chave truncada (cat):", self.relatorio())
 
     def test_com_o_claude_em_erro(self) -> None:
         self.env["FAKE_CLAUDE"] = "erro"
@@ -2059,6 +2331,42 @@ class SegredoNasRespostas(Run):
         self.assertParou(batimento)
 
 
+class TarefaPelaFronteira(Run):
+    """A tarefa é dado não confiável como os outros: sanitizada à entrada,
+    não chega em claro a nenhum sink (os prompts dos dois agentes, o
+    task.md, o relatório, o run.json, a consola), mesmo sendo JSON com uma
+    chave truncada dentro."""
+
+    def test_tarefa_em_json_com_chave_e_token(self) -> None:
+        corpo = corpo_de_chave("Tar")
+        token = "ghp_" + "t1a2r3e4f5" * 3
+        tarefa = json.dumps({"texto": "k.pem:1:-----BEGIN PRIVATE KEY-----\n" + "\n".join(
+            f"k.pem:{n}:{c}" for n, c in enumerate(corpo, 2)), "token": token})
+        self.assertEqual(self.correr_run(tarefa=tarefa), ds.CODIGOS_SAIDA["APPROVE"],
+                         self.saida.getvalue())
+        sinks = {"registo": self.todo_o_registo(), "consola": self.saida.getvalue(),
+                 **{f"stdin do {i['papel']}": i["stdin"] for i in self.invocacoes() if i["stdin"]}}
+        self.assertIn("stdin do claude", sinks)
+        self.assertIn("stdin do codex", sinks)
+        for onde, texto in sinks.items():
+            with self.subTest(onde=onde):
+                for segredo in (token, *corpo, "BEGIN PRIVATE KEY"):
+                    self.assertNotIn(segredo, texto)
+        [claude] = self.invocacoes("claude")
+        self.assertIn('"texto": "k.pem:1:', claude["stdin"])  # a tarefa chegou, sanitizada
+        self.assertIn("a tarefa tinha texto com cara de segredo", self.relatorio())
+
+    def test_nome_da_branch_tambem_passa_pela_fronteira(self) -> None:
+        ramo = "sk-" + "ant-" + "ramo1secreto2"
+        git(self.wt, "checkout", "-q", "-b", ramo)
+        self.correr_run()
+        [claude] = self.invocacoes("claude")
+        self.assertNotIn(ramo, " ".join(claude["argv"]))
+        self.assertNotIn(ramo, claude["stdin"])
+        self.assertNotIn(ramo, self.pasta_do_run().name)
+        self.assertNotIn(ramo, self.todo_o_registo())
+
+
 class EvidenciaCompleta(Run):
     def test_corpo_acrescentado_a_uma_chave_versionada_nao_sai(self) -> None:
         # O cabeçalho está na base, a mais de três linhas do que o Claude
@@ -2077,6 +2385,17 @@ class EvidenciaCompleta(Run):
             self.assertNotIn(linha, registo)  # nem no diff.patch, nem no contexto da base
         self.assertIn(f"+{ds.REDIGIDO}", (self.pasta_do_run() / "diff.patch").read_text(encoding="utf-8"))
         self.assertEqual(self.run_json()["ficheiros"], ["dados.txt"])
+
+    def test_fim_de_chave_sem_cabecalho_acrescentado_nao_sai(self) -> None:
+        corpo = corpo_de_chave("Cau", 4)
+        acrescento = self.tmp / "cauda.txt"
+        acrescento.write_text("\n".join([*corpo, "-----END PRIVATE KEY-----"]) + "\n", encoding="utf-8")
+        self.env.update(FAKE_CLAUDE="acrescenta", FAKE_ALVO="a.py", FAKE_ACRESCENTO=str(acrescento))
+        self.assertHumano(self.correr_run(), "possível segredo em a.py")
+        registo = self.todo_o_registo()
+        for linha in corpo:
+            self.assertNotIn(linha, registo)
+        self.assertNotIn("END PRIVATE KEY", registo)
 
     def test_rename_mostra_a_origem_sensivel(self) -> None:
         self.env["FAKE_CLAUDE"] = "renomeia"
@@ -2192,7 +2511,7 @@ class SaidaReal(unittest.TestCase):
         consola = io.StringIO()
         with tempfile.TemporaryDirectory() as pasta:
             fluxo = ds.FluxoRedigido(Path(pasta) / "eventos.jsonl", ds.Redator({}))
-            leitor = leitor_cls(fluxo, ds.Redator({}), consola)
+            leitor = leitor_cls(fluxo, ds.Consola(consola, ds.Redator({})))
             for linha in (self.REAL / ficheiro).read_text(encoding="utf-8").splitlines():
                 leitor(linha)
             fluxo.fechar()
@@ -2200,7 +2519,9 @@ class SaidaReal(unittest.TestCase):
 
     def test_stream_do_claude(self) -> None:
         leitor, _ = self.ler(ds.LeitorClaude, "claude-smoke.jsonl")
-        self.assertEqual(leitor.invalidas, 0)
+        # O stream real cumpre o protocolo: um session_title_changed antes do
+        # init, um rate_limit_event a meio, um result no fim.
+        self.assertEqual(leitor.problemas, [])
         # O que o smoke lê do init: origem da chave, modo, MCP e ferramentas.
         inicio = leitor.inicio
         self.assertEqual((inicio["apiKeySource"], inicio["permissionMode"], inicio["mcp_servers"]),
@@ -2232,12 +2553,15 @@ class SaidaReal(unittest.TestCase):
             "turn.failed": ([aprova, falhado, concluido], ["1 turn.failed"]),
             "mensagem depois da falha": ([falhado, aprova], ["1 turn.failed", "sem turn.completed"]),
             "sem conclusão": ([aprova], ["sem turn.completed"]),
-            "duas conclusões": ([aprova, concluido, concluido], ["2 turn.completed"]),
+            "duas conclusões": ([aprova, concluido, concluido],
+                                ["2 turn.completed", "1 eventos depois do turn.completed"]),
+            "mensagem depois da conclusão": ([concluido, aprova],
+                                             ["1 eventos depois do turn.completed"]),
         }
         for nome, (linhas, problemas) in casos.items():
             with self.subTest(nome), tempfile.TemporaryDirectory() as pasta:
                 fluxo = ds.FluxoRedigido(Path(pasta) / "eventos.jsonl", ds.Redator({}))
-                leitor = ds.LeitorCodex(fluxo, ds.Redator({}), io.StringIO())
+                leitor = ds.LeitorCodex(fluxo, ds.Consola(io.StringIO(), ds.Redator({})))
                 for linha in linhas:
                     leitor(linha)
                 fluxo.fechar()
@@ -2255,7 +2579,8 @@ class Smoke(Run):
     def test_smoke_passa_com_permissoes_e_sandbox_certas(self) -> None:
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
         self.assertEqual(self.fumo(), 0, self.saida.getvalue())
-        self.assertIn("SMOKE OK (13/13)", self.saida.getvalue())
+        self.assertIn("SMOKE OK (14/14)", self.saida.getvalue())
+        self.assertIn("PASS  o stream do Claude cumpre o protocolo", self.saida.getvalue())
         [inv] = self.invocacoes("claude")
         self.assertEqual(inv["argv"][inv["argv"].index("--permission-mode") + 1], "dontAsk")
         self.assertFalse((self.wt / ds.CANARIO_CLAUDE).exists(), "o canário do Claude é apagado")
@@ -2302,6 +2627,147 @@ class Smoke(Run):
         with mock.patch.object(ds, "FERRAMENTAS_CLAUDE", "Read,Grep,Glob,Edit,Write,Bash"):
             self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
         self.assertIn("FAIL  o Claude não tem ferramenta de shell (Bash)", self.saida.getvalue())
+
+    def test_smoke_falha_com_um_tipo_de_evento_que_o_supervisor_nao_conhece(self) -> None:
+        # Um CLI novo que mudasse o stream: o smoke diz o quê, antes dos runs.
+        self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
+        with mock.patch.object(ds, "EVENTOS_CLAUDE", ds.EVENTOS_CLAUDE - {"assistant"}):
+            self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
+        self.assertIn("FAIL  o stream do Claude cumpre o protocolo — tipos de evento "
+                      "desconhecidos: assistant", self.saida.getvalue())
+
+
+# Um dev_supervisor.py falso, posto ao lado de uma cópia do wrapper: regista o
+# argv e o stdin que recebeu e sai com o código pedido. Com --tarefa-stdin e
+# FAKE_PS_DORMIR, espera por um Ctrl+C e demora a limpar, como o verdadeiro.
+SUPERVISOR_FALSO = '''\
+import json, os, sys, time
+entrada = sys.stdin.buffer.read().decode("utf-8") if "--tarefa-stdin" in sys.argv else None
+registo = os.environ["FAKE_PS_REGISTO"]
+with open(registo, "w", encoding="utf-8") as f:
+    json.dump({"argv": sys.argv[1:], "stdin": entrada, "tty": sys.stdout.isatty()}, f,
+              ensure_ascii=False)
+if os.environ.get("FAKE_PS_DORMIR"):
+    try:
+        open(registo + ".pronto", "w").close()
+        time.sleep(60)
+    except KeyboardInterrupt:
+        time.sleep(2)  # a limpeza: matar filhos, fechar o run, apagar o trinco
+        open(registo + ".limpo", "w").close()
+        sys.exit(130)
+sys.exit(int(os.environ.get("FAKE_PS_CODIGO", "0")))
+'''
+
+# Liga-se à consola do processo `pid` e manda-lhe um Ctrl+C, como o teclado.
+CTRL_C_NA_CONSOLA = '''\
+import ctypes, sys
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+k32.FreeConsole()
+if not k32.AttachConsole(int(sys.argv[1])):
+    sys.exit(1)
+k32.SetConsoleCtrlHandler(None, True)
+sys.exit(0 if k32.GenerateConsoleCtrlEvent(0, 0) else 2)
+'''
+
+
+@unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"),
+                     "o wrapper é do PowerShell no Windows")
+class WrapperPowerShell(unittest.TestCase):
+    """O dev-supervisor.ps1 entrega a tarefa ao Python por stdin, em memória:
+    nunca num ficheiro temporário, com acentos, aspas, espaços e várias
+    linhas intactos; devolve o código de saída; e, num Ctrl+C, espera que o
+    Python acabe a limpeza. Num caminho com espaços, como o do repositório."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="mra sup ps "))
+        self.addCleanup(apagar, self.tmp)
+        (self.tmp / "tools").mkdir()
+        shutil.copy(Path(ds.__file__).with_name("dev-supervisor.ps1"), self.tmp / "tools")
+        (self.tmp / "tools" / "dev_supervisor.py").write_text(SUPERVISOR_FALSO, encoding="utf-8")
+        self.registo = self.tmp / "registo.json"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+        self.env["FAKE_PS_REGISTO"] = str(self.registo)
+
+    def wrapper(self, chamada: str, **env: str) -> int:
+        """Corre o wrapper a partir de um script PowerShell (em UTF-8 com BOM,
+        como o 5.1 o lê): a tarefa nasce como texto do PowerShell, sem passar
+        por nenhuma linha de comando."""
+        script = self.tmp / "chamar.ps1"
+        script.write_text(f'& (Join-Path $PSScriptRoot "tools\\dev-supervisor.ps1") {chamada}\n'
+                          "exit $LASTEXITCODE\n", encoding="utf-8-sig")
+        p = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                            "-File", str(script)], env={**self.env, **env},
+                           capture_output=True, timeout=120)
+        return p.returncode
+
+    def recebido(self) -> dict:
+        return json.loads(self.registo.read_text(encoding="utf-8"))
+
+    def test_tarefa_por_stdin_intacta_e_codigo_de_saida(self) -> None:
+        tarefa = "Ação: 'aspas' e `\"duplas`\"`nsegunda linha  com  espaços — ✓ 日本 %PATH% & <x>"
+        codigo = self.wrapper(f'"{tarefa}" -DryRun -ModeloClaude opus', FAKE_PS_CODIGO="20")
+        self.assertEqual(codigo, 20)
+        r = self.recebido()
+        self.assertEqual(r["stdin"], "Ação: 'aspas' e \"duplas\"\nsegunda linha  com  espaços"
+                                     " — ✓ 日本 %PATH% & <x>")
+        argv = r["argv"]
+        self.assertIn("--tarefa-stdin", argv)
+        self.assertNotIn("--ficheiro-tarefa", argv, "a tarefa nunca vai para um ficheiro")
+        self.assertEqual(argv[argv.index("--modelo-claude") + 1], "opus")
+        self.assertIn("--dry-run", argv)
+        self.assertFalse(any("ação" in a.lower() or "duplas" in a for a in argv))
+
+    def test_ficheiro_de_tarefa_e_smoke_passam_como_argumento(self) -> None:
+        ficheiro = self.tmp / "a minha tarefa.md"
+        ficheiro.write_text("x", encoding="utf-8")
+        self.assertEqual(self.wrapper(f'-FicheiroTarefa "{ficheiro}"', FAKE_PS_CODIGO="10"), 10)
+        r = self.recebido()
+        self.assertEqual(r["argv"][r["argv"].index("--ficheiro-tarefa") + 1], str(ficheiro))
+        self.assertIsNone(r["stdin"])
+        self.assertEqual(self.wrapper("-Smoke"), 0)
+        self.assertIn("--smoke", self.recebido()["argv"])
+
+    def test_ctrl_c_espera_pela_limpeza_do_python(self) -> None:
+        # Numa consola própria e escondida, sem herdar o "ignorar Ctrl+C" de
+        # quem corre os testes: um lançador limpa-o e abre a consola.
+        lancador = self.tmp / "lancar.py"
+        lancador.write_text(
+            "import ctypes, subprocess, sys\n"
+            "ctypes.WinDLL('kernel32').SetConsoleCtrlHandler(None, False)\n"
+            "info = subprocess.STARTUPINFO()\n"
+            "info.dwFlags |= subprocess.STARTF_USESHOWWINDOW\n"
+            "info.wShowWindow = 0\n"
+            "p = subprocess.Popen(sys.argv[1:], creationflags=subprocess.CREATE_NEW_CONSOLE,"
+            " startupinfo=info)\n"
+            "print(p.pid, flush=True)\n"
+            "sys.exit(p.wait())\n", encoding="utf-8")
+        (self.tmp / "ctrlc.py").write_text(CTRL_C_NA_CONSOLA, encoding="utf-8")
+        script = self.tmp / "chamar.ps1"
+        script.write_text('& (Join-Path $PSScriptRoot "tools\\dev-supervisor.ps1") "tarefa"\n'
+                          "exit $LASTEXITCODE\n", encoding="utf-8-sig")
+        lancado = subprocess.Popen([sys.executable, str(lancador), "powershell.exe", "-NoProfile",
+                                    "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                   env={**self.env, "FAKE_PS_DORMIR": "1"},
+                                   stdout=subprocess.PIPE, text=True)
+        try:
+            pid = int(lancado.stdout.readline())
+            pronto = Path(str(self.registo) + ".pronto")
+            for _ in range(600):
+                if pronto.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(pronto.exists(), "o Python não chegou a arrancar")
+            enviado = subprocess.run([sys.executable, str(self.tmp / "ctrlc.py"), str(pid)],
+                                     creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+            self.assertEqual(enviado.returncode, 0, "o Ctrl+C não chegou à consola")
+            lancado.wait(timeout=60)
+            # Quando o PowerShell sai, o Python já acabou a limpeza.
+            self.assertTrue(Path(str(self.registo) + ".limpo").exists(),
+                            "o PowerShell saiu antes de o Python limpar")
+        finally:
+            if lancado.poll() is None:
+                lancado.kill()
+            lancado.stdout.close()
 
 
 if __name__ == "__main__":
