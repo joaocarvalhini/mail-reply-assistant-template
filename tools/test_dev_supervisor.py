@@ -3135,6 +3135,12 @@ class LedgerDosRuns(Run):
         for proibido in (token, "valor-secreto-do-ledger-1", "Tarefa confidencial"):
             self.assertNotIn(proibido, texto)
 
+    def test_o_comando_encontra_o_ledger_do_repositorio(self) -> None:
+        # Sem `comum`, o comando procura o git-dir comum do repositório onde
+        # a ferramenta vive (aqui, a worktree de teste).
+        with mock.patch.object(ds, "REPO_DA_FERRAMENTA", self.wt):
+            self.assertEqual(ds.git_dir_comum().resolve(), (self.principal / ".git").resolve())
+
     def test_o_ledger_sobrevive_a_remocao_da_worktree(self) -> None:
         self.correr_run()
         git(self.principal, "worktree", "remove", "--force", str(self.wt))

@@ -3813,8 +3813,8 @@ def git_dir_comum() -> Path:
     """O git-dir comum do repositório onde esta cópia vive, sem os seletores
     do ambiente (que o podiam apontar para outro repositório)."""
     env, _ = ambiente_dos_filhos(dict(os.environ))
-    saida = Git(REPO_DA_FERRAMENTA, env)("rev-parse", "--path-format=absolute",
-                                         "--git-common-dir", aceitar_falha=True)
+    git = Git(REPO_DA_FERRAMENTA, env, Redator(dict(os.environ)))  # aceitar_falha: sem erros
+    saida = git("rev-parse", "--path-format=absolute", "--git-common-dir", aceitar_falha=True)
     if not saida or not saida.strip():
         raise Abortar(f"{REPO_DA_FERRAMENTA} não está num repositório git")
     return Path(saida.strip())
