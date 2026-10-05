@@ -1712,6 +1712,14 @@ class Preflight(Base):
         (self.wt / "estado" / "exemplo" / "loja.txt").write_text("exemplo", encoding="utf-8")
         self.assertEqual(self.correr(), 0, self.saida.getvalue())
 
+    def test_o_id_da_tarefa_e_um_nome(self) -> None:
+        for mau in ("T01 com a tarefa", "../T01", "-T01", "x" * 65, ""):
+            with self.subTest(mau=mau):
+                self.assertAborta(self.correr(id_tarefa=mau), "o id da tarefa é um nome")
+        for bom in ("T01", "dogfood.T-03_b", "V05-E2E"):
+            with self.subTest(bom=bom):
+                self.assertEqual(self.correr(id_tarefa=bom), 0, self.saida.getvalue())
+
     def test_recusa_trinco_existente(self) -> None:
         # Um pid vivo (o deste processo): o trinco não se prova órfão.
         (self.git_dir() / "dev-supervisor.lock").write_text(str(os.getpid()), encoding="utf-8")
@@ -3106,10 +3114,11 @@ class LedgerDosRuns(Run):
         revise, erro, lixo, abort = self.runs()
         self.assertEqual(revise["findings"]["P2"], 1)
         self.assertEqual(erro["invocacoes"], {"claude": 1, "codex": 0})
-        self.assertIn("o Claude falhou", erro["motivo_humano"])
-        self.assertEqual(lixo["protocolo_claude"], ["1 linhas que não são eventos JSON"])
+        self.assertEqual(erro["motivo_humano"], "claude-falhou")
+        self.assertIn({"decisao": "HUMAN", "motivo": "claude-fora-do-protocolo"},
+                      lixo["imposicoes"])
         self.assertEqual((abort["baseline"], abort["invocacoes"]), ("falhou", {"claude": 0, "codex": 0}))
-        self.assertIn("a baseline não está verde", abort["abort"])
+        self.assertEqual(abort["abort"], "baseline-vermelha")
         # E um cancelamento a meio do Claude.
         self.env.update(FAKE_CLAUDE="lento", FAKE_BATIMENTO=str(batimento))
 
@@ -3134,6 +3143,46 @@ class LedgerDosRuns(Run):
             encoding="utf-8")
         for proibido in (token, "valor-secreto-do-ledger-1", "Tarefa confidencial"):
             self.assertNotIn(proibido, texto)
+
+    def test_os_motivos_entram_so_como_codigos(self) -> None:
+        # A cauda de um stderr, uma razão do Codex: texto de uma fonte, que
+        # podia citar a tarefa ou dados de clientes. No ledger fica o código;
+        # o texto inteiro fica na evidência do run.
+        stderr = self.tmp / "stderr.txt"
+        stderr.write_text("CANARIO-DO-STDERR com dados do cliente", encoding="utf-8")
+        casos = [
+            (dict(FAKE_CLAUDE="crash", FAKE_STDERR=str(stderr)), "claude-falhou"),
+            (dict(FAKE_CODEX="human"), "codex"),
+            (dict(FAKE_CODEX="falha", FAKE_STDERR=str(stderr)), "codex-falhou"),
+        ]
+        for env, codigo in casos:
+            with self.subTest(codigo=codigo):
+                self.env.update(env)
+                self.correr_run()
+                for chave in env:
+                    del self.env[chave]
+                git(self.wt, "checkout", "-q", "--", ".")
+                git(self.wt, "clean", "-qfd")
+                self.assertEqual(self.runs()[-1]["motivo_humano"], codigo)
+        texto = self.ledger().caminho.read_text(encoding="utf-8")
+        for fonte in ("CANARIO-DO-STDERR", "contrato com o cliente", "modelo indisponível"):
+            self.assertNotIn(fonte, texto)
+        codigos = {i["motivo"] for r in self.runs() for i in r["imposicoes"]}
+        self.assertLessEqual(codigos, {c for _, c in ds.CODIGOS_DOS_MOTIVOS})
+        self.assertIn("CANARIO-DO-STDERR", self.todo_o_registo_de_todos())
+
+    def test_uma_falha_do_ledger_nao_muda_a_decisao(self) -> None:
+        # É medição: nem um defeito a compor a linha muda o código de saída.
+        with mock.patch.object(ds, "entrada_do_ledger", side_effect=RuntimeError("defeito")):
+            self.assertEqual(self.correr_run(), ds.CODIGOS_SAIDA["APPROVE"], self.saida.getvalue())
+        self.assertIn("alerta: este run não ficou no ledger (RuntimeError: defeito)",
+                      self.saida.getvalue())
+        self.assertEqual(self.runs(), [])
+
+    def todo_o_registo_de_todos(self) -> str:
+        pasta = self.git_dir() / "dev-supervisor" / "runs"
+        return "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                         for p in pasta.rglob("*") if p.is_file())
 
     def test_o_comando_encontra_o_ledger_do_repositorio(self) -> None:
         # Sem `comum`, o comando procura o git-dir comum do repositório onde
@@ -3239,6 +3288,64 @@ class LedgerDosRuns(Run):
         self.assertIn("ERRO: T99 não é uma tarefa nem um run do ledger", saida.getvalue())
 
 
+class CodigosDosMotivos(unittest.TestCase):
+    """V0.5: cada motivo do supervisor tem um código no ledger. Um motivo novo
+    sem código entrava como «outro», e perdia-se a causa nas métricas."""
+
+    @staticmethod
+    def esqueleto(no: ast.AST) -> str | None:
+        """O texto fixo de uma mensagem, com 0 no lugar de cada valor."""
+        if isinstance(no, ast.Constant) and isinstance(no.value, str):
+            return no.value
+        if isinstance(no, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "0" for v in no.values)
+        if isinstance(no, ast.BinOp) and isinstance(no.op, ast.Add):
+            return CodigosDosMotivos.esqueleto(no.left)
+        return None
+
+    def setUp(self) -> None:
+        self.arvore = ast.parse(Path(ds.__file__).read_text(encoding="utf-8"))
+        self.funcoes = {no.name: no for no in ast.walk(self.arvore)
+                        if isinstance(no, ast.FunctionDef)}
+
+    def test_cada_motivo_tem_o_seu_codigo(self) -> None:
+        motivos, variaveis = [], []
+        for no in ast.walk(self.arvore):
+            if (isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute)
+                    and no.func.attr == "impor"):
+                texto = self.esqueleto(no.args[1])
+                if texto is None:
+                    variaveis.append(ast.unparse(no.args[1]))
+                else:
+                    motivos.append(texto)
+        # O único motivo que não se escreve no sítio vem do auditar_claude.
+        self.assertEqual(variaveis, ["motivo"])
+        motivos += [self.esqueleto(no) for no in ast.walk(self.funcoes["auditar_claude"])
+                    if isinstance(no, ast.JoinedStr)]
+        # Os ABORT de dentro de um run são os da baseline.
+        motivos += [self.esqueleto(no.exc.args[0]) for no in ast.walk(self.funcoes["baseline"])
+                    if isinstance(no, ast.Raise) and isinstance(no.exc, ast.Call)]
+        usados = set()
+        for motivo in motivos:
+            with self.subTest(motivo=motivo):
+                codigo = ds.codigo_do_motivo(motivo)
+                self.assertNotEqual(codigo, "outro")
+                usados.add(codigo)
+        self.assertEqual({c for _, c in ds.CODIGOS_DOS_MOTIVOS} - usados, set(),
+                         "códigos que nenhum motivo usa")
+
+    def test_o_motivo_do_codex_e_sempre_uma_constante(self) -> None:
+        # O `codex.motivo` do ledger: só valores escritos no código.
+        valores = [no.value for no in ast.walk(self.arvore) if isinstance(no, ast.Assign)
+                   and any(isinstance(alvo, ast.Attribute) and alvo.attr == "codex_motivo"
+                           for alvo in no.targets)]
+        self.assertGreater(len(valores), 10)
+        for valor in valores:
+            with self.subTest(valor=ast.unparse(valor)):
+                self.assertIsInstance(valor, ast.Constant)
+                self.assertIsInstance(valor.value, str)
+
+
 class TrincoOrfao(Base):
     """Um trinco cujo run morreu (o OOM de 02/10) sai sozinho; um que não se
     prova órfão continua a abortar. Nada se mata por pid."""
@@ -3254,6 +3361,21 @@ class TrincoOrfao(Base):
         self.assertFalse(self.trinco().exists())
         self.assertIn(f"trinco órfão removido: o run que o criou (pid {morto.pid}) já não existe",
                       self.saida.getvalue())
+
+    @unittest.skipUnless(os.name == "nt", "só em Windows um ficheiro aberto não se apaga")
+    def test_um_trinco_aberto_por_um_run_vivo_nunca_sai(self) -> None:
+        # O pid lido pode já não ser o do run que tem o trinco (lido antes de
+        # ele o recriar): enquanto um run o tiver aberto, o trinco não sai, e
+        # o segundo supervisor aborta.
+        morto = subprocess.Popen([sys.executable, "-S", "-c", "pass"])
+        morto.wait()
+        with ds.Trinco(self.trinco()):
+            self.trinco().write_text(f"{morto.pid}\n", encoding="utf-8")
+            self.assertEqual(ds.executar(self.cfg(dry_run=True)), ds.SAIDA_ABORT,
+                             self.saida.getvalue())
+            self.assertIn("outro run em curso nesta worktree", self.saida.getvalue())
+            self.assertTrue(self.trinco().exists())
+        self.assertFalse(self.trinco().exists())
 
     def test_trinco_de_um_processo_vivo_ou_ilegivel_aborta(self) -> None:
         vivo_ = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(30)"])

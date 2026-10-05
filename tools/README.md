@@ -70,7 +70,8 @@ O preflight falha fechado (saída 30) quando:
 - a árvore não está limpa, há um merge/rebase/cherry-pick a meio, ou outro run
   tem o trinco da worktree (um trinco cujo processo já não existe, deixado por
   um run que morreu, sai sozinho com um alerta; um que não se prove órfão,
-  com um pid vivo ou ilegível, continua a abortar);
+  com um pid vivo ou ilegível, ou que outro run ainda tenha aberto, continua
+  a abortar);
 - há ficheiros sensíveis na worktree, versionados, novos ou ignorados, a
   qualquer profundidade (menos dentro de `node_modules/`, `.venv/` e
   `__pycache__/`): `.env`, `.env.*` (menos `.env.example`), `.dev.vars`,
@@ -178,8 +179,12 @@ Durante o run:
 Cada run deixa uma linha em `<git-dir comum>/dev-supervisor/ledger.jsonl`,
 fora das worktrees (sobrevive a `git worktree remove`): a decisão, a duração
 de cada fase, os modelos, os tokens de cada agente, os findings por
-severidade, as imposições e o motivo de uma decisão humana. Só métricas e
-nomes, nunca o texto da tarefa, e pela mesma fronteira que o resto.
+severidade, as imposições e o motivo de uma decisão humana, estes como
+códigos (`claude-falhou`, `caminhos-sensiveis`, `codex`…; o texto fica na
+evidência do run). Só métricas, nomes e códigos, nunca o texto da tarefa nem
+o de outra fonte (as respostas dos agentes, a saída dos processos), e pela
+mesma fronteira que o resto. O id de uma tarefa (`-IdTarefa`) é um nome: até
+64 letras, algarismos, pontos, hífenes ou sublinhados.
 
 ```powershell
 .\tools\dev-supervisor.ps1 "Descrição" -Classe bug -IdTarefa T12   # agrupa os runs de uma tarefa

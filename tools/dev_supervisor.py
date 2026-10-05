@@ -1146,6 +1146,9 @@ def preflight(cfg: Config) -> Contexto:
     """Tudo o que tem de ser verdade antes de gastar quota. Falha fechado."""
     if cfg.ambiente.get(MARCA_ATIVO):
         raise Abortar(f"{MARCA_ATIVO} já está definido: o supervisor não se lança a si próprio")
+    if cfg.id_tarefa is not None and not ID_DE_TAREFA.fullmatch(cfg.id_tarefa):
+        raise Abortar("o id da tarefa é um nome: até 64 letras, algarismos, pontos, hífenes ou "
+                      "sublinhados, a começar por uma letra ou um algarismo")
     env, removidas = ambiente_dos_filhos(cfg.ambiente)
     # O ambiente inteiro de quem chamou, credenciais removidas incluídas: os
     # seus valores saem de tudo o que um filho escreva.
@@ -1209,7 +1212,12 @@ def preflight(cfg: Config) -> Contexto:
         if orfao is None:
             raise Abortar(f"outro run em curso nesta worktree, ou um trinco que não se prova "
                           f"órfão: {trinco} (apaga-o só se não houver nenhum supervisor a correr)")
-        trinco.unlink(missing_ok=True)
+        try:
+            trinco.unlink(missing_ok=True)
+        except PermissionError:
+            # Um run vivo tem o trinco aberto (ver `Trinco`): o pid lido já
+            # não era o dele, e o trinco não é órfão.
+            raise Abortar(f"outro run em curso nesta worktree: {trinco}") from None
 
     claude = resolver_executavel("claude", cfg.claude_cmd, env)
     codex = resolver_executavel("codex", cfg.codex_cmd, env)
@@ -1261,20 +1269,31 @@ def pid_do_trinco_orfao(caminho: Path) -> int | None:
 
 
 class Trinco:
-    """Um run por worktree. Criação exclusiva: dois supervisores não correm juntos."""
+    """Um run por worktree. Criação exclusiva: dois supervisores não correm
+    juntos. O ficheiro fica aberto até ao fim do run: em Windows, enquanto
+    estiver aberto, nenhum outro processo o apaga, nem um supervisor que o
+    julgue órfão por um pid lido antes de este run o criar."""
 
     def __init__(self, caminho: Path) -> None:
         self.caminho = caminho
+        self.ficheiro: TextIO | None = None
 
     def __enter__(self) -> "Trinco":
         try:
-            with open(self.caminho, "x", encoding="utf-8") as f:
-                f.write(f"{os.getpid()}\n")
+            self.ficheiro = open(self.caminho, "x", encoding="utf-8")
         except FileExistsError:
             raise Abortar(f"outro run em curso nesta worktree: {self.caminho}")
+        try:
+            self.ficheiro.write(f"{os.getpid()}\n")
+            self.ficheiro.flush()
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_: object) -> None:
+        if self.ficheiro is not None:
+            self.ficheiro.close()
         self.caminho.unlink(missing_ok=True)
 
 
@@ -3252,6 +3271,54 @@ def terminar(ctx: Contexto, reg: Registo, d: Desfecho) -> int:
 # uma versão nova), e não trabalho do MRA: fica fora das métricas.
 CLASSES = ("teste", "bug", "feature", "refactor", "docs", "outra", "validacao")
 DESFECHOS = ("integrado", "rejeitado", "retrabalho", "pendente")
+# Um id de tarefa é um nome: agrupa os runs no ledger e aparece no resumo.
+ID_DE_TAREFA = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+# O ledger guarda métricas, nomes e códigos, nunca o texto de uma fonte: um
+# motivo do supervisor pode levar a cauda de um stderr, uma falha de teste ou
+# uma exceção, e as razões do Codex são texto livre; qualquer um podia citar a
+# tarefa ou dados de clientes. Cada motivo entra no ledger só como o código do
+# seu início fixo; o texto inteiro fica na evidência do run.
+CODIGOS_DOS_MOTIVOS = tuple((re.compile(padrao), codigo) for padrao, codigo in (
+    (r"o diff tem \d+ caracteres e o Codex recebeu", "diff-cortado"),
+    (r"o reviewer alterou a árvore de trabalho", "reviewer-alterou-a-arvore"),
+    (r"o stream do Codex não acabou de ser lido", "codex-leitura-incompleta"),
+    (r"o Codex expirou", "codex-expirou"),
+    (r"o Codex saiu com", "codex-falhou"),
+    (r"stream do Codex fora do protocolo", "codex-fora-do-protocolo"),
+    (r"o Codex não devolveu a revisão", "codex-sem-revisao"),
+    (r"revisão do Codex inválida", "codex-revisao-invalida"),
+    (r"revisão incoerente", "codex-revisao-incoerente"),
+    (r"o Claude falhou", "claude-falhou"),
+    (r"stream do Claude fora do protocolo", "claude-fora-do-protocolo"),
+    (r"o Claude correu fora do perfil restrito", "claude-fora-do-perfil"),
+    (r"o Claude autenticou-se por chave de API", "claude-chave-de-api"),
+    (r"o Claude mexeu no Git", "claude-mexeu-no-git"),
+    (r"\d+ ficheiros alterados com um nome com", "nome-com-segredo"),
+    (r"o Claude não alterou nenhum ficheiro", "sem-alteracoes"),
+    (r"o Claude parou à espera de uma decisão humana", "claude-bloqueado"),
+    (r"toca em caminhos sensíveis", "caminhos-sensiveis"),
+    (r"os testes alteraram", "testes-alteraram-o-estado"),
+    (r"\d+ falhas novas nos testes", "falhas-novas"),
+    (r"testes por verificar", "testes-por-verificar"),
+    (r"possível segredo em", "possivel-segredo"),
+    (r"alterações binárias", "alteracoes-binarias"),
+    (r"o Git mudou durante a review", "git-mudou-na-review"),
+    (r"erro interno do supervisor", "erro-interno"),
+    # Os ABORT de dentro de um run (os do preflight vêm antes de haver run).
+    (r"a baseline não está verde", "baseline-vermelha"),
+    (r"os testes de baseline alteraram a árvore", "baseline-alterou-a-arvore"),
+    (r"os testes de baseline deixaram ficheiros sensíveis", "baseline-ficheiros-sensiveis"),
+))
+
+
+def codigo_do_motivo(motivo: str) -> str:
+    """O código de um motivo do supervisor, pelo início fixo da mensagem;
+    `outro` se nenhum servir. O texto nunca entra no ledger."""
+    for padrao, codigo in CODIGOS_DOS_MOTIVOS:
+        if padrao.match(motivo):
+            return codigo
+    return "outro"
 
 
 def agora_utc() -> str:
@@ -3324,14 +3391,15 @@ class Ledger:
 
 def entrada_do_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
                       abort: str | None = None) -> dict:
-    """A linha de um run: métricas e nomes, nunca o texto da tarefa."""
+    """A linha de um run: métricas, nomes e códigos, nunca o texto de uma
+    fonte (a tarefa, as respostas dos agentes, a saída dos processos)."""
     c, r = d.claude, d.revisao
     achados = dict.fromkeys(("P0", "P1", "P2", "P3"), 0)
     for achado in (r.achados if r is not None else []):
         achados[achado.severidade] += 1
-    humanas = [motivo for decisao, motivo in d.imposicoes if decisao == "HUMAN"]
+    humanas = [codigo_do_motivo(motivo) for decisao, motivo in d.imposicoes if decisao == "HUMAN"]
     if r is not None and r.decisao == "HUMAN":
-        humanas += r.razoes_humanas
+        humanas.append("codex")  # as razões do Codex ficam na evidência do run
     testes = None if d.testes is None else {
         "suites": len(d.testes.depois),
         "falhas_novas": sum(len(f) for f in d.testes.novas.values()),
@@ -3358,27 +3426,26 @@ def entrada_do_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
         "decisao": final,
         "codex": {"decisao": r.decisao if r else None, "motivo": d.codex_motivo or None},
         "findings": achados,
-        "imposicoes": [{"decisao": decisao, "motivo": ctx.redator.curto(motivo, 240)}
+        "imposicoes": [{"decisao": decisao, "motivo": codigo_do_motivo(motivo)}
                        for decisao, motivo in d.imposicoes],
-        "motivo_humano": ctx.redator.curto(humanas[0], 240) if humanas else None,
-        "abort": ctx.redator.curto(abort, 240) if abort else None,
-        "protocolo_claude": c.protocolo if c else [],
+        "motivo_humano": humanas[0] if humanas else None,
+        "abort": codigo_do_motivo(abort) if abort else None,
         "revisoes": 0,
         "cancelado": d.cancelado,
-        "erro_interno": any(m.startswith("erro interno do supervisor") for _, m in d.imposicoes),
+        "erro_interno": any(codigo_do_motivo(m) == "erro-interno" for _, m in d.imposicoes),
     }
 
 
 def registar_no_ledger(ctx: Contexto, reg: Registo, d: Desfecho, final: str,
                        abort: str | None = None) -> None:
-    """É medição: uma falha a escrever não muda a decisão do run, mas não
-    passa calada."""
+    """É medição: uma falha a escrever (ou um defeito a compor a linha) não
+    muda a decisão do run, mas não passa calada."""
     if ctx.comum is None:
         return
     try:
         Ledger(ctx.comum, ctx.redator).acrescentar(entrada_do_ledger(ctx, reg, d, final, abort))
-    except OSError as exc:
-        ctx.consola(f"alerta: este run não ficou no ledger ({exc})")
+    except Exception as exc:
+        ctx.consola(f"alerta: este run não ficou no ledger ({type(exc).__name__}: {exc})")
 
 
 def _mediana(valores: list[float]) -> float | None:
