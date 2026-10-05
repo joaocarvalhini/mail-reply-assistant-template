@@ -2,7 +2,7 @@
 # GERADO a partir de .agents/skills/mra-email-evals/SKILL.md por .agents/skills/gerar_copias_claude.py.
 # Não editar: editar a fonte e voltar a gerar.
 name: mra-email-evals
-description: Escolhe e corre a avaliação mínima suficiente para uma alteração ao comportamento do modelo no Mail Reply Assistant (prompt núcleo, KB ou voz de uma loja, esquema, taxonomia, modelo/fornecedor, triagem, texto ou imagens enviados ao modelo), subindo a escada testes → eval.py --triagem → eval paga dirigida → eval completa, e conta as chamadas pagas antes de gastar. Usar quando o mra-change-impact indicar eval triagem ou paga.
+description: Escolhe e corre a avaliação mínima suficiente para uma alteração ao comportamento do modelo no Mail Reply Assistant (prompt núcleo, KB ou voz de uma loja, esquema, taxonomia, modelo/fornecedor, triagem, texto ou imagens enviados ao modelo), subindo a escada testes → eval.py --triagem → eval paga dirigida → eval completa, e prevê quantos casos chegam ao modelo antes de gastar. Usar quando o mra-change-impact indicar eval triagem ou paga.
 disable-model-invocation: true
 ---
 
@@ -35,7 +35,7 @@ Nunca «sem eval» por a alteração parecer pequena; nunca «completa» por omi
 3. **`pago_condicional`**: responder por escrito à pergunta, com base no diff.
    «Não», com justificação verificável: termina na triagem. «Sim» ou dúvida:
    passa a obrigatório.
-4. **Eval paga dirigida**: montar o subconjunto e ver o custo antes de gastar:
+4. **Eval paga dirigida**: montar o subconjunto e ver quantos casos chegam ao modelo:
    `python .agents/skills/mra-email-evals/scripts/subconjunto.py --loja <loja> [filtros]`
 
    | Alteração | Filtro |
@@ -51,8 +51,13 @@ Nunca «sem eval» por a alteração parecer pequena; nunca «completa» por omi
 
    Um filtro que não apanha nenhum caso é uma lacuna de cobertura: reportá-la
    e usar o banco inteiro da loja, nunca concluir que não é precisa eval.
-   O script imprime o número de chamadas pagas e o comando. Só correr com
-   orçamento autorizado pela tarefa; senão, parar e pedir com esse número.
+   O script imprime as **chamadas lógicas previstas** (casos que passam a
+   triagem) e o comando, em `argv` estruturado. Não é um limite de pedidos HTTP
+   nem de custo faturado: os retries do fornecedor podem aumentar os pedidos
+   reais. Só correr com orçamento autorizado pela tarefa; senão, parar e pedir
+   com esse número e essa ressalva.
+   Saída: 0 triagem verde; 1 triagem reprovada; 2 entrada recusada ou erro a
+   correr ou a ler o `eval.py` (nunca tratar 2 como verde).
 5. **Variância**: uma falha isolada repete-se 2–3 vezes antes de se chamar
    instabilidade. Comparar caso a caso: um agregado igual não prova ausência de
    regressão.
@@ -65,11 +70,15 @@ Nunca «sem eval» por a alteração parecer pequena; nunca «completa» por omi
   `lojas/prova`. Têm poucos metadados, por isso hoje o recorte robusto é por
   loja.
 - Os casos reais vivem na instalação (`eval/`, ignorado pelo Git). A eval paga
-  com casos reais corre lá: `--casos <ficheiro> --loja-dir <LOJA_DIR relativo>`.
-- O subconjunto fica sempre fora do repositório. Apagar a pasta no fim.
+  com casos reais corre lá: `--casos <ficheiro> --banco-externo --loja-dir <LOJA_DIR relativo>`.
+  Um banco fora da pasta da loja só é aceite com `--banco-externo`, e sai marcado
+  como `casos_externos`; o banco de outra loja do repositório é recusado.
+- O subconjunto vai para uma pasta nova (temporária, ou `--saida` que ainda não
+  exista) fora do repositório; nada é escrito por cima. Fixtures só com nomes
+  relativos simples, sem `..` nem symlinks. Apagar a pasta no fim.
 - Nunca copiar casos, corpos de email ou `.env` para o relatório, a skill ou o Git.
 
 ## Relatório
 
-Degraus corridos, lojas, chamadas pagas (previstas e feitas), ids que falharam,
+Degraus corridos, lojas, origem do banco, chamadas lógicas previstas e feitas, ids que falharam,
 e a justificação de cada degrau não corrido.

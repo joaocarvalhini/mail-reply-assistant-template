@@ -1,5 +1,6 @@
 """Testes do subconjunto.py (mra-email-evals). Sem rede nem chaves: só a
-triagem do eval.py, sobre as lojas fictícias do repositório.
+triagem do eval.py, sobre as lojas fictícias do repositório, e entradas
+adversariais em pastas temporárias.
 
     python -m unittest discover -s .agents/skills/mra-email-evals/scripts
 """
@@ -9,6 +10,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,6 +28,21 @@ RAIZ = s.RAIZ
 
 def casos(loja: str) -> list[dict]:
     return json.loads((RAIZ / "lojas" / loja / "casos.json").read_text(encoding="utf-8"))
+
+
+def correr(*args: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        codigo = s.main(list(args))
+    return codigo, out.getvalue(), err.getvalue()
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mra-evals-teste-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 class Filtros(unittest.TestCase):
@@ -47,74 +64,248 @@ class Filtros(unittest.TestCase):
         self.assertEqual(ids(s.filtrar(self.CASOS, ids={"b", "d"})), ["b", "d"])
 
 
-class Corrida(unittest.TestCase):
+class NomesDeFixture(unittest.TestCase):
+    def test_recusados(self):
+        for nome in ("../x.png", "a/../../x.png", "a/../b.png", "/etc/passwd", "C:\\x.png", "C:/x.png",
+                     "\\\\servidor\\x.png", "a\\b.png", "", ".", "./a.png", "a//b.png", ".oculto",
+                     None, 3, ["a.png"]):
+            with self.subTest(nome=nome), self.assertRaises(s.Recusa):
+                s.fixture_relativa(nome)
+
+    def test_aceites(self):
+        self.assertEqual(s.fixture_relativa("rachadura-visivel.png").as_posix(), "rachadura-visivel.png")
+        self.assertEqual(s.fixture_relativa("sub/a_b.1.png").as_posix(), "sub/a_b.1.png")
+
+
+class OrigemDasFixtures(Temp):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="mra-evals-teste-"))
+        super().setUp()
+        self.fx = self.tmp / "banco" / "fixtures"
+        (self.fx / "sub").mkdir(parents=True)
+        (self.fx / "ok.png").write_bytes(b"png")
+        (self.fx / "sub" / "ok.png").write_bytes(b"png2")
+        self.fora = self.tmp / "segredo.txt"
+        self.fora.write_text("x")
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+    def validar(self, *imagens):
+        return s.validar_fixtures([{"id": "c", "imagens": list(imagens)}], self.fx)
 
-    def correr(self, *args: str) -> tuple[int, str]:
-        saida = io.StringIO()
-        with redirect_stdout(saida), redirect_stderr(io.StringIO()):
-            codigo = s.main([*args, "--saida", str(self.tmp / "sub")])
-        return codigo, saida.getvalue()
+    def test_nome_normal_e_aninhado(self):
+        r = self.validar("ok.png", "sub/ok.png")
+        self.assertEqual({p.as_posix() for p in r}, {"ok.png", "sub/ok.png"})
+
+    def test_traversal_e_absoluto(self):
+        for nome in ("../segredo.txt", "sub/../../segredo.txt", str(self.fora)):
+            with self.subTest(nome=nome), self.assertRaises(s.Recusa):
+                self.validar(nome)
+
+    def test_inexistente_e_pasta(self):
+        with self.assertRaises(s.Recusa):
+            self.validar("nao.png")
+        with self.assertRaises(s.Recusa):
+            self.validar("sub")
+
+    def test_symlink_de_ficheiro_para_fora(self):
+        os.symlink(self.fora, self.fx / "link.png")
+        with self.assertRaises(s.Recusa):
+            self.validar("link.png")
+
+    def test_symlink_de_pasta_intermedia(self):
+        os.symlink(self.tmp, self.fx / "atalho", target_is_directory=True)
+        with self.assertRaises(s.Recusa):
+            self.validar("atalho/segredo.txt")
+
+    def test_pasta_de_fixtures_symlink(self):
+        ligada = self.tmp / "banco2"
+        ligada.mkdir()
+        os.symlink(self.fx, ligada / "fixtures", target_is_directory=True)
+        with self.assertRaises(s.Recusa):
+            s.validar_fixtures([{"id": "c", "imagens": ["ok.png"]}], ligada / "fixtures")
+
+    def test_imagens_que_nao_sao_lista(self):
+        with self.assertRaises(s.Recusa):
+            s.validar_fixtures([{"id": "c", "imagens": "ok.png"}], self.fx)
+
+
+class PastaDeSaida(Temp):
+    def test_nova_fora_do_repo_e_criada(self):
+        p = s.pasta_de_saida(self.tmp / "nova", "prova")
+        self.assertTrue(p.is_dir())
+
+    def test_existente_e_recusada(self):
+        (self.tmp / "existe").mkdir()
+        (self.tmp / "ficheiro").write_text("x")
+        for alvo in (self.tmp / "existe", self.tmp / "ficheiro", self.tmp):
+            with self.subTest(alvo=alvo), self.assertRaises(s.Recusa):
+                s.pasta_de_saida(alvo, "prova")
+
+    def test_symlink_existente_e_recusado(self):
+        os.symlink(self.tmp / "alvo-inexistente", self.tmp / "ligacao", target_is_directory=True)
+        with self.assertRaises(s.Recusa):
+            s.pasta_de_saida(self.tmp / "ligacao", "prova")
+
+    def test_dentro_do_repo_ou_pai_inexistente(self):
+        for alvo in (RAIZ / "lojas" / "prova" / "sub-teste", self.tmp / "nao" / "existe"):
+            with self.subTest(alvo=alvo), self.assertRaises(s.Recusa):
+                s.pasta_de_saida(alvo, "prova")
+        self.assertFalse((RAIZ / "lojas" / "prova" / "sub-teste").exists())
+
+    def test_gravar_nunca_substitui(self):
+        d = s.pasta_de_saida(self.tmp / "nova", "prova")
+        (d / "casos.json").write_text("[]")
+        with self.assertRaises(s.Recusa):
+            s.gravar([{"id": "a"}], {}, d)
+        self.assertEqual((d / "casos.json").read_text(), "[]")
+
+
+class BancoDaLoja(Temp):
+    def test_contrato(self):
+        loja = RAIZ / "lojas" / "prova"
+        externo = self.tmp / "real.json"
+        self.assertEqual(s.origem_do_banco(None, loja, False)[1], "loja")
+        self.assertEqual(s.origem_do_banco(loja / "casos.json", loja, False)[1], "loja")
+        self.assertEqual(s.origem_do_banco(externo, loja, True)[1], "externo")
+        for args in ((externo, loja, False),                               # externo sem confirmação
+                     (RAIZ / "lojas" / "exemplo" / "casos.json", loja, True),  # banco de outra loja
+                     (loja / "casos.json", loja, True),                   # «externo» que é da loja
+                     (None, loja, True)):                                 # flag sem --casos
+            with self.subTest(args=args), self.assertRaises(s.Recusa):
+                s.origem_do_banco(*args)
+
+    def test_banco_externo_ponta_a_ponta(self):
+        externo = self.tmp / "banco" / "real.json"
+        externo.parent.mkdir()
+        shutil.copyfile(RAIZ / "lojas" / "prova" / "casos.json", externo)
+        codigo, _, err = correr("--loja", "prova", "--casos", str(externo), "--saida", str(self.tmp / "s1"))
+        self.assertEqual(codigo, 2)
+        self.assertIn("--banco-externo", err)
+        codigo, out, _ = correr("--loja", "prova", "--casos", str(externo), "--banco-externo",
+                                "--saida", str(self.tmp / "s2"), "--json")
+        self.assertEqual(codigo, 0, out)
+        self.assertEqual(json.loads(out)["banco"]["origem"], "casos_externos")
+
+    def test_loja_dir_absoluto_traversal_ou_sem_loja(self):
+        for extra in (["--loja-dir", str(RAIZ / "lojas" / "prova")], ["--loja-dir", "lojas/../lojas/prova"],
+                      ["--loja-dir", "docs"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(correr("--loja", "prova", *extra)[0], 2)
+
+
+class LeituraDaTriagem(unittest.TestCase):
+    IDS = ["a", "b", "c"]
+
+    def saida(self, linhas_casos, corretos, adiados=None, perdidos=0):
+        l = ["", "3 caso(s) · só triagem · x.json · caixa m@x", ""] + linhas_casos + ["", corretos]
+        if adiados:
+            l.append(f"{adiados} casos passaram a triagem (não avaliados nesta etapa)")
+        l.append("CLIENTES PERDIDOS:      1  ->  a" if perdidos else "clientes perdidos:      0")
+        return "\n".join(l) + "\n"
+
+    def test_verde(self):
+        out = self.saida(["PASS  a    esperado=saltar", "PASS  b    x", "----  c    x"], "2/2 casos corretos", 1)
+        r = s.ler_triagem(out, 0, self.IDS)
+        self.assertEqual(r["estado"], "verde", r["erro_de_execucao"])
+        self.assertEqual(r["ao_modelo"], ["c"])
+
+    def test_reprovada_com_codigo_1(self):
+        out = self.saida(["FALHA  a  x", "PASS  b  x", "----  c  x"], "1/2 casos corretos", 1)
+        self.assertEqual(s.ler_triagem(out, 1, self.IDS)["estado"], "reprovada")
+
+    def test_incoerencias_sao_erro_de_execucao(self):
+        completo = ["PASS  a  x", "PASS  b  x", "----  c  x"]
+        casos = {
+            "caso em falta": (self.saida(completo[:2], "2/2 casos corretos"), 0),
+            "duplicado": (self.saida(completo + ["PASS  a  x"], "3/3 casos corretos", 1), 0),
+            "id a mais": (self.saida(completo + ["PASS  z  x"], "3/3 casos corretos", 1), 0),
+            "código 0 com falha": (self.saida(["FALHA  a  x", "PASS  b  x", "----  c  x"], "1/2 casos corretos", 1), 0),
+            "código 1 sem falha": (self.saida(completo, "2/2 casos corretos", 1), 1),
+            "código 2": (self.saida(completo, "2/2 casos corretos", 1), 2),
+            "sem resumo": ("\n".join(["3 caso(s) · só triagem · x", *completo]), 0),
+            "resumo incoerente": (self.saida(completo, "3/3 casos corretos", 1), 0),
+            "vazio": ("", 0),
+        }
+        for nome, (out, codigo) in casos.items():
+            with self.subTest(nome):
+                self.assertEqual(s.ler_triagem(out, codigo, self.IDS)["estado"], "erro_de_execucao")
+
+    def test_falha_de_execucao_real_reprova(self):
+        """Um eval.py que rebenta (LOJA_DIR inexistente) dá código 2, nunca verde."""
+        tmp = Path(tempfile.mkdtemp(prefix="mra-evals-teste-"))
+        try:
+            f = tmp / "casos.json"
+            f.write_text(json.dumps(casos("prova")[:1]), encoding="utf-8")
+            r = s.triagem(f, "lojas/nao-existe", [casos("prova")[0]["id"]])
+            self.assertEqual(r["estado"], "erro_de_execucao")
+            self.assertNotEqual(r["codigo"], 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class Comandos(unittest.TestCase):
+    def test_argv_estruturado_e_humano_com_quoting(self):
+        for caminho in ("/tmp/a b/casos.json", "/tmp/a&b;c/casos.json", "/tmp/a'b\"c/casos.json",
+                        "/tmp/$(rm -rf x)/casos.json", "C:\\Users\\A B\\casos.json"):
+            with self.subTest(caminho=caminho):
+                c = s.comando(["python", "eval.py", "--casos", caminho], env={"LOJA_DIR": "lojas/a b"})
+                self.assertEqual(c["argv"][-1], caminho)
+                partes = shlex.split(c["humano"])
+                self.assertEqual(partes[0], "LOJA_DIR=lojas/a b")
+                self.assertEqual(partes[1:], c["argv"])
+
+
+class Corrida(Temp):
+    def run_(self, *args: str) -> tuple[int, str]:
+        codigo, out, _ = correr(*args, "--saida", str(self.tmp / "sub"))
+        return codigo, out
 
     def test_todos_os_casos_contam_o_mesmo_que_o_eval_direto(self):
-        """O número de chamadas pagas é o que o eval.py --triagem diz sobre o
-        banco inteiro: o script não reimplementa a triagem."""
+        """As chamadas lógicas previstas são o que o eval.py --triagem diz
+        sobre o banco inteiro: o script não reimplementa a triagem."""
         for loja in ("exemplo", "prova"):
             with self.subTest(loja=loja):
-                codigo, saida = self.correr("--loja", loja, "--json")
+                shutil.rmtree(self.tmp / "sub", ignore_errors=True)
+                codigo, saida = self.run_("--loja", loja, "--json")
                 self.assertEqual(codigo, 0, saida)
                 r = json.loads(saida)
                 p = subprocess.run([sys.executable, "eval.py", "--triagem"], cwd=RAIZ,
-                                   env={**os.environ, "LOJA_DIR": f"lojas/{loja}",
-                                        "PYTHONIOENCODING": "utf-8"},
+                                   env={**os.environ, "LOJA_DIR": f"lojas/{loja}", "PYTHONIOENCODING": "utf-8"},
                                    capture_output=True, text=True, encoding="utf-8")
                 direto = re.search(r"(\d+) casos passaram a triagem", p.stdout)
-                self.assertEqual(r["chamadas_pagas"], int(direto[1]) if direto else 0)
-                self.assertEqual(len(r["selecionados"]), len(casos(loja)))
+                self.assertEqual(r["chamadas_logicas_previstas"], int(direto[1]) if direto else 0)
+                self.assertEqual(r["banco"]["origem"], "casos_da_loja")
+                self.assertIn("retries", r["nota"])
 
     def test_subconjunto_copia_so_as_fixtures_citadas(self):
-        codigo, saida = self.correr("--loja", "exemplo", "--com-campo", "imagens", "--json")
+        codigo, saida = self.run_("--loja", "exemplo", "--com-campo", "imagens", "--json")
         self.assertEqual(codigo, 0, saida)
-        r = json.loads(saida)
         citadas = {i for c in casos("exemplo") if c.get("imagens") for i in c["imagens"]}
         self.assertEqual({p.name for p in (self.tmp / "sub" / "fixtures").iterdir()}, citadas)
-        self.assertEqual(r["chamadas_pagas"], 1)
+        self.assertEqual(json.loads(saida)["chamadas_logicas_previstas"], 1)
 
-    def test_caso_de_triagem_nao_custa_nada(self):
-        codigo, saida = self.correr("--loja", "prova", "--ids", "remetente-automatico", "--json")
+    def test_caso_de_triagem_nao_chega_ao_modelo(self):
+        codigo, saida = self.run_("--loja", "prova", "--ids", "remetente-automatico", "--json")
         self.assertEqual(codigo, 0, saida)
         r = json.loads(saida)
-        self.assertEqual(r["chamadas_pagas"], 0)
+        self.assertEqual(r["chamadas_logicas_previstas"], 0)
         self.assertEqual(r["triagem"]["pass"], ["remetente-automatico"])
 
     def test_nunca_imprime_o_conteudo_dos_emails(self):
-        _, saida = self.correr("--loja", "exemplo")
+        _, saida = self.run_("--loja", "exemplo")
         for c in casos("exemplo"):
-            corpo = c["email"].get("body", "")
-            for frase in (corpo[:40], c["email"].get("subject", "")):
+            for frase in (c["email"].get("body", "")[:40], c["email"].get("subject", "")):
                 if len(frase) >= 12:
                     self.assertNotIn(frase, saida)
 
-    def test_recusa_gravar_dentro_do_repositorio(self):
-        saida = io.StringIO()
-        with redirect_stdout(saida), redirect_stderr(io.StringIO()):
-            codigo = s.main(["--loja", "prova", "--saida", str(RAIZ / "lojas" / "prova" / "sub")])
-        self.assertEqual(codigo, 2)
-        self.assertFalse((RAIZ / "lojas" / "prova" / "sub").exists())
-
-    def test_ids_inexistentes_e_filtro_vazio_sao_erro(self):
-        self.assertEqual(self.correr("--loja", "prova", "--ids", "nao-existe")[0], 2)
-        self.assertEqual(self.correr("--loja", "prova", "--categoria", "NENHUMA")[0], 2)
+    def test_ids_inexistentes_e_filtro_vazio_sao_erro_sem_escrever(self):
+        self.assertEqual(self.run_("--loja", "prova", "--ids", "nao-existe")[0], 2)
+        self.assertEqual(self.run_("--loja", "prova", "--categoria", "NENHUMA")[0], 2)
         self.assertFalse((self.tmp / "sub").exists())
 
-    def test_loja_dir_absoluto_e_recusado(self):
-        with self.assertRaises(SystemExit):
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                s.main(["--loja", "prova", "--loja-dir", str(RAIZ / "lojas" / "prova")])
+    def test_saida_existente_nao_e_tocada(self):
+        (self.tmp / "sub").mkdir()
+        (self.tmp / "sub" / "meu.txt").write_text("meu")
+        self.assertEqual(self.run_("--loja", "prova")[0], 2)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "sub").iterdir()), ["meu.txt"])
 
 
 if __name__ == "__main__":
