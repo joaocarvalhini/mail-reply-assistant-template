@@ -273,17 +273,25 @@ class Rodar(Base):
         self.assertEqual(manutencao.rodar(self.backups, 3, False), [])
         self.assertFalse(self.backups.exists())
 
-    @unittest.expectedFailure
-    def test_manter_zero_apaga_todas_as_copias(self) -> None:
-        """DEFEITO (a confirmar com quem decide): `--manter 0` pede para
-        guardar zero cópias, mas `copias[:-0]` é a lista vazia e não se apaga
-        nada. Se "0 = guardar tudo" for a intenção, falta dizê-lo no --help e
-        este teste passa a ser o contrário."""
+    def test_manter_menos_de_um_e_recusado_e_nao_apaga_nada(self) -> None:
+        # Guardar zero cópias apagaria também a que acabou de ser feita; e
+        # copias[:-0] é a lista vazia, que não apagava nada.
         self.criar_copias(self.NOMES[:3])
 
-        manutencao.rodar(self.backups, 0, False)
+        for manter in (0, -1):
+            for simular in (False, True):
+                with self.subTest(manter=manter, simular=simular):
+                    with self.assertRaises(ValueError):
+                        calado(manutencao.rodar, self.backups, manter, simular)
 
-        self.assertEqual(self.restantes(), [])
+        self.assertEqual(self.restantes(), self.NOMES[:3])
+
+    def test_manter_um_guarda_so_a_mais_recente(self) -> None:
+        self.criar_copias(self.NOMES[:3])
+
+        manutencao.rodar(self.backups, 1, False)
+
+        self.assertEqual(self.restantes(), self.NOMES[2:3])
 
 
 class CaminhoComCaracteresDeUri(Base):
@@ -492,17 +500,19 @@ class Principal(Base):
         self.assertIn("[simular] copiaria", saida)
         self.assertIn("1 linha(s) com mais de 90 dias seriam purgadas", saida)
 
-    @unittest.expectedFailure
     def test_simular_nao_migra_uma_base_de_esquema_antigo(self) -> None:
-        """DEFEITO: o main() abre a base com abrir_db_existente(), que passa
-        pelo abrir_db() e acrescenta as colunas e a tabela que faltam -- e
-        fá-lo também com `--simular`, que promete não escrever nada. Numa base
-        anterior às migrações, a simulação altera o ficheiro.
+        """Com `--simular` a base abre-se só para leitura: o abrir_db() (que o
+        abrir_db_existente() chama) acrescenta as colunas e a tabela que
+        faltam, e a simulação prometia não escrever nada.
 
         O abrir_db() só sabe criar o esquema atual, por isso a base antiga vem
         do auxiliar do CustoEmBaseLegacy (test_assistente.py), que a escreve
         com o esquema de antes da coluna `origem` do consumo e das colunas
         novas de `processados`. Este ficheiro não pode escrever SQL.
+
+        Essa base também não tem a coluna `por_responder`, que a purga
+        consulta: em modo leitura não há migração, e a simulação tem de
+        concluir na mesma (a coluna que falta não tem texto a purgar).
         """
         auxiliar = test_assistente.CustoEmBaseLegacy("_base_sem_coluna_origem")
         auxiliar.setUp()
@@ -510,10 +520,61 @@ class Principal(Base):
         self.db = auxiliar._base_sem_coluna_origem()
         antes = self.db.read_bytes()
 
-        codigo, _ = self.correr("--simular")
+        codigo, saida = self.correr("--simular")
 
         self.assertEqual(codigo, 0)
         self.assertEqual(self.db.read_bytes(), antes)
+        self.assertIn("0 linha(s) com mais de 90 dias seriam purgadas", saida)
+
+    def test_simular_abre_a_base_so_para_leitura(self) -> None:
+        # Numa base atual, a simulação corre até ao fim sem passar pelo
+        # abrir_db_existente() (que migra e escreve).
+        with patch.object(manutencao.a, "abrir_db_existente",
+                          side_effect=AssertionError("abriu a base para escrita")):
+            codigo, saida = self.correr("--simular", "--purgar")
+
+        self.assertEqual(codigo, 0)
+        self.assertIn("1 linha(s) com mais de 90 dias seriam purgadas", saida)
+
+    def test_sem_simular_continua_a_abrir_a_base_existente(self) -> None:
+        with patch.object(manutencao.a, "abrir_db_para_leitura",
+                          side_effect=AssertionError("abriu a base só para leitura")):
+            codigo, _ = self.correr("--purgar")
+
+        self.assertEqual(codigo, 0)
+        self.assertFalse(self.corpo(self.db, "<velha@x>"))
+
+    def test_simular_pede_a_configuracao_so_para_leitura(self) -> None:
+        # Com so_leitura o carregar_config() não cria estado/<loja>/ nem a
+        # marca de dono (ver pasta_de_estado, criar=False).
+        self.correr("--simular")
+        (args, kwargs), = self.pedidos
+        self.assertEqual(args, (True, a.SO_A_BASE))
+        self.assertIs(kwargs.get("so_leitura"), True)
+
+    def test_sem_simular_a_configuracao_nao_e_so_para_leitura(self) -> None:
+        self.correr("--backup")
+        (args, kwargs), = self.pedidos
+        self.assertEqual(args, (True, a.SO_A_BASE))
+        self.assertFalse(kwargs.get("so_leitura", False))
+
+    def test_manter_menos_de_um_e_um_erro_de_uso_do_argparse(self) -> None:
+        for manter in ("0", "-3"):
+            with self.subTest(manter=manter):
+                self.pedidos.clear()
+                erro = io.StringIO()
+                with contextlib.redirect_stderr(erro), \
+                        self.assertRaises(SystemExit) as saida:
+                    self.correr("--manter", manter)
+
+                # O mesmo código e formato de uso que o argparse dá a um
+                # --dias que não é um número.
+                self.assertEqual(saida.exception.code, 2)
+                self.assertIn("usage:", erro.getvalue())
+                self.assertIn("--manter", erro.getvalue())
+                # Recusado antes de qualquer trabalho.
+                self.assertEqual(self.pedidos, [])
+                self.assertFalse((self.estado / "backups").exists())
 
     def test_simular_nao_apaga_copias_antigas(self) -> None:
         pasta = self.tmp / "copias"

@@ -873,7 +873,19 @@ def marcar_revisto(con: sqlite3.Connection, coluna_revisto: str,
 
 def contar_por_purgar(con: sqlite3.Connection, colunas: tuple[str, ...],
                       limite: str) -> int:
-    """Quantas linhas anteriores a `limite` ainda têm texto livre gravado."""
+    """Quantas linhas anteriores a `limite` ainda têm texto livre gravado.
+
+    Serve também a simulação, que abre a base só para leitura e por isso a
+    pode encontrar anterior à migração que acrescentou uma destas colunas.
+    Uma coluna que não existe não tem texto: não conta, em vez de rebentar
+    com "no such column".
+    """
+    existentes = {
+        linha[1] for linha in con.execute("PRAGMA table_info(processados)")
+    }
+    colunas = tuple(c for c in colunas if c in existentes)
+    if not colunas:
+        return 0
     (quantas,) = con.execute(
         f"SELECT COUNT(*) FROM processados WHERE {_condicao_de_purga(colunas)}",
         (limite,),

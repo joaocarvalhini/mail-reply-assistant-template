@@ -83,6 +83,10 @@ def copiar(origem: Path, pasta: Path, simular: bool) -> Path | None:
 
 def rodar(pasta: Path, manter: int, simular: bool) -> list[Path]:
     """Deita fora as cópias mais antigas. Devolve as que apagou."""
+    if manter < 1:
+        # copias[:-0] é a lista vazia, e guardar zero cópias apagaria também
+        # a que acabou de ser feita.
+        raise ValueError(f"manter tem de ser pelo menos 1 (recebi {manter})")
     copias = sorted(pasta.glob("*.db"), key=lambda p: p.name)
     a_apagar = copias[:-manter] if len(copias) > manter else []
     for c in a_apagar:
@@ -121,12 +125,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="omissão: estado/<loja>/backups")
     p.add_argument("--simular", action="store_true", help="não escreve nada")
     args = p.parse_args(argv)
+    if args.manter < 1:
+        p.error("argument --manter: tem de ser pelo menos 1")
 
     a.saida_utf8()
     # Esta ferramenta lê a base e mais nada: nenhuma chamada ao modelo, ao
     # Graph ou à Shopify. Exigir esses segredos impedia inspecionar uma cópia
     # da base numa máquina que não seja o servidor -- ver SO_A_BASE.
-    cfg = a.carregar_config(True, a.SO_A_BASE)
+    # Com --simular, só para leitura: não cria estado/<loja>/ nem a marca de dono.
+    cfg = a.carregar_config(True, a.SO_A_BASE, so_leitura=args.simular)
     pasta_backups = args.pasta or (cfg.estado / "backups")
 
     # Sem nenhuma das duas escolhida, faz as duas: é o caso do cron.
@@ -142,7 +149,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"cópias antigas apagadas: {len(apagadas)}")
 
     if fazer_purga:
-        con = a.abrir_db_existente(cfg.db)
+        # O abrir_db_existente() migra a base (acrescenta colunas em falta): a
+        # simulação não pode tocar no ficheiro, por isso abre-se só para leitura.
+        con = (a.abrir_db_para_leitura(cfg.db) if args.simular
+               else a.abrir_db_existente(cfg.db))
         try:
             quantas = purgar(con, args.dias, args.simular)
         finally:
