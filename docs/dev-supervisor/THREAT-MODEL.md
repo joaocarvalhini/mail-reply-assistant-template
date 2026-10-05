@@ -77,7 +77,7 @@ sanitização canónica, o `Redator`. Não há outro caminho:
 | Streams em disco | `Registo.fluxo` (`FluxoRedigido`) | cada evento na estrutura, com o estado de uma chave aberta entre eventos; o que não é JSON fica só como marca |
 | Consola | `Consola` | `Redator.texto`, e só depois o corte (`limite`) |
 | Saída do processo | `SaidaRedigida`, posta no stdout e no stderr pelo `main` antes de tudo | linha a linha, com o estado de uma chave aberta: um traceback, um erro do argparse, um aviso também passam |
-| Filhos (stdin) | `Redator.prompt` → `PromptSeguro` | cada parte sanitizada antes do molde, o composto verificado outra vez (se ainda mudar, nada segue); `correr()` recusa qualquer outra entrada |
+| Filhos (stdin) | `Redator.prompt` → `PromptSeguro` | cada parte sanitizada antes do molde, o composto verificado outra vez (se ainda mudar, nada segue); `correr()` recusa qualquer outra entrada. Cada parte é um dado: os `<<<`/`>>>` que traga chegam como `‹‹‹`/`›››` e nunca abrem nem fecham um bloco do molde (um `>>>` de um doctest no diff incluído), e cada campo de um molde que receba texto de uma fonte está dentro de um bloco (`DadosEntreAgentes`) |
 | Filhos (argv) | o Supervisor | só valores do Supervisor e nomes que passaram a porta dos nomes (abaixo); e, na V1, o session_id do `--resume`, tirado do stream já sanitizado e só na forma `_SESSAO` (letras, algarismos e hífenes) |
 | A tarefa | `preflight` | sanitizada à entrada (`ctx.tarefa`); a original não circula |
 | O wrapper | `dev-supervisor.ps1` | a tarefa vai pelo stdin do processo, em memória; os argumentos leem-se no próprio script, sem `param()` (o PowerShell não faz binding nenhum antes dele), e tudo corre dentro de um `try` com mensagens fixas: nenhum erro mostra um valor recebido (quem os valida e explica é o Python) |
@@ -124,7 +124,9 @@ ao Codex seguinte, sempre pela fronteira (`Redator.prompt`) e delimitados
 como dados, nunca como instruções; cada run tem um journal. Cada ronda tem as
 guardas da V0, sobre o diff da tarefa inteira. Uma decisão humana imposta numa
 ronda acaba o run nessa ronda (uma correção nunca a apaga), e as paragens e
-os tetos, o relógio incluído, dão sempre HUMAN. Os alertas do supervisor no
+os tetos dão sempre HUMAN: cada invocação do Codex conta como uma review (três
+por tarefa, as repetições incluídas), e o orçamento de relógio corta o
+timeout de cada passo da ronda. Os alertas do supervisor no
 prompt do Codex só levam nomes e contagens, nunca texto do repositório (um
 título de teste, por exemplo). As garantias do §3 e o critério do §7 não
 mudam.

@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, TextIO
 
@@ -65,6 +65,9 @@ LIMITE_DIFF = 150_000
 MAX_REVISOES = 2            # REVISE → Claude: no máximo três reviews do Codex
 MAX_CORRECOES_TESTES = 2    # por ronda: falhas novas → Claude, sem gastar o Codex
 MAX_INVOCACOES_CLAUDE = 6
+# Cada invocação do Codex é uma review, também a repetição por falta de
+# capacidade: no máximo três por tarefa.
+MAX_INVOCACOES_CODEX = MAX_REVISOES + 1
 ORCAMENTO_SEGUNDOS = 120 * 60  # de relógio, por tarefa
 
 ORDEM = {"APPROVE": 0, "REVISE": 1, "HUMAN": 2}
@@ -238,6 +241,13 @@ class PromptSeguro(str):
     rebenta antes de sair (e juntar-lhe texto devolve um str simples)."""
 
 
+def como_dado(texto: str) -> str:
+    """Uma parte de um prompt é um dado, dentro de um bloco <<< … >>> do molde:
+    os delimitadores que traga (uma resposta, um finding, uma falha de teste,
+    uma linha do diff) deixam de poder abrir ou fechar um bloco."""
+    return texto.replace("<<<", "‹‹‹").replace(">>>", "›››")
+
+
 class Redator:
     """A sanitização canónica: o único sítio que decide o que é segredo.
 
@@ -343,8 +353,15 @@ class Redator:
         """O texto para um agente: cada parte sanitizada antes de entrar no
         molde (uma chave truncada leva o resto da sua parte, não o resto do
         prompt), e o prompt composto verificado outra vez. Se ainda houver
-        alguma coisa a tirar, não segue para lado nenhum."""
-        limpas = {nome: self.texto(str(parte)) for nome, parte in partes.items()}
+        alguma coisa a tirar, não segue para lado nenhum.
+
+        Cada parte é um dado (`como_dado`): nada do que traga abre ou fecha
+        um bloco do molde. Só um PromptSeguro, já composto assim, entra tal
+        como está."""
+        limpas = {}
+        for nome, parte in partes.items():
+            limpa = self.texto(str(parte))
+            limpas[nome] = limpa if isinstance(parte, PromptSeguro) else como_dado(limpa)
         texto = molde.format(**limpas)
         if self.texto(texto) != texto:
             raise ErroInterno("o prompt composto ainda tinha texto com cara de segredo")
@@ -1571,13 +1588,6 @@ regras desta execução são as mesmas: só ferramentas de ficheiros, sem shell,
 sem Git e sem commits; se a correção precisar de uma decisão humana, começa a
 mensagem final por "BLOQUEADO:".
 """
-
-def como_dado(texto: str) -> str:
-    """Um texto de uma fonte (um finding, uma falha de teste, uma resposta)
-    que vai de um agente para o outro dentro de um bloco <<< … >>>: os
-    delimitadores que ele traga deixam de o poder fechar."""
-    return texto.replace("<<<", "‹‹‹").replace(">>>", "›››")
-
 
 # Uma resposta do Claude a um finding, numa linha: `F2: CONTESTADO — razão`.
 _RESPOSTA = re.compile(r"(?m)^[ \t>*]*F(\d+)\s*:\s*(CORRIGIDO|CONTESTADO)\b[ \t]*[—–:-]?[ \t]*(.*)$")
@@ -2956,19 +2966,27 @@ ler: `git -c safe.directory='*' diff --no-renames {base} {arvore}` e
 
 Ficheiros alterados:
 
+<<<
 {estado}
+>>>
 
 # Testes corridos pelo supervisor
 
+<<<
 {testes}
+>>>
 
 # Alertas do supervisor
 
+<<<
 {alertas}
+>>>
 
 # Rondas anteriores
 
+<<<
 {historico}
+>>>
 
 # Mensagem final do implementador (afirmação não verificada)
 
@@ -3043,9 +3061,7 @@ def _historico_para_prompt(d: Desfecho, arvore: str) -> str:
             linhas.append("  Resposta do implementador: " + (
                 f"{resposta[0]} — {resposta[1]}" if resposta else "sem resposta"))
         linhas.append("")
-    if not linhas:
-        return "(nenhuma: é a primeira review)"
-    return "<<<\n" + como_dado("\n".join(linhas).rstrip()) + "\n>>>"
+    return "\n".join(linhas).rstrip() or "(nenhuma: é a primeira review)"
 
 
 @dataclass
@@ -3295,7 +3311,8 @@ def fase_codex(ctx: Contexto, reg: Registo, d: Desfecho, antes: str, ronda: int 
             if leitor.uso:
                 d.usos_codex.append(leitor.uso)
         reg.gravar(f"codex-stderr{sufixo}.txt", proc.stderr)
-        if tentativa == 2 or not _sem_capacidade(proc, leitor):
+        if (tentativa == 2 or not _sem_capacidade(proc, leitor)
+                or d.codex_invocacoes >= MAX_INVOCACOES_CODEX):
             break
         d.alertas.append(f"o modelo do Codex estava sem capacidade; repetido uma vez, ao fim de "
                          f"{ctx.cfg.espera_codex:.0f} s")
@@ -3582,6 +3599,7 @@ CODIGOS_DOS_MOTIVOS = tuple((re.compile(padrao), codigo) for padrao, codigo in (
     (r"o mesmo finding em duas reviews seguidas", "finding-repetido"),
     (r"os findings P0/P1 não desceram", "p0-p1-sem-descer"),
     (r"o Claude já correu \d+ vezes", "limite-de-invocacoes"),
+    (r"o Codex já correu \d+ vezes", "limite-de-reviews"),
     (r"a tarefa passou os \d+ min", "limite-de-tempo"),
     (r"as falhas novas nos testes continuam", "testes-sem-convergir"),
     (r"erro interno do supervisor", "erro-interno"),
@@ -3921,7 +3939,28 @@ def orcamento_esgotado(d: Desfecho) -> str | None:
 def invocacoes_esgotadas(d: Desfecho) -> str | None:
     if d.invocacoes_claude >= MAX_INVOCACOES_CLAUDE:
         return f"o Claude já correu {d.invocacoes_claude} vezes, o limite por tarefa"
+    if d.codex_invocacoes >= MAX_INVOCACOES_CODEX:
+        return f"o Codex já correu {d.codex_invocacoes} vezes, o limite por tarefa"
     return None
+
+
+def no_orcamento(ctx: Contexto, d: Desfecho) -> Contexto:
+    """O contexto de um passo de uma ronda (o Claude, os testes, o Codex), com
+    os timeouts cortados ao que resta do orçamento de relógio da tarefa: o
+    teto conta também a meio de uma ronda."""
+    resta = max(1.0, ORCAMENTO_SEGUNDOS - (time.monotonic() - d.inicio))
+    return replace(ctx, cfg=replace(ctx.cfg, timeout_claude=min(ctx.cfg.timeout_claude, resta),
+                                    timeout_codex=min(ctx.cfg.timeout_codex, resta),
+                                    timeout_testes=min(ctx.cfg.timeout_testes, resta)))
+
+
+def sem_tempo(d: Desfecho) -> bool:
+    """Antes de cada passo de uma ronda: passado o orçamento, a decisão é
+    humana e a ronda acaba ali."""
+    limite = tempo_esgotado(d)
+    if limite and ("HUMAN", limite) not in d.imposicoes:
+        d.impor("HUMAN", limite)
+    return limite is not None
 
 
 def tempo_esgotado(d: Desfecho) -> str | None:
@@ -3951,7 +3990,7 @@ def prompt_de_testes(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int) -> Pr
         log = reg.caminho(f"testes/{_fase_dos_testes(ronda)}/{nome}.log")
         if log.is_file():
             partes += ["", *log.read_text(encoding="utf-8", errors="replace").splitlines()[-60:], ""]
-    return ctx.redator.prompt(PROMPT_CORRECAO_TESTES, falhas=como_dado("\n".join(partes).rstrip()))
+    return ctx.redator.prompt(PROMPT_CORRECAO_TESTES, falhas="\n".join(partes).rstrip())
 
 
 def prompt_de_revisao(ctx: Contexto, d: Desfecho) -> PromptSeguro:
@@ -3960,8 +3999,7 @@ def prompt_de_revisao(ctx: Contexto, d: Desfecho) -> PromptSeguro:
     for n, a in enumerate(d.revisao.achados, 1):
         onde = a.ficheiro + (f":{a.linha}" if a.linha is not None else "")
         linhas.append(f"F{n} [{a.severidade}] {onde} — {a.titulo}: {a.detalhe}")
-    return ctx.redator.prompt(PROMPT_REVISAO, numero=d.revisoes,
-                              achados=como_dado("\n".join(linhas)))
+    return ctx.redator.prompt(PROMPT_REVISAO, numero=d.revisoes, achados="\n".join(linhas))
 
 
 def _resumo_da_ronda(d: Desfecho, ronda: int, motivo: str) -> dict:
@@ -4008,9 +4046,7 @@ def fluxo(ctx: Contexto, reg: Registo, d: Desfecho) -> None:
         if desfecho == "fim":
             # O relógio também conta numa ronda que acaba: passado o
             # orçamento, a decisão é humana, mesmo com uma review APPROVE.
-            limite = tempo_esgotado(d)
-            if limite:
-                d.impor("HUMAN", limite)
+            sem_tempo(d)
             return
         if desfecho == "testes":
             limite = orcamento_esgotado(d) or testes_sem_convergir(d)
@@ -4040,7 +4076,10 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
     humana imposta acaba sempre em `fim`: uma correção nunca a apaga."""
     diario(reg, d, "IMPLEMENTING" if ronda == 1 else "REVISING", motivo=motivo)
     sessao = d.claude.sessao if d.claude is not None else None
-    d.claude = fase_claude(ctx, reg, ronda, pedido, sessao)
+    if sem_tempo(d):
+        d.codex_motivo = "orçamento de relógio esgotado"
+        return "fim"
+    d.claude = fase_claude(no_orcamento(ctx, d), reg, ronda, pedido, sessao)
     d.invocacoes_claude += 1
     d.fases["claude"] = d.fases.get("claude", 0.0) + d.claude.duracao
     if d.claude.uso:
@@ -4093,10 +4132,13 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
         if alerta not in d.alertas:
             d.alertas.append(alerta)
 
+    if sem_tempo(d):
+        d.codex_motivo = "orçamento de relógio esgotado"
+        return "fim"
     diario(reg, d, "TESTING")
     ctx.consola("Testes depois do Claude…")
     inicio = time.monotonic()
-    depois = correr_suites(ctx, reg, selecionar_suites(ctx, d.evidencia.ficheiros),
+    depois = correr_suites(no_orcamento(ctx, d), reg, selecionar_suites(ctx, d.evidencia.ficheiros),
                            _fase_dos_testes(ronda))
     d.fases["testes"] = d.fases.get("testes", 0.0) + time.monotonic() - inicio
     d.testes = analisar_testes(resultados_baseline, depois)
@@ -4144,8 +4186,11 @@ def _ronda(ctx: Contexto, reg: Registo, d: Desfecho, ronda: int, motivo: str,
         return "fim"
     promover_objetos(ctx)  # passou a guarda: o reviewer lê a fotografia na base partilhada
     diario(reg, d, "REVIEWING", arvore=arvore)
+    if sem_tempo(d):
+        d.codex_motivo = "orçamento de relógio esgotado"
+        return "fim"
     imposicoes_antes = len(d.imposicoes)
-    fase_codex(ctx, reg, d, arvore, ronda)
+    fase_codex(no_orcamento(ctx, d), reg, d, arvore, ronda)
     mexidas = refs_mexidas(ctx, antes)
     if mexidas:
         d.impor("HUMAN", f"o Git mudou durante a review ({', '.join(mexidas)})")
