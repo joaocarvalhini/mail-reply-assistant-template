@@ -641,8 +641,10 @@ Supervisor.
 
     Uma tarefa normal que acaba em HUMAN por requisitos ambíguos escala uma vez,
     automaticamente, para o Planner. Se voltar a falhar, a decisão é HUMAN.
-- **Fora de scope:** classificador LLM, Jev no caminho real, votação, review do
-  plano pelo Codex por omissão, retirar o Codex de qualquer classe (V6).
+- **Fora de scope:** classificador LLM, o Jev (o TypeSafe AI, só em shadow ou replay e na
+  V6: [decisão de 2026-10-05](../decisoes/2026-10-05-jev-typesafe-ai.md)) no caminho
+  real, votação, review do plano pelo Codex por omissão, retirar o Codex de
+  qualquer classe (V6).
 - **Dependências:** V4 (o Planner precisa de bom contexto); V2 (WAITING_HUMAN
   retomável).
 - **Componentes:** fase de planeamento, validador do contrato, tabela de routing,
