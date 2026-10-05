@@ -578,6 +578,57 @@ class Persistencia(Base):
             registo.obter(con, c.id)
 
 
+class CaminhoComCaracteresDeUri(Base):
+    """Uma pasta como `loja #1`: num URI, o `#` e o `?` fecham o caminho e o
+    `%` abre uma sequência de escape.
+
+    Sem o caminho escrito (percent-encoding) no URI, o SQLite abria outro
+    ficheiro, que com `mode=ro` não existe. O `?` não é um nome de pasta válido
+    no Windows, por isso só entra nos sistemas onde o é.
+    """
+
+    NOMES = ("loja #1", "loja 100%41") + (("loja ?1",) if os.name != "nt" else ())
+
+    def caminho(self, nome: str) -> Path:
+        return self.estado / nome / "descoberta.db"
+
+    def test_abrir_db_numa_base_que_existe_le_o_pre_exame(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.caminho(nome)
+                con = registo.abrir_db(caminho)
+                registo.inserir(con, self.novo(loja=nome))
+                con.close()
+
+                # Existe: passa pelo pré-exame read-only em vez de criar.
+                con = registo.abrir_db(caminho)
+                self.addCleanup(con.close)
+                self.assertEqual(len(registo.listar(con)), 1)
+
+    def test_abrir_db_para_leitura_le_os_dados_certos(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.caminho(nome)
+                con = registo.abrir_db(caminho)
+                registo.inserir(con, self.novo(loja=nome))
+                con.close()
+
+                ro = registo.abrir_db_para_leitura(caminho)
+                self.addCleanup(ro.close)
+                self.assertEqual(len(registo.listar(ro)), 1)
+                with self.assertRaises(sqlite3.OperationalError):
+                    ro.execute("INSERT INTO meta (chave, valor) VALUES ('x', 'y')")
+
+    def test_base_que_nao_existe_continua_a_dar_erro(self) -> None:
+        for nome in self.NOMES:
+            with self.subTest(pasta=nome):
+                caminho = self.caminho(nome)
+                caminho.parent.mkdir(parents=True)
+                with self.assertRaises(ErroCandidato):
+                    registo.abrir_db_para_leitura(caminho)
+                self.assertFalse(caminho.is_file())  # e não a criou
+
+
 class BaseVaziaOuEstranha(Base):
     """Um ficheiro sem schema utilizável é uma base nova, não uma «versão 0»
     a precisar de uma migração que não existe. Mas essa graça tem limite:

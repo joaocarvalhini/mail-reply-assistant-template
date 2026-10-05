@@ -69,6 +69,7 @@ from descoberta.candidatos import (
     validar,
 )
 from nucleo.config import confirmar_nome_utilizavel, pasta_de_estado
+from nucleo.uri_sqlite import uri_so_leitura
 
 SCHEMA_VERSAO = 4
 
@@ -285,7 +286,7 @@ def _inspecionar_existente(caminho: Path) -> tuple[int, str]:
       de esquema, um ficheiro que nem SQLite é → ErroEsquema: tratar isso
       como base nova era criar por cima de dados que podem ser de alguém.
     """
-    ro = sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+    ro = sqlite3.connect(uri_so_leitura(caminho), uri=True)
     try:
         try:
             tabelas = {l[0] for l in ro.execute(
@@ -400,7 +401,7 @@ def abrir_db_para_leitura(caminho: Path) -> sqlite3.Connection:
     razão: uma ferramenta de observação não pode alterar o que observa."""
     if not caminho.is_file():
         raise ErroCandidato(f"Não há base de candidatos em {caminho}.")
-    return sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+    return sqlite3.connect(uri_so_leitura(caminho), uri=True)
 
 
 def _sinais_para_json(sinais: tuple[str, ...]) -> str:

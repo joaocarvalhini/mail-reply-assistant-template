@@ -41,6 +41,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from nucleo.config import ESTADO
 from nucleo.texto import agora
@@ -176,7 +177,8 @@ def _inspecionar_existente(caminho: Path) -> int:
     tabelas → a versão registada; outra coisa qualquer → ErroLivro, porque
     tratar como nova era criar por cima de dados que podem ser de alguém.
     """
-    ro = sqlite3.connect(f"file:{caminho.as_posix()}?mode=ro", uri=True)
+    ro = sqlite3.connect(f"file:{quote(caminho.as_posix(), safe='/:')}?mode=ro",
+                         uri=True)
     try:
         try:
             tabelas = {
