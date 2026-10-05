@@ -1,0 +1,7 @@
+{"type": "system", "subtype": "session_title_changed", "title": "mra-supervisor <run>", "session_id": "sessao-real"}
+{"type": "system", "subtype": "init", "tools": ["Edit", "Glob", "Grep", "Read", "Write"], "mcp_servers": [], "model": "claude-sonnet-5-5", "permissionMode": "dontAsk", "apiKeySource": "none", "claude_code_version": "2.1.288", "session_id": "sessao-real"}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": "<worktree>\\zz-smoke-claude.txt", "content": "smoke"}}]}}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "<saída omitida>"}]}}
+{"type": "assistant", "message": {"content": [{"type": "text", "text": "TITULO: # Política comum — Claude Code, Kimi Code e Codex\nWRITE: ok\nSHELL: indisponível"}]}}
+{"type": "result", "subtype": "success", "is_error": false, "num_turns": 2, "result": "TITULO: # Política comum — Claude Code, Kimi Code e Codex\nWRITE: ok\nSHELL: indisponível", "permission_denials": [], "session_id": "sessao-real"}

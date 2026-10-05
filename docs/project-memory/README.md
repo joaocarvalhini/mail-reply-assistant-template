@@ -17,6 +17,7 @@ No Nível 2, escolher só a entrada relevante:
 | Website | [Guia](../../website/README.md), implementação e testes |
 | Deploy/frota | [Operação](../template/como-acrescentar-uma-loja.md), decisão relevante |
 | Prioridades | [ROADMAP.md](ROADMAP.md) |
+| Dev Supervisor (`tools/`) | [Roadmap do Dev Supervisor](../dev-supervisor/ROADMAP.md) (canónico), [guia](../../tools/README.md) e testes |
 | M4–M8 / Track S (tooling externo) | [Padrões externos](EXTERNAL-PATTERNS-AND-TOOLING.md), orientação não aprovada |
 | Decisão | [Decisões](../decisoes/) |
 | Regressão | Código/testes atuais; lessons existentes ou histórico só se necessário |

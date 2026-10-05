@@ -32,6 +32,13 @@ concluído com PASS em 14/09/2026; registo em
 É um facto de execução: não altera o âmbito aprovado nem acrescenta iniciativas,
 prioridades ou datas.
 
+## MRA Dev Supervisor
+
+**Aprovação:** a forma da V0 foi aprovada por João Carvalho a 02/10/2026 e o
+roadmap da ferramenta a 04/10/2026. Os registos, com âmbito e excertos, estão
+no [roadmap do Dev Supervisor](../dev-supervisor/ROADMAP.md) (§16), que é a
+fonte canónica das fases, gates e estado; não se repetem aqui.
+
 ## Orientação não aprovada: padrões externos
 
 [EXTERNAL-PATTERNS-AND-TOOLING.md](EXTERNAL-PATTERNS-AND-TOOLING.md) reúne
