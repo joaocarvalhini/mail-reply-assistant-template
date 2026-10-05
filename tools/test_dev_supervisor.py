@@ -910,7 +910,9 @@ class RedacaoAntesDeSerializar(unittest.TestCase):
         self.assertTrue(aberta)
         self.assertSemChave(json.dumps(limpo))
         self.assertEqual(limpo[2:-1], intactos)
-        self.assertEqual(limpo[-1], f"2:{ds.REDIGIDO}")
+        # Uma unidade com uma linha de corpo sai inteira: é a continuação de
+        # uma leitura, seja qual for a forma do resto.
+        self.assertEqual(limpo[-1], ds.REDIGIDO)
 
     def test_chave_repartida_por_textos_da_estrutura(self) -> None:
         dados = {"inicio": "-----BEGIN PRIVATE KEY-----", "corpo": [self.corpo[0], self.corpo[1]],
@@ -1052,8 +1054,72 @@ class FronteiraDeConfianca(unittest.TestCase):
         for c in corpo:
             self.assertNotIn(c.replace("/", "\\/"), json.dumps(limpo))
             self.assertNotIn(c[:20], json.dumps(limpo))
-        self.assertTrue(limpo[1].startswith('Resultado: {"t": "k.pem:2:'))
+        self.assertEqual(limpo[1], ds.REDIGIDO)  # a continuação sai inteira
         self.assertEqual(limpo[2], unidades[2])
+        # Sem cabeçalho antes, o terminador leva só as linhas de corpo que o
+        # antecedem, encontradas na vista sem escapes e tiradas do original.
+        cauda = "Fim: " + json.dumps({"t": "\n".join(
+            [*(f"k.pem:{n}:{c}" for n, c in enumerate(corpo, 2)),
+             "k.pem:9:-----END PRIVATE KEY-----"])}).replace("/", "\\/") + " (ok)"
+        limpo = self.redator.texto(cauda)
+        for c in corpo:
+            self.assertNotIn(c[:20], limpo)
+        self.assertTrue(limpo.startswith('Fim: {"t": "k.pem:2:'))
+        self.assertTrue(limpo.endswith(" (ok)"))
+
+    def test_ultima_linha_curta_de_uma_chave_repartida(self) -> None:
+        # O caso do reviewer (r5): cabeçalho num evento, a última linha do
+        # corpo (curta, numerada) no seguinte, terminador no terceiro.
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "eventos.jsonl"
+            fluxo = ds.FluxoRedigido(caminho, self.redator)
+            for texto in ("1\t-----BEGIN PRIVATE KEY-----", "k.pem:2:AQIDBAUG",
+                          "3\t-----END PRIVATE KEY-----", "4\tdepois"):
+                fluxo.escrever(json.dumps({"type": "assistant", "message": {"content": [
+                    {"type": "text", "text": texto}]}}))
+            fluxo.fechar()
+            gravado = caminho.read_text(encoding="utf-8")
+        self.assertNotIn("AQIDBAUG", gravado)
+        self.assertIn("4\\tdepois", gravado)  # depois do terminador, tudo volta ao normal
+        # Numerada, uma linha de corpo conta a partir de quatro caracteres
+        # (o base64 vai em grupos de quatro); sem número, a partir de 16.
+        for unidade, sai in (("k.pem:2:AQID", True), ("2\tAQID", True), ("2\tAQI", False),
+                             ("AQIDBAUG", False), ("feito", False)):
+            with self.subTest(unidade=unidade):
+                limpo, _ = self.redator.dados(["-----BEGIN PRIVATE KEY-----", unidade])
+                self.assertEqual(limpo[1] == ds.REDIGIDO, sai)
+
+    def test_cauda_tirada_da_fonte_inteira(self) -> None:
+        # Sozinha, a última linha era o corpo de uma chave cujo cabeçalho
+        # ficou mais acima.
+        stderr = "a correr\n-----BEGIN PRIVATE KEY-----\n" + self.corpo[0]
+        self.assertEqual(self.redator.cauda(stderr), ds.REDIGIDO)
+        self.assertNotIn(self.corpo[0], self.redator.curto(self.corpo[0], 160) and self.redator.cauda(stderr))
+        self.assertEqual(self.redator.cauda("um\ndois\n\n"), "dois")
+        self.assertEqual(self.redator.cauda(""), "")
+        # E as falhas de um teste tiram-se da saída sanitizada.
+        saida = "-----BEGIN PRIVATE KEY-----\nFAIL: " + self.corpo[0] + "\n"
+        self.assertIn(self.corpo[0], " ".join(ds.falhas_na_saida("unittest", saida, 1)))  # o defeito
+        self.assertEqual(ds.falhas_na_saida("unittest", self.redator.texto(saida), 1), set())
+
+    def test_os_leitores_so_veem_o_evento_limpo(self) -> None:
+        # O resultado do Claude continua uma chave aberta num evento anterior:
+        # o texto que segue para o relatório e para o Codex vem do evento
+        # limpo, com o estado do stream, e não do evento em bruto.
+        with tempfile.TemporaryDirectory() as pasta:
+            fluxo = ds.FluxoRedigido(Path(pasta) / "eventos.jsonl", self.redator)
+            leitor = ds.LeitorClaude(fluxo, ds.Consola(io.StringIO(), self.redator))
+            for evento in (
+                    {"type": "system", "subtype": "init", "session_id": "s", "tools": [],
+                     "apiKeySource": "none", "permissionMode": "dontAsk", "mcp_servers": []},
+                    {"type": "assistant", "session_id": "s", "message": {"content": [
+                        {"type": "text", "text": "1\t-----BEGIN PRIVATE KEY-----"}]}},
+                    {"type": "result", "subtype": "success", "is_error": False, "session_id": "s",
+                     "result": "2\t" + self.corpo[0]}):
+                leitor(json.dumps(evento))
+            fluxo.fechar()
+        self.assertEqual(leitor.problemas, [])
+        self.assertNotIn(self.corpo[0], json.dumps(leitor.resultado))
 
     def test_tokens_depois_de_um_escape(self) -> None:
         # Serializado, o `n` de um `\n` cola-se ao token: um `\b` já não o via.
@@ -1796,7 +1862,10 @@ class FaseClaude(Run):
             "lixo": "1 linhas que não são eventos JSON",
             "sem-tipo": "1 eventos fora da forma",
             "tool-use-malformado": "1 eventos fora da forma",
-            "tipo-desconhecido": "tipos de evento desconhecidos: evento_novo",
+            "tipo-desconhecido": "fora do vocabulário: evento evento_novo",
+            "bloco-desconhecido": "fora do vocabulário: bloco tool_use_v2 em assistant",
+            "subtipo-desconhecido": "fora do vocabulário: system/subtipo_novo",
+            "linha-vazia": "1 linhas que não são eventos JSON",
             "dois-resultados": "2 eventos result",
             "depois-do-resultado": "1 eventos fora de ordem",
             "trabalho-antes-do-init": "1 eventos fora de ordem",
@@ -2026,7 +2095,11 @@ class FaseCodex(Run):
                  "falha-antes": "1 turn.failed",
                  "sem-conclusao": "sem turn.completed",
                  "duas-conclusoes": "2 turn.completed; 1 eventos depois do turn.completed",
-                 "mensagem-depois-da-conclusao": "1 eventos depois do turn.completed"}
+                 "mensagem-depois-da-conclusao": "1 eventos depois do turn.completed",
+                 "linha-vazia": "1 linhas que não são eventos JSON",
+                 "evento-desconhecido": "fora do vocabulário: evento future_event",
+                 "item-desconhecido": "fora do vocabulário: item file_change",
+                 "item-malformado": "1 eventos fora da forma"}
         for cenario, texto in casos.items():
             with self.subTest(cenario=cenario):
                 self.tearDown_parcial()
@@ -2367,6 +2440,47 @@ class TarefaPelaFronteira(Run):
         self.assertNotIn(ramo, self.todo_o_registo())
 
 
+class DerivadosDaFonteSanitizada(Run):
+    """Um valor tirado de uma fonte (a cauda de um stderr, o nome de uma falha
+    de teste) sai da fonte já sanitizada por inteiro: sozinho, um pedaço
+    perdia o cabeçalho da chave a que pertence e chegava em claro ao
+    relatório, ao run.json, à consola ou ao prompt do Codex."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.corpo = corpo_de_chave("Der", 2)
+        stderr = self.tmp / "stderr.txt"
+        stderr.write_text("a falhar\n-----BEGIN PRIVATE KEY-----\n" + self.corpo[0],
+                          encoding="utf-8")
+        self.env["FAKE_STDERR"] = str(stderr)
+
+    def assertSemCorpo(self) -> None:
+        sinks = {"registo": self.todo_o_registo(), "consola": self.saida.getvalue(),
+                 **{f"stdin do {i['papel']}": i["stdin"] for i in self.invocacoes() if i["stdin"]}}
+        for onde, texto in sinks.items():
+            with self.subTest(onde=onde):
+                for linha in self.corpo:
+                    self.assertNotIn(linha, texto)
+
+    def test_cauda_do_stderr_do_claude(self) -> None:
+        self.env["FAKE_CLAUDE"] = "crash"
+        self.assertHumano(self.correr_run(), "saiu com 3 sem resultado")
+        self.assertSemCorpo()
+
+    def test_cauda_do_stderr_do_codex(self) -> None:
+        self.env["FAKE_CODEX"] = "falha-com-chave"
+        self.assertHumano(self.correr_run(), "o Codex saiu com 1", codex_corre=True)
+        self.assertSemCorpo()
+
+    def test_nome_de_uma_falha_de_teste(self) -> None:
+        # Tirada da saída sanitizada, a falha perde-se com o resto da saída:
+        # a suite fica em erro, que é decisão humana, e nada passa em claro.
+        self.env["FAKE_CORPO"] = self.corpo[1]
+        codigo = self.correr_run(suites=[suite("s", "chave-e-falha-com-novo")])
+        self.assertHumano(codigo, "testes por verificar", codex_corre=True)
+        self.assertSemCorpo()
+
+
 class EvidenciaCompleta(Run):
     def test_corpo_acrescentado_a_uma_chave_versionada_nao_sai(self) -> None:
         # O cabeçalho está na base, a mais de três linhas do que o Claude
@@ -2557,6 +2671,11 @@ class SaidaReal(unittest.TestCase):
                                 ["2 turn.completed", "1 eventos depois do turn.completed"]),
             "mensagem depois da conclusão": ([concluido, aprova],
                                              ["1 eventos depois do turn.completed"]),
+            "linha vazia": (["", aprova, concluido], ["1 linhas que não são eventos JSON"]),
+            "tipo desconhecido": (['{"type": "future_event"}', aprova, concluido],
+                                  ["fora do vocabulário: evento future_event"]),
+            "item sem texto": (['{"type": "item.completed", "item": {"type": "agent_message"}}',
+                                aprova, concluido], ["1 eventos fora da forma"]),
         }
         for nome, (linhas, problemas) in casos.items():
             with self.subTest(nome), tempfile.TemporaryDirectory() as pasta:
@@ -2633,8 +2752,8 @@ class Smoke(Run):
         self.env.update(FAKE_CLAUDE="smoke", FAKE_CODEX="human")
         with mock.patch.object(ds, "EVENTOS_CLAUDE", ds.EVENTOS_CLAUDE - {"assistant"}):
             self.assertEqual(self.fumo(), ds.SAIDA_ABORT)
-        self.assertIn("FAIL  o stream do Claude cumpre o protocolo — tipos de evento "
-                      "desconhecidos: assistant", self.saida.getvalue())
+        self.assertIn("FAIL  o stream do Claude cumpre o protocolo — fora do vocabulário: "
+                      "evento assistant", self.saida.getvalue())
 
 
 # Um dev_supervisor.py falso, posto ao lado de uma cópia do wrapper: regista o

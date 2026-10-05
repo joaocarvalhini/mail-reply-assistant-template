@@ -104,12 +104,14 @@ Durante o run:
   dentro da prompt. Cada run confirma o perfil no stream (o CLI atualiza-se
   sozinho e uma flag ignorada não dá erro): o init com `apiKeySource`,
   `dontAsk`, sem servidores MCP e só aquelas ferramentas, declaradas e usadas.
-  O stream é fail-closed, como o do Codex: uma linha que não é um evento, um
-  evento fora da forma ou de um tipo desconhecido, um init ou um result que
-  falte ou se repita, trabalho antes do init, qualquer evento depois do
-  result ou duas sessões tiram-lhe a confiança. Qualquer desvio, do perfil ou
-  do protocolo, é decisão humana, e o run pára aí: o diff fica na evidência,
-  mas nem os testes nem o Codex correm.
+  O stream é fail-closed, como o do Codex, e com vocabulário fechado: uma
+  linha que não é um evento (vazia incluída), um evento fora da forma, um
+  tipo de evento, subtipo de sistema ou bloco de conteúdo que não esteja na
+  lista do supervisor, um init ou um result que falte ou se repita, trabalho
+  antes do init, qualquer evento depois do result ou duas sessões tiram-lhe a
+  confiança. Qualquer desvio, do perfil ou do protocolo, é decisão humana, e
+  o run pára aí: o diff fica na evidência, mas nem os testes nem o Codex
+  correm. Um CLI novo com um evento novo apanha-se no `-Smoke`.
 - **Testes**: só uma lista fechada (a da CI, mais suites ligadas aos caminhos
   alterados), corrida pelo supervisor dentro de `codex sandbox -P :workspace`
   (sandbox do Windows, local, sem quota): sem rede externa, sem escrita no
@@ -133,9 +135,11 @@ Durante o run:
   a uma chave versionada, terminador que a fecha, cabeçalho removido com o
   corpo a ficar, terminador sem cabeçalho).
   A resposta é lida do stream em memória e só vai para disco sanitizada. O
-  stream falha fechado: uma linha que não é um evento JSON, um `turn.failed`,
-  um turno sem exatamente um `turn.completed` ou um evento depois dele tiram
-  a aprovação (HUMAN), mesmo com uma revisão APPROVE válida.
+  stream falha fechado, também com vocabulário fechado: uma linha que não é
+  um evento JSON (vazia incluída), um evento fora da forma, um tipo de evento
+  ou de item fora da lista, um `turn.failed`, um turno sem exatamente um
+  `turn.completed` ou um evento depois dele tiram a aprovação (HUMAN), mesmo
+  com uma revisão APPROVE válida.
 - **Decisão HUMAN forçada** quando o Claude falha, expira, mexe no Git, sai
   do perfil ou do protocolo, não altera nada ou diz `BLOQUEADO:`; quando o
   diff toca em governação

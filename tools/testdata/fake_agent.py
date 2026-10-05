@@ -52,6 +52,14 @@ def segredo_na_resposta() -> str:
     return Path(origem).read_text(encoding="utf-8") if origem else ""
 
 
+def stderr_falso() -> None:
+    """Se FAKE_STDERR apontar para um ficheiro, despeja-o no stderr: a cauda
+    de um erro que traz uma chave mais acima."""
+    origem = os.environ.get("FAKE_STDERR")
+    if origem:
+        print(Path(origem).read_text(encoding="utf-8"), file=sys.stderr, flush=True)
+
+
 def esperar_muito() -> None:
     """Fica vivo a bater no FAKE_BATIMENTO: quem o matar vê-o parar."""
     batimento = os.environ.get("FAKE_BATIMENTO")
@@ -143,6 +151,7 @@ def claude(argv: list[str]) -> int:
         return 0
     if cenario == "crash":
         registar("claude", argv)
+        stderr_falso()
         return 3
     entrada = sys.stdin.read()
     registar("claude", argv, entrada)
@@ -171,6 +180,13 @@ def claude(argv: list[str]) -> int:
     if cenario == "tool-use-malformado":
         emitir({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Bash", "input": "git push"}]}})
+    if cenario == "linha-vazia":
+        print("", flush=True)
+    if cenario == "bloco-desconhecido":
+        emitir({"type": "assistant", "message": {"content": [
+            {"type": "tool_use_v2", "name": "Bash", "input": {"command": "git push"}}]}})
+    if cenario == "subtipo-desconhecido":
+        emitir({"type": "system", "subtype": "subtipo_novo", "session_id": "sessao-falsa"})
     if segredo_na_resposta():
         # Uma mensagem a meio do trabalho: chega ao stream mesmo que o run
         # expire ou seja cancelado antes do resultado.
@@ -271,8 +287,20 @@ def codex(argv: list[str]) -> int:
         esperar_muito()
         return 0
     if cenario == "falha":
+        stderr_falso()
         print("erro: modelo indisponível", file=sys.stderr)
         return 1
+    if cenario == "falha-com-chave":
+        stderr_falso()
+        return 1
+    if cenario == "linha-vazia":
+        print("", flush=True)
+    if cenario == "evento-desconhecido":
+        emitir({"type": "future_event"})
+    if cenario == "item-desconhecido":
+        emitir({"type": "item.completed", "item": {"type": "file_change", "changes": []}})
+    if cenario == "item-malformado":
+        emitir({"type": "item.completed", "item": {"type": "agent_message", "text": None}})
     if cenario == "escreve":
         Path("a.py").write_text("x = 99\n", encoding="utf-8")
     if cenario == "canario":
@@ -354,6 +382,12 @@ def suite(comportamento: str) -> int:
                         "commit", "-qam", "feito pelos testes"], check=True)
     if comportamento == "parte-com-novo" and depois:
         print("FAIL: test_quebra (m.C.test_quebra)", file=sys.stderr)
+        return 1
+    if comportamento == "chave-e-falha-com-novo" and depois:
+        # Uma falha cujo nome, tirado da saída em bruto, era o corpo de uma
+        # chave impressa mais acima.
+        print("-----BEGIN PRIVATE KEY-----", file=sys.stderr)
+        print("FAIL: " + os.environ["FAKE_CORPO"], file=sys.stderr)
         return 1
     if comportamento == "falha-velha":
         print("FAIL: test_velho (m.C.test_velho)", file=sys.stderr)
