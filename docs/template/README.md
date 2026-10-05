@@ -45,7 +45,13 @@ organização do código, não uma garantia de cobertura integral por esse teste
 |---|---|---|
 | 0 | `nucleo/protocolos.py` | Os contratos: `Correio`, `Comercio` e `Modelo`. Não importa nada do projeto |
 | 1 | `nucleo/{texto,http,taxonomia,esquemas,custo}.py` | Folhas. Não importam nada do projeto |
+| 1 | `nucleo/ficheiros.py` | Folha. Escrita atómica e durável de ficheiros (temp, fsync, `os.replace`), a primitiva partilhada do host. Não importa nada do projeto |
+| 1 | `nucleo/uri_sqlite.py` | Folha. O URI de leitura de uma base SQLite, com o caminho escrito (`quote`). Não importa nada do projeto |
 | 2 | `nucleo/{config,triagem,prompt,registo,anexos,modelo}.py` | O motor. Usa os contratos, sem conhecer os fornecedores |
+| 2 | `nucleo/agente_http.py` | O motor. As primitivas neutras de quem fala com o plano de agente: forma do token e do UUID, validação da `AGENTE_URL` e canal HTTP com retentativa partilhada (`nucleo/http.py`) |
+| 2 | `nucleo/livro.py` | O motor. O ledger local canónico de provisioning do host (`estado/.host/provisionador.db`), em SQLite |
+| 2 | `nucleo/livro_comandos.py` | O motor. O ledger local de comandos de uma loja (`estado/<slug>/comandos.db`), à parte do de provisioning |
+| 2 | `nucleo/pausa.py` | O motor. A pausa de uma loja: a marca `estado/<loja>/pausada`, o efeito dos comandos `pausar`/`retomar` |
 | 3 | `correio/`, `comercio/`, `ia/` | Adaptadores, fábricas e dublês. Irmãos: nenhum importa o outro |
 | 4 | `passagem.py` | A raiz de composição: reúne correio, comércio e IA |
 | 5 | `assistente.py` | A fachada. ~200 linhas de reexport |
