@@ -1,0 +1,223 @@
+{
+  "esquema": "mra-propriedades/2",
+  "nota": "Inventário de evidência, não garantia. Cada propriedade diz o que os testes citados exercitam (alcance), o que fica de fora, e se há um gate ao vivo por fechar. Os testes são citados pelo nome exato e pelo tipo; propriedades.py --verificar falha se um nome ou uma secção de origem deixar de existir.",
+  "estados": {
+    "evidencia_local": "Os testes locais citados exercitam o alcance declarado, na camada indicada. Continua a não ser prova universal: rotas ou fluxos novos precisam de testes novos.",
+    "evidencia_parcial": "Há testes locais para parte do alcance; há superfícies, exceções aceites ou gates ao vivo por cobrir (ver fora_do_alcance e gate_ao_vivo).",
+    "nao_implementada": "Propriedade arquitetural ainda por construir; os testes relacionados provam outra coisa e nunca contam como evidência."
+  },
+  "tipos": {
+    "unitario": "função do módulo chamada diretamente, D1 em memória",
+    "rota": "pedido HTTP pelo Worker (worker.fetch), D1 em memória com as migrations reais",
+    "cliente": "lógica do dashboard contra um servidor simulado",
+    "config": "análise estática de configuração (wrangler.toml)",
+    "processo": "agente Python (main ou ciclo) com transporte HTTP falso, ficheiros e processos locais"
+  },
+  "propriedades": [
+    {
+      "id": "isolamento-entre-lojas",
+      "titulo": "Nos cenários testados, dados de uma loja não aparecem nem contam para outra",
+      "estado": "evidencia_parcial",
+      "alcance": "lista de lojas e exigirMembership (unitário); store_id arbitrário no plano da app, vista de runtime e visão geral de comandos (rota); eventos do ledger de crédito, revisões desired e credenciais cifradas com aad = store_id (unitário)",
+      "fora_do_alcance": ["rotas /api/* não listadas nos testes citados", "isolamento ao vivo com duas lojas no mesmo host"],
+      "gate_ao_vivo": {"id": "R8", "estado": "aberto", "fonte": {"ficheiro": "docs/template/como-preparar-um-host.md", "seccao": "Abertas"}},
+      "fontes": [{"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "6. Multi-tenancy e autorização"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/autorizacao.test.js", "tipo": "unitario", "teste": "membro da loja A não acede à loja B — e a negação não confirma existência"},
+        {"ficheiro": "app/tests/autorizacao.test.js", "tipo": "unitario", "teste": "a lista de lojas nunca inclui lojas alheias"},
+        {"ficheiro": "app/tests/worker.test.js", "tipo": "rota", "teste": "store_id arbitrário não dá acesso, e não confirma que a loja existe"},
+        {"ficheiro": "app/tests/estado.test.js", "tipo": "rota", "teste": "o runtime de uma loja nunca aparece na vista de outra"},
+        {"ficheiro": "app/tests/pausa.test.js", "tipo": "rota", "teste": "a visão geral de uma loja não mostra comandos nem runtime de outra"},
+        {"ficheiro": "app/tests/ledger.test.js", "tipo": "unitario", "teste": "isolamento: os eventos da loja A não contam para a loja B"},
+        {"ficheiro": "app/tests/desired.test.js", "tipo": "unitario", "teste": "as revisões de uma loja não contam para outra"},
+        {"ficheiro": "app/tests/cifra.test.js", "tipo": "unitario", "teste": "aad = store_id: uma linha copiada da loja A para a loja B não desencripta"}
+      ]
+    },
+    {
+      "id": "membership-fail-closed",
+      "titulo": "Sem membership, exigirMembership recusa, e as rotas testadas respondem como a uma loja inexistente",
+      "estado": "evidencia_parcial",
+      "alcance": "exigirMembership e lojasDoUtilizador, incluindo o papel member (unitário); enumeração de lojas e pedido de comando de pausa sem membership, 404 igual a loja inexistente e nada escrito (rota)",
+      "fora_do_alcance": ["não prova que todas as rotas /api/* chamam exigirMembership: uma rota nova precisa do seu teste negativo"],
+      "fontes": [{"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "6. Multi-tenancy e autorização"},
+                 {"ficheiro": "app/CONTRATO-API.md", "seccao": "Plano da app"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/autorizacao.test.js", "tipo": "unitario", "teste": "utilizador autenticado sem membership nenhuma não vê lojas nem ids"},
+        {"ficheiro": "app/tests/autorizacao.test.js", "tipo": "unitario", "teste": "papel member também passa pela membership"},
+        {"ficheiro": "app/tests/loja.test.js", "tipo": "unitario", "teste": "um utilizador sem membership não vê a loja nem a confirma"},
+        {"ficheiro": "app/tests/worker.test.js", "tipo": "rota", "teste": "um utilizador sem membership não enumera lojas nem ids"},
+        {"ficheiro": "app/tests/pausa.test.js", "tipo": "rota", "teste": "sem Access é 401; sem membership é 404, igual a loja inexistente — e nada é escrito"}
+      ]
+    },
+    {
+      "id": "loja-derivada-do-token",
+      "titulo": "Nos fluxos testados, a loja vem da credencial e um store_id/loja_id enviado pelo cliente não a substitui",
+      "estado": "evidencia_parcial",
+      "alcance": "autenticarAgente e validarLojaDeclarada (unitário); publicação de estado, claim de provisionamento, GET de comandos e pedido de pausa (rota); dashboard sem id nem loja no corpo (cliente); ambiente e documento de estado do agente de sincronização (processo)",
+      "fora_do_alcance": ["rotas do plano de agente fora das citadas"],
+      "fontes": [{"ficheiro": "app/CONTRATO-API.md", "seccao": "Plano de agente"},
+                 {"ficheiro": "app/CONTRATO-API.md", "seccao": "Dois planos, duas fronteiras"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/agente.test.js", "tipo": "unitario", "teste": "a loja deriva-se do token"},
+        {"ficheiro": "app/tests/agente.test.js", "tipo": "unitario", "teste": "o token da loja A não acede à loja B, mesmo nomeando-a no corpo"},
+        {"ficheiro": "app/tests/agente.test.js", "tipo": "unitario", "teste": "um host nunca nomeia uma loja"},
+        {"ficheiro": "app/tests/estado.test.js", "tipo": "rota", "teste": "AGENT_TOKEN A não publica estado da loja B, nem nomeando-a no corpo"},
+        {"ficheiro": "app/tests/provisioning-claim.test.js", "tipo": "rota", "teste": "o contrato do claim é fechado: nomear loja ou campos arbitrários é 400"},
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "GET com query string é 400; o GET não aceita parâmetros que escolham a loja"},
+        {"ficheiro": "app/tests/pausa.test.js", "tipo": "rota", "teste": "o browser não escolhe a loja nem o id: campos a mais são 400"},
+        {"ficheiro": "app/ui/tests/pausa.test.ts", "tipo": "cliente", "teste": "pedirComando: POST só com tipo e chave — nunca id nem loja no corpo"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_env_de_outra_loja_ou_loja_dir_divergente_fail_closed"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_documento_de_outra_loja_nao_e_enviado"}
+      ]
+    },
+    {
+      "id": "token-de-loja-confinado",
+      "titulo": "Nas rotas testadas, o token da loja A não vê nem controla comandos, estado ou fila da loja B",
+      "estado": "evidencia_parcial",
+      "alcance": "buscar e fechar comandos, fila por loja, escrita de estado e chave de pedido de pausa (rota, D1 em memória)",
+      "fora_do_alcance": ["prova ao vivo com duas lojas no mesmo host"],
+      "gate_ao_vivo": {"id": "R8", "estado": "aberto", "fonte": {"ficheiro": "docs/template/como-preparar-um-host.md", "seccao": "Abertas"}},
+      "fontes": [{"ficheiro": "app/CONTRATO-API.md", "seccao": "Plano de agente"},
+                 {"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "5. Contrato de comandos"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "I: o token da loja B não vê nem fecha comandos da loja A — 404 indistinguível"},
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "a fila de uma loja não bloqueia nem é bloqueada pela de outra"},
+        {"ficheiro": "app/tests/estado.test.js", "tipo": "rota", "teste": "cada token escreve só na sua loja"},
+        {"ficheiro": "app/tests/pausa.test.js", "tipo": "rota", "teste": "a mesma chave noutra loja é outro comando — uma chave nunca alcança a loja alheia"}
+      ]
+    },
+    {
+      "id": "token-invalido-fail-closed",
+      "titulo": "Credencial inválida, revogada, rodada ou em falta é recusada sem efeitos, nas rotas da tabela do plano de agente e no plano da app",
+      "estado": "evidencia_local",
+      "alcance": "autenticarAgente (unitário); 401 em todas as rotas da tabela do plano de agente e sem JWT em todas as rotas do plano da app; HOST_TOKEN e tokens revogados ou inventados sem escrita (rota); token rodado no re-claim (rota); 401/403 fail-closed e retomável nos agentes Python (processo)",
+      "fora_do_alcance": ["rotas acrescentadas fora da tabela que o teste do plano de agente percorre"],
+      "fontes": [{"ficheiro": "app/CONTRATO-API.md", "seccao": "Plano de agente"},
+                 {"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "3.7 Autenticação da beta — Cloudflare Access, atrás de uma fronteira"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/agente.test.js", "tipo": "unitario", "teste": "token revogado é rejeitado"},
+        {"ficheiro": "app/tests/agente.test.js", "tipo": "unitario", "teste": "token desconhecido ou em falta é rejeitado"},
+        {"ficheiro": "app/tests/agente-api.test.js", "tipo": "rota", "teste": "token inválido, revogado ou em falta é 401 em qualquer rota da tabela"},
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "HOST_TOKEN é 403; token inválido, revogado ou em falta é 401"},
+        {"ficheiro": "app/tests/estado.test.js", "tipo": "rota", "teste": "HOST_TOKEN, token revogado ou inventado não escrevem estado nenhum"},
+        {"ficheiro": "app/tests/provisioning-claim.test.js", "tipo": "rota", "teste": "M4 cenário 1: lease perdida e re-claim — o token A morre, o B é o único ativo"},
+        {"ficheiro": "app/tests/worker.test.js", "tipo": "rota", "teste": "sem JWT do Access não há identidade: 401 em todas as rotas"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_401_403_no_estado_fail_closed_sem_pedir_comandos"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_401_403_no_resultado_fail_closed_e_o_ack_fica_pendente"},
+        {"ficheiro": "test_provisionador.py", "tipo": "processo", "teste": "test_401_e_403_mantem_a_tentativa_pendente_e_retomavel"}
+      ]
+    },
+    {
+      "id": "host-token-sem-dados-de-loja",
+      "titulo": "No plano da API e nos ambientes testados, o HOST_TOKEN não serve operações de loja e não entra no processo de uma loja",
+      "estado": "evidencia_parcial",
+      "alcance": "HOST_TOKEN recusado como AGENT_TOKEN (unitário) e credencial no âmbito errado é 403 nos dois sentidos (rota); HOST_TOKEN no env ou no ambiente do processo da loja falha fechado, o canal leva só o AGENT_TOKEN (processo); verificação do host recusa HOST_TOKEN no env da loja (processo)",
+      "fora_do_alcance": ["isolamento ao nível do sistema operativo: runtimes e HOST_TOKEN partilham o UID na beta (SEG-01, aceite)",
+                          "o claim entrega ao host o AGENT_TOKEN de uma loja nova, por desenho"],
+      "fontes": [{"ficheiro": "app/CONTRATO-API.md", "seccao": "Dois planos, duas fronteiras"},
+                 {"ficheiro": "docs/decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md", "seccao": ""}],
+      "evidencia": [
+        {"ficheiro": "app/tests/agente.test.js", "tipo": "unitario", "teste": "um HOST_TOKEN não é um AGENT_TOKEN"},
+        {"ficheiro": "app/tests/agente-api.test.js", "tipo": "rota", "teste": "uma credencial válida no âmbito errado é 403, nos dois sentidos"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_host_token_no_env_da_loja_e_fail_closed"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_host_token_no_ambiente_do_processo_e_fail_closed"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_o_canal_real_leva_o_agent_token_e_nunca_o_host_token"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_host_token_nunca_entra_no_processo_da_loja"},
+        {"ficheiro": "test_provisionador.py", "tipo": "processo", "teste": "test_main_materializa_agente_url_no_env_da_loja_sem_host_token"},
+        {"ficheiro": "test_verificar_host.py", "tipo": "processo", "teste": "test_host_token_no_env_da_loja_falha"}
+      ]
+    },
+    {
+      "id": "replay-de-comando-idempotente",
+      "titulo": "Nos fluxos testados, reentregar um resultado, pedido ou relato não volta a executar o efeito",
+      "estado": "evidencia_local",
+      "alcance": "resultado de comando com o mesmo nonce, GET concorrentes, pedido de pausa repetido ou concorrente, relato de estado repetido (rota); entrega repetida e nonce novo com efeito provado no agente de sincronização, feito sem ack no provisionador (processo)",
+      "fora_do_alcance": ["o transporte não promete exactly-once: só executores replay-safe (pausar, retomar) estão no âmbito"],
+      "fontes": [{"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "5. Contrato de comandos"},
+                 {"ficheiro": "app/CONTRATO-API.md", "seccao": "Plano de agente"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "E: reentrega do mesmo resultado com o mesmo nonce é 200 idempotente, sem novo audit"},
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "mesmo nonce com resultado divergente num terminal é 409 e nada muda"},
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "H: dois GET concorrentes da mesma loja recebem a MESMA tentativa (attempts = 1)"},
+        {"ficheiro": "app/tests/pausa.test.js", "tipo": "rota", "teste": "replay da mesma chave devolve o MESMO comando, sem segunda linha nem segundo audit"},
+        {"ficheiro": "app/tests/pausa.test.js", "tipo": "rota", "teste": "dois pedidos concorrentes com a mesma chave dão um só comando"},
+        {"ficheiro": "app/tests/estado.test.js", "tipo": "rota", "teste": "replay do mesmo relato é idempotente: uma linha, o mesmo conteúdo"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_mesma_entrega_outra_vez_nao_reexecuta"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_nonce_novo_com_efeito_provado_nao_reexecuta"},
+        {"ficheiro": "test_provisionador.py", "tipo": "processo", "teste": "test_feito_sem_ack_nunca_reexecuta_o_side_effect"}
+      ]
+    },
+    {
+      "id": "retry-apos-resposta-perdida",
+      "titulo": "Nos fluxos testados, um retry depois de uma resposta perdida converge sem duplicar efeitos",
+      "estado": "evidencia_parcial",
+      "alcance": "POST de resultado perdido com e sem lease viva, retry por timeout do mesmo host no claim (rota); liquidação parcial do ledger (unitário); retry do dashboard com a mesma chave (cliente); falha depois da prova, crash antes do POST, reenvio byte a byte e crash entre captura e insert nos agentes Python (processo)",
+      "fora_do_alcance": ["resposta perdida de um claim de provisionamento: risco aceite e documentado no contrato"],
+      "fontes": [{"ficheiro": "app/CONTRATO-API.md", "seccao": "Plano de agente"},
+                 {"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "5. Contrato de comandos"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "D: POST perdido — com a lease viva, o host reenvia com o MESMO nonce e fecha"},
+        {"ficheiro": "app/tests/comandos.test.js", "tipo": "rota", "teste": "D: POST perdido e lease perdida — a tentativa nova fecha com o resultado persistido"},
+        {"ficheiro": "app/tests/provisioning-claim.test.js", "tipo": "rota", "teste": "BLOCKER: retry por timeout do MESMO host não invalida a credencial do primeiro claim"},
+        {"ficheiro": "app/tests/ledger.test.js", "tipo": "unitario", "teste": "retry parcial: SETTLE sem RELEASE é completado, não dado por liquidado"},
+        {"ficheiro": "app/ui/tests/pausa.test.ts", "tipo": "cliente", "teste": "5xx: o retry usa exatamente a mesma chave e colapsa no mesmo comando"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_post_falha_depois_da_prova_e_o_rerun_so_reenvia"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_crash_entre_a_prova_e_o_post_reenvia_sem_reexecutar"},
+        {"ficheiro": "test_provisionador.py", "tipo": "processo", "teste": "test_resultado_e_reenviado_byte_a_byte"},
+        {"ficheiro": "test_provisionador.py", "tipo": "processo", "teste": "test_crash_entre_captura_e_insert_converge_no_claim_seguinte"}
+      ]
+    },
+    {
+      "id": "autorizacao-alem-do-access",
+      "titulo": "Nas rotas testadas, um JWT válido do Access não basta para aceder a uma loja, e o hostname de agente não serve a app",
+      "estado": "evidencia_parcial",
+      "alcance": "JWT válido sem membership dá 404 e nada é escrito (rota); fora de /v1/* no hostname de agente é recusado mesmo com JWT (rota); custom_domain no hostname de agente reprovado na configuração (config)",
+      "fora_do_alcance": ["rotas /api/* não citadas", "a configuração real do Access em produção"],
+      "fontes": [{"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "3.7 Autenticação da beta — Cloudflare Access, atrás de uma fronteira"}],
+      "evidencia": [
+        {"ficheiro": "app/tests/worker.test.js", "tipo": "rota", "teste": "store_id arbitrário não dá acesso, e não confirma que a loja existe"},
+        {"ficheiro": "app/tests/pausa.test.js", "tipo": "rota", "teste": "sem Access é 401; sem membership é 404, igual a loja inexistente — e nada é escrito"},
+        {"ficheiro": "app/tests/agente-api.test.js", "tipo": "rota", "teste": "o Worker recusa tudo o que está fora de /v1/* no hostname de agente"},
+        {"ficheiro": "app/tests/wrangler-agente.test.js", "tipo": "config", "teste": "sintaxe A (inline array): custom_domain do hostname de agente FALHA"}
+      ]
+    },
+    {
+      "id": "revisao-desired-abaixo-da-effective",
+      "titulo": "desired_revision < effective_revision: o runtime recusa como STALE e não regride",
+      "estado": "nao_implementada",
+      "alcance": "",
+      "fora_do_alcance": ["a aplicação de configuração no runtime (effective_revision, STALE, ALREADY_APPLIED) está planeada; stores.effective_revision nunca é escrito"],
+      "fontes": [{"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "3.10 Configuração — desired vs effective"}],
+      "evidencia": [],
+      "relacionados": [
+        {"ficheiro": "app/tests/desired.test.js", "tipo": "unitario", "teste": "revisão base velha é conflito, e não sobrepõe o que lá está"}
+      ]
+    },
+    {
+      "id": "revisao-igual-e-noop",
+      "titulo": "desired_revision == effective_revision: aplicar é um no-op idempotente (ALREADY_APPLIED)",
+      "estado": "nao_implementada",
+      "alcance": "",
+      "fora_do_alcance": ["ver revisao-desired-abaixo-da-effective"],
+      "fontes": [{"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "3.10 Configuração — desired vs effective"}],
+      "evidencia": [],
+      "relacionados": [
+        {"ficheiro": "app/tests/desired.test.js", "tipo": "unitario", "teste": "repetir a mesma submissão não cria uma revisão nova"}
+      ]
+    },
+    {
+      "id": "revisao-aplica-uma-vez",
+      "titulo": "Uma revisão nova aplica-se uma única vez no runtime",
+      "estado": "nao_implementada",
+      "alcance": "",
+      "fora_do_alcance": ["há prova de unicidade para jobs de provisionamento e para a execução de efeitos, não para aplicar configuração; o transporte não promete exactly-once"],
+      "fontes": [{"ficheiro": "docs/architecture/BETA-ARCHITECTURE.md", "seccao": "3.10 Configuração — desired vs effective"},
+                 {"ficheiro": "app/CONTRATO-API.md", "seccao": "Plano de agente"}],
+      "evidencia": [],
+      "relacionados": [
+        {"ficheiro": "app/tests/provisioning.test.js", "tipo": "unitario", "teste": "o job é criado uma só vez"},
+        {"ficheiro": "test_sincronizar.py", "tipo": "processo", "teste": "test_no_maximo_uma_instancia_executa_o_efeito"}
+      ]
+    }
+  ]
+}

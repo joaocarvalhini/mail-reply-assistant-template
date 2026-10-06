@@ -1,0 +1,482 @@
+{
+  "esquema": "mra-regras-impacto/1",
+  "nota": "Todas as regras que casam com um caminho contribuem; o risco é o máximo de todas as contribuições. A ordem desta lista não muda o resultado (há um teste que a permuta). Padrões em casefold: ** atravessa pastas, * não, {a,b} é alternativa. Os testes dirigidos vêm do grafo de imports e de literais; aqui só ficam risco, contexto, propriedades, eval e checks que o grafo não vê.",
+  "regras": [
+    {
+      "padroes": ["docs/**", "**/*.md", "*.md"],
+      "dominios": ["docs"],
+      "risco": "low",
+      "porque": "Documentação. Fica low só se nenhuma outra regra casar (lojas/*/knowledge também é *.md)."
+    },
+    {
+      "padroes": ["AGENTS.md", "CLAUDE.md", "ROADMAP.md", "docs/project-memory/**", "docs/decisoes/**", "docs/dev-supervisor/**", "docs/architecture/**"],
+      "dominios": ["governanca"],
+      "risco": "high",
+      "humano": true,
+      "contexto": ["Decisão", "Prioridades"],
+      "porque": "Política, roadmaps, decisões e arquitetura aprovada: mudança normativa exige aprovação humana registável (AGENTS.md)."
+    },
+    {
+      "padroes": ["app/src/autorizacao.js", "app/src/loja.js"],
+      "dominios": ["control-plane", "auth"],
+      "risco": "critical",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["isolamento-entre-lojas", "membership-fail-closed", "autorizacao-alem-do-access"],
+      "porque": "Membership e autorização do plano da app."
+    },
+    {
+      "padroes": ["app/src/identity.js"],
+      "dominios": ["control-plane", "auth"],
+      "risco": "critical",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["token-invalido-fail-closed", "autorizacao-alem-do-access"],
+      "porque": "Verificação do JWT do Cloudflare Access."
+    },
+    {
+      "padroes": ["app/src/agente.js", "app/src/agente-api.js", "app/src/claims.js"],
+      "dominios": ["control-plane", "auth"],
+      "risco": "critical",
+      "contexto": ["Dashboard/control plane", "Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["loja-derivada-do-token", "token-de-loja-confinado", "token-invalido-fail-closed", "host-token-sem-dados-de-loja"],
+      "porque": "Plano do agente: AGENT_TOKEN/HOST_TOKEN e escopo derivado do token."
+    },
+    {
+      "padroes": ["app/src/cifra.js", "app/src/segredos.js", "app/src/audit.js"],
+      "dominios": ["control-plane", "segredos"],
+      "risco": "critical",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["isolamento-entre-lojas"],
+      "porque": "Envelope encryption (aad = store_id), segredos e auditoria."
+    },
+    {
+      "padroes": ["app/src/worker.js"],
+      "dominios": ["control-plane", "auth"],
+      "risco": "critical",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["isolamento-entre-lojas", "membership-fail-closed", "loja-derivada-do-token", "token-invalido-fail-closed", "autorizacao-alem-do-access"],
+      "porque": "Router do Worker: separa plano da app e plano do agente."
+    },
+    {
+      "padroes": ["app/src/comandos.js", "app/src/pausa.js"],
+      "dominios": ["control-plane", "comandos"],
+      "risco": "high",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["replay-de-comando-idempotente", "token-de-loja-confinado", "retry-apos-resposta-perdida", "membership-fail-closed"],
+      "porque": "Fila de comandos: lease, nonce, replay e confinamento por loja."
+    },
+    {
+      "padroes": ["app/src/estado.js"],
+      "dominios": ["control-plane", "runtime-sync"],
+      "risco": "high",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["loja-derivada-do-token", "token-de-loja-confinado", "isolamento-entre-lojas"],
+      "porque": "Estado reportado pelo runtime de cada loja."
+    },
+    {
+      "padroes": ["app/src/desired.js"],
+      "dominios": ["control-plane", "revisoes"],
+      "risco": "high",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["revisao-desired-abaixo-da-effective", "revisao-igual-e-noop", "revisao-aplica-uma-vez", "isolamento-entre-lojas"],
+      "porque": "desired_revision; a aplicação no runtime (effective) ainda não existe (BETA-ARCHITECTURE §3.10)."
+    },
+    {
+      "padroes": ["app/src/provisioning.js", "app/src/wizard.js", "app/src/onboarding.js"],
+      "dominios": ["control-plane", "provisioning"],
+      "risco": "high",
+      "contexto": ["Dashboard/control plane", "Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["retry-apos-resposta-perdida", "membership-fail-closed"],
+      "porque": "Jobs de provisionamento e wizard."
+    },
+    {
+      "padroes": ["app/src/ledger.js"],
+      "dominios": ["control-plane", "creditos"],
+      "risco": "high",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["isolamento-entre-lojas", "retry-apos-resposta-perdida"],
+      "porque": "Ledger de créditos: nenhuma loja da beta chama IA real sem enforcement."
+    },
+    {
+      "padroes": ["app/src/**"],
+      "dominios": ["control-plane"],
+      "risco": "high",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "porque": "Qualquer código do Worker do control plane."
+    },
+    {
+      "padroes": ["app/migrations/**"],
+      "dominios": ["control-plane", "d1"],
+      "risco": "critical",
+      "humano": true,
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["isolamento-entre-lojas", "membership-fail-closed"],
+      "checks": ["npm:app"],
+      "porque": "Migração D1: porta de sentido único; todos os testes do app aplicam as migrations reais."
+    },
+    {
+      "padroes": ["app/wrangler.toml"],
+      "dominios": ["control-plane", "deploy", "auth"],
+      "risco": "critical",
+      "humano": true,
+      "contexto": ["Dashboard/control plane", "Deploy/frota"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["autorizacao-alem-do-access"],
+      "checks": ["teste:app/tests/wrangler.test.js", "teste:app/tests/wrangler-agente.test.js"],
+      "porque": "Rotas e bindings: custom_domain vs zone route é a fronteira do Access."
+    },
+    {
+      "padroes": ["app/scripts/**"],
+      "dominios": ["control-plane", "provisioning"],
+      "risco": "high",
+      "contexto": ["Dashboard/control plane", "Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
+      "porque": "Operação do control plane (convites, registo de hosts, wrangler)."
+    },
+    {
+      "padroes": ["app/*.md"],
+      "dominios": ["control-plane"],
+      "risco": "medium",
+      "contexto": ["Dashboard/control plane"],
+      "skills": ["mra-control-plane-safety"],
+      "porque": "Contrato da API e guia do app: mudar o contrato muda o que os testes têm de provar."
+    },
+    {
+      "padroes": ["app/content/**"],
+      "dominios": ["onboarding", "control-plane"],
+      "risco": "medium",
+      "contexto": ["Onboarding/loja", "Dashboard/control plane"],
+      "checks": ["teste:test_projecao_app.py", "npm:app"],
+      "porque": "Projeção do domínio Python e conteúdo de ajuda do app; o app lê a pasta inteira (paridade por test_projecao_app e pelos testes do app)."
+    },
+    {
+      "padroes": ["app/ui/**"],
+      "dominios": ["app-ui"],
+      "risco": "medium",
+      "contexto": ["Dashboard/control plane"],
+      "checks": ["npm:app-ui", "npm:app-ui-build"],
+      "porque": "Dashboard React; a CI corre o build."
+    },
+    {
+      "padroes": ["sincronizar.py", "nucleo/livro_comandos.py", "nucleo/agente_http.py"],
+      "dominios": ["runtime-sync", "auth"],
+      "risco": "high",
+      "contexto": ["Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["loja-derivada-do-token", "host-token-sem-dados-de-loja", "replay-de-comando-idempotente", "retry-apos-resposta-perdida", "token-invalido-fail-closed"],
+      "checks": ["teste:test_sincronizar.py"],
+      "porque": "Agente de sincronização por loja: só AGENT_TOKEN, ledger de comandos replay-safe."
+    },
+    {
+      "padroes": ["provisionador.py", "nucleo/livro.py"],
+      "dominios": ["provisioning", "auth"],
+      "risco": "high",
+      "contexto": ["Provisionamento/hosts"],
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["host-token-sem-dados-de-loja", "retry-apos-resposta-perdida", "token-invalido-fail-closed"],
+      "checks": ["teste:test_provisionador.py"],
+      "porque": "Provisionador do host: captura do AGENT_TOKEN, retoma por (job, nonce)."
+    },
+    {
+      "padroes": ["deploy/**"],
+      "dominios": ["deploy"],
+      "risco": "high",
+      "contexto": ["Deploy/frota", "Provisionamento/hosts"],
+      "porque": "O que corre nos hosts; nada daqui se valida por eval."
+    },
+    {
+      "padroes": ["deploy/verificar_host.py", "deploy/preparar-host.sh", "deploy/ativar-sincronizar.sh", "deploy/provisionador.*", "deploy/sincronizar@.*"],
+      "dominios": ["provisioning"],
+      "risco": "high",
+      "skills": ["mra-control-plane-safety"],
+      "propriedades": ["host-token-sem-dados-de-loja"],
+      "checks": ["teste:test_verificar_host.py"],
+      "porque": "Preparação do host e verificação do contrato de ambiente (HOST_TOKEN fora do env da loja)."
+    },
+    {
+      "padroes": ["frota.py", "frota.example.toml"],
+      "dominios": ["deploy"],
+      "risco": "medium",
+      "contexto": ["Deploy/frota"],
+      "porque": "Topologia da frota; frota.py chama ssh quando executado."
+    },
+    {
+      "padroes": ["nucleo/config.py", "nucleo/ficheiros.py"],
+      "dominios": ["runtime-email", "isolamento"],
+      "risco": "high",
+      "contexto": ["Motor/triagem"],
+      "eval": [{"nivel": "triagem", "lojas": "todas", "motivo": "a configuração da loja decide caixa, domínios e blocklist da triagem"}],
+      "porque": "Configuração e pasta de estado por loja: isolamento e marca de dono."
+    },
+    {
+      "padroes": ["nucleo/pausa.py"],
+      "dominios": ["runtime-email", "control-plane"],
+      "risco": "high",
+      "contexto": ["Motor/triagem"],
+      "checks": ["teste:test_sincronizar.py"],
+      "porque": "Kill switch da loja, partilhado com os comandos pausar/retomar."
+    },
+    {
+      "padroes": ["nucleo/protocolos.py"],
+      "dominios": ["email", "shopify", "ia"],
+      "risco": "high",
+      "contexto": ["Email/comércio/IA"],
+      "checks": ["teste:test_shopify.py"],
+      "porque": "Contratos Correio/Modelo/Comercio: todos os adaptadores dependem deles."
+    },
+    {
+      "padroes": ["nucleo/triagem.py"],
+      "dominios": ["triagem"],
+      "risco": "high",
+      "contexto": ["Motor/triagem"],
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "triagem", "lojas": "todas", "motivo": "triagem determinística: um erro aqui perde clientes antes de chegar ao modelo"}],
+      "porque": "Regras determinísticas de triagem."
+    },
+    {
+      "padroes": ["lojas/*/blocklist.txt"],
+      "dominios": ["triagem", "loja"],
+      "risco": "high",
+      "contexto": ["Onboarding/loja"],
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "triagem", "lojas": "da_loja", "motivo": "a blocklist decide o que nunca chega ao modelo"}],
+      "porque": "Blocklist da loja."
+    },
+    {
+      "padroes": ["nucleo/prompt.py", "nucleo/esquemas.py", "nucleo/taxonomia.py", "nucleo/modelo.py", "ia/anthropic.py"],
+      "dominios": ["ia", "prompt"],
+      "risco": "high",
+      "contexto": ["Motor/triagem", "Email/comércio/IA"],
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "pago_obrigatorio", "lojas": "todas", "motivo": "muda o que o modelo recebe ou como a resposta é lida; nucleo/prompt.py também invalida a cache do prefixo em cada loja"}],
+      "porque": "Prompt núcleo, esquema, taxonomia, chamada ao modelo e adaptador."
+    },
+    {
+      "padroes": ["ia/__init__.py"],
+      "dominios": ["ia"],
+      "risco": "medium",
+      "contexto": ["Email/comércio/IA"],
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "pago_condicional", "lojas": "todas", "pergunta": "A alteração muda o fornecedor ou o modelo escolhido em produção?"}],
+      "porque": "Fábrica de fornecedores de IA."
+    },
+    {
+      "padroes": ["nucleo/texto.py", "nucleo/anexos.py"],
+      "dominios": ["runtime-email"],
+      "risco": "medium",
+      "contexto": ["Motor/triagem"],
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "pago_condicional", "lojas": "todas", "pergunta": "Muda o texto ou as imagens que chegam ao modelo, ou só o HTML de saída?"}],
+      "porque": "Limpeza de texto e seleção de anexos de imagem."
+    },
+    {
+      "padroes": ["passagem.py", "nucleo/registo.py"],
+      "dominios": ["runtime-email", "compromissos", "identidade"],
+      "risco": "high",
+      "contexto": ["Motor/triagem"],
+      "eval": [{"nivel": "nao_informativo", "lojas": "todas", "motivo": "o eval.py chama decidir(), não processar(): identidade, compromissos e fios são exercitados pelos testes (Processar, ResolucaoDeIdentidade, RegistoDeCompromissos)"}],
+      "porque": "Composição da passagem: identidade antes de revelar encomendas, compromissos, rascunho."
+    },
+    {
+      "padroes": ["correio/outlook.py", "correio/__init__.py"],
+      "dominios": ["email"],
+      "risco": "high",
+      "contexto": ["Email/comércio/IA"],
+      "eval": [{"nivel": "nao_informativo", "lojas": "todas", "motivo": "o eval não toca no Graph; os fios são exercitados por HistoricoDoFio e GraphHistorico"}],
+      "porque": "Adaptador Graph: escopos mínimos, nunca Mail.Send."
+    },
+    {
+      "padroes": ["comercio/shopify.py", "comercio/__init__.py"],
+      "dominios": ["shopify", "identidade"],
+      "risco": "high",
+      "contexto": ["Email/comércio/IA"],
+      "eval": [
+        {"nivel": "nao_informativo", "lojas": "todas", "motivo": "o eval recebe dados_encomenda prontos; resolver_encomenda e pode_revelar provam-se pelo test_shopify"},
+        {"nivel": "pago_condicional", "lojas": "todas", "pergunta": "Muda o resumo da encomenda que entra no prompt (resumir_encomenda)?"}
+      ],
+      "porque": "Shopify: leitura só, identidade antes de revelar dados de encomenda, contrato Comercio."
+    },
+    {
+      "padroes": ["ia/falso.py", "comercio/falsa.py", "correio/falso.py"],
+      "dominios": ["testes"],
+      "risco": "medium",
+      "porque": "Duplos de teste: mudá-los muda o que os testes provam."
+    },
+    {
+      "padroes": ["nucleo/custo.py", "nucleo/http.py", "nucleo/__init__.py", "assistente.py"],
+      "dominios": ["runtime-email"],
+      "risco": "medium",
+      "contexto": ["Motor/triagem"],
+      "porque": "Custo, retentativas HTTP e fachada."
+    },
+    {
+      "padroes": ["lojas/**"],
+      "dominios": ["loja"],
+      "risco": "medium",
+      "contexto": ["Onboarding/loja"],
+      "eval": [{"nivel": "triagem", "lojas": "da_loja", "motivo": "qualquer ficheiro de loja pode mudar a triagem dessa loja"}],
+      "porque": "Ficheiros de uma loja."
+    },
+    {
+      "padroes": ["lojas/exemplo/**"],
+      "dominios": ["loja-molde"],
+      "risco": "high",
+      "contexto": ["Onboarding/loja"],
+      "checks": ["teste:test_assistente.py"],
+      "porque": "Molde congelado: dois sha256 e cerca de duzentas chamadas de teste dependem dele byte a byte (ExemploIntocavel)."
+    },
+    {
+      "padroes": ["lojas/*/prompt/**", "lojas/*/knowledge/**"],
+      "dominios": ["kb", "prompt"],
+      "risco": "medium",
+      "contexto": ["Onboarding/loja"],
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "pago_obrigatorio", "lojas": "da_loja", "motivo": "muda o que o modelo pode afirmar a clientes desta loja; invalida a cache do prefixo desta loja"}],
+      "porque": "Voz, exemplos e base de conhecimento da loja."
+    },
+    {
+      "padroes": ["lojas/*/loja.toml"],
+      "dominios": ["loja"],
+      "risco": "medium",
+      "contexto": ["Onboarding/loja"],
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "pago_condicional", "lojas": "da_loja", "pergunta": "Muda campos que entram no prompt (nome, voz, prazos, políticas) ou só infraestrutura?"}],
+      "porque": "Ficha da loja."
+    },
+    {
+      "padroes": ["lojas/*/casos.json", "lojas/*/fixtures/**"],
+      "dominios": ["evals"],
+      "risco": "medium",
+      "contexto": ["Onboarding/loja"],
+      "skills": ["mra-email-evals"],
+      "porque": "Banco de casos da loja; mudar expect* muda o oráculo (assinalado à parte)."
+    },
+    {
+      "padroes": ["descoberta/**"],
+      "dominios": ["knowledge-discovery"],
+      "risco": "medium",
+      "contexto": ["Knowledge Discovery"],
+      "porque": "Candidatos de conhecimento: nunca publicados sem revisão humana."
+    },
+    {
+      "padroes": ["admissao/campos.py", "admissao/projecao_app.py", "website/content/qualificacao.json"],
+      "dominios": ["onboarding"],
+      "risco": "high",
+      "contexto": ["Onboarding/loja", "Dashboard/control plane"],
+      "checks": ["teste:test_projecao_app.py", "teste:test_onboarding.py", "teste:test_ativacao.py", "npm:app", "npm:website"],
+      "porque": "Paridade entre Python, app e website (comparação byte a byte)."
+    },
+    {
+      "padroes": ["admissao/**", "criar_loja.py"],
+      "dominios": ["onboarding"],
+      "risco": "medium",
+      "contexto": ["Onboarding/loja"],
+      "porque": "Admissão de uma loja: ficha, geração, prontidão."
+    },
+    {
+      "padroes": ["eval.py"],
+      "dominios": ["evals"],
+      "risco": "medium",
+      "skills": ["mra-email-evals"],
+      "eval": [{"nivel": "triagem", "lojas": "todas", "motivo": "o próprio avaliador mudou"}],
+      "porque": "Avaliador: mudar a contagem muda a evidência de todas as alterações seguintes."
+    },
+    {
+      "padroes": ["aquecer.py", "reprocessar.py", "medir_deriva.py", "aprender.py", "verificar.py", "verificar_kb.py", "exportar.py", "casos_antigos.py", "metricas.py", "lacunas.py", "situacao.py", "manutencao.py"],
+      "dominios": ["ferramentas"],
+      "risco": "medium",
+      "contexto": ["Motor/triagem"],
+      "porque": "Ferramentas satélite; várias chamam o modelo ou o Graph quando executadas (não nos testes)."
+    },
+    {
+      "padroes": ["tools/**"],
+      "dominios": ["dev-supervisor"],
+      "risco": "medium",
+      "contexto": ["Dev Supervisor (`tools/`)"],
+      "checks": ["supervisor"],
+      "porque": "O Dev Supervisor; caminho sensível (o próprio Supervisor marca HUMAN)."
+    },
+    {
+      "padroes": [".agents/skills/**", ".claude/skills/**"],
+      "dominios": ["skills"],
+      "risco": "medium",
+      "checks": ["skills"],
+      "porque": "Instruções e scripts executáveis por agentes."
+    },
+    {
+      "padroes": ["website/functions/**", "website/services/**"],
+      "dominios": ["website", "dados-pessoais"],
+      "risco": "high",
+      "contexto": ["Website"],
+      "checks": ["npm:website"],
+      "porque": "Backend do website: leads e onboarding (dados pessoais) e API de administração."
+    },
+    {
+      "padroes": ["website/migrations/**"],
+      "dominios": ["website", "d1"],
+      "risco": "critical",
+      "humano": true,
+      "contexto": ["Website"],
+      "checks": ["npm:website"],
+      "porque": "Migração D1 do website: sentido único."
+    },
+    {
+      "padroes": ["website/**"],
+      "dominios": ["website"],
+      "risco": "low",
+      "contexto": ["Website"],
+      "porque": "Website comercial."
+    },
+    {
+      "padroes": ["website/*.html", "website/*.css", "website/*.js", "website/styles/**", "website/scenes/**", "website/motion/**", "website/components/**", "website/assets/**"],
+      "dominios": ["website-visual"],
+      "risco": "low",
+      "skills": ["browser-visual-qa"],
+      "checks": ["npm:website"],
+      "porque": "Trabalho visual: os testes não provam qualidade visual."
+    },
+    {
+      "padroes": ["test_*.py", "app/tests/**", "app/ui/tests/**", "website/tests/**", "tools/test_*.py", "tools/testdata/**"],
+      "dominios": ["testes"],
+      "risco": "medium",
+      "porque": "Mudar testes muda o que fica provado."
+    },
+    {
+      "padroes": ["requirements.txt", "**/package.json", "**/package-lock.json", "package.json"],
+      "dominios": ["dependencias"],
+      "risco": "high",
+      "humano": true,
+      "porque": "Dependências: exige revisão de segurança e decisão humana."
+    },
+    {
+      "padroes": [".github/**", ".gitattributes", ".gitignore", "**/.gitignore"],
+      "dominios": ["ci", "governanca"],
+      "risco": "high",
+      "humano": true,
+      "porque": "CI e regras de checkout/versionamento (o .gitignore protege dados de clientes)."
+    },
+    {
+      "padroes": [".env.example"],
+      "dominios": ["segredos"],
+      "risco": "medium",
+      "porque": "Documentação das variáveis secretas."
+    },
+    {
+      "padroes": ["documentos/**"],
+      "dominios": ["docs"],
+      "risco": "low",
+      "porque": "Documentos comerciais."
+    }
+  ]
+}
