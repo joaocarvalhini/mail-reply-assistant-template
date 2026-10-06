@@ -149,6 +149,19 @@ class Discriminacao(unittest.TestCase):
         r = classificar("admissao/projecao_app.py")
         self.assertIn("py:test_projecao_app", ids(r))
 
+    def test_uri_sqlite_segue_o_descoberta_que_o_usa(self):
+        # está em nucleo/, mas o único consumidor é o descoberta/ e a base
+        # abre-se só para leitura: não herda o risco do runtime de email
+        r = classificar("nucleo/uri_sqlite.py")
+        self.assertEqual(r["nao_classificados"], [])
+        self.assertEqual(r["risco"], "medium")
+        self.assertFalse(r["humano"])
+        self.assertEqual(r["dominios"], ["knowledge-discovery"])
+        self.assertIn("Knowledge Discovery", r["contexto"])
+        self.assertEqual(r["eval"]["nivel"], "nenhuma")
+        # os testes das pastas com `#` e `%` chegam pelo grafo de imports
+        self.assertIn("py:test_descoberta", ids(r))
+
     def test_desconhecido_sobe_para_medium_e_pede_revisao(self):
         r = classificar("pasta-nova/coisa.xyz")
         self.assertEqual(r["nao_classificados"], ["pasta-nova/coisa.xyz"])

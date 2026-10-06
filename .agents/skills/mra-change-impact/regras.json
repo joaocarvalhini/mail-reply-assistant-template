@@ -370,6 +370,13 @@
       "porque": "Candidatos de conhecimento: nunca publicados sem revisão humana."
     },
     {
+      "padroes": ["nucleo/uri_sqlite.py"],
+      "dominios": ["knowledge-discovery"],
+      "risco": "medium",
+      "contexto": ["Knowledge Discovery"],
+      "porque": "URI só-leitura (mode=ro) das bases SQLite do descoberta/, o único consumidor: um escape errado abre outro ficheiro, mas nunca escreve. Os testes (test_descoberta, pastas com # e %) vêm do grafo."
+    },
+    {
       "padroes": ["admissao/campos.py", "admissao/projecao_app.py", "website/content/qualificacao.json"],
       "dominios": ["onboarding"],
       "risco": "high",
