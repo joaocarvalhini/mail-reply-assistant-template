@@ -38,20 +38,25 @@ onde esta cópia de `tools/` vive:
 .\tools\dev-supervisor.ps1 -Smoke                            # depois de atualizar um CLI
 ```
 
-Opções: `-ModeloClaude`, `-EsforcoClaude`, `-ModeloCodex`, `-EsforcoCodex`,
-`-TimeoutClaude` (segundos). Fora do Windows, ou para as restantes opções:
-`python tools/dev_supervisor.py --help`.
+Opções: `-ModeloClaude`, `-EsforcoClaude`, `-ModeloCodex`, `-EsforcoCodex`
+(por omissão pela rota desde a decisão pós-V6: `medium` numa tarefa trivial,
+`high` nas outras), `-TimeoutClaude` (segundos), `-ComPacote` (o pacote de
+contexto da V4, desligado por omissão desde a mesma decisão). Fora do
+Windows, ou para as restantes opções: `python tools/dev_supervisor.py --help`.
 
-O wrapper entrega a tarefa ao Python pelo stdin do processo, em memória e em
-UTF-8 (`--tarefa-stdin`): nunca num ficheiro temporário nem como argumento.
+O wrapper entrega a tarefa e as opções ao Python pelo stdin do processo,
+num objeto JSON, em memória e em UTF-8 (`--argumentos-stdin`): nunca num
+ficheiro temporário nem na linha de comando, que só leva interruptores
+fixos.
 Lê os argumentos ele próprio, sem `param()`, dentro de um `try` com mensagens
 fixas: nenhum erro, do script ou do PowerShell, mostra um valor recebido. Não
 usa um pipe do PowerShell (`$t | & python …`): com ele, o PowerShell matava o
 Python ao primeiro Ctrl+C, a meio da limpeza; assim espera por ela.
 
-Modelos por omissão: Claude **Sonnet**, esforço high; Opus só com `-Complexa`
-(tarefa classificada explicitamente como complexa) ou `-ModeloClaude opus`.
-Codex **gpt-6-sol**, esforço high.
+Modelos por omissão: Claude **Sonnet**, esforço high; Opus só por routing
+(V5: o Planner das rotas `ambigua`, `arquitetura` e `seguranca`; o
+implementador é sempre o Sonnet; `-Complexa` declara a rota `ambigua`) ou, num run direto, com `-ModeloClaude opus`. Codex **gpt-6-sol**,
+esforço high.
 
 | Saída | Significado |
 |---|---|
@@ -94,6 +99,289 @@ V0, sobre o diff da tarefa inteira (base → árvore):
 
 O relatório e o `run.json` trazem as rondas; o ledger, as rondas, as revisões
 e as invocações e os tokens somados.
+
+## Uma tarefa, um comando (V2)
+
+A partir de um checkout do projeto (o de `main`, por exemplo):
+
+```powershell
+.\tools\dev-supervisor.ps1 -Criar "Descrição" [-Classe bug] [-IdTarefa T12] [-Base main] [-Complexa]
+.\tools\dev-supervisor.ps1 -Estado
+.\tools\dev-supervisor.ps1 -Retomar T12     # CREATED, INTERRUPTED ou BLOCKED
+.\tools\dev-supervisor.ps1 -Cancelar T12    # uma tarefa que não esteja a correr
+```
+
+O Supervisor:
+
+1. cria a branch `sup/<id>` a partir da base;
+2. cria uma worktree dedicada ao lado do checkout principal (`MRA-sup-<id>`);
+3. corre lá a V1, com a cópia do Supervisor dessa worktree e as mesmas
+   guardas;
+4. decide o estado da tarefa (roadmap §4).
+
+Os estados:
+
+- **READY:** o Codex deu APPROVE. A branch da tarefa ganha um commit único e
+  local, exatamente da árvore que o Codex reviu (`commit-tree` e
+  `update-ref`, sem hooks). Se a worktree mudou depois da review, nada se
+  commita e a tarefa fica WAITING_HUMAN.
+- **WAITING_HUMAN:** é preciso uma decisão humana.
+- **BLOCKED:** falta uma precondição externa (a quota da subscrição, a
+  baseline, a autenticação, a sandbox, um trinco). Retoma-se com `-Retomar`.
+- **INTERRUPTED:** o processo morreu. A operação seguinte deteta-o, e
+  `-Retomar` retoma o run no último passo confirmado (ver «A retoma»).
+- **FAILED** e **CANCELLED**.
+
+Com `-Criar`, das escolhas do run só vale o `-Complexa` (o Claude com Opus),
+que fica guardado com a tarefa e vale também nas retomas.
+
+A integração é tua:
+
+1. `git merge --no-ff sup/<id>`;
+2. `--anotar <id> --desfecho integrado`, que fecha a tarefa (INTEGRATED) se
+   ela estiver READY e o commit revisto já estiver em `main`; senão, recusa
+   sem escrever nada. Com `--desfecho rejeitado`, a tarefa fica REJECTED.
+
+Corre uma tarefa de cada vez, com um trinco global no git-dir comum. O
+estado, o texto e o journal de cada tarefa ficam em
+`<git-dir comum>/dev-supervisor/tarefas/<id>/`.
+
+**A limpeza (`-Limpar`).** Depois de anotar o desfecho de uma tarefa
+(`-Anotar`), ou de a cancelar, o `--limpar <id>` tira a worktree e a branch
+sem perder nada:
+
+```powershell
+.\tools\dev-supervisor.ps1 -Limpar T12
+```
+
+A ordem fecha as duas janelas que a sexta review da V2 tinha apontado: a
+worktree muda primeiro de nome para `MRA-sup-<id>.a-sair` (um rename
+atómico; uma pasta em uso não se deixa mover e a limpeza recusa), e só com
+esse nome, que nenhum agente nem editor conhece, se verifica e sai — a
+evidência dos runs copia-se para `tarefas/<id>/runs/`; um ficheiro alterado
+ou novo recusa, e a pasta volta ao nome antigo intacta; os ignorados (um
+`.env`, uma base, um log) mudam-se para uma pasta que o Supervisor cria na
+hora (`MRA-sup-<id>.guardados`, ou `.guardados-<hora>` se essa já existir:
+nunca entra numa pasta que já existia, e nada se substitui), com o mesmo
+caminho relativo, sem nenhum nome na consola nem no registo; só o bytecode
+do Python fica para trás; depois a pasta sai pelo próprio Supervisor, não
+pelo `git worktree remove` (que apaga recursivamente o que tenha aparecido
+depois da sua verificação): o bytecode, cada ficheiro do commit conferido
+com o blob do índice mesmo antes de sair, as pastas com `rmdir`, que não é
+recursivo, e o `.git` em último — o que apareça entretanto fica, a limpeza
+para com a pasta em `.a-sair` (ainda uma worktree ligada, só com o que não
+estava no commit), e a seguinte recusa até olhares: tira o que é teu e
+apaga a pasta, ou muda-lhe o nome de volta e repõe os ficheiros do commit
+com `git checkout -- .` e volta a limpar. O registo da worktree no git-dir
+comum (`worktrees/<nome>/`) sai da mesma maneira, ficheiro a ficheiro, e a
+evidência dos runs só com a cópia arquivada na tarefa igual byte a byte
+(o que apareça depois do arquivo fica, e a limpeza seguinte arquiva-o). A
+branch sai com `git update-ref --no-deref -d`
+com a ponta esperada (o commit da tarefa, ou a base): um commit alheio por
+cima recusa e a ref fica; uma tarefa INTEGRATED exige a ponta em `main`. Só
+tarefas fechadas (INTEGRATED, REJECTED, CANCELLED), com o trinco da tarefa
+na mão; idempotente (a tarefa fica marcada `limpa`); o ledger e o registo
+não se tocam. O que fica para ti: o que a limpeza recusou, e a pasta
+`.guardados` quando existe.
+
+## Um lote de tarefas em paralelo (V2.5)
+
+```powershell
+.\tools\dev-supervisor.ps1 -Lote .\tarefas [-IdLote L01] [-Concorrencia 2] [-Base main] [-Classe bug]
+# por omissão -Concorrencia 1 (sequencial, decisão pós-V6); 2 só a pedido
+```
+
+A pasta tem um ficheiro `.md` por tarefa; o nome do ficheiro é o id da
+tarefa. O Supervisor:
+
+1. cria cada tarefa como na V2 (a branch `sup/<id>`, a worktree, o estado)
+   e a branch do lote, `sup/lote-<id>`, com a sua worktree
+   (`MRA-sup-lote-<id>`);
+2. decide o que pode correr ao mesmo tempo. O perfil de cada tarefa são os
+   caminhos que o texto nomeia (entre crases, ou soltos com cara de caminho)
+   e que existem no repositório com esse nome exato, e os domínios que a skill `mra-change-impact` lhes
+   dá (a skill corre na sandbox dos testes, numa pasta vazia). Duas tarefas
+   não correm juntas se tocam o mesmo caminho ou o mesmo domínio. Uma
+   tarefa corre sozinha se não nomeia caminhos, nomeia um caminho sensível
+   ou com cara de segredo, a skill pede um humano, a classificação falta ou
+   deixa um caminho por classificar, ou se a skill lhe dá risco `critical`
+   (autorização, contratos). Na dúvida, sequencial. As dependências ficam
+   declaradas no estado do lote e na consola. Os ids das tarefas têm até 61
+   caracteres e nunca começam por `lote-`; o do lote tem até 59;
+3. corre as tarefas, até `-Concorrencia` de cada vez (1 ou 2 nesta fase),
+   cada uma com o seu run, a sua branch e a sua retoma, com a consola
+   prefixada por tarefa. Com menos de 2 GB de memória livre, o lote passa a
+   uma tarefa de cada vez e não volta a subir. Um Ctrl+C pára os runs a
+   correr (ficam CANCELLED) e o lote. Uma tarefa que acabe em HUMAN, BLOCKED
+   ou FAILED não trava as outras;
+4. integra as READY, por ordem, uma de cada vez, na branch do lote: por
+   fast-forward se a tarefa assenta na ponta, senão por um commit de merge
+   calculado na base de objetos (`merge-tree`). Depois de cada uma, revalida
+   (o preflight e a baseline da V0 na worktree do lote, mais as suites dos
+   ficheiros que a tarefa mudou). Se a validação chumba, a branch do lote
+   recua ao último commit validado e o lote espera um humano; a branch da
+   tarefa fica intacta. Um conflito de merge cai para o sequencial: a mesma
+   tarefa repete-se com o sufixo `-s`, a partir da ponta, sozinha. O mesmo
+   acontece a uma tarefa que correu ao mesmo tempo que outra e tocou nos
+   mesmos ficheiros, mesmo que o merge fosse limpo: trabalho em paralelo só
+   se funde quando os ficheiros foram distintos. Uma tarefa que não integra
+   (a repetição não chegou a READY, a validação chumbou) fica fora, para
+   ti, e as seguintes continuam. A worktree do lote nunca se escreve por
+   cima de alterações que lá estejam, em disco ou só no índice, a qualquer
+   momento;
+5. acaba READY (a branch do lote pronta para `git merge --no-ff
+   sup/lote-<id>`, e cada tarefa anota-se com `--anotar`), BLOCKED (uma
+   tarefa ainda se retoma: o mesmo `-Lote` com o mesmo `-IdLote` retoma-a e
+   integra-a) ou WAITING_HUMAN.
+
+O ledger ganha uma linha por lote (tipo `lote`): o tempo de parede, o
+equivalente sequencial (a soma dos runs), as tarefas, as integradas, os
+conflitos declarados e os fallbacks; cada run leva o id do lote. É daí que
+a V6 mede o ganho do paralelismo.
+
+## O PR pronto (V3)
+
+Quando uma tarefa chega a READY, o Supervisor guarda a evidência do run
+aprovado na pasta da tarefa (`<git-dir comum>/dev-supervisor/tarefas/<id>/runs/<run>/`:
+o `run.json`, o relatório e os diffstats de todas as rondas), onde sobrevive à limpeza da
+worktree, e escreve o `PR.md` da tarefa ao lado: o título (a primeira linha
+da tarefa, sem nada que uma shell expanda), o que se pediu, o que muda (os
+ficheiros e o diffstat da última ronda, a que o reviewer aprovou), os testes
+que o Supervisor correu e o que o reviewer disse deles, as decisões nos gates
+(o journal), a review com os findings de cada ronda e as respostas do
+implementador, os riscos residuais (os alertas, os findings contestados e o
+que a ronda seguinte lhes disse) e a
+checklist da integração. Um lote tem o seu `PR.md` em `lotes/<id>/`, com a
+lista das tarefas, integradas ou fora, e o PR de cada uma quando existe (o da
+repetição `<id>-s`, se foi ela que entrou). Tudo afirma só o que o journal e o
+run registam.
+
+```powershell
+.\tools\dev-supervisor.ps1 -Pr T12      # gera outra vez, de uma tarefa READY ou INTEGRATED
+```
+
+O envio é teu: o comando `gh pr create … --body-file` fica escrito no fim do
+`PR.md`, e o Supervisor nunca o corre (um PR remoto não está autorizado).
+
+## O pacote de contexto (V4)
+
+**Desligado por omissão desde a decisão pós-V6** (A/B da V4 −1% de tokens
+contra a meta de −30%; replays da V6 +10% de tokens de entrada com pacote; 0
+findings de contexto em falta; APPROVE à primeira igual): liga-se com
+`-ComPacote`, para replays e experiências, e a infraestrutura fica inteira.
+Com ele, além do `AGENTS.md` (sempre inteiro, noutra secção da prompt), o
+Claude recebe na primeira ronda um pacote montado pelo Supervisor: o mapa do
+projeto (`docs/project-memory/README.md`) e as fontes do Nível 2 que a skill
+`mra-change-impact` liga aos caminhos que a tarefa nomeia (o `contexto` da
+classificação, a mesma que decide o paralelismo dos lotes), mais os testes
+dirigidos que a skill aponta. O pacote tem um orçamento (40 000 caracteres
+no total, cabeçalhos e listagens incluídos; 16 000 por fonte): uma fonte que
+não cabe fica só listada, uma pasta fica nomeada, uma que passe por um
+symlink, não esteja versionada ou tenha cara de segredo não se lê (só
+ficheiros reais e versionados do repositório), o orçamento conta o texto já
+redigido, e o conteúdo de `lojas/`, do `inbox/` e dos work logs nunca entra
+(fica dito que ficou fora). É um ponto de partida, não um teto: o Claude
+continua a ler o repositório. O manifesto do pacote fica na evidência
+(`contexto.json`: cada fonte e o seu estado — incluída, listada, pasta,
+fora, em falta, symlink, ilegível ou sem espaço —, o orçamento e o usado), no
+checkpoint da retoma, no ledger (`contexto`: fontes, bytes, fora e a lista)
+e na prompt do Codex, que sabe o
+que o implementador recebeu e diz «falta de contexto» num finding que venha
+de contexto canónico que devia ter ido.
+
+```powershell
+.\tools\dev-supervisor.ps1 -Tarefa "..." -ComPacote   # com pacote (a omissão é sem)
+.\tools\dev-supervisor.ps1 -Criar "..." -ComPacote     # fica com a tarefa (retomas, lotes, repetições)
+```
+
+As rondas seguintes retomam a sessão do Claude, que já tem o pacote; uma
+retoma (V2) lê o manifesto do checkpoint. O mapa e as regras da skill são
+caminhos sensíveis: mudá-los é governação e dá HUMAN.
+
+## O routing e o Planner (V5)
+
+A rota de uma tarefa decide-se por uma tabela em código, determinística, a
+partir da classe declarada no intake (`-Rota trivial|normal|ambigua|arquitetura|seguranca`;
+por omissão `normal`) e dos sinais da classificação da skill
+`mra-change-impact` sobre os caminhos que o texto nomeia, que só sobem a
+rota, nunca a descem: um caminho sensível provável ou um humano pedido pela
+skill sobem a `arquitetura`; um risco crítico sobe a `seguranca`.
+
+| Rota | Caminho |
+|---|---|
+| trivial | Sonnet → testes → Codex; um BLOQUEADO é logo humano |
+| normal (omissão) | Sonnet → testes → Codex, com o ciclo da V1; um «BLOQUEADO: ambíguo» (requisitos ambíguos) escala uma vez ao Planner, e se voltar a bloquear é humano; um «BLOQUEADO: decisão» é logo humano |
+| ambigua | Planner → Sonnet → testes → Codex |
+| arquitetura, seguranca | Planner → o humano aprova o plano (só se declarou a rota; subida pelos sinais, o plano segue sem aprovação e o run pára no fim, com o diff na mão — decisão de 2026-10-07) → Sonnet → testes → Codex |
+
+O Planner é o Opus, só com `Read`, `Grep` e `Glob` (as escritas negadas nas
+definições e fora do `--tools`), numa sessão nova, com a tarefa, o pacote de
+contexto e as respostas humanas já dadas; o run audita-o como ao
+implementador (perfil, protocolo, autenticação) e ainda verifica que não
+tocou no Git nem na árvore. A mensagem final acaba num bloco JSON com o
+contrato `mra-plano/1` (problema, contexto usado, opções, recomendação,
+riscos, decisões humanas, plano, critérios de aceitação, âmbito,
+implementador, nível de review), validado fechado; um plano fora do
+contrato é decisão humana. `PLAN_READY` segue para o implementador, que
+recebe o plano como dado (nunca por cima do AGENTS.md), e o Codex recebe
+os critérios de aceitação para os verificar um a um.
+`HUMAN_DECISION_REQUIRED` pára o run com as perguntas do Planner no
+relatório. A recomendação do plano para o implementador (`implementador`)
+fica registada para a V6; o implementador é sempre o Sonnet. A fase fica no journal (`PLANNING`), no checkpoint (um Planner
+interrompido repete-se) e na evidência (`plano.json`, `plano.md`,
+`claude-*-planner.*`); o ledger leva `rota` e `planner`.
+
+```powershell
+.\tools\dev-supervisor.ps1 -Criar "..." -Rota ambigua          # a rota fica com a tarefa
+.\tools\dev-supervisor.ps1 -Responder T21 -Resposta "Na raiz."  # responde e o run continua
+.\tools\dev-supervisor.ps1 -Responder T22 -Resposta "APROVADO"  # aprova o plano por aprovar
+```
+
+`-Responder` serve uma tarefa WAITING_HUMAN cuja worktree está limpa (uma
+pergunta do Planner, um plano por aprovar): a resposta fica com a tarefa
+(`resposta-<n>.md`, `respostas.md`, pela fronteira) e vai ao run seguinte
+como dado. A um plano por aprovar, uma resposta cuja primeira linha seja só
+`APROVADO` (o resto nas linhas seguintes) fixa o plano do run na tarefa
+(`plano.json`), e o Planner não volta a correr; qualquer outra resposta
+(«APROVADO, mas…», «APROVADO? Não…») volta a planear com ela. Um BLOQUEADO do
+implementador que deixou alterações na árvore continua a ser decisão manual.
+
+## O relatório e o replay (V6)
+
+```powershell
+.\tools\dev-supervisor.ps1 -Relatorio [-Janela 20]        # o relatório agregado do ledger
+.\tools\dev-supervisor.ps1 -Replay T15 -QuotaReplay 5 [-SemPacote | -ComPacote] [-Rota normal -RotaDeclarada] [-Agora]
+```
+
+O relatório mede a definição de sucesso do roadmap (§15) sobre a janela das
+últimas tarefas entregues (anotadas com `-Anotar`), as métricas do §3 em
+todas as tarefas medidas, e cada camada contra os seus dados: os pacotes da
+V4 (com e sem, composição), os lotes da V2.5 (parede contra sequencial, o
+ganho), as rotas e o Planner da V5 (Planner fora do routing, subidas de rota,
+o implementador fora do Sonnet), os replays contra os originais, e no fim as
+propostas de política (`MAX_REVISOES`, o routing por classe, o esforço do
+Codex) com os números à frente, que só se aplicam com uma decisão registada
+(roadmap §16). Só números, nomes e códigos: nenhum texto de nenhuma fonte.
+Fica também em `<git-dir comum>/dev-supervisor/relatorios/<data>.md`, pela
+fronteira. Os runs de validação e os replays ficam fora das métricas.
+
+O replay corre em sombra uma tarefa passada: a base original (o commit em
+que a tarefa correu, que tem de existir) com as pastas `tools/`, `.agents/` e
+`.claude/` de agora por cima (um commit filho da base, sem ref até a branch
+nascer: é o regime final que se mede, e o Supervisor que corre é o que se
+lançou), o mesmo texto, outra configuração (sem ou com pacote, outra rota),
+numa tarefa nova `R<n>-<id>` de classe `replay` na branch `sup/R<n>-<id>` —
+a tarefa original e a sua branch não se tocam, `main` também não, e a
+limpeza é manual como a de qualquer tarefa. Precisa de uma quota explícita
+(`-QuotaReplay N`: runs de replay por dia; cada run reserva a sua unidade
+em `<git-dir comum>/dev-supervisor/replays.jsonl`, sob trinco, antes de
+qualquer agente, e uma retoma ou uma repetição gastam outra) e corre fora
+das horas de trabalho (09–18h), ou com `-Agora`; a quota e o horário ficam
+com a tarefa (os da linha de comando de um run não contam), verificam-se
+outra vez no run e numa retoma, e o horário volta a verificar-se sempre
+que um agente arranca. A worktree de um replay só corre como esse replay,
+com o texto registado, na base guardada. O relatório põe cada replay ao
+lado do original.
 
 ## Guardas
 

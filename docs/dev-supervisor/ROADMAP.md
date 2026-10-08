@@ -547,6 +547,70 @@ Supervisor.
 - **Dívida aceitável:** checkout de controlo fixo; sem interface.
 - **Desbloqueia:** V3, V5.
 
+### V2.5 — Parallel Task Scheduler (tarefas independentes em paralelo)
+
+- **Problema:** com a V2, as tarefas correm uma de cada vez (o trinco global).
+  Num lote de tarefas independentes, o tempo de parede é a soma dos runs, e
+  o João espera por cada uma para lançar a seguinte.
+- **Valor:** várias tarefas independentes do MRA avançam ao mesmo tempo, com
+  o mesmo isolamento e as mesmas garantias de cada uma, e com o ganho medido.
+- **Antes:** `-Criar` espera pelo trinco global; um lote é uma fila manual.
+- **Depois:** um lote de tarefas (`-Lote`, com um ficheiro por tarefa) entra
+  de uma vez. O Supervisor classifica as dependências entre elas, corre em
+  paralelo só as comprovadamente independentes, cada uma na sua branch
+  `sup/*` e na sua worktree, com o seu run da V1 (o seu Implementer, a sua
+  review), e integra-as no fim, uma de cada vez e por ordem, com a
+  revalidação depois de cada integração.
+- **Scope:**
+  - deteção explícita de dependências: os caminhos prováveis de cada tarefa
+    (a classificação determinística do `mra-change-impact`, os ficheiros que
+    a tarefa nomeia) e os domínios; duas tarefas que toquem os mesmos
+    ficheiros, o mesmo esquema, os mesmos contratos ou decisões
+    arquiteturais não correm em paralelo por omissão;
+  - paralelismo só entre tarefas comprovadamente independentes; na dúvida,
+    sequencial;
+  - uma branch e uma worktree por tarefa, como na V2; vários Implementers
+    (Sonnet, por omissão) e várias reviews do Codex em paralelo, uma por
+    worktree;
+  - limite de concorrência configurável, com o máximo inicial em 2;
+  - respeito pela quota, pela CPU e pela RAM (o OOM de 02/10): o limite desce
+    sozinho com um sinal de pressão, e nunca sobe por si;
+  - integração final controlada e sequencial, com a revalidação (a suite da
+    porta) depois de cada integração; uma colisão na integração devolve a
+    tarefa ao caminho sequencial, por cima da base nova;
+  - recovery independente por tarefa: a falha, a morte ou o bloqueio de uma
+    não corrompe nem bloqueia as outras sem razão;
+  - o ledger e o journal preservam a identidade e as métricas de cada
+    execução paralela (o lote, a tarefa, o run, a posição na integração).
+- **Fora de scope:** swarm, votação, agentes a decidir o paralelismo, push,
+  deploy, alterações de produção, paralelismo dentro de uma tarefa.
+- **Dependências:** V2 (uma tarefa, um comando, com retoma).
+- **Componentes:** escalonador (a fila, as dependências, o limite), o trinco
+  por tarefa em vez do trinco global, o integrador sequencial, os campos do
+  lote no ledger e no journal.
+- **Human gates:** nenhum novo. As decisões arquiteturais transversais a
+  várias tarefas continuam a ter um Planner único quando for preciso (V5);
+  a integração continua a ser decisão humana.
+- **Guardrails:** o Supervisor decide o paralelismo, nunca os Implementers;
+  duas tarefas nunca partilham uma worktree, uma branch ou um run; o
+  paralelismo tem de demonstrar benefício mensurável, senão desliga-se;
+  nada do §11 enfraquece.
+- **Entrada:** saída da V2.
+- **Saída:**
+  - ≥ 5 lotes reais com ≥ 2 tarefas independentes cada, sem conflito de
+    integração por resolver à mão;
+  - o ganho de tempo de parede face ao sequencial medido no ledger;
+  - 0 corrupções entre tarefas; recovery de cada uma provado com uma morte a
+    meio de um lote.
+- **Métricas:** tempo de parede, débito (tarefas por hora), quota, conflitos,
+  regressões, falhas, intervenções humanas, ganho real face ao sequencial.
+  Entram na V6.
+- **Riscos:** a quota partilhada esgotar-se mais depressa; a memória local;
+  um conflito só visível na integração.
+- **Dívida aceitável:** dependências por regras e caminhos, sem análise
+  semântica; o limite inicial em 2.
+- **Desbloqueia:** V3 em lote; a medição do paralelismo na V6.
+
 ### V3 — PR Ready
 
 - **Problema:** depois de READY, o João escreve a descrição e junta testes,
@@ -559,7 +623,8 @@ Supervisor.
   do João.
 - **Scope:** gerador de PR a partir de factos do journal; envio confirmado.
 - **Fora de scope:** merge, deploy, auto-merge, envio sem confirmação.
-- **Dependências:** V2 (commits na branch da tarefa).
+- **Dependências:** V2 (commits na branch da tarefa); com a V2.5, um lote
+  gera as suas descrições uma a uma.
 - **Componentes:** gerador de descrição; chamada ao `gh` feita só pelo
   Supervisor.
 - **Human gates:** confirmar o envio do PR (ação externa); merge e deploy,
@@ -608,6 +673,15 @@ Supervisor.
 - **Saída:** em A/B ou replay de ≥ 10 tarefas, tokens de entrada −30% (meta
   inicial) sem descida da taxa de APPROVE à primeira nem subida das regressões;
   0 casos em que faltou contexto canónico que existia.
+- **Estado (2026-10-06):** implementação READY e tecnicamente validada, em
+  `main`; **hipótese de eficácia não demonstrada** no A/B de 5 pares
+  ([registo](V4-VALIDATION.md)): tokens de entrada do Claude −1% (meta −30%),
+  0 findings de falta de contexto, APPROVE à primeira 3/5 com pacote contra
+  4/5 sem, a T13 com pacote chegou a HUMAN por tocar em `propriedades.json`.
+  Causa provável a investigar: fontes canónicas maiores do que
+  `LIMITE_POR_FONTE` = 16 kB deixam o pacote quase reduzido ao mapa. O limite
+  não se mexe nem se repete o A/B antes da V5; a avaliação definitiva é da V6
+  (decisão do João, §16).
 - **Métricas:** tokens, APPROVE à primeira, findings de falta de contexto.
 - **Riscos:** uma seleção errada esconder contexto crítico (mitigado pelo pacote
   não ser teto).
@@ -650,7 +724,8 @@ Supervisor.
 - **Componentes:** fase de planeamento, validador do contrato, tabela de routing,
   estado PLANNING.
 - **Human gates:** HUMAN_DECISION_REQUIRED; aprovação do plano nas classes
-  arquitetura e segurança.
+  arquitetura e segurança declaradas pelo humano (desde 2026-10-07, uma rota
+  que só os sinais subiram não espera aprovação; §16).
 - **Guardrails:** o Planner nunca edita; o plano é dado para o Implementer e nunca
   se sobrepõe ao `AGENTS.md`; nenhum Planner em classes trivial ou normal sem
   escalada; Opus só por routing.
@@ -681,7 +756,37 @@ Supervisor.
   - recalibrar `MAX_REVISOES`, o routing, o esforço e a necessidade de review
     por classe;
   - avaliar Jev em sombra para a classificação, se houver ≥ 50 tarefas
-    rotuladas.
+    rotuladas;
+  - **a avaliação definitiva dos Context Packs (V4) no regime final**,
+    idealmente com ≈ 20 tarefas reais e comparação controlada, medindo pelo
+    menos: tokens de entrada; APPROVE à primeira; findings de contexto em
+    falta; HUMAN e gates induzidos pelo pacote; duração; custo e quota;
+    regressões; composição e tamanho efetivo dos pacotes. Se confirmar que
+    o limite de 16 kB por fonte amputa contexto útil, testar limites maiores
+    ou seleção/chunking mais inteligente contra o baseline; nunca aumentar o
+    pacote inteiro sem evidência.
+- **Estado (2026-10-07):** fechada e em `main` ([registo](V6-VALIDATION.md)):
+  o relatório agregado e o replay em sombra entraram; vinte replays em dez
+  pares com e sem pacote no regime final (tokens de entrada +10% com pacote,
+  0 findings de contexto em falta, APPROVE à primeira igual: a hipótese dos
+  Context Packs continua não demonstrada); a definição de sucesso (§15) foi
+  medida e **não está cumprida** (tarefas normais com 0 intervenções 29%,
+  ICT mediana 1, pela limpeza manual da worktree; o critério 3 por medir;
+  o 4 não medido). As propostas de política ficam no relatório, para
+  decisão (§16). Jev não entrou (sem ≥ 50 tarefas rotuladas).
+- **Fecho pós-V6 (2026-10-07,** [registo](POST-V6-VALIDATION.md)**):** o
+  `--limpar` entrou por construção (quatro reviews scoped, READY na r4), as
+  políticas que os dados suportavam entraram (§16), os gates das 12 tarefas
+  complexas estão classificados (9 genuínos, 6 de coordenação), e o §15 foi
+  remedido com 16 tarefas reais no regime final: critérios 1, 2, 5, 6 e 8
+  cumpridos (0 intervenções em 20/20, ICT mediana 0, APPROVE à primeira
+  70%, 0 regressões, €0); o critério 3 em 60% pela aprovação do plano numa
+  rota subida pelos sinais; o 4 sem medida. A decisão do João (2026-10-07,
+  opção (a), §16) tirou essa aprovação (merge `1f0e979`) e o critério 3 foi
+  remedido com três replays reais: 3 de 3 gates genuínos, 0 de coordenação.
+  **Core Objective cumprido (CORE OBJECTIVE ACHIEVED, 2026-10-07)**; o
+  desenvolvimento do Supervisor pára e o objetivo passa a ser usar o
+  Supervisor para desenvolver o MRA.
 - **Fora de scope:** otimizar sem dados; Jev ou qualquer modelo novo no caminho
   real sem decisão humana.
 - **Dependências:** o ledger (desde o V0.5) e ≥ 30 tarefas registadas depois do
@@ -863,9 +968,10 @@ no [modelo de ameaças da V0](THREAT-MODEL.md), aprovado a 2026-10-05.
 
 | Fase | Entrega | Depende de | Gate de saída principal |
 |---|---|---|---|
-A ordem é canónica (aprovada a 2026-10-04): V0 → V0.5, com o C1 em paralelo
-→ V1 → V2 → V3 → V4 → V5 → V6 → V7 (só com gatilho mensurável) → V8 (só
-depois de provar valor no MRA).
+A ordem é canónica (aprovada a 2026-10-04, com a V2.5 acrescentada a
+2026-10-06): V0 → V0.5, com o C1 em paralelo → V1 → V2 → V2.5 → V3 → V4 →
+V5 → V6 → V7 (só com gatilho mensurável) → V8 (só depois de provar valor no
+MRA).
 
 | Fase | Entrega | Depende de | Gate de saída principal |
 |---|---|---|---|
@@ -874,6 +980,7 @@ depois de provar valor no MRA).
 | C1 Context Audit | Contexto durável no repo, por lacunas | V0 (paralela ao V0.5) | ≤ 1 em 10 tarefas com contexto colado à mão |
 | V1 Auto-Revision Loop | Loop limitado, journal, retoma | V0.5 | 0 transporte Claude↔Codex; ≥ 70% dos REVISE convergem |
 | V2 One-Command Task Lifecycle | Um comando, estados, commits em `sup/*` | V1 | ICT mediana = 0 nas tarefas normais |
+| V2.5 Parallel Task Scheduler | Tarefas independentes em paralelo (máx. 2), integração sequencial | V2 | ≥ 5 lotes sem conflito à mão; ganho de tempo de parede medido |
 | V3 PR Ready | PR preparado e enviado com confirmação | V2 | ≥ 80% dos PRs só com edição cosmética |
 | V4 Context Packs | Contexto seletivo | C1, V1 | −30% de tokens sem perda de qualidade |
 | V5 Selective Planner + Deterministic Routing | Planeamento seletivo e caminhos por classe | V2, V4 | ≥ 90% dos gates necessários |
@@ -884,7 +991,7 @@ depois de provar valor no MRA).
 ## 13. Grafo de dependências
 
 ```
-V0 ──► V0.5 ──► V1 ──► V2 ──► V3 PR Ready
+V0 ──► V0.5 ──► V1 ──► V2 ──► V2.5 ──► V3 PR Ready
         │        │      │
         │        │      └──────────────────┐
         │        └──► V4 Context Packs ──► V5 Planner + Routing ──► V6 ──► V7? ──► V8?
@@ -898,7 +1005,8 @@ C1 ─────┼───────────► V4                    
 1. **Fechar a V0** (smoke e E2E no HEAD final, review, merge).
 2. **V0.5**, com o **C1 em paralelo** (o C1 é documental e não toca no runtime;
    o tempo do João vai para aprovar promoções, não para escolher conversas).
-3. **V1 → V2 → V3**: retiram as intervenções de coordenação das tarefas normais.
+3. **V1 → V2 → V2.5 → V3**: retiram as intervenções de coordenação das
+   tarefas normais, e a V2.5 tira a espera entre tarefas independentes.
 4. **V4 → V5**: qualidade e tarefas complexas.
 5. **V6**: medição para recalibrar.
 6. **V7 e V8**: só com gatilho.
@@ -909,7 +1017,10 @@ Uma fase de cada vez no código do Supervisor. O C1 é a única trilha paralela.
 
 O Dev Supervisor cumpriu o objetivo para o MRA quando, nas últimas **20 tarefas
 entregues** (janela móvel), todos os critérios abaixo se verificam. Os valores
-são iniciais e recalibram-se com as baselines do V0.5.
+são iniciais e recalibram-se com as baselines do V0.5. **Medido e cumprido a
+2026-10-07** ([registo](POST-V6-VALIDATION.md)): 1, 2, 5, 6 e 8 na janela; 3
+na evidência de três replays reais (a janela não tem tarefas complexas); 7
+sem caso na janela; 4 sem campo no ledger (gap aceite).
 
 1. **Tarefas normais:** ≥ 80% com 0 intervenções de coordenação (1 input + 1
    decisão final); ICT mediana = 0.
@@ -939,6 +1050,14 @@ são iniciais e recalibram-se com as baselines do V0.5.
 | C1 orientado por lacunas: auditar as fontes canónicas, listar o que falta e só então consultar as conversas relevantes; o João não seleciona conversas; migrar só conhecimento durável, útil, novo, conciso e canónico; nunca histórico bruto no repo | João Carvalho, 2026-10-04, mesmo pedido |
 | Proteger a governação normativa antes de aumentar a autonomia, pelo menos o `ROADMAP.md` da raiz e `docs/dev-supervisor/`, além das fontes que o código já protegia; implementado no fecho da V0 se fosse pequeno e coerente (foi) | João Carvalho, 2026-10-04, mesmo pedido |
 | Merge local de `feat/dev-supervisor` em `main` só com todos os gates objetivos do fecho cumpridos; sem push, deploy nem produção | João Carvalho, 2026-10-04, mesmo pedido |
+| A V2 entra sem o `--limpar` (opção B): a limpeza de uma tarefa fechada é manual até um `--limpar` revisto à parte | João Carvalho, 2026-10-06 («DECISÃO: A. […] Se a r6 não der READY, segue automaticamente para a opção B sem me voltar a perguntar.»); a r6 deu NOT READY |
+| V2.5 Parallel Task Scheduler, entre a V2 e a V3: tarefas comprovadamente independentes em paralelo (máx. 2 no início), uma branch e uma worktree por tarefa, integração sequencial com revalidação, fallback sequencial, recovery por tarefa; o Supervisor decide o paralelismo, sem swarm, sem push nem deploy; o ganho mede-se na V6 | João Carvalho, 2026-10-06 («Depois de a V2 estar fechada e integrada, adiciona oficialmente ao ROADMAP.md: V2.5 — Parallel Task Scheduler entre V2 e V3.») |
+| A missão continua autonomamente até fechar a V6; só decisões genuínas (produto, irreversível, push/deploy, custo, modelo de segurança, finding HIGH persistente, conflito arquitetural, perda de dados) voltam ao João | João Carvalho, 2026-10-06 («Quero que continues autonomamente, se tecnicamente possível, até fechar a V6 do Dev Supervisor.») |
+| A V4 integra-se localmente em `main` sem marcar o critério quantitativo de eficácia como cumprido: implementação READY e tecnicamente validada; hipótese de eficácia não demonstrada na amostra (A/B de 5 pares: Claude −1% contra −30%; 0 findings de falta de contexto; APPROVE à primeira 3/5 contra 4/5; T13 com pacote em HUMAN por `propriedades.json`; causa provável a investigar: fontes maiores do que `LIMITE_POR_FONTE` = 16 kB). Não alterar o limite nem repetir o A/B antes da V5 (a V5 muda routing e prompt; otimizar antes mediria um regime transitório). A V6 faz a avaliação definitiva no regime final (≈ 20 tarefas reais, comparação controlada; tokens de entrada, APPROVE à primeira, findings de contexto em falta, HUMAN/gates induzidos, duração, custo/quota, regressões, composição e tamanho dos pacotes); limites maiores ou seleção/chunking só contra o baseline, nunca o pacote inteiro sem evidência | João Carvalho, 2026-10-06 («Escolho (a). Integra a V4 localmente em main, mas NÃO marques o critério quantitativo de eficácia como cumprido. […] Prossegue para V5. Na V6, faz a avaliação definitiva dos Context Packs no regime final […]») |
+| Pós-V6, com os dados da V4 e da V6 e sem o João (a missão de fecho de 2026-10-07 autorizou as decisões que os dados já suportam, pela opção conservadora): **Context Packs desligados no caminho normal** (`pacote` por omissão a falso; `--com-pacote` liga, para replays e experiências; a infraestrutura fica; sem otimizar limites nem chunking). Evidência: A/B da V4 em 5 pares −1% de tokens contra a meta de −30%; replays da V6 em 10 pares +10% de tokens de entrada com pacote; 0 findings de contexto em falta em 20 runs; APPROVE à primeira igual. Reverter: `--com-pacote`, ou `pacote=True` na `Config` | Supervisor (missão pós-V6, 2026-10-07); registo em `tools/dev_supervisor.py` (`Config.pacote`) e nos `--com-pacote`/`--sem-pacote` |
+| Pós-V6: **lotes sequenciais por omissão** (`--concorrencia` 1; o paralelismo é opt-in com `--concorrencia 2`, e continua a exigir a prova de independência do Supervisor). Evidência: 1 dos 4 lotes reais com ganho de parede (critério da V2.5 ≥ 5, em aberto). Reverter: `--concorrencia 2` | Supervisor (missão pós-V6, 2026-10-07); `comando_lote` |
+| Pós-V6: **Planner seletivo mantém-se** (trivial e normal sem Planner; ambigua, arquitetura e seguranca com Planner; sem o tornar obrigatório); **`MAX_REVISOES` fica em 2** (3 dos 5 runs reais com terceira ronda convergiram, mas o custo médio de uma ronda não justifica a mudança sem mais dados); **esforço do Codex pela rota** (trivial → medium; as outras → high; `--esforco-codex` explícito manda). Evidência: o relatório da V6 («Sonnet para implementação normal; Codex com esforço proporcional ao risco; não usar medium/high indiscriminadamente»). A aprovação humana do plano nas rotas arquitetura e seguranca **mantém-se** mesmo quando a rota subiu pelos sinais: nos 6 casos reais foi uma formalidade (6/6 aprovados tal como vieram), mas tirar um gate humano não é a opção conservadora e fica para o João (ver `POST-V6-VALIDATION.md`) | Supervisor (missão pós-V6, 2026-10-07); `ESFORCO_CODEX_POR_ROTA`, `Config.esforco_codex_pela_rota` |
+| Numa rota `arquitetura`/`seguranca` subida pelos sinais, o Planner continua a correr mas o plano não espera aprovação humana antes da implementação; a aprovação mantém-se quando o humano declara a rota; ficam todos os restantes gates genuínos (caminhos sensíveis antes da integração, HUMAN, decisões de produto/arquitetura/risco — a rota subida pelos sinais pára no fim do run, com o diff na mão, mesmo sem tocar num caminho listado —, decisão final humana, guardrails). Evidência: 6/6 aprovações reais foram formalidades (POST-V6-VALIDATION.md §3) | João Carvalho, 2026-10-07 («Aprovado: opção (a). Nas rotas subidas pelos sinais, o Planner continua a correr, mas o plano não fica à espera de aprovação humana antes da implementação. Mantém todos os restantes gates genuínos já definidos […] Não alargar o scope.») |
 
 **Adiadas** (decididas à entrada da fase indicada, com dados)
 
@@ -949,12 +1068,13 @@ são iniciais e recalibram-se com as baselines do V0.5.
 | Envio de PR sem confirmação | V6 |
 | Retirar a review Codex de alguma classe; review do plano pelo Codex | V6 |
 | Jev em sombra ou replay para classificação | V6, com ≥ 50 tarefas rotuladas |
-| Paralelismo de tarefas | V7 ou depois de medir memória localmente |
 | Runner remoto | V7, com gatilho |
 | Repo próprio e perfis por projeto | V8, com gatilho |
 | Merge ou deploy automáticos | Fora deste roadmap |
 
-**Humanas em falta:** nenhuma para este roadmap. As adiadas decidem-se à
+**Humanas em falta:** nenhuma para este roadmap (a da aprovação do plano
+foi tomada a 2026-10-07; o Core Objective está cumprido). As adiadas
+decidem-se à
 entrada da fase respetiva; dentro do C1, o acesso às conversas pede-se quando a
 lista de lacunas o exigir.
 

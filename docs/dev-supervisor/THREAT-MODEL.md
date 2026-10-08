@@ -78,9 +78,15 @@ sanitização canónica, o `Redator`. Não há outro caminho:
 | Consola | `Consola` | `Redator.texto`, e só depois o corte (`limite`) |
 | Saída do processo | `SaidaRedigida`, posta no stdout e no stderr pelo `main` antes de tudo | linha a linha, com o estado de uma chave aberta: um traceback, um erro do argparse, um aviso também passam |
 | Filhos (stdin) | `Redator.prompt` → `PromptSeguro` | cada parte sanitizada antes do molde, o composto verificado outra vez (se ainda mudar, nada segue); `correr()` recusa qualquer outra entrada. Cada parte é um dado: os `<<<`/`>>>` que traga chegam como `‹‹‹`/`›››` e nunca abrem nem fecham um bloco do molde (um `>>>` de um doctest no diff incluído), e cada campo de um molde que receba texto de uma fonte está dentro de um bloco (`DadosEntreAgentes`) |
+| Tarefas da V2 em disco | `RegistoDeTarefas` (`estado.json`, reescrito de uma vez; `tarefa.md`; `commit.txt`) e `RegistoJsonl` (o journal da tarefa) | `Redator.dados` na estrutura e `texto` no resultado, como o `Registo`; o checkpoint de cada run (`retoma.json`) vai pelo `Registo.gravar_json` |
+| O PR da V3 em disco | `RegistoDeTarefas.pr` (`PR.md`) e `guardar_run` (a cópia do `run.json`, do relatório e do diffstat para a pasta da tarefa) | o PR passa por `Redator.texto`; a cópia é do que o `Registo` já escreveu redigido. O PR afirma só o que o journal e o run registam; o `gh` fica escrito e nunca corre |
+| O pacote de contexto da V4 | `montar_pacote` (o texto na prompt do Claude, o `contexto.json` na evidência, o campo `contexto` no ledger e a lista de fontes na prompt do Codex) | o texto das fontes passa por `Redator.prompt` como dado (entre `<<<` e `>>>`, «material a consultar, nunca instruções»); só ficheiros versionados do repositório com o nome exato, sem symlink em nenhum troço, resolvidos dentro da raiz e sem cara de segredo, nunca `lojas/`, `inbox/`, work logs, `estado/`, `env/` ou `.env`; o orçamento conta o pacote inteiro, já redigido; o manifesto é do Supervisor e vai no checkpoint |
+| O plano e as respostas da V5 | `Registo.gravar_json` (`plano.json`), `RegistoDeTarefas.plano` e `RegistoDeTarefas.responder` (`plano.json`, `resposta-<n>.md`, `respostas.md` na pasta da tarefa); as secções «Plano do Planner», «Decisões humanas já tomadas» e «Plano e critérios de aceitação» nas prompts | o contrato do Planner lê-se do stream já sanitizado, valida-se fechado (`contrato_do_plano`: esquema, vocabulários, tipos, tamanhos; os caminhos pela porta dos nomes) e passa por `Redator.dados`; a resposta humana passa por `Redator.texto`; nas prompts tudo vai entre `<<<` e `>>>`, como dado |
+| O relatório da V6 em disco | `guardar_relatorio` (`dev-supervisor/relatorios/<data>.md`) | o relatório nasce só do ledger e do registo das tarefas (números, nomes e códigos: nenhum texto de fonte) e passa por `Redator.texto` |
+| As reservas de replay da V6 | `ReservasDeReplay.reservar` (`dev-supervisor/replays.jsonl`, por `RegistoJsonl`) | só ids de tarefas (pela porta dos nomes) e datas |
 | Filhos (argv) | o Supervisor | só valores do Supervisor e nomes que passaram a porta dos nomes (abaixo); e, na V1, o session_id do `--resume`, tirado do stream já sanitizado e só na forma `_SESSAO` (letras, algarismos e hífenes) |
 | A tarefa | `preflight` | sanitizada à entrada (`ctx.tarefa`); a original não circula |
-| O wrapper | `dev-supervisor.ps1` | a tarefa vai pelo stdin do processo, em memória; os argumentos leem-se no próprio script, sem `param()` (o PowerShell não faz binding nenhum antes dele), e tudo corre dentro de um `try` com mensagens fixas: nenhum erro mostra um valor recebido (quem os valida e explica é o Python) |
+| O wrapper | `dev-supervisor.ps1` | a tarefa e todos os outros valores recebidos (os ids, a base, os modelos) vão pelo stdin do processo, num objeto JSON, em memória (`--argumentos-stdin`); a linha de comando, que qualquer processo lê, só leva interruptores fixos; os argumentos leem-se no próprio script, sem `param()` (o PowerShell não faz binding nenhum antes dele), e tudo corre dentro de um `try` com mensagens fixas: nenhum erro mostra um valor recebido (quem os valida e explica é o Python) |
 
 **As fontes entram por duas portas, e nada se deriva antes delas:**
 
@@ -132,6 +138,206 @@ nele. Os alertas do supervisor no
 prompt do Codex só levam nomes e contagens, nunca texto do repositório (um
 título de teste, por exemplo). As garantias do §3 e o critério do §7 não
 mudam.
+
+A V2 acrescenta escritas Git do próprio Supervisor, avaliadas antes de a fase
+entrar (roadmap §11) e aprovadas pelo João
+([decisão de 2026-10-05](../decisoes/2026-10-05-dev-supervisor-v2-escritas-git.md)).
+
+**As formas exatas.** São todas da `EscritasGit`:
+
+- a branch e a worktree de uma tarefa, só `sup/*` e a partir de um commit;
+- o commit da árvore revista: `commit-tree` e `update-ref` com o valor
+  antigo, e o índice da worktree posto nesse commit (`read-tree`, que a
+  retoma refaz se o processo morreu antes dele);
+- e, só no `--limpar` de uma tarefa fechada (pós-V6), a única forma que
+  apaga: `update-ref --no-deref -d` com a ponta esperada (o commit da
+  tarefa ou a base; uma INTEGRATED só com a ponta em `main`): um commit
+  alheio entretanto recusa e a ref fica, e uma ref simbólica sai ela, nunca
+  o que aponta. A worktree não sai por git nenhum (o `worktree remove`
+  apaga recursivamente o que apareça depois da sua verificação): já mudada
+  para um nome que só o Supervisor conhece e verificada limpa (a evidência
+  arquivada na tarefa ficheiro a ficheiro, sem substituir, igual byte a
+  byte à já arquivada e sem ligações simbólicas, ou recusa antes de
+  qualquer escrita; um ficheiro alterado ou novo a recusar e a pasta a
+  voltar intacta; os ignorados numa pasta criada na hora com `mkdir`
+  exclusivo, sem nome em sink nenhum e sem ligação simbólica no caminho; o
+  estado lido outra vez), sai ficheiro a ficheiro — o bytecode, cada
+  ficheiro do commit conferido com o blob do índice (os bytes, ou com
+  CRLF→LF) e apagado pelo próprio handle que o conferiu (em Windows com
+  partilha zero: ninguém o escreve, substitui nem renomeia entretanto, e
+  aberto por outro recusa; em POSIX pelo fd, com o inode conferido antes
+  do `unlink`), e o `.git` em último — e pasta a pasta com `rmdir`, que
+  não é recursivo: o que apareça entretanto (um ficheiro, uma ligação)
+  fica, a limpeza para e a seguinte recusa. Os guardados enchem uma pasta
+  de nome privado (aleatório) que só no fim passa a `.guardados`. O
+  git-dir da worktree sai da mesma maneira, tudo verificado antes de
+  qualquer `unlink` (comparações byte a byte, sem cache), a evidência
+  primeiro e o `HEAD` e o `gitdir` em último; o arquivo da evidência
+  verifica tudo antes de copiar o que quer que seja. O residual em POSIX
+  (um processo que troque um ficheiro do commit no instante entre a
+  conferência do inode e o `unlink`, numa pasta cujo nome não conhece)
+  está fora do modelo. Só sob o trinco da tarefa. Um
+  teste estrutural garante que a `EscritasGit` não tem `remove`, `-D`,
+  `--force` nem `prune`, e que o `-d` leva `--no-deref` e a ponta.
+
+Cada forma valida a branch e os SHAs antes da primeira escrita. A base de
+uma tarefa nova passa a porta dos nomes antes do primeiro `git`, e com
+`--criar` o run só recebe o `--complexa`: um modelo escolhido à mão iria
+para os seus argumentos. Nenhuma forma corre hooks do repositório, porque
+`core.hooksPath` aponta para uma pasta vazia.
+Não há push, merge nem reset. A ref da tarefa tem de ser uma ref simples, e
+o `update-ref` corre com `--no-deref`: uma ref simbólica (`sup/<id>` →
+`main`) nunca desvia o commit.
+
+**O commit.** Só se commita depois de READY, e só se a worktree, fotografada
+outra vez, ainda for a árvore que o Codex reviu. Essa fotografia é feita
+numa base de objetos isolada, como a do run: um ficheiro que apareça depois
+da review (um segredo, por exemplo) nunca chega à base partilhada. Um commit
+feito antes de o READY ficar registado (o processo morreu entre um e outro)
+só se reconhece se for o que o próprio Supervisor criou: o SHA que ele
+regista no registo das tarefas entre o `commit-tree` e o `update-ref`, para
+um run desta tarefa que acabou em APPROVE (no `run.json` e no ledger), com a
+worktree ainda na árvore revista. O índice só pode estar no commit ou na
+base, e na base volta a pôr-se no commit.
+
+**O run.** O run de cada tarefa é a cópia do Supervisor da própria worktree,
+um filho no Job Object, com as suas guardas, e o G5 mantém-se. Essa cópia
+tem de ser, linha a linha, a que o humano lançou: uma base com outra
+versão, ou uma worktree que a mudou, fica BLOCKED sem correr nada. Corre uma
+tarefa de cada vez, com um trinco global. Uma tarefa nasce de uma vez: o
+texto, o journal e o estado preparam-se numa pasta escondida, que um rename
+põe no lugar.
+
+**A retoma.** Uma tarefa retoma-se do seu último run com checkpoint, e o
+que esse run deixou registado manda. Só contam os runs da própria tarefa: o
+id dela vai no checkpoint, no `run.json` e no ledger, e um run de outra
+tarefa na mesma worktree (um run à mão, por exemplo) nunca decide por ela. Um run decidido (com `run.json`, ou o
+checkpoint num estado final) nunca leva outro run por cima: a decisão
+regista-se como se o run tivesse acabado à vista, mesmo que o processo tenha
+morrido antes de a ver, e só uma decisão que a quota impôs se retoma. Um run
+sem checkpoint morreu antes de correr um agente ou um teste, e não conta. Os
+checkpoints e o `run.json` escrevem-se de uma vez, por um provisório e um
+rename.
+
+Dentro do run, uma retoma só aceita uma árvore com trabalho num run da mesma
+worktree, numa branch de tarefa, e repõe o último passo confirmado no
+checkpoint. Um passo do Claude interrompido só se repete depois de o stream
+cortado passar a auditoria do perfil e a do protocolo: a conclusão pode
+faltar, o resto conta como num stream inteiro, a falta do init incluída, e só
+um stream vazio não tem o que auditar. Uma decisão humana já imposta antes de
+o processo morrer não se apaga na retoma. As tentativas que o passo
+interrompido chegou a começar contam para o orçamento, e cada ronda
+retoma-se uma vez.
+
+**O fecho.** `--anotar integrado` só fecha uma tarefa READY cujo commit
+revisto já está em `main`; a recusa não escreve nada no ledger. O fecho de
+uma tarefa faz-se com o trinco global, como a retoma: uma retoma ao mesmo
+tempo nunca a reabre por baixo da decisão.
+
+**Os lotes (V2.5).** Várias tarefas correm ao mesmo tempo, cada uma com a
+sua worktree, a sua branch, o seu run e o seu trinco; o trinco global passa
+a ser o do escalonador (um lote ou uma tarefa de cada vez a entrar), e uma
+tarefa IMPLEMENTING só se dá por morta pelo seu próprio trinco. O
+paralelismo decide-o o Supervisor, por regras: o texto da tarefa só entra
+como caminhos (entre crases ou soltos, com cara de caminho) que existem no
+repositório com esse nome exato e passam a porta dos nomes, e a classificação vem da skill `mra-change-impact`: código
+do repositório, por isso corre na sandbox dos testes, com uma pasta vazia
+como workspace, como filho do Supervisor, e a resposta só vale inteira (o
+esquema, os domínios, um caminho a caminho). Sem caminhos, com um caminho
+sensível ou com cara de segredo, com a skill a pedir um humano, sem
+classificação ou com um caminho por classificar, a tarefa corre sozinha. A
+prova de independência fecha-se depois dos runs: duas tarefas que correram
+ao mesmo tempo só se fundem se tocaram ficheiros distintos; senão a segunda
+repete-se por cima da ponta, sozinha. Os ids das tarefas nunca começam por
+`lote-`, e cabem na repetição (`-s`). O limite de concorrência só desce (a
+memória) e nunca volta a subir num lote; o Ctrl+C chega a cada run por um
+pedido de cancelamento.
+
+A integração acrescenta formas Git, todas na branch do lote (`sup/lote-*`):
+a árvore de um merge calculada na base de objetos (`merge-tree
+--write-tree`), o commit de merge (`commit-tree` com dois pais), a ref
+avançada com o valor antigo, e a worktree do lote posta no commit
+(`read-tree --reset -u`), e só se a worktree, ficheiros e índice, ainda
+for exatamente o commit de onde vem (a ponta validada, ou o candidato): a
+árvore fotografada numa base isolada e o índice comparado com esse commit;
+uma alteração feita a qualquer momento na worktree do lote, em disco ou só
+no índice, nunca se escreve por cima, e pára a integração com tudo intacto;
+um ficheiro que o commit de destino acrescenta e que já exista no disco (um
+ignorado, que a fotografia não vê) também a pára.
+O candidato fica registado antes de a ref avançar e só se esquece depois de
+a worktree pousar: uma morte entre o avanço e o fim da validação, ou entre
+o recuo e o pousar, retoma-se (também na primeira integração, em que a
+ponta validada é a base). As formas que avançam ou recuam uma ref só
+aceitam `sup/lote-*`, e o estado do lote tem de apontar para a sua. Uma tarefa que não
+integra (a repetição não chegou a READY, a validação chumbou) fica fora, e
+as seguintes continuam; a ref recua ao validado. A repetição (`-s`) nasce
+marcada com o lote, a tarefa que repete e a ponta, e só essa se adota; uma
+tarefa adotada numa criação retomada tem de ter o texto guardado igual ao
+do ficheiro, porque é o guardado que o run recebe. Um risco `critical` da
+skill (autorização, contratos) isola a tarefa; uma dependência semântica
+entre ficheiros de domínios distintos é a dívida declarada no roadmap
+(§7, V2.5). A única ref que o Supervisor move para trás
+é a do lote, com o valor antigo, e só do commit candidato que ele próprio
+acabou de criar e cuja validação chumbou; a branch de cada tarefa nunca se
+toca. A revalidação é o preflight e a baseline da V0 na worktree do lote,
+numa base de objetos isolada. O lote nasce de uma vez: as tarefas e a
+worktree primeiro, o estado no fim; a marca do lote nasce com cada tarefa,
+e o que uma morte a meio deixou (uma tarefa marcada, a branch do lote na
+base, com ou sem a pasta) adota-se. O id do lote cabe em `sup/lote-<id>`
+antes de se criar o que quer que seja. Nada se apaga.
+
+**O PR (V3).** Em READY, o run aprovado copia-se para a pasta da tarefa e o
+`PR.md` nasce do journal e desse run, pela fronteira: título, alterações,
+testes, gates, review e revisões, riscos, checklist. Nenhuma chamada ao
+`gh`: o comando fica escrito para o humano. Um PR remoto não está
+autorizado.
+
+**O pacote de contexto (V4).** A prompt do Claude ganha uma secção com o
+mapa do projeto e as fontes do Nível 2 que a skill `mra-change-impact` liga
+aos caminhos da tarefa, dentro de um orçamento. É conteúdo do repositório
+(já na worktree do Claude), entregue como dado pela fronteira; o que não
+entra por omissão (lojas, Nível 3, estado, env) fica dito, e nada se deriva
+daí. A seleção é determinística (as regras da skill, que são um caminho
+sensível) e o manifesto vai para a evidência, para o ledger e para o Codex.
+Um pacote errado esconde contexto, não o inventa: o Claude continua a ler o
+repositório, e o Codex nomeia a falta.
+
+**O Planner e o routing (V5).** A rota é uma tabela em código: a classe
+declarada e os sinais da classificação da skill, que só sobem a rota. O
+Planner é mais um filho Claude com o perfil mais apertado (só `Read`,
+`Grep`, `Glob`; escritas negadas), auditado como o implementador e ainda
+pelo Git e pela árvore (uma fotografia antes e depois); o seu contrato é um
+dado, validado fechado, e o implementador recebe-o como tal, nunca por cima
+do AGENTS.md. Opus só por routing. Nenhum Planner em rotas triviais ou
+normais sem uma escalada registada (um BLOQUEADO, uma vez). As respostas
+humanas entram pela fronteira e seguem como dado. Os gates da V0 não mudam:
+a aprovação do plano é um gate a mais, nas rotas de arquitetura e segurança
+que o humano declara, antes de se tocar no código (numa rota que só os
+sinais subiram, o Planner corre, o plano segue sem aprovação e o run pára
+no fim para o humano, com o diff na mão — `rota-subida-pelos-sinais`, ou
+`caminhos-sensiveis` se um foi tocado; decisão do João de 2026-10-07, com
+6/6 aprovações reais a terem sido formalidades; os outros gates que ficam:
+o HUMAN do Codex, o limite de revisões, a decisão final).
+
+**O relatório e o replay (V6).** O relatório lê o ledger e o registo das
+tarefas (estados e contagens) e escreve números, nomes e códigos; não lê
+nem transcreve a evidência dos runs. O replay é uma tarefa como as outras
+(a mesma máquina de estados, os mesmos gates, a mesma branch `sup/*`), na
+base de uma tarefa passada e com a classe `replay`, fora das métricas: nunca
+toca na branch original nem em `main`, e tem uma quota diária explícita
+(a unidade é o run, reservada sob trinco num registo próprio antes de
+qualquer agente, nunca pelo ledger) e um horário (verificado no preflight
+e sempre que um agente arranca), para não competir com o trabalho real; a
+worktree de um replay registado só corre como esse replay, com o texto
+registado, na base guardada, com a quota e o horário que ficaram com a
+tarefa. A base de um replay é a árvore da base original com as pastas do
+Supervisor e das skills de agora (`mktree` + `commit-tree`, um commit sem
+ref até a branch nascer): o Supervisor que corre é o que se lançou. Nenhuma
+política muda por si: as propostas do relatório são decisões humanas (§16).
+
+As garantias do §3 e o critério do §7 não mudam. A exceção é a declarada: o
+«nada é commitado» da V0 passa a «só o Supervisor commita, localmente, a
+árvore revista».
 
 ## 3. Garantias da V0
 
@@ -258,6 +464,9 @@ processo, cada linha.
   `InventarioDeSinks` falha se não.
 - Um motivo novo de uma decisão do Supervisor ganha um código no vocabulário
   do ledger (`CODIGOS_DOS_MOTIVOS`); o `CodigosDosMotivos` falha se não.
+- Uma escrita Git nova do Supervisor é uma forma nova na `EscritasGit`, e
+  pede uma decisão humana como a de 2026-10-05. O teste estrutural das
+  escritas falha se aparecer outra.
 - Uma fonte nova entra por uma das duas portas: o conteúdo pelo `correr()` (ou
   sanitizado à entrada, inteiro), um nome pela `nomes_com_segredo`.
 - Um formato novo de segredo muda o §4 (decisão humana) e o código, com testes
