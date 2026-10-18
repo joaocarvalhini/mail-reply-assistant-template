@@ -173,6 +173,21 @@ Na Shopify, preencha o `client_id` e o `application_url` em
 `lojas/a-nova-loja/shopify-app/shopify.app.toml`. O secret vai para o `.env` e
 nunca para lá.
 
+**Dois modos para a credencial da Shopify.** As `SHOPIFY_CLIENT_ID` e
+`SHOPIFY_CLIENT_SECRET` da tabela acima são o modo *client credentials*, que só
+funciona quando a app e a loja são da mesma organização Shopify — é o caso da
+Tripat3s. Uma loja nova, de um lojista que liga a Shopify dele, usa o modo
+*control plane*: o `.env` leva `AGENT_TOKEN` e `AGENTE_URL` (que o
+provisionador escreve) em vez do client id e do secret, e o runtime pede o
+access token a `GET {AGENTE_URL}/v1/credenciais`, só em memória. A regra é uma
+só, pelo que o `.env` tem: com `SHOPIFY_CLIENT_SECRET`, client credentials, e o
+`.env` não leva `AGENT_TOKEN` nem `AGENTE_URL`; sem ele, control plane, e
+`AGENT_TOKEN` e `AGENTE_URL` válidos são obrigatórios. Os dois juntos páram o
+arranque. O `SHOPIFY_STORE` é obrigatório nos dois modos. No modo control plane
+o token é reutilizado até 2 minutos antes de expirar, e um control plane
+indisponível faz a consulta à Shopify falhar com `credencial_indisponivel`
+(tratada como uma Shopify em baixo).
+
 ## 4 · A voz da loja
 
 `prompt/voz.md` é como esta loja escreve: a estrutura do email, a saudação e o
@@ -323,6 +338,31 @@ propósito: se juntassem, uma variável em falta no ficheiro de uma loja era
 silenciosamente preenchida pelo valor de outra, e a `SHOPIFY_STORE` de um
 cliente respondia pela do outro. Um `ENV_FILE` que aponte para um ficheiro que
 não existe pára o arranque, em vez de cair no partilhado.
+
+#### O crédito de IA (`CREDITO_IA`, BR-02)
+
+Uma loja da beta só gasta IA com crédito. O modo liga-se **só** com
+`CREDITO_IA=ativo` no env da loja, exatamente. Sem a chave, o sincronizador faz
+o que sempre fez (é o caso da Tripat3s: fica fora e como está). Qualquer outro
+valor (vazio, `1`, `sim`, `ATIVO`), ou `CREDITO_IA` junto de
+`SHOPIFY_CLIENT_SECRET`, é configuração inválida: o sincronizador sai com 2,
+sem pedidos, e a causa nomeia a regra sem o valor.
+
+No modo ativo, a `assistente.db` ganha (migração aditiva, em `abrir_db()`) a
+tabela `lease_local` — a **cópia** da lease emitida pelo control plane, com o
+que foi gasto e o que está em voo — e a coluna `consumo.reserva_id`, que liga
+cada chamada à lease (`lease_seq`) que a reservou; `NULL` nas linhas antigas e
+nas das ferramentas. A cópia nunca é a autoridade e reconstrói-se: o que se
+reporta calcula-se pelas linhas de `consumo` com esse `reserva_id`. O dinheiro
+é sempre em micros inteiros (`nucleo/credito.py`), arredondado por excesso.
+
+Em cada invocação, depois de tudo o resto, o sincronizador reporta a lease
+local se já é devida (`POST /v1/utilizacao`: expirou, está esgotada ou pede
+renovação) e pede uma nova (`GET /v1/lease`) se não há nenhuma viva — no máximo
+um de cada, sem laços. `404`/`409` no reporte fecham a lease como «não
+reportável» (o consumo fica) e não se repetem; rede e `5xx` reenviam o mesmo
+reporte na invocação seguinte. Bloquear as chamadas de IA quando não há
+orçamento **não** é feito aqui: é a BR-03.
 
 ### 9.2 · As unidades
 

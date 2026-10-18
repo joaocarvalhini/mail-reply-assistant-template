@@ -297,8 +297,10 @@ clientes de uma loja online usa Gmail.
 | `GRAPH_CLIENT_ID` | — | Application (client) ID. Idem |
 | `GRAPH_CLIENT_SECRET` | — | Client secret. Idem |
 | `SHOPIFY_STORE` | — | Domínio `*.myshopify.com` da loja |
-| `SHOPIFY_CLIENT_ID` | — | Client ID da app privada (Dev Dashboard) |
-| `SHOPIFY_CLIENT_SECRET` | — | Client secret da app privada |
+| `SHOPIFY_CLIENT_ID` | — | Client ID da app privada (Dev Dashboard). Obrigatória só no modo client credentials (ver abaixo) |
+| `SHOPIFY_CLIENT_SECRET` | — | Client secret da app privada. Obrigatória só no modo client credentials: é ele que escolhe esse modo |
+| `AGENT_TOKEN` | — | Token de agente desta loja. Modo control plane: com `AGENTE_URL`, é com ele que o runtime pede o token Shopify a `GET /v1/credenciais`; o token Shopify fica só em memória |
+| `AGENTE_URL` | — | Origem HTTPS do plano de agente (`https://agente.<dominio>`). Modo control plane, junto com `AGENT_TOKEN` |
 | `MAILBOX` | — | Caixa a vigiar |
 | `MODELO` | `claude-sonnet-5` | Modelo da chamada única |
 | `KNOWLEDGE_DIR` | `<LOJA_DIR>/knowledge` | Pasta de documentos `.md`. Sobreposição excecional |
@@ -321,6 +323,18 @@ clientes de uma loja online usa Gmail.
 | `DRAFTED_CATEGORY` | `IA-Rascunhado` | Categoria aplicada ao original |
 | `ESCALATED_CATEGORY` | `Precisa de humano` | Categoria de escalação |
 | `DRAFT_PREFIX` | aviso de revisão | Linha no topo de cada rascunho |
+
+**Como o runtime obtém o token da Shopify.** Dois modos, escolhidos pelo que o
+`ENV_FILE` da loja tem — não há variável de modo. Com `SHOPIFY_CLIENT_SECRET`
+(e `SHOPIFY_CLIENT_ID`) usa client credentials, só possível quando a app é da
+mesma organização da loja (a Tripat3s), e o env não leva `AGENT_TOKEN` nem
+`AGENTE_URL`. Sem `SHOPIFY_CLIENT_SECRET`, usa o control plane e exige
+`AGENT_TOKEN` e `AGENTE_URL` válidos (o `SHOPIFY_STORE` continua obrigatório). Os
+dois juntos são ambíguos: o arranque é recusado, com uma mensagem que nomeia a
+regra e nunca um valor. No modo control plane o token é reutilizado até 2
+minutos antes de expirar; se o control plane não o entrega, a consulta à Shopify
+falha com `credencial_indisponivel` e a passagem trata-o como uma Shopify em
+baixo (escala sem dados). Ver `comercio/shopify.py`.
 
 ---
 

@@ -5,8 +5,8 @@
 //     de browser;
 //   - bearer-only: HOST_TOKEN e AGENT_TOKEN autenticam cada um no seu âmbito
 //     e nunca no outro (401 inválido, 403 âmbito errado);
-//   - rotas ainda sem handler: autenticado e no âmbito certo, a resposta é
-//     501 — nunca antes de autenticar.
+//   - todas as rotas de loja têm handler: `/v1/credenciais` desde a MRA-06,
+//     `/v1/lease` e `/v1/utilizacao` desde a BR-01 (nenhuma responde 501).
 //
 // Isto prova o contrato do Worker. Não prova a configuração da Cloudflare
 // (hostname, ausência de Access) — essa prova é do bootstrap de M2-D.
@@ -79,7 +79,7 @@ test('hostname de agente: rotas de host autenticam com HOST_TOKEN', async () => 
   assert.equal(semNonce.estado, 400);
 });
 
-test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 as ainda não ligadas)', async () => {
+test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (nenhuma responde 501)', async () => {
   const { pedir, agentToken } = await montar();
   // /v1/estado está ligada (M2-E Pass 1): autenticada e sem corpo, 400.
   assert.equal((await pedir(AGENTE, '/v1/estado', { metodo: 'POST', bearer: agentToken })).estado, 400);
@@ -89,14 +89,18 @@ test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 as ainda
     (await pedir(AGENTE, '/v1/comandos/cmd-1/resultado', { metodo: 'POST', bearer: agentToken })).estado,
     400,
   );
-  for (const [metodo, caminho] of [
-    ['POST', '/v1/utilizacao'],
-    ['GET', '/v1/credenciais'],
-    ['GET', '/v1/lease'],
-  ]) {
-    const { estado } = await pedir(AGENTE, caminho, { metodo, bearer: agentToken });
-    assert.equal(estado, 501, caminho);
-  }
+  // Credenciais ligadas (MRA-06): sem integração Shopify, `{}` (200) — o
+  // comportamento completo está em credenciais.test.js.
+  const credenciais = await pedir(AGENTE, '/v1/credenciais', { bearer: agentToken });
+  assert.equal(credenciais.estado, 200);
+  assert.deepEqual(JSON.parse(credenciais.texto), {});
+  // Crédito ligado (BR-01): sem crédito não há lease, 204; o reporte sem corpo é
+  // 400. O comportamento completo está em utilizacao.test.js.
+  assert.equal((await pedir(AGENTE, '/v1/lease', { bearer: agentToken })).estado, 204);
+  assert.equal(
+    (await pedir(AGENTE, '/v1/utilizacao', { metodo: 'POST', bearer: agentToken })).estado,
+    400,
+  );
 });
 
 // Isto prova o contrato do Worker: no hostname de agente, o CÓDIGO recusa tudo

@@ -59,14 +59,18 @@ Estado das frentes a 2026-10-05, verificado linha a linha contra `main` @ `abeb1
 | Knowledge Discovery V1 — fundação de candidatos (`descoberta/`) | `IMPLEMENTED` | `main` @ `403c496` |
 | Control plane / dashboard / APP D1 (`app/`) | `IMPLEMENTED` | `main` @ `86d4081` (M0, M1, M2-E) e `009779f` (M2-F); em produção desde o M1-E3, a 2026-09-21 |
 | Claim de onboarding e passo 1 do wizard («Loja») | `IMPLEMENTED` | `main` @ `86d4081`; validado em produção no M1-E3 |
-| Passos seguintes do wizard (Email, Shopify, Conhecimento, Testar, Ativar) | `PLANNED` | — |
+| Passo 3 do wizard («Shopify»: entrada pelo App URL e estado da integração) | `IMPLEMENTED` | `main` @ `8dcedb6` (MRA-07); smoke de dev store por correr |
+| Passos seguintes do wizard (Email, Conhecimento, Testar, Ativar) | `PLANNED` | — |
 | Agente de sincronização, por loja (`sincronizar.py`) | `IMPLEMENTED` | `main` @ `86d4081` (M2-E); validado no host `beta-1` no E2E do M2-F, a 2026-10-01 |
 | Agente de provisionamento, por host (`provisionador.py`) | `IMPLEMENTED` | `main` @ `86d4081` (M2-C, fechado num host real no M2-D) |
-| Envelope encryption das credenciais (`app/src/cifra.js`) | `IMPLEMENTED` | `main` @ `86d4081` (M0); ainda sem credenciais de lojistas a guardar |
-| Corretor de credenciais por OAuth (Microsoft, Shopify) | `PLANNED` | — |
+| Envelope encryption das credenciais (`app/src/cifra.js`) | `IMPLEMENTED` | `main` @ `86d4081` (M0); guarda o token Shopify desde o callback da MRA-04 |
+| Corretor de credenciais por OAuth — Shopify (instalação, callback, webhooks de conformidade e `app/uninstalled`, `GET /v1/credenciais` com refresh) | `IMPLEMENTED` | `main` @ `0f055e5` (MRA-02/03/04), `3920ab4` (MRA-05), `fa2dba6` (MRA-06); smoke de dev store por correr. Tratamento completo de `customers/*` (apagar/exportar no runtime): **blocker obrigatório de Beta Ready** (decisão do owner, 2026-10-08) |
+| Corretor de credenciais por OAuth — Microsoft | `PLANNED` | — |
+| Runtime lê o token Shopify do control plane (loja self-service; a Tripat3s mantém client credentials) | `IMPLEMENTED` | `main` @ `8852c37` (MRA-08) |
 | Publicação de conhecimento por versão imutável | `PLANNED` | — |
 | Ledger de crédito append-only, lease e liquidação (`app/src/ledger.js`) | `IMPLEMENTED` | `main` @ `86d4081` (M0) |
-| Enforcement de utilização no runtime (reserva local, custo máximo, sem orçamento) | `PLANNED` | — |
+| Lease e reporte de utilização no plano de agente (`GET /v1/lease`, `POST /v1/utilizacao`) | `IMPLEMENTED` | `main` @ `e4210e3` (BR-01); smoke em D1 real por correr |
+| Enforcement de utilização no runtime (reserva local, custo máximo, sem orçamento) | `PLANNED` | — (BR-02). **Sem isto nenhuma loja da beta faz a primeira chamada de IA real** |
 | Adaptador Shopify em GraphQL Admin API (M3-R1) | `IMPLEMENTED` | `main` @ `f44cf42`; smokes de dev store por correr (gates de rollout, não do merge) |
 | Ajuda contextual, Setup Copilot, Support Bundle | `PLANNED` | — |
 | Descoberta real a partir de fontes (extração) | `PLANNED` | — |

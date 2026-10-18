@@ -10,7 +10,10 @@ import {
   bloqueantesEmFalta, campoDoPasso1, condicaoAtiva, criticosPorConfirmar,
   estadoDoPasso1, utilizaveis, validarPayload,
 } from '../src/wizard.js';
-import { ESTADO_PRE_PREENCHIDO, nomeDaLoja, preencherDeOnboarding } from '../src/onboarding.js';
+import {
+  ESTADO_PRE_PREENCHIDO, lerOnboarding, nomeDaLoja, preencherDeOnboarding,
+} from '../src/onboarding.js';
+import { d1IntakeMemoria } from './d1-memoria.js';
 
 const POR_CHAVE = new Map(campos.campos.map((c) => [c.chave, c]));
 
@@ -192,6 +195,110 @@ test('sem nome no onboarding não há loja, e diz-se porquê', () => {
   assert.throws(() => nomeDaLoja(null), { estado: 409 });
   assert.throws(() => nomeDaLoja({ respostas: {} }), { estado: 409 });
   assert.equal(nomeDaLoja(ONBOARDING), 'Cerâmica do Norte');
+});
+
+// ── Leitura do onboarding na INTAKE D1 ──────────────────────────────────────
+
+// `payload` entra como texto: é assim que o website o guarda, e é o que permite
+// montar JSON inválido.
+async function guardarOnboarding(intake, id, payload) {
+  await intake.prepare('INSERT INTO onboardings (id, created_at, estado, payload) VALUES (?, ?, ?, ?)')
+    .bind(id, '2026-09-01T00:00:00.000Z', 'recebido', payload)
+    .run();
+}
+
+test('lerOnboarding devolve o documento com os campos que o wizard lê', async () => {
+  const intake = d1IntakeMemoria();
+  await guardarOnboarding(intake, 'onb-1', JSON.stringify(ONBOARDING));
+
+  const lido = await lerOnboarding(intake, 'onb-1');
+  assert.deepEqual(lido, ONBOARDING);
+  assert.equal(nomeDaLoja(lido), 'Cerâmica do Norte');
+  // O que sai da leitura alimenta o pré-preenchimento tal como o objeto original.
+  assert.deepEqual(preencherDeOnboarding(lido), preencherDeOnboarding(ONBOARDING));
+});
+
+test('lerOnboarding de um id que não existe devolve null, sem lançar', async () => {
+  const intake = d1IntakeMemoria();
+  await guardarOnboarding(intake, 'onb-1', JSON.stringify(ONBOARDING));
+
+  assert.equal(await lerOnboarding(intake, 'onb-que-nao-existe'), null);
+  // Sem id não há consulta: não chega a tocar na base.
+  assert.equal(await lerOnboarding(intake, undefined), null);
+  assert.equal(await lerOnboarding(intake, ''), null);
+  assert.equal(await lerOnboarding(null, null), null);
+});
+
+test('lerOnboarding com id mas sem binding da INTAKE falha com 503', async () => {
+  await assert.rejects(() => lerOnboarding(undefined, 'onb-1'), { estado: 503 });
+});
+
+// Comportamento atual, documentado sem o alterar: o payload é interpretado como
+// JSON e só um objeto serve; o resto é «sem onboarding» (null), nunca uma exceção.
+test('lerOnboarding com payload ilegível ou sem respostas não derruba o pedido', async () => {
+  const intake = d1IntakeMemoria();
+
+  await guardarOnboarding(intake, 'json-invalido', '{"contrato": 2, "respostas": ');
+  await guardarOnboarding(intake, 'vazio', '');
+  await guardarOnboarding(intake, 'nulo', 'null');
+  await guardarOnboarding(intake, 'texto', '"olá"');
+  await guardarOnboarding(intake, 'numero', '42');
+  assert.equal(await lerOnboarding(intake, 'json-invalido'), null);
+  assert.equal(await lerOnboarding(intake, 'vazio'), null);
+  assert.equal(await lerOnboarding(intake, 'nulo'), null);
+  assert.equal(await lerOnboarding(intake, 'texto'), null);
+  assert.equal(await lerOnboarding(intake, 'numero'), null);
+
+  // Objeto com campos em falta: devolvido tal como está, sem validar o contrato.
+  await guardarOnboarding(intake, 'sem-respostas', JSON.stringify({ contrato: 2 }));
+  await guardarOnboarding(intake, 'objeto-vazio', '{}');
+  const semRespostas = await lerOnboarding(intake, 'sem-respostas');
+  assert.deepEqual(semRespostas, { contrato: 2 });
+  assert.deepEqual(await lerOnboarding(intake, 'objeto-vazio'), {});
+
+  // Quem consome decide o que fazer com a falta: sem nome não há loja (409), e
+  // o pré-preenchimento só traz a configuração da equipa.
+  assert.throws(() => nomeDaLoja(semRespostas), { estado: 409 });
+  assert.throws(() => nomeDaLoja(null), { estado: 409 });
+  const { campos: preenchidos, por_responder: porResponder } = preencherDeOnboarding(semRespostas);
+  assert.deepEqual(Object.keys(preenchidos).sort(), Object.keys(mapa.da_equipa).sort());
+  assert.deepEqual(porResponder, []);
+});
+
+// Defeito menor, documentado: um array JSON passa por «objeto» (typeof) e é
+// devolvido como onboarding. Inofensivo a jusante (nomeDaLoja dá 409 e
+// preencherDeOnboarding não encontra respostas), mas não é um documento válido.
+test('lerOnboarding devolve um array JSON tal como está (comportamento atual)', async () => {
+  const intake = d1IntakeMemoria();
+  await guardarOnboarding(intake, 'lista', '[1, 2]');
+
+  const lido = await lerOnboarding(intake, 'lista');
+  assert.deepEqual(lido, [1, 2]);
+  assert.throws(() => nomeDaLoja(lido), { estado: 409 });
+  assert.deepEqual(Object.keys(preencherDeOnboarding(lido).campos).sort(), Object.keys(mapa.da_equipa).sort());
+});
+
+test('lerOnboarding nunca lê fora do onboardingId pedido', async () => {
+  const intake = d1IntakeMemoria();
+  const outro = {
+    contrato: 2,
+    respostas: { 'onb.nome_loja': 'Vidros do Sul', 'onb.voz_saudacao': 'Boas' },
+  };
+  await guardarOnboarding(intake, 'onb-1', JSON.stringify(ONBOARDING));
+  await guardarOnboarding(intake, 'onb-2', JSON.stringify(outro));
+
+  assert.deepEqual(await lerOnboarding(intake, 'onb-1'), ONBOARDING);
+  assert.deepEqual(await lerOnboarding(intake, 'onb-2'), outro);
+  assert.equal(nomeDaLoja(await lerOnboarding(intake, 'onb-2')), 'Vidros do Sul');
+
+  // Nem por prefixo, nem por padrão: o id é igualdade, não LIKE.
+  assert.equal(await lerOnboarding(intake, 'onb-'), null);
+  assert.equal(await lerOnboarding(intake, 'onb-%'), null);
+  assert.equal(await lerOnboarding(intake, "onb-1' OR '1'='1"), null);
+
+  // Um onboarding ilegível não é substituído pelo vizinho.
+  await guardarOnboarding(intake, 'onb-3', 'não é json');
+  assert.equal(await lerOnboarding(intake, 'onb-3'), null);
 });
 
 // ── Validação da submissão ──────────────────────────────────────────────────

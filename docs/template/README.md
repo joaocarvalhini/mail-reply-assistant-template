@@ -51,6 +51,7 @@ organização do código, não uma garantia de cobertura integral por esse teste
 | 2 | `nucleo/agente_http.py` | O motor. As primitivas neutras de quem fala com o plano de agente: forma do token e do UUID, validação da `AGENTE_URL` e canal HTTP com retentativa partilhada (`nucleo/http.py`) |
 | 2 | `nucleo/livro.py` | O motor. O ledger local canónico de provisioning do host (`estado/.host/provisionador.db`), em SQLite |
 | 2 | `nucleo/livro_comandos.py` | O motor. O ledger local de comandos de uma loja (`estado/<slug>/comandos.db`), à parte do de provisioning |
+| 2 | `nucleo/credito.py` | O motor. O crédito de IA do runtime (BR-02): dinheiro em micros, teto por chamada, reserva atómica na cópia local da lease (`lease_local` na `assistente.db`, via `nucleo/registo.py`) e o contrato do fio. Importa só `custo` e `registo` |
 | 2 | `nucleo/pausa.py` | O motor. A pausa de uma loja: a marca `estado/<loja>/pausada`, o efeito dos comandos `pausar`/`retomar` |
 | 3 | `correio/`, `comercio/`, `ia/` | Adaptadores, fábricas e dublês. Irmãos: nenhum importa o outro |
 | 4 | `passagem.py` | A raiz de composição: reúne correio, comércio e IA |

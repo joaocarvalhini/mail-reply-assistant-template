@@ -14,6 +14,7 @@ import {
   type CampoDoPasso, type EstadoCampo, type Wizard,
 } from './api';
 import { EstadoDoAssistente } from './EstadoDoAssistente';
+import { PainelShopify } from './PainelShopify';
 
 type Respostas = Record<string, { valor: unknown; estado: EstadoCampo }>;
 
@@ -150,6 +151,7 @@ export function WizardLoja({ storeId, aoVoltar }: { storeId: string; aoVoltar: (
       )}
 
       <EstadoDoAssistente storeId={storeId} />
+      <PainelShopify storeId={storeId} />
 
       {dados.por_responder.length > 0 ? (
         <details className="por-responder">

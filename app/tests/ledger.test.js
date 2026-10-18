@@ -8,8 +8,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  MICROS_POR_UNIDADE, MOEDA_COMERCIAL_BETA, MOEDA_FORNECEDOR_BETA, TARIFA_BETA,
-  emitirLease, lancar, liquidarLease, saldo, validarReporteUtilizacao,
+  CHAVES_REPORTE_UTILIZACAO, MICROS_POR_UNIDADE, MOEDA_COMERCIAL_BETA, MOEDA_FORNECEDOR_BETA,
+  MOTIVO_LEASE_PERDIDA, TARIFA_BETA,
+  completarReleasesEmFalta, emitirLease, fecharLeasePerdida, fecharLeasesPerdidas, lancar,
+  leaseEmVigor, liquidarLease,
+  saldo, validarReporteUtilizacao,
 } from '../src/ledger.js';
 import { d1Memoria } from './d1-memoria.js';
 import { AGORA, criarLoja } from './helpers.js';
@@ -208,7 +211,7 @@ test('retry parcial: SETTLE sem RELEASE é completado, não dado por liquidado',
   });
 
   const retomada = await liquidarLease(db, {
-    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 1_200_000), ator: 'cp', agora: AGORA,
+    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 1_200_000, { fornecedor: 1_000_000 }), ator: 'cp', agora: AGORA,
   });
   assert.equal(retomada.estado, 'liquidada');
   assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1, SETTLE: 1, RELEASE: 1 });
@@ -218,10 +221,107 @@ test('retry parcial: SETTLE sem RELEASE é completado, não dado por liquidado',
 
   // E depois de recuperada, um novo reenvio é o ja_liquidada do costume.
   const terceira = await liquidarLease(db, {
-    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 1_200_000), ator: 'cp', agora: AGORA,
+    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 1_200_000, { fornecedor: 1_000_000 }), ator: 'cp', agora: AGORA,
   });
   assert.equal(terceira.estado, 'ja_liquidada');
   assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1, SETTLE: 1, RELEASE: 1 });
+});
+
+test('retry parcial com um reporte DIVERGENTE do SETTLE gravado é 409 e não completa o RELEASE', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  await emitirLease(db, { storeId: 'loja-a', montanteMicros: 250_000, expiraEm: FUTURO, ator: 'cp', agora: AGORA });
+  await lancar(db, {
+    storeId: 'loja-a', tipo: 'SETTLE', montanteMicros: 100_000, leaseSeq: 1,
+    custoFornecedorMicros: 100_000, moedaFornecedor: MOEDA_FORNECEDOR_BETA,
+    custoComercialMicros: 100_000, tarifaId: TARIFA_BETA, ator: 'cp', agora: AGORA,
+  });
+  const antes = await contagens(db, 'loja-a');
+  // Um custo acima da lease, um menor e outro custo do fornecedor: nenhum é a
+  // repetição do reporte que gravou o SETTLE (a moeda e a tarifa fora da tarifa beta
+  // já são recusadas pelo validador, antes de chegar aqui).
+  const divergentes = [
+    reporte(1, 250_001),
+    reporte(1, 50_000),
+    reporte(1, 100_000, { fornecedor: 90_000 }),
+  ];
+  for (const r of divergentes) {
+    await assert.rejects(
+      liquidarLease(db, { storeId: 'loja-a', leaseSeq: 1, reporte: r, ator: 'cp', agora: AGORA }),
+      (erro) => erro.estado === 409,
+    );
+    assert.deepEqual(await contagens(db, 'loja-a'), antes, 'o ledger fica como estava');
+  }
+  // O reporte certo continua a completar o RELEASE.
+  const certo = await liquidarLease(db, {
+    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 100_000), ator: 'cp', agora: AGORA,
+  });
+  assert.equal(certo.estado, 'liquidada');
+  assert.equal((await saldo(db, 'loja-a')).reservado_micros, 0);
+});
+
+test('completarReleasesEmFalta: um SETTLE sem RELEASE completa-se sem reenvio, uma só vez', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  await emitirLease(db, { storeId: 'loja-a', montanteMicros: 250_000, expiraEm: FUTURO, ator: 'cp', agora: AGORA });
+  await lancar(db, {
+    storeId: 'loja-a', tipo: 'SETTLE', montanteMicros: 100_000, leaseSeq: 1,
+    custoFornecedorMicros: 100_000, moedaFornecedor: MOEDA_FORNECEDOR_BETA,
+    custoComercialMicros: 100_000, tarifaId: TARIFA_BETA, ator: 'cp', agora: AGORA,
+  });
+  assert.equal((await saldo(db, 'loja-a')).reservado_micros, 150_000, 'o resto está reservado');
+
+  assert.equal(await completarReleasesEmFalta(db, { storeId: 'loja-a', ator: 'sweep', agora: AGORA }), 1);
+  const s = await saldo(db, 'loja-a');
+  assert.equal(s.reservado_micros, 0);
+  assert.equal(s.disponivel_micros, 9_900_000);
+  // Repetido: nada a completar, nada duplicado.
+  assert.equal(await completarReleasesEmFalta(db, { storeId: 'loja-a', ator: 'sweep', agora: AGORA }), 0);
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1, SETTLE: 1, RELEASE: 1 });
+  // E outra loja nunca é tocada.
+  assert.equal(await completarReleasesEmFalta(db, { storeId: 'loja-b', ator: 'sweep', agora: AGORA }), 0);
+});
+
+test('dois reenvios concorrentes da recuperação: o que perde relê e devolve ja_liquidada, não 500', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  await emitirLease(db, { storeId: 'loja-a', montanteMicros: 250_000, expiraEm: FUTURO, ator: 'cp', agora: AGORA });
+  await lancar(db, {
+    storeId: 'loja-a', tipo: 'SETTLE', montanteMicros: 100_000, leaseSeq: 1,
+    custoFornecedorMicros: 100_000, moedaFornecedor: MOEDA_FORNECEDOR_BETA,
+    custoComercialMicros: 100_000, tarifaId: TARIFA_BETA, ator: 'cp', agora: AGORA,
+  });
+  // O concorrente completa o RELEASE exatamente antes do nosso INSERT: o hook
+  // grava-o por fora no instante em que o nosso INSERT do RELEASE vai correr.
+  const prepare = db.prepare.bind(db);
+  let disparado = false;
+  db.prepare = (sql) => {
+    const st = prepare(sql);
+    if (!sql.includes('INSERT INTO usage_ledger')) return st;
+    const bind = st.bind.bind(st);
+    st.bind = (...a) => {
+      const b = bind(...a);
+      const run = b.run.bind(b);
+      b.run = async (...x) => {
+        if (!disparado && a.includes('RELEASE')) {
+          disparado = true;
+          db.sqlite.prepare(
+            `INSERT INTO usage_ledger (store_id, seq, tipo, montante_micros, moeda_comercial, lease_seq, ator, em)
+             VALUES ('loja-a', 9000, 'RELEASE', 150000, 'USD', 1, 'concorrente', ?)`,
+          ).run(AGORA.toISOString());
+        }
+        return run(...x);
+      };
+      return b;
+    };
+    return st;
+  };
+  const r = await liquidarLease(db, {
+    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 100_000), ator: 'cp', agora: AGORA,
+  });
+  assert.equal(r.estado, 'ja_liquidada');
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1, SETTLE: 1, RELEASE: 1 });
+  assert.equal((await saldo(db, 'loja-a')).reservado_micros, 0);
 });
 
 // H2 — SETTLE + RELEASE são um batch tudo-ou-nada: se o par não puder ser
@@ -471,4 +571,256 @@ test('batch sem erro mas sem linhas gravadas não passa por liquidação', async
     { estado: 409 },
   );
   assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 2, RESERVE: 1 });
+});
+
+// ── BR-01: validador estrito, lease exclusiva, leases abertas, lease perdida ──
+
+const HORA = 60 * 60 * 1000;
+const depois = (ms) => new Date(AGORA.getTime() + ms);
+const linhasDe = (db, sql, ...args) => db.sqlite.prepare(sql).all(...args).map((l) => ({ ...l }));
+
+test('o reporte é estrito: chaves fechadas, tipos exatos e moeda coerente com a tarifa', () => {
+  const ok = reporte(1, 100_000);
+  assert.deepEqual(validarReporteUtilizacao(ok), ok);
+  assert.deepEqual([...CHAVES_REPORTE_UTILIZACAO].sort(), Object.keys(ok).sort());
+  const invalidos = [
+    { ...ok, extra: 1 },
+    { ...ok, store_id: 'loja-b' },
+    { ...ok, lease_seq: 0 },
+    { ...ok, lease_seq: -1 },
+    { ...ok, lease_seq: 1.5 },
+    { ...ok, lease_seq: '1' },
+    { ...ok, custo_comercial_micros: -1 },
+    { ...ok, custo_fornecedor_micros: -1 },
+    { ...ok, custo_comercial_micros: '5' },
+    { ...ok, moeda_fornecedor: 'usd' },
+    { ...ok, moeda_fornecedor: 'US' },
+    { ...ok, moeda_fornecedor: 'EUR' }, // incoerente com a tarifa beta
+    { ...ok, tarifa_id: 'outra-tarifa' },
+    [ok], null, 'texto', 7,
+  ];
+  for (const mau of invalidos) {
+    assert.throws(() => validarReporteUtilizacao(mau), { estado: 400 }, JSON.stringify(mau));
+  }
+});
+
+test('emitirLease exclusiva: com uma lease viva a segunda emissão não grava nada', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  const base = {
+    storeId: 'loja-a', montanteMicros: 1 * M, expiraEm: FUTURO, ator: 'cp', agora: AGORA, exclusiva: true,
+  };
+  const primeira = await emitirLease(db, base);
+  assert.equal(primeira.lease_seq, 1);
+  await assert.rejects(emitirLease(db, base), (e) => e.estado === 409 && /em vigor/.test(e.message));
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1 });
+
+  // Uma lease liquidada deixa de bloquear...
+  await liquidarLease(db, {
+    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 100_000), ator: 'cp', agora: AGORA,
+  });
+  const segunda = await emitirLease(db, base);
+  assert.equal(segunda.lease_seq, 2);
+  // ...e uma expirada sem reporte também (a lease 2 expira às +4 h).
+  const terceira = await emitirLease(db, {
+    ...base, agora: depois(5 * HORA), expiraEm: depois(6 * HORA),
+  });
+  assert.equal(terceira.lease_seq, 3);
+});
+
+test('emitirLease exclusiva é decidida na statement: o rival que entra antes do INSERT ganha', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  const base = {
+    storeId: 'loja-a', montanteMicros: 1 * M, expiraEm: FUTURO, ator: 'cp', agora: AGORA, exclusiva: true,
+  };
+  let interferiu = false;
+  const dbEmCorrida = {
+    ...db,
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (!sql.includes("'RESERVE',")) return statement;
+      return {
+        bind: (...args) => {
+          statement.bind(...args);
+          return {
+            async first() {
+              if (!interferiu) {
+                interferiu = true;
+                await emitirLease(db, { ...base, ator: 'rival' });
+              }
+              return statement.first();
+            },
+          };
+        },
+      };
+    },
+  };
+  await assert.rejects(emitirLease(dbEmCorrida, base), (e) => e.estado === 409);
+  assert.ok(interferiu);
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1 });
+});
+
+test('emitirLease maxAbertas: não passa de n RESERVE por liquidar', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  const base = {
+    storeId: 'loja-a', montanteMicros: 1 * M, expiraEm: FUTURO, ator: 'cp', agora: AGORA, maxAbertas: 2,
+  };
+  await emitirLease(db, base);
+  await emitirLease(db, base);
+  await assert.rejects(emitirLease(db, base), (e) => e.estado === 409 && /por reportar/.test(e.message));
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 2 });
+  await liquidarLease(db, {
+    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 0), ator: 'cp', agora: AGORA,
+  });
+  assert.equal((await emitirLease(db, base)).lease_seq, 3);
+  await assert.rejects(emitirLease(db, { ...base, maxAbertas: 0 }), { estado: 400 });
+});
+
+test('leaseEmVigor: RESERVE por liquidar e não expirada, só da loja pedida', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  assert.equal(await leaseEmVigor(db, { storeId: 'loja-a', agora: AGORA }), null);
+  const lease = await emitirLease(db, {
+    storeId: 'loja-a', montanteMicros: 3 * M, expiraEm: FUTURO, ator: 'cp', agora: AGORA,
+  });
+  assert.deepEqual(await leaseEmVigor(db, { storeId: 'loja-a', agora: AGORA }), lease);
+  assert.equal(await leaseEmVigor(db, { storeId: 'loja-b', agora: AGORA }), null);
+  assert.equal(await leaseEmVigor(db, { storeId: 'loja-a', agora: depois(5 * HORA) }), null); // expirou
+  await liquidarLease(db, {
+    storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 1 * M), ator: 'cp', agora: AGORA,
+  });
+  assert.equal(await leaseEmVigor(db, { storeId: 'loja-a', agora: AGORA }), null); // liquidada
+});
+
+async function leaseExpirada(db, { montante = 3 * M } = {}) {
+  await creditar(db, 'loja-a', 10 * M);
+  return emitirLease(db, {
+    storeId: 'loja-a', montanteMicros: montante, expiraEm: depois(1 * HORA), ator: 'cp', agora: AGORA,
+  });
+}
+
+test('fecharLeasePerdida: só depois do corte, pelo total reservado, uma só vez', async () => {
+  const db = await cenario();
+  await leaseExpirada(db);
+  const fechar = (corte, extras) => fecharLeasePerdida(db, {
+    storeId: 'loja-a', leaseSeq: 1, corte, ator: 'sweep', agora: depois(30 * HORA), extras,
+  });
+  // Dentro da graça (a lease expira às +1 h, o corte é às +30 min): intocada.
+  assert.equal(await fechar(depois(30 * 60 * 1000)), 'nao_perdida');
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1 });
+
+  let recebido = null;
+  const estado = await fechar(depois(2 * HORA), (reserva) => {
+    recebido = reserva;
+    return [db.prepare(
+      'INSERT INTO audit_log (id, store_id, ator, acao, alvo, em) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind('a-1', 'loja-a', 'sweep', 'teste.fecho', '1', AGORA.toISOString())];
+  });
+  assert.equal(estado, 'fechada');
+  assert.deepEqual(recebido, { montanteMicros: 3 * M });
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1, SETTLE: 1, RELEASE: 1 });
+  const [settle] = linhasDe(db, "SELECT * FROM usage_ledger WHERE tipo = 'SETTLE'");
+  assert.equal(settle.montante_micros, 3 * M);
+  assert.equal(settle.custo_comercial_micros, 3 * M);
+  assert.equal(settle.custo_fornecedor_micros, null);
+  assert.equal(settle.motivo, MOTIVO_LEASE_PERDIDA);
+  assert.equal(settle.tarifa_id, TARIFA_BETA);
+  assert.equal(settle.moeda_comercial, MOEDA_COMERCIAL_BETA);
+  const [release] = linhasDe(db, "SELECT * FROM usage_ledger WHERE tipo = 'RELEASE'");
+  assert.equal(release.montante_micros, 0);
+  assert.equal(linhasDe(db, 'SELECT * FROM audit_log').length, 1); // o extra foi no mesmo batch
+  const s = await saldo(db, 'loja-a');
+  assert.equal(s.utilizado_micros, 3 * M);
+  assert.equal(s.reservado_micros, 0);
+  assert.equal(s.disponivel_micros, 7 * M);
+
+  // Repetida: nada a fechar, nada escrito (nem o extra).
+  assert.equal(await fechar(depois(2 * HORA), () => [db.prepare('SELECT 1').bind()]), 'nao_perdida');
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1, SETTLE: 1, RELEASE: 1 });
+  assert.equal(
+    await fecharLeasePerdida(db, {
+      storeId: 'loja-a', leaseSeq: 99, corte: depois(2 * HORA), ator: 'sweep', agora: AGORA,
+    }),
+    'nao_perdida', // sem RESERVE
+  );
+});
+
+test('fecharLeasePerdida perde a corrida para uma liquidação: relê, não escreve, não duplica', async () => {
+  const db = await cenario();
+  await leaseExpirada(db);
+  let interferiu = false;
+  let erroDoBatch = null;
+  const dbEmCorrida = {
+    ...db,
+    async batch(statements) {
+      if (!interferiu) {
+        interferiu = true;
+        await liquidarLease(db, {
+          storeId: 'loja-a', leaseSeq: 1, reporte: reporte(1, 900_000), ator: 'rival', agora: AGORA,
+        });
+      }
+      try {
+        return await db.batch(statements);
+      } catch (erro) {
+        erroDoBatch = erro;
+        throw erro;
+      }
+    },
+  };
+  const estado = await fecharLeasePerdida(dbEmCorrida, {
+    storeId: 'loja-a', leaseSeq: 1, corte: depois(2 * HORA), ator: 'sweep', agora: depois(30 * HORA),
+    extras: [db.prepare(
+      'INSERT INTO audit_log (id, store_id, ator, acao, alvo, em) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind('a-1', 'loja-a', 'sweep', 'teste.fecho', '1', AGORA.toISOString())],
+  });
+  assert.equal(estado, 'nao_perdida');
+  assert.match(String(erroDoBatch), /UNIQUE/);
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 1, RESERVE: 1, SETTLE: 1, RELEASE: 1 });
+  assert.equal(linhasDe(db, 'SELECT * FROM audit_log').length, 0); // o rollback levou o extra
+  const [settle] = linhasDe(db, "SELECT * FROM usage_ledger WHERE tipo = 'SETTLE'");
+  assert.equal(settle.custo_comercial_micros, 900_000);
+  assert.equal(settle.motivo, null);
+  assert.equal((await saldo(db, 'loja-a')).reservado_micros, 0);
+});
+
+test('fecharLeasePerdida sobre moedas misturadas não dá o fecho por feito', async () => {
+  const db = await cenario();
+  await leaseExpirada(db);
+  await db.prepare(
+    `INSERT INTO usage_ledger (store_id, seq, tipo, montante_micros, moeda_comercial, ator, em)
+     VALUES ('loja-a', 3, 'CREDIT', 1000000, 'EUR', 'op', ?)`,
+  ).bind(AGORA.toISOString()).run();
+  await assert.rejects(
+    fecharLeasePerdida(db, {
+      storeId: 'loja-a', leaseSeq: 1, corte: depois(2 * HORA), ator: 'sweep', agora: depois(30 * HORA),
+    }),
+    { estado: 409 },
+  );
+  assert.deepEqual(await contagens(db, 'loja-a'), { CREDIT: 2, RESERVE: 1 });
+});
+
+test('fecharLeasesPerdidas: por ordem, com limite por chamada, só as expiradas até ao corte', async () => {
+  const db = await cenario();
+  await creditar(db, 'loja-a', 10 * M);
+  for (const horas of [1, 1, 1, 100]) { // a quarta expira muito depois do corte
+    await emitirLease(db, {
+      storeId: 'loja-a', montanteMicros: 1 * M, expiraEm: depois(horas * HORA), ator: 'cp', agora: AGORA,
+    });
+  }
+  const varrer = (limite) => fecharLeasesPerdidas(db, {
+    storeId: 'loja-a', corte: depois(2 * HORA), ator: 'sweep', agora: depois(30 * HORA), limite,
+  });
+  assert.equal(await varrer(2), 2);
+  assert.deepEqual(
+    linhasDe(db, "SELECT lease_seq FROM usage_ledger WHERE tipo = 'SETTLE' ORDER BY lease_seq")
+      .map((l) => l.lease_seq),
+    [1, 2],
+  );
+  assert.equal(await varrer(2), 1);
+  assert.equal(await varrer(2), 0);
+  const s = await saldo(db, 'loja-a');
+  assert.equal(s.utilizado_micros, 3 * M);
+  assert.equal(s.reservado_micros, 1 * M); // só a quarta continua reservada
 });

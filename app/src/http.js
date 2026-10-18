@@ -33,7 +33,11 @@ export function decodificarId(segmento) {
 // tudo: o Content-Length declarado é validado (ausente = desconhecido, não =
 // ilimitado; inválido = 400) e a leitura do stream corta ao primeiro byte
 // acima do limite. Um corpo chunked sem Content-Length não contorna o teto.
-export async function lerCorpoLimitado(request, limite) {
+//
+// `lerBytesLimitado` devolve os BYTES exatos do corpo (Uint8Array): é o que um
+// HMAC sobre o corpo cru tem de cobrir — descodificar e recodificar perde o BOM
+// e os bytes UTF-8 inválidos. `lerCorpoLimitado` é o mesmo, descodificado.
+export async function lerBytesLimitado(request, limite) {
   const declarado = request.headers.get('Content-Length');
   if (declarado !== null) {
     // Content-Length é 1*DIGIT (RFC 9110): '1e3', '12.5', '-5' e 'abc' são
@@ -47,7 +51,7 @@ export async function lerCorpoLimitado(request, limite) {
     }
     if (n > limite) throw new ErroHttp(413, 'Pedido demasiado grande.');
   }
-  if (!request.body) return '';
+  if (!request.body) return new Uint8Array(0);
   const leitor = request.body.getReader();
   const pedacos = [];
   let total = 0;
@@ -68,7 +72,11 @@ export async function lerCorpoLimitado(request, limite) {
     bytes.set(pedaco, deslocamento);
     deslocamento += pedaco.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+export async function lerCorpoLimitado(request, limite) {
+  return new TextDecoder().decode(await lerBytesLimitado(request, limite));
 }
 
 // Tradução de erros para respostas sem internals: ErroHttp traz mensagens

@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from pathlib import Path
@@ -38,9 +39,11 @@ from aprender import (
     LIMIAR_REESCRITA,
     REGUA,
     agrupar,
+    aviso_sem_leitura,
     classificar,
     formatar_mensagem,
     mesmo_padrao,
+    recolher,
     texto_acrescentado,
 )
 
@@ -63,11 +66,17 @@ from aquecer import (
     minutos_desde_ultima_chamada,
 )
 from exportar import anonimizar, anonimizar_endereco, palpitar
-from medir_deriva import comparar_gravado, fechar_ciclo
+from medir_deriva import (
+    comparar_gravado,
+    contexto_do_caso,
+    fechar_ciclo,
+    linha_de_falhas,
+    linhas_de_falhas,
+)
 from verificar_kb import analisar_base
 import httpx
 import verificar
-from comercio.shopify import Shopify
+from comercio.shopify import ErroCredencial, Shopify
 from comercio.falsa import ComercioDeEnsaio, ShopifyFalsa
 from correio.falso import CorreioDeEnsaio, CorreioFalso
 from ia.falso import ModeloDeEnsaio
@@ -3430,6 +3439,153 @@ class CompararGravado(unittest.TestCase):
         graph = GraphFalso()
         with self.assertRaises(SystemExit):
             comparar_gravado(graph, cfg(), self.con, False, 0, True)
+
+
+class ContextoQueFalha(unittest.TestCase):
+    """medir_deriva.py: o histórico do fio e a encomenda que não se leem
+    deixam o caso correr sem esse contexto, como sempre -- mas contados, para
+    o resumo dizer quantos rascunhos foram regenerados com menos do que
+    deviam."""
+
+    ENCOMENDA = {
+        "id": 1, "name": "#21910", "email": "cliente@cliente.example",
+        "created_at": "2026-09-01T10:00:00Z", "financial_status": "paid",
+        "fulfillment_status": None, "total_price": "39.90", "currency": "EUR",
+        "line_items": [{"title": "Camisola", "quantity": 1}],
+    }
+    FIO = [{"de": "cliente@cliente.example", "em": "2026-08-13 14:01",
+            "texto": "já tem novidade?"}]
+
+    def _caso(self) -> dict:
+        return msg(assunto="Encomenda #21910")
+
+    def test_historico_que_falha_conta_e_o_caso_segue_sem_ele(self) -> None:
+        falhas: Counter[str] = Counter()
+        historico, dados = contexto_do_caso(
+            GraphFalso(historico=RuntimeError("Graph 500")),
+            ShopifyFalsa(por_numero=[self.ENCOMENDA]), cfg(), self._caso(), falhas)
+        self.assertEqual(historico, "")
+        self.assertIn("#21910", dados)
+        self.assertEqual(falhas, Counter(historico=1))
+
+    def test_encomenda_que_falha_conta_e_o_caso_segue_sem_ela(self) -> None:
+        falhas: Counter[str] = Counter()
+        historico, dados = contexto_do_caso(
+            GraphFalso(historico=self.FIO), ShopifyFalsa(rebenta=True),
+            cfg(), self._caso(), falhas)
+        self.assertIn("já tem novidade?", historico)
+        self.assertEqual(dados, "")
+        self.assertEqual(falhas, Counter(encomenda=1))
+
+    def test_as_duas_falham_e_contam_cada_uma(self) -> None:
+        falhas: Counter[str] = Counter()
+        for _ in range(2):
+            contexto_do_caso(
+                GraphFalso(historico=RuntimeError("Graph 500")),
+                ShopifyFalsa(rebenta=True), cfg(), self._caso(), falhas)
+        self.assertEqual(falhas, Counter(historico=2, encomenda=2))
+
+    def test_sem_falhas_nada_se_conta(self) -> None:
+        falhas: Counter[str] = Counter()
+        historico, dados = contexto_do_caso(
+            GraphFalso(historico=self.FIO), ShopifyFalsa(por_numero=[self.ENCOMENDA]),
+            cfg(), self._caso(), falhas)
+        self.assertTrue(historico)
+        self.assertTrue(dados)
+        self.assertEqual(sum(falhas.values()), 0)
+        self.assertEqual(linhas_de_falhas(falhas), [])
+
+    def test_encomenda_que_nao_existe_nao_e_uma_falha(self) -> None:
+        """A consulta correu e não achou nada: é uma resposta, não um erro."""
+        falhas: Counter[str] = Counter()
+        contexto_do_caso(GraphFalso(), ShopifyFalsa(), cfg(), self._caso(), falhas)
+        self.assertEqual(sum(falhas.values()), 0)
+
+    def test_o_resumo_diz_quantos_e_porque_sem_nomes(self) -> None:
+        linhas = linhas_de_falhas(Counter(historico=3, encomenda=1))
+        self.assertEqual(linhas, [
+            "3 casos sem o histórico do fio (a consulta falhou)",
+            "1 caso sem os dados da encomenda (a consulta falhou)",
+        ])
+
+    def test_o_resumo_so_mostra_o_que_falhou(self) -> None:
+        self.assertEqual(linhas_de_falhas(Counter(encomenda=2)),
+                         ["2 casos sem os dados da encomenda (a consulta falhou)"])
+        self.assertEqual(linha_de_falhas(0, "o que for"), "")
+
+
+class RecolherSemLeitura(unittest.TestCase):
+    """aprender.py: um caso cuja resposta real não se lê continua a saltar,
+    mas fica contado para o resumo o dizer."""
+
+    class _GraphQueFalhaNoFio(CorreioFalso):
+        """Falha só a procura da resposta real, não a do email."""
+
+        def _pedir(self, metodo, url, **kw):
+            if "conv-falha" in str((kw.get("params") or {}).get("$filter", "")):
+                raise RuntimeError("Graph 500")
+            return super()._pedir(metodo, url, **kw)
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.con = abrir_db(Path(pasta.name) / "t.db")
+        self.addCleanup(self.con.close)
+
+    @staticmethod
+    def _email(message_id: str, conversation_id: str) -> dict:
+        return {"value": [{
+            "id": "AAMk-1", "internetMessageId": message_id,
+            "conversationId": conversation_id, "subject": "Duvida",
+            "from": {"emailAddress": {"address": "cliente@cliente.example"}},
+            "receivedDateTime": "2026-08-20T10:00:00Z",
+        }]}
+
+    def _semear(self, message_id: str, conversation_id: str) -> None:
+        registar(self.con, msg(message_id=message_id, conversation_id=conversation_id),
+                 "rascunhar", "sabia responder", "Texto que a IA escreveu.")
+
+    def _graph(self) -> Graph:
+        return self._GraphQueFalhaNoFio(pedir_respostas={
+            "<a@x>": self._email("<a@x>", "conv-falha"),
+            "<b@x>": self._email("<b@x>", "conv-ok"),
+            "conv-ok": {"value": [{
+                "from": {"emailAddress": {"address": CAIXA}},
+                "receivedDateTime": "2026-08-20T15:00:00Z",
+                "body": {"content": "<p>Resposta totalmente reescrita pelo lojista.</p>"},
+            }]},
+        })
+
+    def test_caso_que_falha_salta_e_conta(self) -> None:
+        self._semear("<a@x>", "conv-falha")
+        self._semear("<b@x>", "conv-ok")
+        casos, sem_leitura = recolher(self._graph(), cfg(), self.con, False)
+        self.assertEqual(sem_leitura, 1)
+        self.assertEqual([c["message_id"] for c in casos], ["<b@x>"])
+
+    def test_sem_falhas_conta_zero(self) -> None:
+        self._semear("<b@x>", "conv-ok")
+        casos, sem_leitura = recolher(self._graph(), cfg(), self.con, False)
+        self.assertEqual(sem_leitura, 0)
+        self.assertEqual(len(casos), 1)
+
+    def test_resposta_ausente_nao_e_uma_falha(self) -> None:
+        """Sem resposta ainda visível a consulta correu bem: continua a saltar
+        em silêncio, como antes."""
+        self._semear("<c@x>", "conv-vazia")
+        graph = self._GraphQueFalhaNoFio(pedir_respostas={
+            "<c@x>": self._email("<c@x>", "conv-vazia"),
+            "conv-vazia": {"value": []},
+        })
+        casos, sem_leitura = recolher(graph, cfg(), self.con, False)
+        self.assertEqual((casos, sem_leitura), ([], 0))
+
+    def test_o_aviso_diz_quantos_e_porque_e_some_quando_nao_ha(self) -> None:
+        self.assertEqual(aviso_sem_leitura(3),
+                         "3 casos sem a resposta real do lojista (a consulta falhou)")
+        self.assertEqual(aviso_sem_leitura(1),
+                         "1 caso sem a resposta real do lojista (a consulta falhou)")
+        self.assertEqual(aviso_sem_leitura(0), "")
 
 
 class AnalisarBase(unittest.TestCase):
@@ -6927,7 +7083,7 @@ class SqlNumSitioSo(unittest.TestCase):
     # Os testes ficam de fora pelo motivo de sempre: precisam de corromper as
     # bases de propósito para provar que a leitura valida.
     TESTES = ("test_assistente.py", "test_descoberta.py", "test_provisionador.py",
-              "test_sincronizar.py")
+              "test_sincronizar.py", "test_credito.py")
     # Diretórios técnicos, não código do projeto.
     IGNORAR = {".venv", "__pycache__", ".git", "node_modules"}
 
@@ -8504,6 +8660,269 @@ class EscolhaDaPlataforma(unittest.TestCase):
                         nome, adaptadores,
                         f"{ficheiro.name}:{no.lineno} constrói {nome} pelo nome "
                         "em vez de pedir à fábrica")
+
+
+AGENT_TOKEN_DE_TESTE = "t" * 43
+URL_AGENTE_DE_TESTE = "https://agente.exemplo.test"
+SEGREDO_SHOPIFY_DE_TESTE = "segredo-que-nao-pode-aparecer"
+TOKEN_SHOPIFY_DE_TESTE = "shpat_0123456789abcdef"
+
+
+class CredencialShopifyNaConfig(unittest.TestCase):
+    """Como a Shopify é autenticada (MRA-08): decidido uma vez, pelo que o env
+    da loja tem. Com SHOPIFY_CLIENT_SECRET, client credentials; sem ele, o
+    control plane (AGENT_TOKEN e AGENTE_URL); os dois juntos, ambíguo."""
+
+    def _carregar(self, ambiente: dict[str, str],
+                  sem_segredos: tuple[str, ...] = ()):
+        base = {c: v for c, v in CREDENCIAIS_FALSAS.items()
+                if not c.startswith("SHOPIFY_CLIENT_")}
+        base.update(LOJA_DIR="lojas/exemplo")
+        base.update(ambiente)
+        with patch.dict(os.environ, base, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            return carregar_config(None, sem_segredos, so_leitura=True)
+
+    def _recusa(self, ambiente: dict[str, str]) -> str:
+        with self.assertRaises(SystemExit) as erro:
+            self._carregar(ambiente)
+        return str(erro.exception)
+
+    # --- Ambíguo: falha fechada, a regra nomeada e nenhum valor ------------
+
+    def test_secret_e_agent_token_param_o_arranque(self) -> None:
+        texto = self._recusa({"SHOPIFY_CLIENT_ID": "id-da-app",
+                              "SHOPIFY_CLIENT_SECRET": SEGREDO_SHOPIFY_DE_TESTE,
+                              "AGENT_TOKEN": AGENT_TOKEN_DE_TESTE})
+        for nome in ("SHOPIFY_CLIENT_SECRET", "AGENT_TOKEN", "AGENTE_URL"):
+            self.assertIn(nome, texto)
+        self.assertIn("ambígua", texto)
+        for valor in (SEGREDO_SHOPIFY_DE_TESTE, AGENT_TOKEN_DE_TESTE, "id-da-app"):
+            self.assertNotIn(valor, texto)
+
+    def test_secret_e_so_o_agente_url_tambem_param(self) -> None:
+        texto = self._recusa({"SHOPIFY_CLIENT_ID": "id-da-app",
+                              "SHOPIFY_CLIENT_SECRET": SEGREDO_SHOPIFY_DE_TESTE,
+                              "AGENTE_URL": URL_AGENTE_DE_TESTE})
+        for nome in ("SHOPIFY_CLIENT_SECRET", "AGENT_TOKEN", "AGENTE_URL"):
+            self.assertIn(nome, texto)
+        for valor in (SEGREDO_SHOPIFY_DE_TESTE, URL_AGENTE_DE_TESTE):
+            self.assertNotIn(valor, texto)
+
+    def test_os_tres_juntos_param(self) -> None:
+        texto = self._recusa({"SHOPIFY_CLIENT_ID": "x",
+                              "SHOPIFY_CLIENT_SECRET": SEGREDO_SHOPIFY_DE_TESTE,
+                              "AGENT_TOKEN": AGENT_TOKEN_DE_TESTE,
+                              "AGENTE_URL": URL_AGENTE_DE_TESTE})
+        self.assertIn("ambígua", texto)
+        for valor in (SEGREDO_SHOPIFY_DE_TESTE, AGENT_TOKEN_DE_TESTE, URL_AGENTE_DE_TESTE):
+            self.assertNotIn(valor, texto)
+
+    def test_o_ambiguo_so_conta_para_quem_precisa_da_credencial(self) -> None:
+        """O sincronizador e as ferramentas que só leem a base dispensam o
+        SHOPIFY_CLIENT_SECRET, e o env de uma loja a sério leva o AGENT_TOKEN:
+        a regra não se aplica, e não parte nenhum deles."""
+        ambiente = {"SHOPIFY_CLIENT_SECRET": SEGREDO_SHOPIFY_DE_TESTE,
+                    "AGENT_TOKEN": AGENT_TOKEN_DE_TESTE,
+                    "AGENTE_URL": URL_AGENTE_DE_TESTE}
+        for nome, sem_segredos, extra in (
+            ("SO_A_BASE", nucleo.config.SO_A_BASE, {}),
+            ("outra plataforma", (), {"PLATAFORMA": "woocommerce"}),
+        ):
+            with self.subTest(nome):
+                lida = self._carregar({**ambiente, **extra}, sem_segredos)
+                self.assertEqual(lida.credencial_shopify,
+                                 nucleo.config.CREDENCIAL_SHOPIFY_LOCAL)
+
+    # --- Client credentials: a Tripat3s -------------------------------------
+
+    def test_so_o_secret_e_o_modo_de_sempre(self) -> None:
+        lida = self._carregar({"SHOPIFY_CLIENT_ID": "id-da-app",
+                               "SHOPIFY_CLIENT_SECRET": SEGREDO_SHOPIFY_DE_TESTE})
+        self.assertEqual(lida.credencial_shopify, nucleo.config.CREDENCIAL_SHOPIFY_LOCAL)
+        self.assertEqual(lida.shopify_client_id, "id-da-app")
+        self.assertEqual(lida.shopify_client_secret, SEGREDO_SHOPIFY_DE_TESTE)
+        self.assertEqual((lida.agente_url, lida.agent_token), ("", ""))
+
+    def test_nenhum_dos_dois_da_a_mensagem_de_sempre(self) -> None:
+        self.assertEqual(self._recusa({}), "Falta SHOPIFY_CLIENT_ID no .env")
+        self.assertEqual(self._recusa({"SHOPIFY_CLIENT_ID": "id-da-app"}),
+                         "Falta SHOPIFY_CLIENT_SECRET no .env")
+
+    def test_um_secret_so_de_espacos_e_como_se_nao_existisse(self) -> None:
+        lida = self._carregar({"SHOPIFY_CLIENT_SECRET": "   ",
+                               "AGENT_TOKEN": AGENT_TOKEN_DE_TESTE,
+                               "AGENTE_URL": URL_AGENTE_DE_TESTE})
+        self.assertEqual(lida.credencial_shopify,
+                         nucleo.config.CREDENCIAL_SHOPIFY_AGENTE)
+
+    # --- Control plane --------------------------------------------------------
+
+    def test_agent_token_e_agente_url_validos_sem_secret_e_o_control_plane(self) -> None:
+        lida = self._carregar({"AGENT_TOKEN": AGENT_TOKEN_DE_TESTE,
+                               "AGENTE_URL": f" {URL_AGENTE_DE_TESTE}/ "})
+        self.assertEqual(lida.credencial_shopify,
+                         nucleo.config.CREDENCIAL_SHOPIFY_AGENTE)
+        self.assertEqual(lida.shopify_client_id, nucleo.config.NAO_PEDIDO)
+        self.assertEqual(lida.shopify_client_secret, nucleo.config.NAO_PEDIDO)
+        self.assertEqual(lida.agente_url, URL_AGENTE_DE_TESTE)  # normalizada
+        self.assertEqual(lida.agent_token, AGENT_TOKEN_DE_TESTE)
+
+    def test_a_loja_continua_a_ser_obrigatoria_no_control_plane(self) -> None:
+        ambiente = {c: v for c, v in CREDENCIAIS_FALSAS.items()
+                    if not c.startswith("SHOPIFY_")}
+        ambiente.update(LOJA_DIR="lojas/exemplo", AGENT_TOKEN=AGENT_TOKEN_DE_TESTE,
+                        AGENTE_URL=URL_AGENTE_DE_TESTE)
+        with patch.dict(os.environ, ambiente, clear=True), patch.object(
+            nucleo.config, "load_dotenv", lambda *a, **k: False
+        ):
+            with self.assertRaises(SystemExit) as erro:
+                carregar_config(None, so_leitura=True)
+        self.assertEqual(str(erro.exception), "Falta SHOPIFY_STORE no .env")
+
+    def test_so_um_dos_dois_nomeia_o_que_falta(self) -> None:
+        texto = self._recusa({"AGENT_TOKEN": AGENT_TOKEN_DE_TESTE})
+        self.assertIn("Falta AGENTE_URL", texto)
+        self.assertNotIn(AGENT_TOKEN_DE_TESTE, texto)
+        texto = self._recusa({"AGENTE_URL": URL_AGENTE_DE_TESTE})
+        self.assertIn("Falta AGENT_TOKEN", texto)
+        self.assertNotIn(URL_AGENTE_DE_TESTE, texto)
+
+    def test_token_ou_url_fora_da_forma_param_sem_o_valor(self) -> None:
+        texto = self._recusa({"AGENT_TOKEN": "curto-demais",
+                              "AGENTE_URL": URL_AGENTE_DE_TESTE})
+        self.assertIn("AGENT_TOKEN fora da forma", texto)
+        self.assertNotIn("curto-demais", texto)
+        for url in ("http://agente.exemplo.test", "https://u:p@agente.exemplo.test",
+                    "https://agente.exemplo.test/caminho", "agente.exemplo.test"):
+            with self.subTest(url):
+                texto = self._recusa({"AGENT_TOKEN": AGENT_TOKEN_DE_TESTE,
+                                      "AGENTE_URL": url})
+                self.assertIn("AGENTE_URL fora da forma", texto)
+                self.assertNotIn(url, texto)
+                self.assertNotIn(AGENT_TOKEN_DE_TESTE, texto)
+
+    def test_o_repr_da_config_nao_tem_o_agent_token(self) -> None:
+        lida = self._carregar({"AGENT_TOKEN": AGENT_TOKEN_DE_TESTE,
+                               "AGENTE_URL": URL_AGENTE_DE_TESTE})
+        self.assertNotIn(AGENT_TOKEN_DE_TESTE, repr(lida))
+        self.assertNotIn(AGENT_TOKEN_DE_TESTE, str(lida))
+
+    def test_o_bearer_e_o_agent_token_do_env_file_da_loja(self) -> None:
+        """Do ficheiro da loja que corre, e de mais nenhum sítio; e o ficheiro
+        fica com os mesmos bytes."""
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ficheiro = Path(tmp.name) / "loja.env"
+        ficheiro.write_text(
+            "\n".join(f"{k}={v}" for k, v in {
+                **{c: v for c, v in CREDENCIAIS_FALSAS.items()
+                   if not c.startswith("SHOPIFY_CLIENT_")},
+                "LOJA_DIR": "lojas/exemplo",
+                "AGENT_TOKEN": AGENT_TOKEN_DE_TESTE,
+                "AGENTE_URL": URL_AGENTE_DE_TESTE,
+            }.items()) + "\n", encoding="utf-8")
+        antes = ficheiro.read_bytes()
+        nucleo.config._INJETADAS.clear()
+        self.addCleanup(nucleo.config._INJETADAS.clear)
+        with patch.dict(os.environ, {"ENV_FILE": str(ficheiro)}, clear=True):
+            lida = carregar_config(None, so_leitura=True)
+        self.assertEqual(lida.agent_token, AGENT_TOKEN_DE_TESTE)
+
+        vistos: list[tuple[str, str | None]] = []
+
+        def agente(request: httpx.Request) -> httpx.Response:
+            vistos.append((str(request.url), request.headers.get("authorization")))
+            return httpx.Response(200, json={})
+
+        cliente_real = httpx.Client
+        with patch.object(httpx, "Client", lambda **kw: cliente_real(
+                transport=httpx.MockTransport(agente), **kw)):
+            adaptador = criar_comercio(lida)
+        with self.assertRaises(ErroCredencial):  # `{}`: sem credencial
+            adaptador._obter_token()
+        self.assertEqual(vistos, [(f"{URL_AGENTE_DE_TESTE}/v1/credenciais",
+                                   f"Bearer {AGENT_TOKEN_DE_TESTE}")])
+        self.assertEqual(ficheiro.read_bytes(), antes)
+
+
+class CredencialShopifyNaPassagem(unittest.TestCase):
+    """processar() com a Shopify real em modo control plane, sem rede: o
+    plano de agente e a Shopify são hosts de um MockTransport, e qualquer
+    outro host é um erro do teste."""
+
+    _SEM_DECISAO = Processar._ESCALAR
+
+    def setUp(self) -> None:
+        patch("time.sleep").start()
+        self.addCleanup(patch.stopall)
+
+    def _cfg(self):
+        return cfg(
+            credencial_shopify=nucleo.config.CREDENCIAL_SHOPIFY_AGENTE,
+            agente_url=URL_AGENTE_DE_TESTE, agent_token=AGENT_TOKEN_DE_TESTE,
+            shopify_client_id=nucleo.config.NAO_PEDIDO,
+            shopify_client_secret=nucleo.config.NAO_PEDIDO,
+        )
+
+    def _shopify_real(self, agente, shopify=None):
+        def despachar(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "agente.exemplo.test":
+                return agente(request)
+            if request.url.host == "x.myshopify.com" and shopify is not None:
+                return shopify(request)
+            raise AssertionError(f"host inesperado: {request.url.host}")
+
+        cliente_real = httpx.Client
+        with patch.object(httpx, "Client", lambda **kw: cliente_real(
+                transport=httpx.MockTransport(despachar), **kw)):
+            return criar_comercio(self._cfg())
+
+    def _correr(self, shopify):
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        con = abrir_db(Path(pasta.name) / "t.db")
+        self.addCleanup(con.close)
+        cliente = ClienteFalso(self._SEM_DECISAO)
+        m = msg(corpo="Encomenda 21910, ainda não chegou.")
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            resultado = processar(m, self._cfg(), GraphFalso(), shopify, con,
+                                  cliente, "prompt", BLOQUEADOS)
+        linha = con.execute(
+            "SELECT acao, motivo, categoria, corpo FROM processados "
+            "WHERE message_id = ?", (m["message_id"],)).fetchone()
+        return (resultado, cliente.pedidos[0]["texto"], linha, saida.getvalue(),
+                "\n".join(con.iterdump()))
+
+    def test_credencial_indisponivel_decide_como_uma_shopify_em_baixo(self) -> None:
+        real = self._correr(self._shopify_real(
+            lambda r: httpx.Response(503, text="CORPO-DO-CONTROL-PLANE")))
+        falsa = self._correr(ShopifyFalsa(rebenta=True))
+        self.assertEqual(real[0], falsa[0])   # o mesmo resultado
+        self.assertEqual(real[1], falsa[1])   # o mesmo texto ao modelo
+        self.assertEqual(real[2], falsa[2])   # a mesma linha registada
+        self.assertIsNotNone(real[2])
+        self.assertIn("erro-shopify", real[3])
+        self.assertIn("credencial_indisponivel", real[3])
+        for saida in (real[3], real[4]):
+            self.assertNotIn(AGENT_TOKEN_DE_TESTE, saida)
+            self.assertNotIn("CORPO-DO-CONTROL-PLANE", saida)
+
+    def test_o_token_entregue_nao_chega_ao_log_nem_a_base(self) -> None:
+        """A Shopify recusa o token e devolve-o no corpo: nada disso sobe."""
+        real = self._correr(self._shopify_real(
+            lambda r: httpx.Response(200, json={"shopify": {
+                "access_token": TOKEN_SHOPIFY_DE_TESTE, "expires_at": None}}),
+            lambda r: httpx.Response(
+                401, text=f"Invalid {TOKEN_SHOPIFY_DE_TESTE} {AGENT_TOKEN_DE_TESTE}")))
+        falsa = self._correr(ShopifyFalsa(rebenta=True))
+        self.assertEqual(real[:3], falsa[:3])
+        self.assertIn("erro-shopify", real[3])
+        for saida in (real[1], real[3], real[4]):
+            self.assertNotIn(TOKEN_SHOPIFY_DE_TESTE, saida)
+            self.assertNotIn(AGENT_TOKEN_DE_TESTE, saida)
 
 
 JSON_TRIVIAL = json.dumps({"ok": True})
