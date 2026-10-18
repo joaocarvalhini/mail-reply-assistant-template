@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from datetime import datetime, timedelta, timezone
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import quote
 
 from nucleo.custo import custo_estimado
 from nucleo.taxonomia import ESTADOS_COMPROMISSO, TIPOS_COMPROMISSO
 from nucleo.texto import agora, log
+from nucleo.uri_sqlite import uri_so_leitura
 
 if TYPE_CHECKING:
     from nucleo.config import Config
@@ -161,6 +164,43 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
             origem            TEXT
         );
         CREATE INDEX IF NOT EXISTS consumo_em ON consumo (em);
+        -- A cópia local da lease de crédito de IA (BR-02, §3.19). É uma cópia
+        -- OPERACIONAL e nunca a autoridade: guarda o que o control plane
+        -- emitiu e o que foi gasto, e reconstrói-se. A verdade do que se gastou
+        -- é o `consumo` (as linhas com reserva_id = lease_seq).
+        --
+        -- Estados: ativa | a_reportar | reportada | nao_reportavel. Só as duas
+        -- primeiras são «vivas», e há no máximo uma viva de cada vez.
+        -- `expira_em` está na forma toISOString do control plane
+        -- (AAAA-MM-DDTHH:MM:SS.mmmZ), por isso compara-se como texto.
+        CREATE TABLE IF NOT EXISTS lease_local (
+            lease_seq       INTEGER PRIMARY KEY,
+            montante_micros INTEGER NOT NULL,
+            moeda           TEXT NOT NULL,
+            expira_em       TEXT NOT NULL,
+            recebida_em     TEXT NOT NULL,
+            gasto_micros    INTEGER NOT NULL DEFAULT 0,
+            em_voo_micros   INTEGER NOT NULL DEFAULT 0,
+            renovar         INTEGER NOT NULL DEFAULT 0,
+            estado          TEXT NOT NULL DEFAULT 'ativa',
+            reportado_micros INTEGER,
+            fechada_em      TEXT,
+            motivo          TEXT
+        );
+
+        -- Uma linha por reserva EM VOO (uma por chamada ao modelo): é o que
+        -- impede liquidar ou libertar duas vezes a MESMA reserva e comer o
+        -- orçamento de outra do mesmo tamanho. O `reserva_id` do consumo
+        -- continua a ser o lease_seq (a reserva da arquitetura, §3.19); esta
+        -- tabela só dá identidade local a cada chamada. Nunca é autoridade.
+        CREATE TABLE IF NOT EXISTS reserva_local (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            lease_seq    INTEGER NOT NULL,
+            teto_micros  INTEGER NOT NULL,
+            estado       TEXT NOT NULL DEFAULT 'em_voo',
+            criada_em    TEXT NOT NULL,
+            fechada_em   TEXT
+        );
         """
     )
     existentes = {
@@ -174,6 +214,20 @@ def abrir_db(caminho: Path) -> sqlite3.Connection:
     do_consumo = {linha[1] for linha in con.execute("PRAGMA table_info(consumo)")}
     if "origem" not in do_consumo:
         con.execute("ALTER TABLE consumo ADD COLUMN origem TEXT")
+    # A ligação da chamada à lease (BR-02): o `lease_seq` que a reservou. NULL
+    # nas linhas anteriores e nas das ferramentas e da Tripat3s, que não passam
+    # por crédito -- as linhas antigas não se tocam.
+    if "reserva_id" not in do_consumo:
+        try:
+            con.execute("ALTER TABLE consumo ADD COLUMN reserva_id INTEGER")
+        except sqlite3.OperationalError as e:
+            # Outro processo (o sincronizador e a passagem abrem a mesma base)
+            # migrou-a entre o PRAGMA e o ALTER: a coluna já lá está, e é o que
+            # se queria. Qualquer outro erro sobe.
+            if "duplicate column name" not in str(e):
+                raise
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS consumo_reserva ON consumo (reserva_id)")
     con.commit()
     return con
 
@@ -222,8 +276,7 @@ def abrir_db_para_leitura(caminho: Path) -> sqlite3.Connection:
     """
     if not caminho.is_file():
         sys.exit(f"Não encontrei a base em {caminho}.")
-    return sqlite3.connect(f"file:{quote(caminho.as_posix(), safe='/:')}?mode=ro",
-                           uri=True)
+    return sqlite3.connect(uri_so_leitura(caminho), uri=True)
 
 
 def cursor_atual(con: sqlite3.Connection) -> str:
@@ -257,12 +310,72 @@ def gravar_meta(con: sqlite3.Connection, chave: str, valor: str) -> None:
     con.commit()
 
 
+# A visibilidade do crédito de IA (BR-03c), na mesma tabela `meta` do batimento
+# e pela mesma razão: estado atual, um valor por chave, sem histórico.
+#
+#   credito-retidas           quantas mensagens a última passagem com retenção
+#                             deixou retidas (0 depois de uma passagem boa)
+#   credito-retidas-seguidas  passagens seguidas com mensagens retidas
+#   credito-ultimo-motivo     o código da última recusa (credito.MOTIVOS ou
+#                             reserva-indisponivel); nunca um valor
+#   credito-retido-em         quando foi a última retenção
+#
+# Não entram em batimento(): o situacao/1 tem as chaves fechadas.
+CHAVE_CREDITO_RETIDAS = "credito-retidas"
+CHAVE_CREDITO_SEGUIDAS = "credito-retidas-seguidas"
+CHAVE_CREDITO_MOTIVO = "credito-ultimo-motivo"
+CHAVE_CREDITO_EM = "credito-retido-em"
+
+
+def gravar_credito_retido(con: sqlite3.Connection, retidas: int, seguidas: int,
+                          motivo: str | None = None) -> None:
+    """Grava o estado da falta de crédito, numa só transação.
+
+    `motivo` None não toca no último motivo nem na hora (a passagem boa que
+    repõe os contadores a zero deixa dito qual foi a última causa).
+    """
+    pares = [(CHAVE_CREDITO_RETIDAS, str(retidas)),
+             (CHAVE_CREDITO_SEGUIDAS, str(seguidas))]
+    if motivo is not None:
+        pares += [(CHAVE_CREDITO_MOTIVO, motivo), (CHAVE_CREDITO_EM, agora())]
+    for chave, valor in pares:
+        con.execute(
+            "INSERT INTO meta (chave, valor) VALUES (?, ?) "
+            "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+            (chave, valor),
+        )
+    con.commit()
+
+
+def credito_retido(con: sqlite3.Connection) -> dict:
+    """O que a última passagem deixou dito sobre a falta de crédito. Tudo a
+    zero / "" numa loja sem o modo ou que nunca ficou sem crédito."""
+    def inteiro(chave: str) -> int:
+        valor = ler_meta(con, chave, "0")
+        return int(valor) if valor.isdigit() else 0
+
+    return {
+        "retidas": inteiro(CHAVE_CREDITO_RETIDAS),
+        "retidas_seguidas": inteiro(CHAVE_CREDITO_SEGUIDAS),
+        "ultimo_motivo": ler_meta(con, CHAVE_CREDITO_MOTIVO),
+        "retido_em": ler_meta(con, CHAVE_CREDITO_EM),
+    }
+
+
+# Os resultados de uma mensagem que NÃO ficou tratada e que a passagem seguinte
+# tem de voltar a ver: «falhado» (o modelo não decidiu) e «sem-orcamento» (o
+# crédito de IA não cobria a chamada, BR-03c). Nenhum deixa linha em
+# `processados`, e é por isso que o cursor não pode passar por cima deles.
+RESULTADOS_POR_TRATAR = ("falhado", "sem-orcamento")
+
+
 def cursor_seguro(inicial: str, resultados: list[tuple[str, str]]) -> str:
     """Até onde o cursor pode avançar sem saltar uma mensagem por processar.
 
     `resultados` é (recebido, resultado) por mensagem, na ordem em que foram
     tratadas. O cursor avança até à última mensagem tratada antes da primeira
-    que falhou, e nunca para lá dela.
+    que ficou por tratar (RESULTADOS_POR_TRATAR: falhou, ou ficou retida sem
+    orçamento de IA), e nunca para lá dela.
 
     Sem isto, uma falha a meio de um lote perdia a mensagem em silêncio: o
     registar() de uma mensagem *posterior* empurrava o cursor para diante da
@@ -276,11 +389,32 @@ def cursor_seguro(inicial: str, resultados: list[tuple[str, str]]) -> str:
     """
     seguro = inicial
     for recebido, resultado in resultados:
-        if resultado == "falhado":
+        if resultado in RESULTADOS_POR_TRATAR:
+            # O Graph pede `receivedDateTime gt cursor`: se uma mensagem JÁ
+            # tratada partilha o instante desta, o cursor em `seguro` exclui-a
+            # para sempre. Recua-se para um segundo antes (as já tratadas voltam
+            # a ser vistas e o ja_processado() descarta-as), sem nunca ficar
+            # abaixo do cursor inicial.
+            if seguro >= recebido:
+                seguro = max(inicial, _um_segundo_antes(recebido, inicial))
             break
         if recebido > seguro:
             seguro = recebido
     return seguro
+
+
+def _um_segundo_antes(recebido: str, inicial: str) -> str:
+    """O instante um segundo antes de `recebido`, no mesmo formato. Se o texto
+    não é um instante ISO legível devolve o cursor inicial (o mais conservador)."""
+    try:
+        z = recebido.endswith("Z")
+        quando = datetime.fromisoformat(recebido[:-1] + "+00:00" if z else recebido)
+        antes = quando - timedelta(seconds=1)
+        if z:
+            return antes.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return antes.isoformat()
+    except ValueError:
+        return inicial
 
 
 def ja_processado(con: sqlite3.Connection, message_id: str) -> bool:
@@ -449,10 +583,21 @@ def batimento(con: sqlite3.Connection) -> dict:
     }
 
 
+# A ferramenta da linha de `consumo` de uma decisão lida com sucesso quando o
+# crédito de IA está ativo (BR-03c). Ver consumo_de_email().
+FERRAMENTA_DECISAO = "email.decisao"
+
+
 def registar_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
                      uso: dict, chamadas: int = 1,
-                     origem: str = "ferramenta") -> None:
+                     origem: str = "ferramenta",
+                     reserva_id: int | None = None) -> None:
     """Uma linha por chamada ao modelo que não é sobre uma mensagem.
+
+    `reserva_id` liga a chamada à lease de crédito que a reservou (é o
+    `lease_seq`, BR-02). None é o comportamento de sempre -- as ferramentas e
+    a Tripat3s não passam por crédito. O gasto reportável de uma lease
+    calcula-se por estas linhas: o `consumo` é a verdade medida.
 
     Recebe a Config e lê-lhe três campos -- o modelo, quem o serve e o regime.
     Não a importa em tempo de execução, para o módulo de armazenamento não
@@ -465,21 +610,36 @@ def registar_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
     tabela tinha o preço antigo do Sonnet. Um custo sem os tokens que o
     produziram é um número que não se pode corrigir.
     """
+    _inserir_consumo(con, ferramenta, cfg, uso, chamadas, origem, reserva_id)
+    con.commit()
+
+
+def _inserir_consumo(con: sqlite3.Connection, ferramenta: str, cfg: Config,
+                     uso: dict, chamadas: int, origem: str,
+                     reserva_id: int | None, custo: float | None = None) -> None:
+    """A escrita de uma linha de `consumo`, SEM commit.
+
+    Existe para a escrita poder entrar numa transação que é de quem chama: a
+    passagem com crédito (BR-03c) grava o consumo e fecha a reserva na mesma
+    transação (liquidar_com_consumo_na_lease). `custo` (dólares) None é o
+    custo_estimado() do `uso`, como sempre; um valor explícito é para o que
+    não tem `uso` (uma reserva assumida pelo teto).
+    """
     con.execute(
         "INSERT INTO consumo (em, ferramenta, fornecedor_modelo, modelo, "
         " entrada, saida, cache_escrita, cache_leitura, chamadas, "
-        " latencia_ms, custo_estimado, regime, origem) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " latencia_ms, custo_estimado, regime, origem, reserva_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agora(), ferramenta, cfg.fornecedor_ia, cfg.modelo,
             uso.get("entrada", 0), uso.get("saida", 0),
             uso.get("cache_escrita", 0), uso.get("cache_leitura", 0),
             chamadas, uso.get("latencia_ms", 0),
-            custo_estimado(cfg.fornecedor_ia, cfg.modelo, uso),
-            cfg.regime, origem,
+            (custo if custo is not None
+             else custo_estimado(cfg.fornecedor_ia, cfg.modelo, uso)),
+            cfg.regime, origem, reserva_id,
         ),
     )
-    con.commit()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -736,6 +896,14 @@ def consumo_de_email(con: sqlite3.Connection, desde: str = "") -> dict:
     Uma base sem a tabela `consumo`, ou sem a coluna `origem`, nunca teve uma
     linha desta origem -- ver a nota em _estado_da_tabela_consumo(). Devolve
     zero, e é a verdade: não há nada para somar, não uma falha de leitura.
+
+    **Fica de fora a ferramenta `email.decisao`** (BR-03c). Com o crédito de
+    IA ativo, uma decisão lida com sucesso grava a sua linha de `consumo`
+    (origem `email`, com a `reserva_id` da lease) para o gasto da lease ficar
+    medido, mas o custo dessa decisão JÁ está em `processados` -- somá-lo aqui
+    contava o mesmo email duas vezes em custo_dos_emails(). As outras linhas de
+    origem `email` (resposta ilegível, falha paga, sem uso, reserva órfã) não
+    têm linha em `processados` e contam como sempre.
     """
     existe, tem_origem = _estado_da_tabela_consumo(con)
     if not existe or not tem_origem:
@@ -744,7 +912,8 @@ def consumo_de_email(con: sqlite3.Connection, desde: str = "") -> dict:
     linha = con.execute(
         f"SELECT COALESCE(SUM(custo_estimado), 0), COALESCE(SUM(chamadas), 0), "
         f"       COALESCE(SUM(cache_leitura), 0), COALESCE(SUM(cache_escrita), 0) "
-        f"FROM consumo WHERE {condicao} AND origem = 'email'",
+        f"FROM consumo WHERE {condicao} AND origem = 'email' "
+        f"AND ferramenta != '{FERRAMENTA_DECISAO}'",
         valores,
     ).fetchone()
     custo, chamadas, leitura, escrita = linha
@@ -923,7 +1092,7 @@ def copiar_base(origem: Path, destino: Path) -> None:
     minutos. A origem abre em modo de leitura para a cópia nunca poder
     alterar o que está a copiar.
     """
-    fonte = sqlite3.connect(f"file:{quote(str(origem), safe='/:')}?mode=ro", uri=True)
+    fonte = sqlite3.connect(uri_so_leitura(origem), uri=True)
     try:
         alvo = sqlite3.connect(destino)
         try:
@@ -944,3 +1113,290 @@ def gravar_rascunho_id(con: sqlite3.Connection, message_id: str, rascunho_id: st
         (rascunho_id, message_id),
     )
     con.commit()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A cópia local da lease de crédito (BR-02, §3.19)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Primitivas, e nenhuma decide política: quem decide o que fazer com um motivo
+# ou com um estado é o nucleo/credito.py. Aqui vive só o SQL.
+#
+# A cópia NUNCA é a autoridade -- guarda o que o control plane emitiu e o que
+# foi gasto, e reconstrói-se. Duas garantias, ambas do SQLite e não do Python:
+#
+# - cada mudança é uma escrita condicional dentro de uma transação imediata
+#   (BEGIN IMMEDIATE): a guarda e a escrita são o mesmo passo, nunca
+#   «ler e depois escrever». Dois processos (a passagem e o sincronizador) ou
+#   duas threads nunca excedem a lease;
+# - há no máximo uma lease viva (ativa ou a_reportar), e o lease_seq só cresce.
+
+ESTADOS_VIVOS = ("ativa", "a_reportar")
+ESTADOS_FINAIS = ("reportada", "nao_reportavel")
+COLUNAS_LEASE = (
+    "lease_seq", "montante_micros", "moeda", "expira_em", "recebida_em",
+    "gasto_micros", "em_voo_micros", "renovar", "estado", "reportado_micros",
+    "fechada_em", "motivo",
+)
+
+
+@contextmanager
+def _imediata(con: sqlite3.Connection) -> Iterator[None]:
+    """Uma transação de escrita tomada à cabeça (BEGIN IMMEDIATE).
+
+    É o ponto de série das primitivas da lease: quem a toma primeiro escreve,
+    os outros esperam pelo busy_timeout da ligação e, se não chegar, levantam
+    sqlite3.OperationalError sem terem escrito nada. Recusa uma transação já
+    aberta -- no modo legado do sqlite3 um BEGIN explícito só faz sentido sem
+    ela, e misturar duas desfazia a atomicidade que isto existe para dar.
+    Qualquer exceção desfaz tudo.
+    """
+    if con.in_transaction:
+        raise sqlite3.ProgrammingError("há uma transação aberta na ligação")
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        con.rollback()
+        raise
+    else:
+        con.commit()
+
+
+def lease_local_viva(con: sqlite3.Connection) -> dict | None:
+    """A lease viva (ativa ou a_reportar) como dicionário, ou None."""
+    linhas = con.execute(
+        f"SELECT {', '.join(COLUNAS_LEASE)} FROM lease_local "
+        "WHERE estado IN ('ativa', 'a_reportar') "
+        "ORDER BY lease_seq DESC LIMIT 1"
+    ).fetchall()
+    return dict(zip(COLUNAS_LEASE, linhas[0])) if linhas else None
+
+
+def guardar_lease_local(con: sqlite3.Connection, lease_seq: int,
+                        montante_micros: int, moeda: str, expira_em: str,
+                        recebida_em: str) -> bool:
+    """Guarda a lease emitida pelo control plane. False se não ficou.
+
+    Uma só escrita condicional: só entra se NÃO há lease viva e se o
+    `lease_seq` é maior do que todos os já vistos -- uma lease repetida ou
+    mais velha do que uma já fechada não ressuscita.
+    """
+    with _imediata(con):
+        cur = con.execute(
+            "INSERT INTO lease_local "
+            "(lease_seq, montante_micros, moeda, expira_em, recebida_em) "
+            "SELECT ?, ?, ?, ?, ? "
+            "WHERE NOT EXISTS (SELECT 1 FROM lease_local "
+            "                  WHERE estado IN ('ativa', 'a_reportar')) "
+            "  AND ? > COALESCE((SELECT MAX(lease_seq) FROM lease_local), 0)",
+            (lease_seq, montante_micros, moeda, expira_em, recebida_em,
+             lease_seq),
+        )
+        return cur.rowcount == 1
+
+
+def reservar_na_lease(con: sqlite3.Connection, teto: int,
+                      agora_iso: str) -> tuple[int | None, str, int | None]:
+    """Reserva `teto` micros na lease ativa. (lease_seq, "", id_local) ou
+    (None, motivo, None). O `id_local` é a identidade desta reserva em
+    `reserva_local`, gravada na MESMA transação que soma ao que está em voo.
+
+    A guarda e a escrita são a mesma instrução: só soma ao que está em voo se
+    a lease está ativa, não expirou e `montante - gasto - em_voo` cobre o
+    teto. Os motivos de recusa são diagnosticados DEPOIS, dentro da mesma
+    transação: sem-lease, lease-expirada ou sem-orcamento (que marca a lease
+    para renovar).
+    """
+    with _imediata(con):
+        cur = con.execute(
+            "UPDATE lease_local SET em_voo_micros = em_voo_micros + ? "
+            "WHERE estado = 'ativa' AND expira_em > ? "
+            "  AND montante_micros - gasto_micros - em_voo_micros >= ?",
+            (teto, agora_iso, teto),
+        )
+        if cur.rowcount > 0:
+            linha = con.execute(
+                "SELECT lease_seq FROM lease_local WHERE estado = 'ativa' "
+                "ORDER BY lease_seq DESC LIMIT 1"
+            ).fetchone()
+            id_local = con.execute(
+                "INSERT INTO reserva_local (lease_seq, teto_micros, estado, criada_em) "
+                "VALUES (?, ?, 'em_voo', ?)",
+                (int(linha[0]), teto, agora_iso),
+            ).lastrowid
+            return int(linha[0]), "", int(id_local)
+        linha = con.execute(
+            "SELECT expira_em FROM lease_local WHERE estado = 'ativa' "
+            "ORDER BY lease_seq DESC LIMIT 1"
+        ).fetchone()
+        if linha is None:
+            return None, "sem-lease", None
+        if linha[0] <= agora_iso:
+            return None, "lease-expirada", None
+        con.execute("UPDATE lease_local SET renovar = 1 WHERE estado = 'ativa'")
+        return None, "sem-orcamento", None
+
+
+_FECHO_LOCAL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+
+
+def _fechar_reserva_local(con: sqlite3.Connection, id_local: int, lease_seq: int,
+                          teto: int, estado: str) -> bool:
+    """Fecha UMA reserva em voo (a escrita condicional é a prova): False se já
+    não estava em voo, ou se o `id_local`, a lease ou o teto não são os dela."""
+    cur = con.execute(
+        f"UPDATE reserva_local SET estado = ?, fechada_em = {_FECHO_LOCAL} "
+        "WHERE id = ? AND lease_seq = ? AND teto_micros = ? AND estado = 'em_voo'",
+        (estado, id_local, lease_seq, teto),
+    )
+    return cur.rowcount == 1
+
+
+def liquidar_na_lease(con: sqlite3.Connection, lease_seq: int, teto: int,
+                      real: int, id_local: int) -> bool:
+    """Troca a reserva de `teto` pelo gasto `real` -- mesmo acima do teto.
+
+    Só se ainda há `teto` em voo (escrita condicional): uma segunda
+    liquidação da mesma reserva não encontra nada e devolve False. Um custo
+    real acima do reservado fica registado -- o passado não se nega -- e
+    fecha o orçamento.
+    """
+    with _imediata(con):
+        if not _fechar_reserva_local(con, id_local, lease_seq, teto, "liquidada"):
+            return False
+        cur = con.execute(
+            "UPDATE lease_local SET em_voo_micros = em_voo_micros - ?, "
+            "gasto_micros = gasto_micros + ? "
+            "WHERE lease_seq = ? AND em_voo_micros >= ?",
+            (teto, real, lease_seq, teto),
+        )
+        return cur.rowcount == 1
+
+
+def libertar_na_lease(con: sqlite3.Connection, lease_seq: int,
+                      teto: int, id_local: int) -> bool:
+    """Devolve a reserva (falha ou cancelamento: nada foi gasto)."""
+    with _imediata(con):
+        if not _fechar_reserva_local(con, id_local, lease_seq, teto, "libertada"):
+            return False
+        cur = con.execute(
+            "UPDATE lease_local SET em_voo_micros = em_voo_micros - ? "
+            "WHERE lease_seq = ? AND em_voo_micros >= ?",
+            (teto, lease_seq, teto),
+        )
+        return cur.rowcount == 1
+
+
+def liquidar_com_consumo_na_lease(
+        con: sqlite3.Connection, lease_seq: int, teto: int, real: int,
+        id_local: int, ferramenta: str, cfg: Config, uso: dict, chamadas: int,
+        custo: float | None = None) -> bool:
+    """Fecha a reserva E grava o consumo, na MESMA transação (BEGIN IMMEDIATE).
+
+    É o que a arquitetura exige (§3.19): ou ficam as duas coisas -- a reserva
+    liquidada pelo custo real, a lease com o gasto somado e a linha de
+    `consumo` com `reserva_id = lease_seq` -- ou nenhuma. Um crash a meio nunca
+    deixa consumo medido com a reserva por fechar, nem a reserva fechada sem o
+    consumo que o reporte da lease vai medir.
+
+    False, sem escrever nada, se a reserva já não estava em voo (a segunda
+    liquidação da mesma reserva não duplica o gasto nem o consumo). Se a lease
+    não tem `teto` em voo -- o que contradiz a reserva acabada de fechar -- é
+    uma inconsistência da cópia: levanta sqlite3.IntegrityError e desfaz tudo,
+    a reserva incluída. Uma exceção em qualquer ponto desfaz tudo.
+
+    `custo` (dólares) é para o consumo sem `uso` (assumido pelo teto): ver
+    _inserir_consumo().
+    """
+    with _imediata(con):
+        if not _fechar_reserva_local(con, id_local, lease_seq, teto, "liquidada"):
+            return False
+        cur = con.execute(
+            "UPDATE lease_local SET em_voo_micros = em_voo_micros - ?, "
+            "gasto_micros = gasto_micros + ? "
+            "WHERE lease_seq = ? AND em_voo_micros >= ?",
+            (teto, real, lease_seq, teto),
+        )
+        if cur.rowcount != 1:
+            raise sqlite3.IntegrityError("a lease não tinha a reserva em voo")
+        _inserir_consumo(con, ferramenta, cfg, uso, chamadas, "email",
+                         lease_seq, custo)
+        return True
+
+
+def reservas_em_voo_antes(con: sqlite3.Connection,
+                          limite_iso: str) -> list[tuple[int, int, int]]:
+    """(id, lease_seq, teto_micros) das reservas AINDA em voo criadas antes de
+    `limite_iso` (a forma toISOString, comparada como texto): as que um
+    processo que morreu deixou para trás. Só lê."""
+    return [(int(i), int(s), int(t)) for i, s, t in con.execute(
+        "SELECT id, lease_seq, teto_micros FROM reserva_local "
+        "WHERE estado = 'em_voo' AND criada_em < ? ORDER BY id",
+        (limite_iso,),
+    ).fetchall()]
+
+
+def custos_da_lease(con: sqlite3.Connection,
+                    lease_seq: int) -> list[tuple[str | None, str | None, float | None]]:
+    """(fornecedor_modelo, modelo, custo_estimado) das chamadas desta lease,
+    pela ordem em que foram gravadas. É a verdade medida do que se gastou."""
+    return con.execute(
+        "SELECT fornecedor_modelo, modelo, custo_estimado FROM consumo "
+        "WHERE reserva_id = ? ORDER BY id",
+        (lease_seq,),
+    ).fetchall()
+
+
+def congelar_reporte(con: sqlite3.Connection, lease_seq: int, corte_iso: str,
+                     para_micros: Callable[[list], int]) -> bool:
+    """Passa a lease ativa a a_reportar, com o valor a reportar CONGELADO.
+
+    Só congela se não há nada em voo, ou se a lease expirou antes de
+    `corte_iso` (uma reserva perdida não segura o reporte para sempre). O
+    valor sai de `para_micros(linhas)` sobre o consumo medido, dentro da
+    mesma transação: o que se reporta é o que ficou gravado, e um reenvio
+    depois de rede ou 5xx leva exatamente o mesmo valor.
+    """
+    with _imediata(con):
+        linha = con.execute(
+            "SELECT 1 FROM lease_local WHERE lease_seq = ? AND estado = 'ativa' "
+            "  AND (em_voo_micros = 0 OR expira_em <= ?)",
+            (lease_seq, corte_iso),
+        ).fetchone()
+        if linha is None:
+            return False
+        micros = para_micros(custos_da_lease(con, lease_seq))
+        # Com uma reserva ainda em voo (uma órfã que a passagem não recuperou a
+        # tempo) o gasto é desconhecido: o consumo medido pode ficar abaixo do
+        # real. Reporta-se o montante da lease -- o pior caso, que é o que o
+        # servidor cobraria de qualquer forma -- e nunca menos do que se gastou.
+        em_voo, montante = con.execute(
+            "SELECT em_voo_micros, montante_micros FROM lease_local WHERE lease_seq = ?",
+            (lease_seq,),
+        ).fetchone()
+        if em_voo > 0:
+            micros = max(micros, montante)
+        cur = con.execute(
+            "UPDATE lease_local SET estado = 'a_reportar', reportado_micros = ? "
+            "WHERE lease_seq = ? AND estado = 'ativa'",
+            (micros, lease_seq),
+        )
+        return cur.rowcount == 1
+
+
+def fechar_lease_local(con: sqlite3.Connection, lease_seq: int,
+                       estado_final: str, motivo: str, agora_iso: str) -> bool:
+    """Fecha uma lease a_reportar como reportada ou nao_reportavel.
+
+    O consumo medido nunca se apaga: fechar só muda o estado da cópia.
+    """
+    if estado_final not in ESTADOS_FINAIS:
+        raise ValueError("estado final fora do vocabulário")
+    with _imediata(con):
+        cur = con.execute(
+            "UPDATE lease_local SET estado = ?, motivo = ?, fechada_em = ? "
+            "WHERE lease_seq = ? AND estado = 'a_reportar'",
+            (estado_final, motivo, agora_iso, lease_seq),
+        )
+        return cur.rowcount == 1

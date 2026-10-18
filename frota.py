@@ -60,7 +60,8 @@ CONTRATO = "situacao/1"
 # pela mesma razão que o CONTRATO acima é uma string literal e não um import:
 # o situacao.py arrasta o assistente inteiro, e a frota é só stdlib.
 SAUDE_VOCABULARIO = ("parada", "degradada", "ok")
-ESTADOS_MAUS = ("erro-graph", "erro-saida", "erro-inesperado", "falhas")
+ESTADOS_MAUS = ("erro-graph", "erro-saida", "erro-inesperado", "falhas",
+                "usage_budget_exhausted")
 
 # Segundos até desistir de uma máquina. Uma loja que não responde em 30
 # segundos é uma loja com um problema, e é isso que se quer ver -- não uma

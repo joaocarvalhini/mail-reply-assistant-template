@@ -1,0 +1,57 @@
+# Allowlist do docs_sync.py: os únicos ficheiros que podem ser exportados da
+# main para o ramo de estudo `docs/chatgpt-study`.
+#
+# Regras (verificadas em código ao carregar; qualquer violação recusa a sincronização):
+#   - um caminho exato por linha, relativo à raiz do repositório, a acabar em `.md`;
+#   - sem diretórios inteiros, sem globs, sem `..`, sem `\` nem `:`;
+#   - a denylist em código tem prioridade: inbox, work-logs, lojas, estado, entregas,
+#     eval, env, logs, backups, deploy, case-study, skills e configuração de agentes
+#     (.agents, .claude), .env*, .dev.vars, chaves/certificados, bases de dados e a
+#     pasta docs/chatgpt-study/ do próprio ramo de estudo;
+#   - cada ficheiro ainda passa o filtro de conteúdo (segredos, dados pessoais, IPs...).
+#
+# Ampliar: acrescentar uma linha numa alteração versionada e revista. O módulo nunca
+# altera este ficheiro. O relatório (dry-run) lista os .md da main fora desta lista
+# como candidatos; um candidato só entra aqui por decisão humana.
+#
+# Política e roadmap da raiz
+AGENTS.md
+CLAUDE.md
+ROADMAP.md
+
+# Arquitetura
+docs/architecture/BETA-ARCHITECTURE.md
+
+# Decisões
+docs/decisoes/2026-09-10-alojamento-hibrido.md
+docs/decisoes/2026-09-16-arquitetura-da-beta.md
+docs/decisoes/2026-09-16-knowledge-discovery-v1.md
+docs/decisoes/2026-09-17-beta-self-service-first.md
+docs/decisoes/2026-09-19-knowledge-discovery-kd4.md
+docs/decisoes/2026-09-29-freeze-m2-e.md
+docs/decisoes/2026-09-29-seg-01-mesmo-uid-na-beta.md
+docs/decisoes/2026-10-05-jev-typesafe-ai.md
+docs/decisoes/2026-10-07-mra-02-shopify-oauth-state-d1.md
+docs/decisoes/2026-10-07-mra-03-shopify-instalacao.md
+docs/decisoes/2026-10-07-mra-04-shopify-callback.md
+docs/decisoes/2026-10-08-mra-05-shopify-webhooks.md
+docs/decisoes/2026-10-08-mra-06-entrega-credenciais.md
+docs/decisoes/2026-10-08-mra-07-shopify-app-url.md
+
+# Template e operação
+docs/template/README.md
+docs/template/como-acrescentar-um-fornecedor.md
+docs/template/como-acrescentar-uma-plataforma-de-comercio.md
+docs/template/guiao-de-onboarding.md
+docs/template/sincronizar-docs-para-estudo.md
+
+# Project memory (sem inbox nem work-logs)
+docs/project-memory/README.md
+docs/project-memory/ROADMAP.md
+docs/project-memory/EXTERNAL-PATTERNS-AND-TOOLING.md
+
+
+# Excluídos de propósito (o filtro bloquearia-os hoje; ver o documento operacional):
+#   docs/template/admissao-de-uma-loja.md      (ip)
+#   docs/template/como-acrescentar-uma-loja.md (email, ip)
+#   docs/template/como-preparar-um-host.md     (atribuicao-segredo: exemplo de HOST_TOKEN)

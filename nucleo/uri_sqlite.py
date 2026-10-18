@@ -2,8 +2,9 @@
 
 Camada 2. Num URI `file:`, o `#` e o `?` fecham o caminho e o `%` abre uma
 sequência de escape: sem escrever o caminho, uma pasta como `loja #1` fazia o
-SQLite abrir outro ficheiro. É o mesmo escape que o nucleo/registo.py aplica
-nos seus URI (`quote(..., safe='/:')`).
+SQLite abrir outro ficheiro. É o único sítio que escreve o URI só de leitura:
+o nucleo/registo.py, o nucleo/livro.py, o nucleo/livro_comandos.py e o
+descoberta/registo.py usam-no (`quote(..., safe='/:')`).
 
 Existe como módulo à parte para o descoberta/ o poder usar sem importar
 `urllib` -- a guarda de test_descoberta.py proíbe esse import em todo o

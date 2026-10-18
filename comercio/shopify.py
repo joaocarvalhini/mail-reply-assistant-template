@@ -3,10 +3,67 @@
 Camada 3. Isto e o correio/ são irmãos: nenhum importa o outro. O que sai
 daqui para o núcleo é o resultado da resolução de identidade, nunca a
 encomenda em bruto -- ver Correspondencia.pode_revelar.
+
+Duas formas de obter o access token (MRA-08)
+--------------------------------------------
+A forma é decidida UMA vez, em nucleo/config.py (carregar_config), pelo que o
+env da loja tem, e chega aqui em `cfg.credencial_shopify`:
+
+- `client_credentials` -- a loja tem SHOPIFY_CLIENT_SECRET (e SHOPIFY_CLIENT_ID)
+  no env, e o token pede-se à Shopify com o client credentials grant. Só serve
+  quando a app e a loja são da mesma organização: a Tripat3s. É o que sempre
+  existiu, e nada nele mudou.
+- `control_plane` -- o env NÃO tem SHOPIFY_CLIENT_SECRET e tem AGENT_TOKEN e
+  AGENTE_URL válidos. O token pede-se ao control plane,
+  `GET {AGENTE_URL}/v1/credenciais` com `Authorization: Bearer <AGENT_TOKEN>`
+  da PRÓPRIA loja (a que corre; nunca vem do pedido), pelo canal partilhado
+  (nucleo/agente_http.py: HTTPS, sem redirects, redação). É o modo de qualquer
+  lojista novo, cuja app não é da organização do operador. O host nunca vê o
+  refresh token nem o client secret: o refresh é do control plane.
+
+Os dois juntos (SHOPIFY_CLIENT_SECRET com AGENT_TOKEN ou AGENTE_URL) são uma
+configuração ambígua e param o arranque -- ver a regra em nucleo/config.py.
+Um `cfg` sem `credencial_shopify` (os dublês, uma Config antiga) é o modo
+client credentials.
+
+No modo control plane:
+
+- A resposta é validada de forma fechada (`_credencial_do_agente`): um objeto
+  JSON só com a chave `shopify`, que tem exatamente `access_token` (texto
+  imprimível, não vazio) e `expires_at` (ISO 8601 em UTC, no futuro, ou null).
+  Qualquer outra chave -- um `refresh_token` incluído --, tipo ou corpo acima de
+  16 KiB é inválido. `{}` (a loja ainda não ligou a Shopify, ou tem de a
+  religar) é «sem credencial».
+- O token fica SÓ na memória desta instância: nunca em disco, ENV_FILE, estado,
+  ledger, log, mensagem de erro nem relatório. Reutiliza-se até faltarem menos
+  de `_MARGEM_TOKEN` (2 minutos) para o `expires_at`, e então pede-se outro; um
+  token com `expires_at` null reutiliza-se enquanto a instância viver.
+- Um 401 da Shopify a um token que vinha da memória descarta-o e pede UM novo
+  ao control plane, repetindo UMA vez o pedido (`_enviar_graphql`). Um 401 a um
+  token acabado de pedir não renova nada, e o segundo 401 levanta como sempre.
+- Falhas, fail-closed e sem laços: o control plane em baixo (rede, timeout, 5xx,
+  429, qualquer estado que não seja 200), sem credencial -> ErroCredencial com
+  motivo `credencial_indisponivel`; 401/403 do plano de agente (o AGENT_TOKEN
+  não serve) -> `credencial_recusada`; resposta fora da forma ->
+  `credencial_invalida`. A mensagem é o código fixo e, no máximo, «HTTP n» ou
+  «rede»: nunca o token nem o corpo. A falha fica lembrada nesta instância --
+  que é uma invocação --, e as consultas seguintes falham sem novo pedido: sem
+  isto uma passagem com N emails martelava o control plane N vezes.
+- ErroCredencial é um ErroShopify, e por isso a passagem trata-o exatamente como
+  uma Shopify em baixo (passagem.py: escala sem dados, `erro_na_consulta`, log
+  `erro-shopify`). Não se mudou essa política.
+
+Divergência com a arquitetura: BETA-ARCHITECTURE §3.13 diz que, com o control
+plane indisponível, a passagem é saltada e reporta `credencial_indisponivel`.
+Aqui NÃO é saltada: segue a política de Shopify indisponível, por instrução da
+MRA-08. O motivo `credencial_indisponivel` aparece no log `erro-shopify`. Quem
+decidir saltar a passagem muda a passagem, não este módulo.
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import re
 import time
 from collections.abc import Callable
@@ -17,6 +74,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from nucleo import agente_http
+from nucleo.config import CREDENCIAL_SHOPIFY_AGENTE, CREDENCIAL_SHOPIFY_LOCAL
 from nucleo.http import _com_retentativa
 from nucleo.texto import log
 
@@ -296,6 +355,71 @@ class ErroShopify(RuntimeError):
         super().__init__(f"Shopify {detalhe}"[:220])
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Credencial entregue pelo control plane (modo `control_plane`, MRA-08)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_ROTA_CREDENCIAIS = "/v1/credenciais"
+
+# Quanto falta para o expires_at a partir de quando o token já não se reutiliza.
+# Decisão local desta tarefa (o orquestrador regista-a): o control plane só
+# renova a 5 minutos do fim e entrega sempre com mais de 1 minuto de vida, por
+# isso 2 minutos chegam para uma consulta com retentativas acabar antes de o
+# token expirar, e não obrigam a pedir outro a cada consulta. Um token entregue
+# já dentro da margem usa-se nesse pedido e não é reutilizado.
+_MARGEM_TOKEN = timedelta(minutes=2)
+
+# O contrato diz que a resposta tem duas chaves e um token: 16 KiB é muito mais
+# do que isso e muito menos do que um corpo que alguém queira empurrar.
+_LIMITE_CREDENCIAL = 16 * 1024
+
+# Texto imprimível de ASCII, sem espaços: a forma de qualquer access token da
+# Shopify. Vai para um header HTTP, e um header com quebras de linha ou
+# caracteres de controlo é um pedido forjado.
+# Só caracteres que nunca mudam ao serem escritos num JSON (sem aspas, barras
+# invertidas nem controlo): se a Shopify refletir o token no corpo de um erro, a
+# redação por substituição encontra-o tal como está.
+_TOKEN_SHOPIFY = re.compile(r"[A-Za-z0-9_.~-]{1,1024}")
+
+
+def _agora() -> datetime:
+    """O relógio, numa costura para os testes: a margem do token depende dele."""
+    return datetime.now(timezone.utc)
+
+
+class _CanalCredencial(agente_http.CanalAgente):
+    """O canal do plano de agente com um timeout curto: a credencial é pedida
+    no caminho de uma consulta a um cliente, e um control plane que não
+    responde não pode segurá-la os 30 s do canal geral."""
+
+    TIMEOUT = 10.0
+
+
+class ErroCredencial(ErroShopify):
+    """Não foi possível obter o token Shopify do control plane.
+
+    `motivo` é um código fixo -- ninguém lê o texto à procura dele:
+      credencial_indisponivel  o control plane não respondeu, respondeu com um
+                               estado que não é 200, ou não tem credencial
+                               (`{}`: a loja ainda não ligou a Shopify, ou tem
+                               de a religar);
+      credencial_recusada      401/403: o AGENT_TOKEN desta loja não serve;
+      credencial_invalida      200 com uma resposta fora da forma do contrato.
+    A mensagem é o motivo e, no máximo, um detalhe fixo («HTTP 503», «rede»):
+    nunca o token, nem o AGENT_TOKEN, nem o corpo da resposta.
+    """
+
+    INDISPONIVEL = "credencial_indisponivel"
+    RECUSADA = "credencial_recusada"
+    INVALIDA = "credencial_invalida"
+
+    def __init__(self, motivo: str, detalhe: str = "") -> None:
+        if motivo not in (self.INDISPONIVEL, self.RECUSADA, self.INVALIDA):
+            raise ValueError("motivo de credencial desconhecido")
+        self.motivo = motivo
+        super().__init__(f"{motivo} ({detalhe})" if detalhe else motivo)
+
+
 def _termo(valor: str) -> str:
     """Um valor para a sintaxe de pesquisa da Shopify.
 
@@ -353,20 +477,32 @@ def _inteiro(valor: object) -> int | None:
         return None
 
 
+# Até 40 caracteres: os códigos reais têm menos de 25, e um AGENT_TOKEN (43
+# caracteres) nunca cabe na forma.
+_CODIGO_GRAPHQL = re.compile(r"[A-Z][A-Z0-9_]{0,39}")
+
+
 def _codigos_de_erro(erros: object) -> tuple[str, ...]:
     if not isinstance(erros, list):
         return ()
-    return tuple(
+    # Os códigos entram no objeto de erro (e daí no log): só os que têm a forma de
+    # um código GraphQL (THROTTLED, ACCESS_DENIED...). Texto livre, onde a Shopify
+    # pudesse refletir um segredo, não passa.
+    codigos = (
         str(_objeto(_objeto(e).get("extensions")).get("code"))
         for e in erros if _objeto(_objeto(e).get("extensions")).get("code")
     )
+    return tuple(c for c in codigos if _CODIGO_GRAPHQL.fullmatch(c))
 
 
-def _descrever_erros(erros: object) -> str:
+def _descrever_erros(erros: object,
+                     redigir: Callable[[str], str] = lambda texto: texto) -> str:
+    """O texto dos `errors` de topo, cortado a 200. `redigir` aplica-se ANTES do
+    corte: cortar primeiro podia deixar meio token fora do alcance da redação."""
     if isinstance(erros, list):
         partes = [str(_objeto(e).get("message") or e) for e in erros]
-        return "; ".join(partes)[:200]
-    return str(erros)[:200]
+        return redigir("; ".join(partes))[:200]
+    return redigir(str(erros))[:200]
 
 
 def _analisar(valor: object) -> datetime | None:
@@ -554,13 +690,45 @@ def _encomenda_de(no: object, zona: ZoneInfo | None,
     }
 
 
-class Shopify:
-    """Client credentials grant: só funciona porque a app e a loja pertencem à
-    mesma organização Shopify. O token expira ao fim de 24h; pede-se um novo
-    sempre que a passagem precisa de consultar uma encomenda.
+def _redigindo_as_falhas(metodo):
+    """Modo control plane: o texto de um ErroShopify que sai de um método público
+    nunca leva um token que esta instância conheça. Há muitos sítios onde a
+    Shopify pode refletir um valor num campo que o código interpola numa
+    mensagem (um estado de expedição inesperado, um fuso, um erro de topo): em
+    vez de os redigir um a um, redige-se à saída. No outro modo não faz nada."""
+    @functools.wraps(metodo)
+    def envolvido(self, *args, **kwargs):
+        try:
+            return metodo(self, *args, **kwargs)
+        except ErroShopify as exc:
+            if self._canal is not None:
+                exc.args = (self._sem_segredos(str(exc)),)
+                # A causa (um JSONDecodeError guarda o corpo inteiro em `doc`)
+                # e o contexto podem conter o token: não saem daqui.
+                exc.__cause__ = None
+                exc.__context__ = None
+                exc.__suppress_context__ = True
+            raise
+    return envolvido
 
-    As consultas vão para o GraphQL Admin API. O token continua a vir do
-    endpoint OAuth, que não é parte do Admin API.
+
+class Shopify:
+    """Dois modos de obter o access token, escolhidos pela configuração da loja
+    (`cfg.credencial_shopify`, decidido em nucleo/config.py -- ver aí a regra e
+    a docstring deste módulo para o desenho completo):
+
+    - `client_credentials` (a Tripat3s): client credentials grant. Só funciona
+      porque a app e a loja pertencem à mesma organização Shopify. O token
+      expira ao fim de 24h; pede-se um novo sempre que a passagem precisa de
+      consultar uma encomenda.
+    - `control_plane` (qualquer lojista novo): o token pede-se a
+      GET /v1/credenciais com o AGENT_TOKEN desta loja, vive só em memória,
+      reutiliza-se até 2 minutos antes do expires_at, e uma falha é um
+      ErroCredencial (um ErroShopify) fixo, sem token nem corpo.
+
+    As consultas vão para o GraphQL Admin API, iguais nos dois modos. O token
+    vem do endpoint OAuth (client credentials, que não é parte do Admin API) ou
+    do control plane.
     """
 
     def __init__(self, cfg: Config) -> None:
@@ -569,12 +737,34 @@ class Shopify:
         self.http = httpx.Client(timeout=15.0)
         self._cfg = cfg
         self._token: str | None = None
+        # Os dublês e as Configs anteriores à MRA-08 não têm o campo: são o
+        # modo que já existia.
+        modo = getattr(cfg, "credencial_shopify", CREDENCIAL_SHOPIFY_LOCAL)
+        self._canal: agente_http.CanalAgente | None
+        if modo == CREDENCIAL_SHOPIFY_AGENTE:
+            # Criado aqui e sem rede, para os testes poderem injetar o
+            # transporte. O AGENT_TOKEN vai para o header do canal e não é
+            # guardado em mais nenhum atributo deste objeto.
+            self._canal = _CanalCredencial(cfg.agente_url, cfg.agent_token)
+        elif modo == CREDENCIAL_SHOPIFY_LOCAL:
+            self._canal = None
+        else:
+            raise ValueError("credencial_shopify desconhecida")
+        # Modo control plane: os tokens que o control plane já entregou a esta
+        # instância (ver _sem_segredos). Só em memória.
+        self._tokens_vistos: set[str] = set()
+        # Só no modo control plane: quando o token acaba (None = não expira) e
+        # o motivo da primeira falha de credencial desta instância.
+        self._expira: datetime | None = None
+        self._falha_credencial: str | None = None
         # `extensions.cost` da última resposta: custo pedido e gasto, e o
         # estado do balde. Só diagnóstico -- nada decide a partir daqui.
         self.ultimo_custo: dict = {}
         self._zona: ZoneInfo | None = None
 
     def _obter_token(self) -> str:
+        if self._canal is not None:
+            return self._token_do_agente()
         if self._token:
             return self._token
         r = self.http.post(
@@ -590,6 +780,101 @@ class Shopify:
         self._token = r.json()["access_token"]
         return self._token
 
+    def _token_utilizavel(self) -> bool:
+        """Modo control plane: há um token em memória e ainda faltam mais de
+        `_MARGEM_TOKEN` para ele acabar (ou não acaba)."""
+        if not self._token:
+            return False
+        return self._expira is None or _agora() < self._expira - _MARGEM_TOKEN
+
+    def _descartar_token(self) -> None:
+        # O token descartado continua a poder aparecer no corpo de uma resposta
+        # de erro (a Shopify devolve-o num 401): fica em `_tokens_vistos` só para
+        # a redação das mensagens, em memória, até ao fim da instância.
+        self._token = None
+        self._expira = None
+
+    def _token_do_agente(self) -> str:
+        """Modo control plane: o token em memória, ou um novo do control plane.
+
+        Depois de uma falha esta instância não volta a perguntar: relança o
+        mesmo motivo sem rede. A instância vive uma invocação, e a passagem
+        consulta a Shopify uma vez por email -- sem esta memória, um control
+        plane em baixo era martelado em cada um.
+        """
+        if self._falha_credencial:
+            raise ErroCredencial(self._falha_credencial)
+        if self._token_utilizavel():
+            return self._token  # type: ignore[return-value]
+        self._descartar_token()
+        try:
+            self._token, self._expira = self._credencial_do_agente()
+        except ErroCredencial as exc:
+            self._falha_credencial = exc.motivo
+            raise
+        self._tokens_vistos.add(self._token)
+        return self._token
+
+    def _credencial_do_agente(self) -> tuple[str, datetime | None]:
+        """GET /v1/credenciais, validado de forma fechada: (access_token,
+        expires_at). Tudo o que não seja exatamente o contrato é um
+        ErroCredencial, e nenhum corpo nem token sobe na mensagem."""
+        assert self._canal is not None
+        try:
+            r = self._canal.get(_ROTA_CREDENCIAIS)
+        except agente_http.ErroTransporte:
+            raise ErroCredencial(ErroCredencial.INDISPONIVEL, "rede") from None
+        if r.status_code in (401, 403):
+            raise ErroCredencial(ErroCredencial.RECUSADA, f"HTTP {r.status_code}")
+        if r.status_code != 200:
+            raise ErroCredencial(ErroCredencial.INDISPONIVEL, f"HTTP {r.status_code}")
+
+        invalida = ErroCredencial(ErroCredencial.INVALIDA)
+        declarado = r.headers.get("content-length", "")
+        # Um Content-Length só de dígitos mas gigante: não se converte (o int()
+        # de milhares de dígitos levanta ValueError); mais de 12 dígitos passa
+        # sempre do limite.
+        if ((declarado.isascii() and declarado.isdigit()
+                and (len(declarado) > 12 or int(declarado) > _LIMITE_CREDENCIAL))
+                or len(r.content) > _LIMITE_CREDENCIAL):
+            raise invalida
+        try:
+            corpo = json.loads(r.content)
+        except (ValueError, RecursionError):  # inclui UnicodeDecodeError
+            raise invalida from None
+        if not isinstance(corpo, dict) or not set(corpo) <= {"shopify"}:
+            raise invalida
+        if not corpo:
+            # `{}`: a loja não ligou a Shopify, ou tem de a religar.
+            raise ErroCredencial(ErroCredencial.INDISPONIVEL, "sem credencial")
+        credencial = corpo["shopify"]
+        if (not isinstance(credencial, dict)
+                or set(credencial) != {"access_token", "expires_at"}):
+            raise invalida
+        token, expira = credencial["access_token"], credencial["expires_at"]
+        if not isinstance(token, str) or not _TOKEN_SHOPIFY.fullmatch(token):
+            raise invalida
+        if expira is not None:
+            instante = _instante(expira)
+            if (instante is None or instante.utcoffset() != timedelta(0)
+                    or instante <= _agora()):
+                raise invalida
+            expira = instante
+        return token, expira
+
+    def _sem_segredos(self, texto: str) -> str:
+        """Texto da Shopify para uma mensagem de erro. No modo control plane
+        sem o access token (que a Shopify pode devolver no corpo de um 401) e
+        sem nada com a forma de um token; no outro modo, tal como veio."""
+        if self._canal is None:
+            return texto
+        # TODOS os tokens que esta instância já recebeu, o atual e os
+        # descartados (o mais comprido primeiro, para um token que contém outro
+        # não deixar uma ponta por redigir).
+        for token in sorted(self._tokens_vistos, key=len, reverse=True):
+            texto = texto.replace(token, "[redigido]")
+        return agente_http.redigir(texto)
+
     @staticmethod
     def _espera_throttle(custo: object) -> float:
         """Quanto esperar por pontos, segundo o balde; 1s sem esses dados (o
@@ -602,6 +887,42 @@ class Shopify:
         except (KeyError, TypeError, ValueError, ZeroDivisionError):
             espera = 1.0
         return min(max(espera, 1.0), _ESPERA_MAXIMA)
+
+    def _enviar_graphql(self, consulta: str, variaveis: dict) -> httpx.Response:
+        """O POST do documento, com as retentativas de 429/5xx.
+
+        Modo control plane: um 401 da Shopify a um token que vinha da memória
+        quer dizer que ele deixou de valer (revogado, ou rodado pelo refresh do
+        control plane) -- descarta-se e repete-se UMA vez, o que pede um novo.
+        Um token acabado de pedir não se renova: o 401 é dele e sobe. Nunca há
+        um terceiro pedido. No outro modo é exatamente a chamada de sempre.
+        """
+        def pedir() -> httpx.Response:
+            if self._canal is not None:
+                # Modo control plane: o token escolhe-se UMA vez, antes das
+                # retentativas de 429/5xx. Dentro delas, um token a atravessar a
+                # margem de expiração voltava a perguntar ao control plane em
+                # cada tentativa, e um 401 de um token acabado de pedir passava
+                # por «da memória».
+                token = self._obter_token()
+                return _com_retentativa(lambda: self.http.post(
+                    self._endpoint,
+                    headers={"X-Shopify-Access-Token": token},
+                    json={"query": consulta, "variables": variaveis},
+                ))
+            return _com_retentativa(lambda: self.http.post(
+                self._endpoint,
+                headers={"X-Shopify-Access-Token": self._obter_token()},
+                json={"query": consulta, "variables": variaveis},
+            ))
+
+        da_memoria = self._canal is not None and self._token_utilizavel()
+        r = pedir()
+        if r.status_code == 401 and da_memoria:
+            self._descartar_token()
+            log("shopify-token-recusado")
+            r = pedir()
+        return r
 
     def _graphql(self, consulta: str, variaveis: dict) -> dict:
         """Um documento GraphQL, e o `data` da resposta.
@@ -616,14 +937,11 @@ class Shopify:
         de esperar o que o balde disser.
         """
         for tentativa in range(1, _TENTATIVAS_THROTTLE + 1):
-            r = _com_retentativa(lambda: self.http.post(
-                self._endpoint,
-                headers={"X-Shopify-Access-Token": self._obter_token()},
-                json={"query": consulta, "variables": variaveis},
-            ))
+            r = self._enviar_graphql(consulta, variaveis)
             if not 200 <= r.status_code < 300:
-                raise ErroShopify(f"graphql {r.status_code}: {r.text[:200]}",
-                                  estado=r.status_code)
+                raise ErroShopify(
+                    f"graphql {r.status_code}: {self._sem_segredos(r.text)[:200]}",
+                    estado=r.status_code)
             try:
                 corpo = r.json()
             except ValueError as exc:
@@ -637,11 +955,16 @@ class Shopify:
 
             erros = corpo.get("errors")
             if erros:
-                codigos = _codigos_de_erro(erros)
+                # E nenhum que seja, ou contenha, um token conhecido desta instância
+                # (um access token em maiúsculas teria a forma de um código).
+                codigos = tuple(c for c in _codigos_de_erro(erros)
+                                if self._sem_segredos(c) == c)
                 if "THROTTLED" in codigos and tentativa < _TENTATIVAS_THROTTLE:
                     time.sleep(self._espera_throttle(custo))
                     continue
-                raise ErroShopify(f"graphql: {_descrever_erros(erros)}", codigos=codigos)
+                raise ErroShopify(
+                    f"graphql: {_descrever_erros(erros, self._sem_segredos)}",
+                    codigos=codigos)
 
             dados = corpo.get("data")
             if not isinstance(dados, dict):
@@ -663,7 +986,7 @@ class Shopify:
             self._zona = ZoneInfo(nome)
         except (ErroShopify, ZoneInfoNotFoundError, ValueError, OSError) as exc:
             log("shopify-fuso-indisponivel", motivo=type(exc).__name__,
-                erro=str(exc)[:120])
+                erro=self._sem_segredos(str(exc))[:120])
             return None
         return self._zona
 
@@ -764,6 +1087,7 @@ class Shopify:
             f"orders: pesquisa por {tipo} truncada ao fim de {_PAGINAS_MAX} páginas"
         )
 
+    @_redigindo_as_falhas
     def por_numero(self, numero: str) -> list[dict]:
         nome = f"#{numero}"
         return self._procurar(
@@ -771,6 +1095,7 @@ class Shopify:
             _MAXIMO_POR_NUMERO,
         )
 
+    @_redigindo_as_falhas
     def por_email(self, email: str) -> list[dict]:
         return self._procurar(
             "email", f"email:{_termo(email)}",
@@ -778,6 +1103,7 @@ class Shopify:
             _MAXIMO_POR_EMAIL,
         )
 
+    @_redigindo_as_falhas
     def encomenda(self, numero: str, email_remetente: str) -> dict | None:
         """Compatibilidade: número mais email exato. Ver resolver_encomenda()."""
         for enc in self.por_numero(numero):
@@ -801,6 +1127,7 @@ class Shopify:
         loja = self._cfg.shopify_store.partition(".")[0]
         return f"https://admin.shopify.com/store/{loja}/orders/{ident}"
 
+    @_redigindo_as_falhas
     def data_entrega(self, order_id: int, fulfillment_id: int) -> str | None:
         """Data real de entrega, a partir do `deliveredAt` da expedição -- o
         estado ("delivered") não tem data própria, e "created_at" é quando a
@@ -822,7 +1149,8 @@ class Shopify:
                 {"id": f"gid://shopify/Fulfillment/{int(fulfillment_id)}"},
             )
         except ErroShopify as exc:
-            log("erro-data-entrega", encomenda=order_id, erro=str(exc))
+            log("erro-data-entrega", encomenda=order_id,
+                erro=self._sem_segredos(str(exc)))
             return None
         expedicao = _objeto(dados.get("fulfillment"))
         if _id_shopify(_objeto(expedicao.get("order")).get("legacyResourceId")) != int(order_id):
@@ -1028,8 +1356,10 @@ def resumir_encomenda(encomenda: dict, shopify: "Shopify | None" = None,
                 # Não ter a data de entrega não deve impedir o resto do
                 # resumo: a encomenda continua a ser mostrada, só sem essa
                 # linha -- o prompt já instrui a não adivinhar quando falta.
-                log("erro-data-entrega", encomenda=encomenda.get("name", "?"),
-                    erro=f"{type(exc).__name__}: {exc}")
+                sem_segredos = getattr(shopify, "_sem_segredos", str)
+                log("erro-data-entrega",
+                    encomenda=sem_segredos(str(encomenda.get("name", "?"))),
+                    erro=sem_segredos(f"{type(exc).__name__}: {exc}"))
                 data = None
             if data:
                 linhas.append(f"Entregue em: {data}")

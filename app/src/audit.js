@@ -17,12 +17,17 @@ const MARCAS = '?, ?, ?, ?, ?, ?, ?, ?';
 // entrega (job + revogação + token novo), em vez de correr depois do commit,
 // onde uma falha de telemetria transformaria uma entrega bem sucedida num 500
 // que faria o host perder a credencial.
+//
+// `id` (opcional) fixa a chave primária da linha: é a primitiva do registo
+// idempotente — um segundo INSERT com o mesmo id viola a PK e o batch inteiro
+// faz rollback. Por omissão é um UUID novo.
 export function registoStatement(db, {
+  id = crypto.randomUUID(),
   storeId = null, ator, acao, alvo = null, antes = null, depois = null, agora = new Date(),
   guarda = null, guardaArgs = [],
 }) {
   const valores = [
-    crypto.randomUUID(), storeId, ator, acao, alvo,
+    id, storeId, ator, acao, alvo,
     antes == null ? null : JSON.stringify(redigir(antes)),
     depois == null ? null : JSON.stringify(redigir(depois)),
     agora.toISOString(),

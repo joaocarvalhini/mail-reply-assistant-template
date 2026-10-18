@@ -14,8 +14,11 @@ from __future__ import annotations
 import argparse
 import base64
 import html
+import json
 import sqlite3
 import sys
+from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 
 from comercio import DUBLES as DUBLES_DE_COMERCIO, PLATAFORMAS, criar as criar_comercio
 from comercio.shopify import (
@@ -34,11 +37,14 @@ from nucleo.anexos import (
     nota_anexos_ignorados,
     selecionar_anexos_de_imagem,
 )
+from nucleo import credito
 from nucleo.config import Config, carregar_config
-from nucleo.modelo import RespostaIlegivel, decidir
+from nucleo.esquemas import ESQUEMA_NUCLEO
+from nucleo.modelo import MAX_TOKENS, RespostaIlegivel, decidir
 from nucleo.pausa import sair_se_pausada
 from nucleo.prompt import construir_prompt
 from nucleo.registo import (
+    CHAVE_CREDITO_SEGUIDAS,
     abrir_db,
     batimento,
     compromissos_do_fio,
@@ -46,6 +52,7 @@ from nucleo.registo import (
     cursor_seguro,
     gravar_batimento,
     gravar_compromisso,
+    gravar_credito_retido,
     gravar_cursor,
     gravar_meta,
     gravar_rascunho_id,
@@ -117,9 +124,185 @@ def confirmar_costuras(cfg: Config) -> None:
             )
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# O crédito de IA na passagem (BR-03c)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Só existe com `cfg.credito_ia`. O fluxo, por email que chega ao modelo:
+#
+#     estimar o teto -> reservar -> UMA chamada -> liquidar (com o consumo) | libertar
+#
+# Sem o modo, nada disto corre e processar() é o que era. O desenho completo, a
+# estimativa e as decisões normativas estão em nucleo/credito.py.
+
+
+def _agora_utc() -> datetime:
+    """O relógio da passagem para o crédito. Função de módulo, e não um
+    `datetime.now` solto, para os testes o substituírem."""
+    return datetime.now(timezone.utc)
+
+
+class _ContaDoCredito:
+    """O que a passagem viu do crédito: quantas reservas obteve e os códigos
+    dos motivos por que reteve emails. Preenchida por processar(); lida por
+    _passagem() para o estado, o batimento e a meta. Só códigos, nunca valores."""
+
+    def __init__(self) -> None:
+        self.reservas = 0
+        self.motivos: list[str] = []
+
+
+class _UmaChamada:
+    """Embrulha o cliente do modelo para uma reserva cobrir UMA chamada.
+
+    A reserva é do teto de uma chamada: uma segunda `responder()` levantaria
+    RuntimeError em vez de gastar sem cobertura. Regista se a chamada saiu
+    (`chamou`) e o que o fornecedor reportou (`gasto`, None até a chamada
+    devolver) -- é o que decide, numa falha, se a reserva se liberta ou se
+    liquida. Só decidir() a usa.
+    """
+
+    def __init__(self, cliente: object) -> None:
+        self._cliente = cliente
+        self.chamou = False
+        self.gasto: dict | None = None
+
+    def responder(self, **kwargs: object) -> tuple[str, dict]:
+        if self.chamou:
+            raise RuntimeError("uma reserva cobre uma só chamada ao modelo")
+        self.chamou = True
+        texto, gasto = self._cliente.responder(**kwargs)  # type: ignore[attr-defined]
+        self.gasto = dict(gasto)
+        return texto, gasto
+
+
+def _reservar(con: sqlite3.Connection, cfg: Config, textos: tuple[str, ...],
+              imagens: int, agora: datetime) -> tuple[credito.Reserva | None, str]:
+    """(reserva, "") ou (None, motivo). O teto vem de uma estimativa CONSERVADORA
+    da entrada (credito.tokens_entrada_maximos) e de MAX_TOKENS de saída. Uma
+    recusa e uma base que não responde são ambas «sem reserva»: o motivo é um
+    código (credito.MOTIVOS ou credito.MOTIVO_INDISPONIVEL), nunca um valor."""
+    try:
+        teto = credito.custo_maximo_micros(
+            cfg, credito.tokens_entrada_maximos(textos, imagens), MAX_TOKENS)
+        resultado = credito.reservar(con, teto, agora=agora)
+    except (credito.ErroCredito, ValueError) as exc:
+        log("erro-credito", fase="reservar", causa=type(exc).__name__)
+        return None, credito.MOTIVO_INDISPONIVEL
+    if isinstance(resultado, credito.Recusa):
+        return None, resultado.motivo
+    return resultado, ""
+
+
+def _uso_conhecido(uso: Mapping) -> bool:
+    """O fornecedor reportou algum token? Um `uso` todo a zero (ou vazio) é um
+    adaptador que não mediu: não se trata como «não custou nada»."""
+    return any(uso.get(k) for k in ("entrada", "saida", "cache_escrita", "cache_leitura"))
+
+
+def _fechar_reserva(con: sqlite3.Connection, cfg: Config, reserva: credito.Reserva,
+                    uso: Mapping, ferramenta: str, chamadas: int, fase: str) -> bool:
+    """Liquida a reserva e grava o consumo na mesma transação: pelo custo real
+    do `uso`, ou pelo TETO reservado se o `uso` não é conhecido (nunca se
+    subestima). False, registado no log, se a cópia local não deixou fechar:
+    a reserva fica em voo e a recuperação das órfãs fecha-a pelo teto."""
+    try:
+        real = (credito.custo_real_micros(cfg.fornecedor_ia, cfg.modelo, dict(uso))
+                if _uso_conhecido(uso) else None)
+        if real is None:
+            credito.liquidar_pelo_teto(con, reserva, ferramenta=ferramenta, cfg=cfg,
+                                       chamadas=chamadas)
+        else:
+            credito.liquidar_com_consumo(con, reserva, real, ferramenta=ferramenta,
+                                         cfg=cfg, uso=uso, chamadas=chamadas)
+    except (credito.ErroCredito, ValueError) as exc:
+        # ValueError: um `uso` que o adaptador devolveu fora do contrato. A
+        # chamada já foi paga e a decisão não se deita fora por isso.
+        log("erro-credito", fase=fase, causa=type(exc).__name__)
+        return False
+    return True
+
+
+_NOMES_SEM_ENVIO = frozenset({
+    "ConnectError", "ConnectTimeout", "ConnectionRefusedError", "gaierror",
+    "NameResolutionError", "InvalidURL", "UnsupportedProtocol",
+})
+
+
+def _certamente_sem_gasto(exc: BaseException) -> bool:
+    """A falha prova que o fornecedor nunca processou o pedido? Só então a
+    reserva se liberta. Prova-o: a resposta HTTP de erro do próprio fornecedor
+    (`status_code` inteiro: a API respondeu a recusar), ou uma falha de ligação
+    ANTES de haver ligação (recusada, DNS, URL inválido), na própria exceção ou
+    na cadeia de causas. Todo o resto depois de a chamada sair -- timeout,
+    ligação cortada, erro de leitura, exceção desconhecida -- é gasto
+    desconhecido e cobra-se o teto: nunca se liberta crédito de uma chamada que
+    pode ter sido faturada."""
+    visto: set[int] = set()
+    atual: BaseException | None = exc
+    while atual is not None and id(atual) not in visto:
+        visto.add(id(atual))
+        if type(atual).__name__ in _NOMES_SEM_ENVIO:
+            return True
+        estado = getattr(atual, "status_code", None)
+        if isinstance(estado, int) and not isinstance(estado, bool) and estado >= 400:
+            return True
+        atual = atual.__cause__ or atual.__context__
+    return False
+
+
+def _fechar_reserva_apos_falha(con: sqlite3.Connection, cfg: Config,
+                               reserva: credito.Reserva, uma: _UmaChamada,
+                               exc: Exception) -> None:
+    """Uma falha técnica depois de reservar. Quatro casos, por esta ordem:
+
+    1. RespostaIlegivel: a chamada foi paga e o `uso` vem na exceção -> real.
+    2. A chamada devolveu (ou a exceção traz `.uso`) e algo falhou a seguir ->
+       real, ferramenta `email.falha-paga`.
+    3. TimeoutError dentro da chamada: pode ter sido faturada e o `uso` não se
+       sabe -> pelo TETO (`email.sem-uso`).
+    4. O resto (a chamada nem saiu, ou o fornecedor a recusou) -> nada foi
+       gasto: `libertar`.
+    """
+    uso_da_excecao = getattr(exc, "uso", None)
+    if isinstance(exc, RespostaIlegivel):
+        _fechar_reserva(con, cfg, reserva, exc.uso, credito.FERRAMENTA_ILEGIVEL,
+                        exc.uso.get("chamadas", 1), "ilegivel")
+    elif uma.gasto is not None or isinstance(uso_da_excecao, Mapping):
+        _fechar_reserva(con, cfg, reserva,
+                        uma.gasto if uma.gasto is not None else uso_da_excecao,
+                        credito.FERRAMENTA_FALHA_PAGA, 1, "falha-paga")
+    elif uma.chamou and not _certamente_sem_gasto(exc):
+        # O pedido pode ter chegado ao fornecedor e ser faturado (timeout, ligação
+        # cortada a meio, erro de leitura...): gasto desconhecido, pelo TETO.
+        _fechar_reserva(con, cfg, reserva, {}, credito.FERRAMENTA_SEM_USO, 1, "sem-uso")
+    else:
+        try:
+            credito.libertar(con, reserva)
+        except credito.ErroCredito as erro:
+            log("erro-credito", fase="libertar", causa=type(erro).__name__)
+
+
 def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
               con: sqlite3.Connection, cliente: object, prompt: str,
-              bloqueados: frozenset[str]) -> str:
+              bloqueados: frozenset[str], *,
+              relogio: Callable[[], datetime] | None = None,
+              conta: _ContaDoCredito | None = None) -> str:
+    """O caminho completo de um email, até à decisão gravada.
+
+    Com `cfg.credito_ia` (BR-03c), imediatamente antes da chamada ao modelo:
+    estima-se o teto e reserva-se. Sem reserva (sem lease, lease expirada, sem
+    orçamento, par não tarifável, base indisponível) NÃO há chamada: devolve
+    `sem-orcamento` antes de qualquer escrita -- sem linha em `processados`, sem
+    rascunho, sem marca -- e o cursor_seguro() recua para a passagem seguinte
+    voltar a ver o email. Com reserva, a chamada é uma só e fecha-se por
+    liquidar (consumo + reserva na mesma transação) ou libertar. dry_run e
+    regime não mudam nada disto: continua a gastar crédito.
+
+    `relogio` (só por palavra-chave) é o relógio do crédito, resolvido em tempo
+    de chamada; `conta` recebe o que a passagem precisa de saber do crédito.
+    Sem o modo ativo, nenhum dos dois é usado e processar() é o que era.
+    """
     if ja_processado(con, msg["message_id"]):
         return "repetido"
 
@@ -303,13 +486,45 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
             "pessoa. Categoria: DADOS_ENCOMENDA_EM_FALTA."
         )
 
+    reserva = None
+    uma: _UmaChamada | None = None
+    if cfg.credito_ia:
+        # Antes de qualquer chamada: nenhuma sai sem uma reserva que a cubra.
+        # O teto estima por EXCESSO tudo o que decidir() envia -- o prompt de
+        # sistema, o pedido montado a partir do email, do fio, das encomendas e
+        # dos compromissos, e o esquema --, mais as imagens a um teto fixo cada.
+        reserva, recusa = _reservar(
+            con, cfg,
+            (prompt, str(msg["nome"]), str(msg["de"]), str(msg["assunto"]),
+             str(msg["corpo"]), historico, dados_encomenda, aviso_identidade,
+             compromissos, nota_anexos, json.dumps(ESQUEMA_NUCLEO)),
+            len(imagens), (relogio or _agora_utc)())
+        if reserva is None:
+            # Sem reserva não há chamada, e o email NÃO se perde nem recebe uma
+            # resposta inventada: nada é escrito (nem `processados`, nem
+            # rascunho, nem marca) e o resultado faz o cursor_seguro() recuar.
+            # O motivo fica no log -- um código, nunca um valor.
+            log("credito-retido", email=msg["message_id"][:40], motivo=recusa)
+            if conta is not None:
+                conta.motivos.append(recusa)
+            return "sem-orcamento"
+        if conta is not None:
+            conta.reservas += 1
+        uma = _UmaChamada(cliente)
+
     try:
-        decisao = decidir(cliente, cfg, prompt, msg, dados_encomenda, historico,
-                          aviso_identidade, compromissos, tuple(imagens), nota_anexos)
+        decisao = decidir(cliente if uma is None else uma, cfg, prompt, msg,
+                          dados_encomenda, historico, aviso_identidade,
+                          compromissos, tuple(imagens), nota_anexos)
     except Exception as exc:
         # Uma falha técnica não é uma decisão. Fica por marcar para a passagem
         # seguinte tentar outra vez — nunca se perde um email por causa disto.
-        if isinstance(exc, RespostaIlegivel):
+        if reserva is not None:
+            # Com crédito, a reserva fecha-se (e o consumo pago grava-se, na
+            # mesma transação) em vez do registar_consumo antigo, que não
+            # leva a reserva_id e deixaria o gasto fora da lease.
+            _fechar_reserva_apos_falha(con, cfg, reserva, uma, exc)
+        elif isinstance(exc, RespostaIlegivel):
             # ... mas o que já foi pago fica gravado. A chamada saiu da conta e
             # a fatura é mensal e agregada: este custo não se recupera depois.
             #
@@ -327,6 +542,17 @@ def processar(msg: dict, cfg: Config, graph: Correio, shopify: Comercio,
             )
         log("erro-modelo", email=msg["message_id"][:40], erro=f"{type(exc).__name__}: {exc}")
         return "falhado"
+
+    if reserva is not None:
+        # O gasto real liquida a reserva e grava-se em `consumo` (reserva_id =
+        # lease_seq) numa só transação, ANTES de tudo o que escreve a decisão:
+        # se o processo morrer a seguir, o gasto já está medido e fechado. Se a
+        # cópia local não deixar fechar, a decisão paga NÃO se deita fora (seria
+        # pagar duas vezes pelo mesmo email): a reserva fica em voo e a
+        # recuperação das órfãs fecha-a pelo teto.
+        uso_da_decisao = decisao.get("_uso") or {}
+        _fechar_reserva(con, cfg, reserva, uso_da_decisao, credito.FERRAMENTA_DECISAO,
+                        uso_da_decisao.get("chamadas", 1), "liquidar")
 
     acao = decisao["acao"]
     motivo = decisao["motivo"]
@@ -563,6 +789,29 @@ def _batimento_seguro(con: sqlite3.Connection, estado: str, erro: str) -> None:
         log("erro-batimento", erro=f"{type(exc).__name__}: {exc}"[:200])
 
 
+def _estado_do_credito(con: sqlite3.Connection, conta: _ContaDoCredito,
+                       retidas: int) -> None:
+    """A falta de crédito persistente fica visível na meta (registo.credito_retido):
+
+    - houve retidas -> `credito-retidas-seguidas` +1, com o último motivo;
+    - houve pelo menos uma reserva e nenhuma retida -> volta a 0;
+    - nenhuma das duas (só triagem, caixa vazia) -> inalterado: não diz nada
+      sobre o crédito, e zerar escondia uma falta que continua.
+
+    Só códigos, nunca valores. Nunca derruba a passagem.
+    """
+    try:
+        if retidas:
+            antes = ler_meta(con, CHAVE_CREDITO_SEGUIDAS, "0")
+            gravar_credito_retido(
+                con, retidas, (int(antes) if antes.isdigit() else 0) + 1,
+                conta.motivos[-1] if conta.motivos else "desconhecido")
+        elif conta.reservas:
+            gravar_credito_retido(con, 0, 0)
+    except sqlite3.Error as exc:
+        log("erro-credito", fase="estado", causa=type(exc).__name__)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Uma passagem pela caixa de apoio")
     grupo = parser.add_mutually_exclusive_group()
@@ -620,6 +869,17 @@ def _passagem(cfg: Config, con: sqlite3.Connection, args) -> int:
         gravar_batimento(con, "arranque")
         return 0
 
+    if cfg.credito_ia:
+        # Uma reserva em voo de um processo que morreu entre reservar e
+        # liquidar fecha-se pelo teto (credito.recuperar_reservas_orfas). Nunca
+        # derruba a passagem: a base ocupada fica no log e tenta-se na seguinte.
+        try:
+            orfas = credito.recuperar_reservas_orfas(con, cfg, _agora_utc())
+            if orfas:
+                log("credito-orfas", n=orfas)
+        except credito.ErroCredito as exc:
+            log("erro-credito", fase="orfas", causa=type(exc).__name__)
+
     try:
         # O construtor do MSAL faz descoberta do tenant, portanto uma
         # configuração errada falha aqui e não na primeira chamada.
@@ -646,8 +906,13 @@ def _passagem(cfg: Config, con: sqlite3.Connection, args) -> int:
 
     contagem: dict[str, int] = {}
     resultados: list[tuple[str, str]] = []
+    # Só com o crédito ativo processar() recebe a conta; sem ele a chamada é a
+    # de sempre.
+    conta = _ContaDoCredito()
+    extra = {"conta": conta} if cfg.credito_ia else {}
     for msg in mensagens:
-        resultado = processar(msg, cfg, graph, shopify, con, cliente, prompt, bloqueados)
+        resultado = processar(msg, cfg, graph, shopify, con, cliente, prompt,
+                              bloqueados, **extra)
         contagem[resultado] = contagem.get(resultado, 0) + 1
         resultados.append((msg["recebido"], resultado))
 
@@ -658,7 +923,9 @@ def _passagem(cfg: Config, con: sqlite3.Connection, args) -> int:
     seguro = cursor_seguro(cursor, resultados)
     if cursor_atual(con) > seguro:
         gravar_cursor(con, seguro)
-        log("cursor-recuado", para=seguro, falhadas=contagem.get("falhado", 0))
+        retidas_no_lote = contagem.get("sem-orcamento", 0)
+        log("cursor-recuado", para=seguro, falhadas=contagem.get("falhado", 0),
+            **({"retidas": retidas_no_lote} if retidas_no_lote else {}))
 
     log("passagem", vistos=len(mensagens), dry_run=cfg.dry_run, **contagem)
 
@@ -666,19 +933,32 @@ def _passagem(cfg: Config, con: sqlite3.Connection, args) -> int:
     # a 2 minutos, e o cursor não avançou). O que não pode passar em silêncio é
     # *nada* ser decidido, passagem após passagem.
     falhadas = contagem.get("falhado", 0)
+    # Retidas sem crédito de IA (BR-03c): NÃO são falhas do modelo -- o modelo
+    # nem foi chamado --, não contam para o alerta de «tudo falhou» e não
+    # zeram o contador de falhas. Mas não ficam em silêncio: estado do
+    # batimento, e a meta do crédito (ver _estado_do_credito).
+    retidas = contagem.get("sem-orcamento", 0)
     decidiu = any(contagem.get(k, 0) for k in
                   ("rascunhado", "rascunhado-parcial", "escalado"))
-    gravar_batimento(
-        con,
-        "falhas" if falhadas else "ok",
-        erro=(f"{falhadas} mensagem(ns) falharam no modelo" if falhadas else ""),
-        decidiu=decidiu,
-    )
+    if falhadas:
+        estado, erro = "falhas", f"{falhadas} mensagem(ns) falharam no modelo"
+    elif retidas:
+        estado = "usage_budget_exhausted"
+        erro = (f"{retidas} mensagem(ns) retidas sem crédito de IA: "
+                f"{conta.motivos[-1] if conta.motivos else 'desconhecido'}")
+    else:
+        estado, erro = "ok", ""
+    gravar_batimento(con, estado, erro=erro, decidiu=decidiu)
+    if cfg.credito_ia:
+        _estado_do_credito(con, conta, retidas)
 
     antes = ler_meta(con, "falhas_seguidas", "0")
     seguidas = falhas_seguidas(contagem, int(antes) if antes.isdigit() else 0)
     gravar_meta(con, "falhas_seguidas", str(seguidas))
-    if deve_alertar(seguidas):
+    # Uma passagem só com retidas não avalia o alerta: o contador ficou como
+    # estava (e se já estava em 3, deve_alertar(3) dispararia outra vez por uma
+    # avaria que não é do modelo).
+    if not (retidas and not falhadas) and deve_alertar(seguidas):
         sys.exit(
             f"ALERTA: {seguidas} passagens seguidas sem nenhuma decisão do "
             "modelo — tudo o que lhe chegou falhou. Causas mais prováveis: "

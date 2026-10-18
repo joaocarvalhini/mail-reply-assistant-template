@@ -60,7 +60,12 @@ MINUTOS_DE_FOLGA_NO_FUTURO = 5
 # minuto e estar a falhar em todas as passagens: "correu" e "correu bem" são
 # perguntas diferentes, e juntá-las num só campo era dar por saudável uma loja
 # que não responde a ninguém desde ontem.
-ESTADOS_MAUS = ("erro-graph", "erro-saida", "erro-inesperado", "falhas")
+#
+# `usage_budget_exhausted` (BR-03c): a passagem correu, mas deixou emails
+# retidos por falta de crédito de IA -- a loja não está a servir os clientes
+# dela, e a saúde fica degradada (§3.19) em vez de «ok».
+ESTADOS_MAUS = ("erro-graph", "erro-saida", "erro-inesperado", "falhas",
+                "usage_budget_exhausted")
 
 
 def _quando(valor: str) -> datetime | None:

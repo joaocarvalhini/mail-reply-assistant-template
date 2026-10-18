@@ -173,6 +173,21 @@ Na Shopify, preencha o `client_id` e o `application_url` em
 `lojas/a-nova-loja/shopify-app/shopify.app.toml`. O secret vai para o `.env` e
 nunca para lá.
 
+**Dois modos para a credencial da Shopify.** As `SHOPIFY_CLIENT_ID` e
+`SHOPIFY_CLIENT_SECRET` da tabela acima são o modo *client credentials*, que só
+funciona quando a app e a loja são da mesma organização Shopify — é o caso da
+Tripat3s. Uma loja nova, de um lojista que liga a Shopify dele, usa o modo
+*control plane*: o `.env` leva `AGENT_TOKEN` e `AGENTE_URL` (que o
+provisionador escreve) em vez do client id e do secret, e o runtime pede o
+access token a `GET {AGENTE_URL}/v1/credenciais`, só em memória. A regra é uma
+só, pelo que o `.env` tem: com `SHOPIFY_CLIENT_SECRET`, client credentials, e o
+`.env` não leva `AGENT_TOKEN` nem `AGENTE_URL`; sem ele, control plane, e
+`AGENT_TOKEN` e `AGENTE_URL` válidos são obrigatórios. Os dois juntos páram o
+arranque. O `SHOPIFY_STORE` é obrigatório nos dois modos. No modo control plane
+o token é reutilizado até 2 minutos antes de expirar, e um control plane
+indisponível faz a consulta à Shopify falhar com `credencial_indisponivel`
+(tratada como uma Shopify em baixo).
+
 ## 4 · A voz da loja
 
 `prompt/voz.md` é como esta loja escreve: a estrutura do email, a saudação e o
@@ -323,6 +338,108 @@ propósito: se juntassem, uma variável em falta no ficheiro de uma loja era
 silenciosamente preenchida pelo valor de outra, e a `SHOPIFY_STORE` de um
 cliente respondia pela do outro. Um `ENV_FILE` que aponte para um ficheiro que
 não existe pára o arranque, em vez de cair no partilhado.
+
+#### O crédito de IA (`CREDITO_IA`, BR-02)
+
+Uma loja da beta só gasta IA com crédito. O modo liga-se **só** com
+`CREDITO_IA=ativo` no env da loja, exatamente. Sem a chave, o sincronizador faz
+o que sempre fez (é o caso da Tripat3s: fica fora e como está). Qualquer outro
+valor (vazio, `1`, `sim`, `ATIVO`), ou `CREDITO_IA` junto de
+`SHOPIFY_CLIENT_SECRET`, é configuração inválida: o sincronizador sai com 2,
+sem pedidos, e a causa nomeia a regra sem o valor.
+
+No modo ativo, a `assistente.db` ganha (migração aditiva, em `abrir_db()`) a
+tabela `lease_local` — a **cópia** da lease emitida pelo control plane, com o
+que foi gasto e o que está em voo — e a coluna `consumo.reserva_id`, que liga
+cada chamada à lease (`lease_seq`) que a reservou; `NULL` nas linhas antigas e
+nas das ferramentas. A cópia nunca é a autoridade e reconstrói-se: o que se
+reporta calcula-se pelas linhas de `consumo` com esse `reserva_id`. O dinheiro
+é sempre em micros inteiros (`nucleo/credito.py`), arredondado por excesso.
+
+Em cada invocação, depois de tudo o resto, o sincronizador reporta a lease
+local se já é devida (`POST /v1/utilizacao`: expirou, está esgotada ou pede
+renovação) e pede uma nova (`GET /v1/lease`) se não há nenhuma viva — no máximo
+um de cada, sem laços. `404`/`409` no reporte fecham a lease como «não
+reportável» (o consumo fica) e não se repetem; rede e `5xx` reenviam o mesmo
+reporte na invocação seguinte. O bloqueio das chamadas de IA quando não há
+orçamento vive na passagem (BR-03c), descrito a seguir.
+
+#### O crédito de IA na passagem (BR-03c)
+
+Com `CREDITO_IA=ativo` (`Config.credito_ia`, decidido pela **mesma** regra do
+sincronizador, `credito.modo_credito`), a passagem — o único gasto autónomo de
+IA por email — não faz nenhuma chamada ao modelo sem uma reserva local que a
+cubra. Um `CREDITO_IA` ambíguo, ou junto de `SHOPIFY_CLIENT_SECRET`, pára o
+arranque de **qualquer** ferramenta que carregue a configuração, com a regra na
+mensagem e nunca o valor. Sem o modo, a passagem, o `decidir()` e o registo de
+consumo são exatamente os de antes (também na Tripat3s).
+
+O fluxo, por email que chega ao modelo:
+
+1. **Estimar** o teto: `tokens_entrada_maximos` conta um token por byte UTF-8
+   de tudo o que vai no pedido (prompt de sistema, email, fio, encomendas,
+   compromissos, esquema), mais uma margem fixa (4096) e 10 000 por imagem;
+   `MAX_TOKENS` de saída; `custo_maximo_micros`. A estimativa nunca subestima: o
+   teto fica tipicamente ~3x acima do custo real e a diferença volta à lease.
+   Uma base de conhecimento muito grande aproxima o teto de 0,6 USD; um teto
+   acima de qualquer lease possível retém tudo (ver abaixo).
+2. **Reservar** (`credito.reservar`, atómico). Só com uma `Reserva` há chamada, e
+   uma só: a reserva cobre exatamente uma.
+3. **Liquidar** com o custo real (`custo_real_micros` do `uso`): a reserva
+   fecha-se e a linha de `consumo` (`ferramenta=email.decisao`, `origem=email`,
+   `reserva_id=lease_seq`) grava-se **na mesma transação** — ou ficam as duas
+   coisas ou nenhuma. A folga volta à lease; um custo real acima do teto fica
+   registado e fecha o orçamento. A linha `email.decisao` não conta em
+   `consumo_de_email` (o custo da decisão já está em `processados`).
+4. **Falhas.** A chamada nem saiu, ou o fornecedor a recusou: `libertar`. Saiu e o
+   `uso` é conhecido (resposta ilegível, ou uma falha depois de a chamada
+   devolver): liquida-se pelo real (`email.resposta-ilegivel`,
+   `email.falha-paga`). `TimeoutError` dentro da chamada, ou um adaptador que não
+   reportou tokens: liquida-se pelo **teto** (`email.sem-uso`) — nunca se
+   subestima.
+5. **Órfãs.** Uma reserva em voo há mais de 10 minutos (`IDADE_RESERVA_ORFA`,
+   menor do que a margem de 15 min do reporte) é de um processo que morreu: a
+   passagem seguinte fecha-a **pelo teto** (`email.reserva-orfa`). Diverge do
+   texto da §3.19 («libertadas»): libertar uma reserva cuja chamada pode ter
+   saído subestimava o gasto. Com a loja pausada a recuperação não corre.
+
+**Sem orçamento** (sem lease, lease expirada, sem orçamento, par não tarifável,
+base indisponível): zero chamadas, e o email **não se perde nem recebe uma
+resposta inventada**. O resultado é `sem-orcamento`: sem linha em `processados`,
+sem rascunho, sem marca, e o `cursor_seguro()` recua como numa falha — a passagem
+seguinte, com lease nova (o sincronizador renova-a), processa-o uma só vez. O
+motivo (um código, nunca um valor) vai no log (`credito-retido`). Não é uma
+falha do modelo: não conta para o alerta de «tudo falhou». Fica visível: o estado
+do batimento passa a `usage_budget_exhausted` (a saúde do `situacao` fica
+`degradada`) e a meta guarda `credito-retidas`, `credito-retidas-seguidas`,
+`credito-ultimo-motivo` e `credito-retido-em`; uma passagem com reserva e sem
+retidas repõe os contadores. `dry_run` e `REGIME` não mudam nada: continua a
+gastar crédito.
+
+**Dívida explícita — o que este bloqueio NÃO cobre.** Só a passagem está sob
+reserva. As restantes operações chamam o modelo sem reserva, correm por
+operador (ou por timer) e gravam em `consumo` com `reserva_id` NULL: o gasto
+delas **não** é reportado à lease. «Billable por defeito» não está aplicado a
+elas.
+
+| Operação | Chama o modelo | Ferramenta em `consumo` | Corre |
+|---|---|---|---|
+| `aquecer.py` | sim, uma chamada de cache | `aquecer` | **timer `assistente-aquecer` (20 em 20 min), sem operador** |
+| `aprender.py --perguntar 3 --enviar` | sim (`classificar` e `perguntar`) | `aprender.classificar`, `aprender.perguntar` | **timer `assistente-perguntas` (diário, 19:00), sem operador** |
+| `eval.py` | sim | `eval` | operador |
+| `reprocessar.py` | sim | `reprocessar` | operador |
+| `medir_deriva.py` (modo que regenera) | sim | `medir_deriva` | operador (o `--fechar-ciclo` do timer `assistente-ciclo` não chama o modelo) |
+| `verificar.py`, `verificar_kb.py` | sim | `verificar`, `verificar_kb` | operador |
+| `criar_loja.py` (descoberta) | sim | `descoberta.extrair` | operador |
+
+**Atenção:** os dois timers a negrito gastam IA sozinhos numa loja com o modo
+ativo, sem reserva e sem reporte à lease. Antes de ligar o crédito numa loja
+real há que decidir se se desativam, se passam por reserva ou se o gasto é
+aceite.
+
+**Regra de ativação:** `CREDITO_IA` só se ativa em lojas reais **depois** desta
+validação completa (review independente e smoke). Esta alteração não o ativa em
+nenhum env.
 
 ### 9.2 · As unidades
 

@@ -155,6 +155,23 @@ export const trocarConvite = (token: string) =>
     body: JSON.stringify({ token }),
   });
 
+// O estado da integração Shopify como o servidor o deriva (MRA-07): nunca traz
+// tokens nem credenciais. `shop` só vem em `ligado` e `reconnect_required`.
+export type EstadoShopify = 'nao_ligado' | 'ligado' | 'desligado' | 'reconnect_required';
+
+export interface IntegracaoShopify {
+  estado: EstadoShopify;
+  shop?: string;
+  ligada_em?: string;
+}
+
+export interface Integracoes {
+  shopify: IntegracaoShopify;
+}
+
+export const lerIntegracoes = (storeId: string) =>
+  pedir<Integracoes>(`/api/lojas/${encodeURIComponent(storeId)}/integracoes`);
+
 export const lerWizardLoja = (storeId: string) =>
   pedir<Wizard>(`/api/lojas/${encodeURIComponent(storeId)}/wizard/loja`);
 

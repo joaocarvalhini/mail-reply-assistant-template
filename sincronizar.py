@@ -20,7 +20,13 @@ autenticada pelo AGENT_TOKEN desta loja:
    estiver já provado E existir executor replay-safe para o tipo;
 7. persiste a prova/desfecho ANTES do POST do resultado;
 8. `POST /v1/comandos/<id>/resultado` com `claim_nonce`; classifica a
-   resposta e fecha a entrega localmente.
+   resposta e fecha a entrega localmente;
+9. só no modo de crédito (`CREDITO_IA=ativo` no env da loja, BR-02), DEPOIS
+   de tudo o que está acima: reporta a lease local de crédito de IA
+   (`POST /v1/utilizacao`, `utilizacao/1`) quando expirou, está esgotada ou
+   há outra a pedir, e pede uma nova (`GET /v1/lease`) quando não há lease
+   local viva. No máximo um POST e um GET por invocação; sem o modo, esta
+   fase não existe e o sincronizador faz exatamente o que fazia.
 
 Uma entrega por invocação: o timer é o loop (como no provisionador). Nada
 aqui repete pedidos em ciclo — as únicas retentativas são as de 429/5xx do
@@ -67,11 +73,11 @@ import sqlite3
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from nucleo import agente_http, livro_comandos, pausa
+from nucleo import agente_http, credito, livro_comandos, pausa, registo
 from nucleo.agente_http import ErroTransporte, classificar, redigir
 from nucleo.config import ESTADO, ler_ambiente, pasta_de_estado, slug_valido
 from nucleo.texto import definir_loja, log, saida_utf8
@@ -91,6 +97,9 @@ class ConfigLoja:
     pasta_estado: Path
     base_url: str
     agent_token: str
+    # O modo de crédito de IA (BR-02): só True se o env da loja o declarar de
+    # forma inequívoca (credito.modo_credito). Por omissão a loja fica fora.
+    credito: bool = False
 
     def __repr__(self) -> str:  # o token nunca aparece num repr acidental
         return (f"ConfigLoja(slug={self.slug!r}, base_url={self.base_url!r}, "
@@ -152,6 +161,11 @@ def carregar_config_loja(
     base = agente_http.url_utilizavel(url)
     if base is None:
         return None, "AGENTE_URL fora da forma"
+    # Fail closed: uma declaração ambígua do crédito é configuração inválida,
+    # e a causa nomeia a regra, nunca o valor.
+    modo, causa_modo = credito.modo_credito(valores)
+    if modo is None:
+        return None, causa_modo
     pasta = ESTADO / slug
     if not pasta.is_dir():
         return None, "pasta de estado em falta — a loja não está provisionada"
@@ -162,7 +176,7 @@ def carregar_config_loja(
     except SystemExit:
         return None, "a marca de dono da pasta de estado não é desta loja"
     return ConfigLoja(slug=slug, raiz=raiz, pasta_estado=pasta,
-                      base_url=base, agent_token=token), ""
+                      base_url=base, agent_token=token, credito=modo), ""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -665,6 +679,165 @@ _SAIDAS = {"ok": 0, "transporte": 1, "local": 1, "transitoria": 1,
            "config": 2, "auth": 2}
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# A fase de crédito de IA (BR-02) — só no modo CREDITO_IA=ativo
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# A cópia local da lease nunca é a autoridade: o control plane é. Aqui só se
+# reporta o que o `consumo` mediu e se pede a lease seguinte. Nada se repete em
+# laço: no máximo um POST /v1/utilizacao e um GET /v1/lease por invocação, e o
+# timer é o retry. Nem valores, nem custos, nem tokens vão para os logs — só
+# eventos, o lease_seq, estados HTTP e motivos.
+
+
+def _agora() -> datetime:
+    """O relógio da fase de crédito (indireção para os testes o fixarem)."""
+    return datetime.now(timezone.utc)
+
+
+def reportar_lease(con: sqlite3.Connection, canal,  # noqa: ANN001
+                   agora: datetime) -> str:
+    """O reporte da lease local viva, se já é devido. Devolve "ok" | "auth" |
+    "config" | "transporte" | "local".
+
+    Idempotente: o valor a reportar é CONGELADO (`reportado_micros`) antes do
+    primeiro POST, por isso rede ou 5xx reenviam o MESMO corpo. 200 fecha a
+    lease; 404/409 passam-na a «não reportável» (o consumo medido fica) e
+    nunca se repetem.
+    """
+    lease = registo.lease_local_viva(con)
+    if lease is None or not credito.deve_reportar(lease, agora):
+        return "ok"
+    seq = lease["lease_seq"]
+    if lease["estado"] == "ativa":
+        montante = lease["montante_micros"]
+        no_teto: list[bool] = []
+
+        def para_micros(linhas: list) -> int:
+            medido = credito.medir_lease(linhas)
+            if medido is None or medido > montante:
+                no_teto.append(True)
+            return credito.a_reportar(medido, montante)
+
+        corte = credito.iso(agora - credito.MARGEM_EM_VOO)
+        if not registo.congelar_reporte(con, seq, corte, para_micros):
+            # Ainda há reservas em voo dentro da margem: espera-se.
+            log("sincronizar.credito_reporte_em_espera", lease=seq)
+            return "ok"
+        if no_teto:
+            log("sincronizar.credito_reporte_no_teto", lease=seq)
+        lease = registo.lease_local_viva(con)
+        if (lease is None or lease["lease_seq"] != seq
+                or lease["estado"] != "a_reportar"):
+            return "local"
+    micros = lease["reportado_micros"]
+    if micros is None:
+        # a_reportar sem valor congelado: a cópia está incoerente. Fail closed.
+        log("sincronizar.credito_reporte_sem_valor", lease=seq)
+        return "local"
+    try:
+        r = canal.post("/v1/utilizacao", credito.corpo_utilizacao(seq, micros))
+    except ErroTransporte as e:
+        log("sincronizar.transporte", onde="utilizacao", erro=redigir(e)[:200])
+        return "transporte"
+    if 200 <= r.status_code < 300:
+        try:
+            dados = r.json()
+        except ValueError:
+            dados = None
+        if r.status_code == 200 and credito.resposta_utilizacao_valida(dados):
+            registo.fechar_lease_local(con, seq, "reportada",
+                                       dados["estado"], credito.iso(agora))
+            log("sincronizar.credito_reportado", lease=seq, estado=dados["estado"])
+            return "ok"
+        # Sem confirmação inteligível não se fecha: o reenvio é idempotente.
+        log("sincronizar.credito_resposta_invalida", lease=seq,
+            status=r.status_code)
+        return "transporte"
+    if r.status_code in (404, 409):
+        motivo = ("lease-desconhecida" if r.status_code == 404
+                  else "reporte-recusado")
+        registo.fechar_lease_local(con, seq, "nao_reportavel", motivo,
+                                   credito.iso(agora))
+        log("sincronizar.credito_nao_reportavel", lease=seq,
+            status=r.status_code)
+        return "ok"
+    if r.status_code in (401, 403):
+        log("sincronizar.autenticacao", onde="utilizacao", status=r.status_code)
+        return "auth"
+    log("sincronizar.credito_reporte_recusado", lease=seq, status=r.status_code)
+    return "config" if 400 <= r.status_code < 500 else "transporte"
+
+
+def pedir_lease(con: sqlite3.Connection, canal,  # noqa: ANN001
+                agora: datetime) -> str:
+    """O GET /v1/lease, só quando não há lease local viva. Devolve "ok" |
+    "auth" | "config" | "transporte" | "local". Um único pedido."""
+    if registo.lease_local_viva(con) is not None:
+        return "ok"
+    try:
+        r = canal.get("/v1/lease")
+    except ErroTransporte as e:
+        log("sincronizar.transporte", onde="lease", erro=redigir(e)[:200])
+        return "transporte"
+    if r.status_code == 204:
+        log("sincronizar.credito_sem_credito")
+        return "ok"
+    if r.status_code in (401, 403):
+        log("sincronizar.autenticacao", onde="lease", status=r.status_code)
+        return "auth"
+    if r.status_code != 200:
+        log("sincronizar.credito_lease_recusada", status=r.status_code)
+        return "config" if 400 <= r.status_code < 500 else "transporte"
+    try:
+        dados = r.json()
+    except ValueError:
+        dados = None
+    try:
+        lease = credito.validar_lease(dados, agora)
+    except credito.LeaseInvalida as x:
+        # Recusada sem efeitos: nada se escreve com uma lease fora do contrato.
+        log("sincronizar.credito_lease_invalida", causa=x.causa)
+        return "local"
+    if not registo.guardar_lease_local(
+            con, lease["lease_seq"], lease["montante_micros"],
+            lease["moeda_comercial"], lease["expira_em"], credito.iso(agora)):
+        log("sincronizar.credito_lease_recusada_localmente",
+            lease=lease["lease_seq"])
+        return "local"
+    log("sincronizar.credito_lease", lease=lease["lease_seq"])
+    return "ok"
+
+
+def sincronizar_credito(cfg: ConfigLoja, canal) -> str:  # noqa: ANN001
+    """A fase de crédito: reporta e depois pede. Devolve o desfecho da fase.
+
+    Sem a base do assistente não há nada a reportar nem onde guardar uma
+    lease: não a cria (quem a cria é a passagem) e não pede nada.
+    """
+    caminho = cfg.pasta_estado / "assistente.db"
+    if not caminho.is_file():
+        log("sincronizar.credito_sem_base")
+        return "ok"
+    try:
+        con = registo.abrir_db(caminho)
+    except (sqlite3.Error, OSError, ValueError) as e:
+        log("sincronizar.credito_local_indisponivel", erro=type(e).__name__)
+        return "local"
+    try:
+        agora = _agora()
+        reporte = reportar_lease(con, canal, agora)
+        if reporte == "auth":
+            return reporte  # a credencial não serve: nada mais se pede
+        pedido = pedir_lease(con, canal, agora)
+        return max(reporte, pedido, key=_SAIDAS.__getitem__)
+    except (sqlite3.Error, OSError, ValueError, credito.ErroCredito) as e:
+        log("sincronizar.credito_local_indisponivel", erro=type(e).__name__)
+        return "local"
+    finally:
+        con.close()
+
+
 def _abrir_canal(cfg: ConfigLoja) -> agente_http.CanalAgente:
     """O canal partilhado com o AGENT_TOKEN desta loja (indireção para os
     testes injetarem um dublê)."""
@@ -730,7 +903,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         canal = _abrir_canal(cfg)
         try:
-            return _sincronizar(cfg, canal)
+            saida = _sincronizar(cfg, canal)
+            if cfg.credito and saida != 2:
+                # A fase de crédito corre DEPOIS de tudo o que já existia e
+                # nunca com auth/config falhados; no máximo 1 POST e 1 GET.
+                saida = max(saida, _SAIDAS[sincronizar_credito(cfg, canal)])
+            return saida
         finally:
             canal.fechar()
     finally:

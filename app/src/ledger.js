@@ -36,6 +36,12 @@
 //     tentativa antiga gravou o SETTLE e perdeu o RELEASE, o retry completa
 //     o RELEASE em falta em vez de deixar o remanescente reservado para
 //     sempre;
+//   - a exclusividade da lease (uma só viva) e o teto de leases por reportar
+//     são guardas opcionais do MESMO HAVING da emissão (exclusiva, maxAbertas):
+//     decididas na própria statement, sem janela ler-depois-escrever;
+//   - uma lease que expirou sem reporte fecha-se por SETTLE do total + RELEASE
+//     a 0 num db.batch() (fecharLeasePerdida), idempotente pelo mesmo índice
+//     único do SETTLE;
 //   - índices únicos parciais (uma RESERVE, um SETTLE e um RELEASE por
 //     lease) são o backstop: quem perde uma corrida falha por constraint e
 //     relê o estado final.
@@ -162,16 +168,48 @@ export async function saldo(db, storeId) {
 // passam as duas nem partilham lease_seq. Devolve o contrato que o runtime
 // recebe pelo canal do agente:
 // { lease_seq, montante_micros, moeda_comercial, expira_em }.
+//
+// Duas guardas OPCIONAIS, desligadas por omissão (o SQL e os binds são então
+// exatamente os de sempre), vivem no mesmo HAVING — logo na mesma statement:
+//   - `exclusiva: true`: a loja não tem nenhuma RESERVE por liquidar e ainda
+//     válida (expira_em > agora). É o que impede duas leases vivas sob pedidos
+//     concorrentes: a segunda emissão insere zero linhas;
+//   - `maxAbertas: n`: a loja tem menos de n RESERVE por liquidar (vivas ou
+//     expiradas sem reporte), para um runtime que nunca reporta não reservar
+//     todo o crédito.
+// «Por liquidar» = RESERVE sem SETTLE do mesmo lease_seq.
+const SEM_SETTLE = `NOT EXISTS (SELECT 1 FROM usage_ledger s
+          WHERE s.store_id = r.store_id AND s.tipo = 'SETTLE' AND s.lease_seq = r.lease_seq)`;
+
 export async function emitirLease(db, {
   storeId, montanteMicros, moedaComercial = MOEDA_COMERCIAL_BETA, expiraEm, ator, agora = new Date(),
+  exclusiva = false, maxAbertas = null,
 }) {
   validarMicros(montanteMicros);
   if (montanteMicros <= 0) throw new ErroHttp(400, 'Montante tem de ser positivo.');
   if (!moedaComercial) throw new ErroHttp(400, 'A lease exige a moeda comercial.');
+  if (maxAbertas !== null && (!Number.isSafeInteger(maxAbertas) || maxAbertas < 1)) {
+    throw new ErroHttp(400, 'maxAbertas inválido.');
+  }
   if (Date.parse(expiraEm) <= agora.getTime()) {
     throw new ErroHttp(400, 'A lease tem de expirar no futuro.');
   }
   const expiraIso = new Date(expiraEm).toISOString();
+  const agoraIso = agora.toISOString();
+  let guardasSql = '';
+  const guardasArgs = [];
+  if (exclusiva) {
+    guardasSql += `
+        AND NOT EXISTS (SELECT 1 FROM usage_ledger r
+          WHERE r.store_id = ? AND r.tipo = 'RESERVE' AND r.expira_em > ? AND ${SEM_SETTLE})`;
+    guardasArgs.push(storeId, agoraIso);
+  }
+  if (maxAbertas !== null) {
+    guardasSql += `
+        AND (SELECT COUNT(*) FROM usage_ledger r
+          WHERE r.store_id = ? AND r.tipo = 'RESERVE' AND ${SEM_SETTLE}) < ?`;
+    guardasArgs.push(storeId, maxAbertas);
+  }
   const inserida = await db.prepare(
     `INSERT INTO usage_ledger
        (store_id, seq, tipo, montante_micros, moeda_comercial, lease_seq, expira_em, ator, em)
@@ -193,13 +231,19 @@ export async function emitirLease(db, {
               WHEN tipo = 'RESERVE' THEN -montante_micros
               WHEN tipo = 'SETTLE' THEN montante_micros - COALESCE(custo_comercial_micros, 0)
               WHEN tipo = 'RELEASE' THEN montante_micros
-              ELSE 0 END), 0) >= ?
+              ELSE 0 END), 0) >= ?${guardasSql}
      RETURNING lease_seq`,
-  ).bind(storeId, montanteMicros, moedaComercial, expiraIso, ator, agora.toISOString(),
-    storeId, moedaComercial, montanteMicros).first();
+  ).bind(storeId, montanteMicros, moedaComercial, expiraIso, ator, agoraIso,
+    storeId, moedaComercial, montanteMicros, ...guardasArgs).first();
   if (!inserida) {
-    // Zero linhas: a guarda de moeda ou a de saldo reprovou. Uma leitura no
-    // caminho de erro distingue as duas mensagens (ambas 409).
+    // Zero linhas: uma guarda reprovou (exclusividade, leases abertas, moeda ou
+    // saldo). Uma leitura no caminho de erro distingue as mensagens (todas 409).
+    if (exclusiva && await leaseEmVigor(db, { storeId, agora })) {
+      throw new ErroHttp(409, 'Já existe uma lease em vigor.');
+    }
+    if (maxAbertas !== null && await leasesAbertas(db, storeId) >= maxAbertas) {
+      throw new ErroHttp(409, 'Há leases por reportar.');
+    }
     const atual = await saldo(db, storeId);
     if (atual.moeda_comercial !== null && atual.moeda_comercial !== moedaComercial) {
       throw new ErroHttp(409, 'A loja já opera noutra moeda comercial.');
@@ -212,26 +256,200 @@ export async function emitirLease(db, {
   };
 }
 
+// A lease em vigor da loja: a RESERVE ainda por liquidar (sem SETTLE) e não
+// expirada. Se houver mais do que uma (só possível sem a opção `exclusiva`),
+// a mais antiga. Devolve o contrato do runtime ou null.
+export async function leaseEmVigor(db, { storeId, agora = new Date() }) {
+  const linha = await db.prepare(
+    `SELECT r.lease_seq, r.montante_micros, r.moeda_comercial, r.expira_em
+     FROM usage_ledger r
+     WHERE r.store_id = ? AND r.tipo = 'RESERVE' AND r.expira_em > ? AND ${SEM_SETTLE}
+     ORDER BY r.lease_seq LIMIT 1`,
+  ).bind(storeId, agora.toISOString()).first();
+  if (!linha) return null;
+  return {
+    lease_seq: linha.lease_seq, montante_micros: linha.montante_micros,
+    moeda_comercial: linha.moeda_comercial, expira_em: linha.expira_em,
+  };
+}
+
+// Quantas RESERVE da loja estão por liquidar (vivas ou expiradas sem reporte).
+async function leasesAbertas(db, storeId) {
+  const linha = await db.prepare(
+    `SELECT COUNT(*) AS n FROM usage_ledger r
+     WHERE r.store_id = ? AND r.tipo = 'RESERVE' AND ${SEM_SETTLE}`,
+  ).bind(storeId).first();
+  return linha.n;
+}
+
+// Fecha uma lease PERDIDA: expirada há mais de uma graça (`corte` = agora −
+// graça) e sem SETTLE. A regra é liquidá-la pelo TOTAL reservado — SETTLE de
+// montante = custo comercial = montante da RESERVE, com o motivo
+// MOTIVO_LEASE_PERDIDA, mais RELEASE a 0 —, porque o consumo real do runtime é
+// desconhecido e nunca excede a lease: cobrar o teto nunca perde consumo.
+// Tudo-ou-nada num db.batch() com as `extras` do chamador (o audit, atómico
+// com o fecho). Idempotente: devolve
+//   - 'fechada'      → este chamador escreveu o fecho;
+//   - 'nao_perdida'  → sem RESERVE, já liquidada (por reporte ou por outro
+//                      fecho), ou ainda dentro da graça: nada foi escrito.
+// Corrida com outra liquidação: o índice único do SETTLE recusa o batch; relê
+// e, se o SETTLE existe, devolve 'nao_perdida'.
+export async function fecharLeasePerdida(db, {
+  storeId, leaseSeq, corte, ator, agora = new Date(), extras = [],
+}) {
+  const reserva = await db.prepare(
+    `SELECT montante_micros, moeda_comercial, expira_em FROM usage_ledger
+     WHERE store_id = ? AND tipo = 'RESERVE' AND lease_seq = ?`,
+  ).bind(storeId, leaseSeq).first();
+  if (!reserva) return 'nao_perdida';
+  if (await db.prepare(SELECT_SETTLE).bind(storeId, leaseSeq).first()) return 'nao_perdida';
+  if (reserva.expira_em > corte.toISOString()) return 'nao_perdida';
+
+  // `extras`: statements do chamador para o mesmo batch, ou uma função que as
+  // devolve a partir da RESERVE lida ({ montanteMicros }).
+  const adicionais = typeof extras === 'function'
+    ? extras({ montanteMicros: reserva.montante_micros }) : extras;
+  let resultados;
+  try {
+    resultados = await db.batch([
+      statementLancamento(db, {
+        storeId, tipo: 'SETTLE', montanteMicros: reserva.montante_micros,
+        moedaComercial: reserva.moeda_comercial, leaseSeq,
+        custoComercialMicros: reserva.montante_micros, tarifaId: TARIFA_BETA,
+        motivo: MOTIVO_LEASE_PERDIDA, ator, agora,
+      }),
+      statementLancamento(db, {
+        storeId, tipo: 'RELEASE', montanteMicros: 0,
+        moedaComercial: reserva.moeda_comercial, leaseSeq, ator, agora,
+      }),
+      ...adicionais,
+    ]);
+  } catch (erro) {
+    if (await db.prepare(SELECT_SETTLE).bind(storeId, leaseSeq).first()) return 'nao_perdida';
+    throw erro;
+  }
+  // Como em liquidarLease: o par SETTLE + RELEASE grava duas linhas; outra
+  // contagem é a guarda de moeda a reprovar sem erro.
+  if (resultados[0].meta.changes + resultados[1].meta.changes !== 2) {
+    throw new ErroHttp(409, 'Fecho não persistido: ledger com moedas comerciais misturadas.');
+  }
+  return 'fechada';
+}
+
+// Completa os RELEASE em falta: uma lease com SETTLE e sem RELEASE (um crash
+// entre os dois, ou um deploy antigo a meio) deixaria o resto reservado para
+// sempre se só um reenvio do reporte o recuperasse. O SETTLE já fixou o gasto,
+// por isso o RELEASE é determinado -- o montante reservado menos o liquidado --
+// e pode completar-se a qualquer momento, sem reporte. No máximo `limite` por
+// chamada, por ordem de lease_seq. Idempotente: se outro pedido completou o
+// RELEASE primeiro (o índice único recusa o segundo), não é erro. Devolve
+// quantos completou.
+export async function completarReleasesEmFalta(db, {
+  storeId, ator, agora = new Date(), limite = 10,
+}) {
+  const { results } = await db.prepare(
+    `SELECT r.lease_seq, r.montante_micros AS reservado, r.moeda_comercial,
+            s.montante_micros AS liquidado
+     FROM usage_ledger r
+     JOIN usage_ledger s ON s.store_id = r.store_id AND s.tipo = 'SETTLE'
+                        AND s.lease_seq = r.lease_seq
+     WHERE r.store_id = ? AND r.tipo = 'RESERVE'
+       AND NOT EXISTS (SELECT 1 FROM usage_ledger e
+         WHERE e.store_id = r.store_id AND e.tipo = 'RELEASE' AND e.lease_seq = r.lease_seq)
+     ORDER BY r.lease_seq LIMIT ?`,
+  ).bind(storeId, limite).all();
+  let completados = 0;
+  for (const linha of results) {
+    try {
+      await lancar(db, {
+        storeId, tipo: 'RELEASE', montanteMicros: linha.reservado - linha.liquidado,
+        moedaComercial: linha.moeda_comercial, leaseSeq: linha.lease_seq, ator, agora,
+      });
+      completados += 1;
+    } catch (erro) {
+      const feito = await db.prepare(
+        `SELECT 1 AS ok FROM usage_ledger
+         WHERE store_id = ? AND tipo = 'RELEASE' AND lease_seq = ?`,
+      ).bind(storeId, linha.lease_seq).first();
+      if (!feito) throw erro;
+    }
+  }
+  return completados;
+}
+
+// Fecha, por ordem de lease_seq e no máximo `limite` por chamada, as leases
+// perdidas da loja (RESERVE sem SETTLE e expirada até ao `corte`).
+// `extrasDe(leaseSeq, { montanteMicros })` dá as statements do chamador (audit)
+// de cada fecho. Devolve quantas fechou.
+export async function fecharLeasesPerdidas(db, {
+  storeId, corte, ator, agora = new Date(), limite = 10, extrasDe = () => [],
+}) {
+  const { results } = await db.prepare(
+    `SELECT r.lease_seq FROM usage_ledger r
+     WHERE r.store_id = ? AND r.tipo = 'RESERVE' AND r.expira_em <= ? AND ${SEM_SETTLE}
+     ORDER BY r.lease_seq LIMIT ?`,
+  ).bind(storeId, corte.toISOString(), limite).all();
+  let fechadas = 0;
+  for (const { lease_seq: leaseSeq } of results) {
+    const estado = await fecharLeasePerdida(db, {
+      storeId, leaseSeq, corte, ator, agora, extras: (reserva) => extrasDe(leaseSeq, reserva),
+    });
+    if (estado === 'fechada') fechadas += 1;
+  }
+  return fechadas;
+}
+
 // O reporte de utilização do runtime, versão 1. É o contrato que
 // sincronizar.py envia no POST de estado, agregado por lease. Custos em
 // micros inteiros: o comercial na moeda comercial da loja, o do fornecedor
 // na moeda que o provider cobra.
+//
+// O contrato é FECHADO: qualquer desvio é 400 — objeto simples, só as chaves de
+// CHAVES_REPORTE_UTILIZACAO (`store_id` incluído: a loja nunca vem do reporte),
+// lease_seq inteiro >= 1, custos inteiros >= 0, moeda_fornecedor de três
+// maiúsculas e tarifa conhecida. Com a tarifa beta a moeda do fornecedor é a
+// da tarifa (MOEDA_FORNECEDOR_BETA). A moeda COMERCIAL nunca vem do reporte:
+// o SETTLE herda-a sempre da RESERVE.
+export const CHAVES_REPORTE_UTILIZACAO = Object.freeze([
+  'tipo', 'lease_seq', 'custo_fornecedor_micros', 'moeda_fornecedor',
+  'custo_comercial_micros', 'tarifa_id',
+]);
+
 export function validarReporteUtilizacao(reporte) {
-  if (!reporte || reporte.tipo !== 'utilizacao/1') {
+  if (reporte === null || typeof reporte !== 'object' || Array.isArray(reporte)
+      || reporte.tipo !== 'utilizacao/1') {
     throw new ErroHttp(400, 'Reporte de utilização desconhecido.');
   }
-  for (const campo of [
-    'lease_seq', 'custo_fornecedor_micros', 'moeda_fornecedor', 'custo_comercial_micros', 'tarifa_id',
-  ]) {
+  if (Object.keys(reporte).some((chave) => !CHAVES_REPORTE_UTILIZACAO.includes(chave))) {
+    throw new ErroHttp(400, 'Reporte de utilização com campos desconhecidos.');
+  }
+  for (const campo of CHAVES_REPORTE_UTILIZACAO) {
     if (reporte[campo] == null) throw new ErroHttp(400, `Reporte sem ${campo}.`);
+  }
+  if (!Number.isSafeInteger(reporte.lease_seq) || reporte.lease_seq < 1) {
+    throw new ErroHttp(400, 'lease_seq inválido (inteiro >= 1).');
   }
   validarMicros(reporte.custo_fornecedor_micros);
   validarMicros(reporte.custo_comercial_micros);
+  if (reporte.custo_fornecedor_micros < 0 || reporte.custo_comercial_micros < 0) {
+    throw new ErroHttp(400, 'Os custos do reporte não podem ser negativos.');
+  }
+  if (typeof reporte.moeda_fornecedor !== 'string' || !/^[A-Z]{3}$/.test(reporte.moeda_fornecedor)) {
+    throw new ErroHttp(400, 'moeda_fornecedor inválida (três maiúsculas).');
+  }
+  if (reporte.tarifa_id !== TARIFA_BETA) throw new ErroHttp(400, 'Tarifa desconhecida.');
+  if (reporte.moeda_fornecedor !== MOEDA_FORNECEDOR_BETA) {
+    throw new ErroHttp(400, 'A moeda do fornecedor não é coerente com a tarifa.');
+  }
   return reporte;
 }
 
+// Uma lease que expirou sem reporte e foi liquidada pelo control plane (ver
+// fecharLeasePerdida): o `motivo` do SETTLE que a fecha.
+export const MOTIVO_LEASE_PERDIDA = 'lease-expirada-sem-reporte';
+
 const SELECT_SETTLE = `SELECT montante_micros, custo_fornecedor_micros, moeda_fornecedor,
-         custo_comercial_micros, tarifa_id FROM usage_ledger
+         custo_comercial_micros, tarifa_id, motivo FROM usage_ledger
   WHERE store_id = ? AND tipo = 'SETTLE' AND lease_seq = ?`;
 
 // Liquida uma lease contra o reporte real: SETTLE do que foi gasto + RELEASE
@@ -261,10 +479,31 @@ export async function liquidarLease(db, { storeId, leaseSeq, reporte, ator, agor
        WHERE store_id = ? AND tipo = 'RELEASE' AND lease_seq = ?`,
     ).bind(storeId, leaseSeq).first();
     if (release) return { estado: 'ja_liquidada', settle };
-    await lancar(db, {
-      storeId, tipo: 'RELEASE', montanteMicros: reserva.montante_micros - settle.montante_micros,
-      moedaComercial: reserva.moeda_comercial, leaseSeq, ator, agora,
-    });
+    // Completar o RELEASE em falta só vale para o MESMO reporte que gravou o
+    // SETTLE: um reporte diferente (outro custo, outra tarifa) não é uma
+    // repetição, e nunca se aceita em silêncio.
+    if (settle.custo_comercial_micros !== reporte.custo_comercial_micros
+        || settle.custo_fornecedor_micros !== reporte.custo_fornecedor_micros
+        || settle.moeda_fornecedor !== reporte.moeda_fornecedor
+        || settle.tarifa_id !== reporte.tarifa_id) {
+      throw new ErroHttp(409, 'Reporte divergente de uma liquidação já registada.');
+    }
+    try {
+      await lancar(db, {
+        storeId, tipo: 'RELEASE', montanteMicros: reserva.montante_micros - settle.montante_micros,
+        moedaComercial: reserva.moeda_comercial, leaseSeq, ator, agora,
+      });
+    } catch (erro) {
+      // Um reenvio concorrente completou o RELEASE primeiro (o índice único
+      // recusa o segundo): a lease está liquidada com o MESMO reporte, e não é
+      // um erro. Qualquer outra falha sobe.
+      const feito = await db.prepare(
+        `SELECT 1 AS ok FROM usage_ledger
+         WHERE store_id = ? AND tipo = 'RELEASE' AND lease_seq = ?`,
+      ).bind(storeId, leaseSeq).first();
+      if (!feito) throw erro;
+      return { estado: 'ja_liquidada', settle };
+    }
     return { estado: 'liquidada', settle: { montante_micros: settle.montante_micros } };
   }
 

@@ -12,11 +12,15 @@ teste toca em rede ou em credenciais.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -24,11 +28,13 @@ import httpx
 import comercio.shopify as modulo
 from comercio import criar as criar_comercio
 from comercio.shopify import (
+    ErroCredencial,
     ErroShopify,
     Shopify,
     resolver_encomenda,
     resumir_encomenda,
 )
+from nucleo.config import CREDENCIAL_SHOPIFY_AGENTE, NAO_PEDIDO
 from nucleo.protocolos import Comercio
 
 CFG = SimpleNamespace(
@@ -1836,6 +1842,630 @@ class ContratoComOMotor(Base):
         loja = Loja(httpx.Response(500), httpx.Response(500), httpx.Response(500))
         with self.assertRaises(Exception):
             resolver_encomenda(loja.adaptador, mensagem(), "", "21910")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# O token vem do control plane (MRA-08)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Nenhum destes testes toca na rede: o plano de agente e a Shopify são dois
+# hosts de um mesmo MockTransport, e qualquer outro host levanta
+# AssertionError. O relógio do módulo (`_agora`) está sob patch.
+
+AGORA = datetime(2026, 10, 8, 12, 0, 0, tzinfo=timezone.utc)
+HOST_AGENTE = "agente.exemplo.test"
+URL_AGENTE = f"https://{HOST_AGENTE}"
+AGENT_TOKEN = "a" * 43
+TOKEN_SHOPIFY = "shpat_0123456789abcdef"
+OUTRO_TOKEN = "shpat_fedcba9876543210"
+# Aparece nos corpos de erro do control plane: se subir para uma mensagem, o
+# teste vê-o.
+MARCA_DO_CORPO = "CORPO-QUE-NAO-PODE-SUBIR"
+
+CFG_AGENTE = SimpleNamespace(
+    plataforma="shopify",
+    shopify_store="a-loja.myshopify.com",
+    shopify_client_id=NAO_PEDIDO,
+    shopify_client_secret=NAO_PEDIDO,
+    credencial_shopify=CREDENCIAL_SHOPIFY_AGENTE,
+    agente_url=URL_AGENTE,
+    agent_token=AGENT_TOKEN,
+)
+
+
+def iso(instante: datetime) -> str:
+    return instante.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def credencial(token: str = TOKEN_SHOPIFY,
+               expira: datetime | None = AGORA + timedelta(hours=1)) -> dict:
+    """A resposta 200 do control plane."""
+    return {"shopify": {"access_token": token,
+                        "expires_at": None if expira is None else iso(expira)}}
+
+
+class LojaAgente(Loja):
+    """A Shopify falsa e o control plane falso, num transporte só que despacha
+    por host. O control plane responde por fila (um valor que seja uma exceção
+    é levantado no transporte) e regista o que lhe pedem; a Shopify é a da
+    Loja, com os mesmos registos. Qualquer outro host é um erro do teste."""
+
+    def __init__(self, *respostas: dict | httpx.Response,
+                 agente: tuple | list = (), cfg: SimpleNamespace = CFG_AGENTE,
+                 fuso: dict | httpx.Response | None = None) -> None:
+        self.fila = list(respostas)
+        self.pedidos: list[dict] = []
+        self.pedidos_fuso: list[dict] = []
+        self.fuso = fuso if fuso is not None else FUSO_LISBOA
+        self.tokens = 0
+        self.fila_agente = list(agente)
+        self.pedidos_agente: list[dict] = []
+        transporte = httpx.MockTransport(self._despachar)
+        cliente_real = httpx.Client
+        # Com os kwargs: o canal do agente leva a base_url e o Authorization
+        # no construtor do cliente, e é isso que se quer ver chegar.
+        with mock.patch.object(modulo.httpx, "Client",
+                               lambda **kw: cliente_real(transport=transporte, **kw)):
+            self.adaptador = criar_comercio(cfg)
+
+    def _despachar(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == HOST_AGENTE:
+            self.pedidos_agente.append({
+                "url": str(request.url),
+                "metodo": request.method,
+                "corpo": request.content,
+                "autorizacao": request.headers.get("authorization"),
+            })
+            if not self.fila_agente:
+                raise AssertionError("pedido a mais ao control plane falso")
+            resposta = self.fila_agente.pop(0)
+            if isinstance(resposta, Exception):
+                raise resposta
+            return (resposta if isinstance(resposta, httpx.Response)
+                    else httpx.Response(200, json=resposta))
+        if request.url.host == "a-loja.myshopify.com":
+            return self._responder(request)
+        raise AssertionError(f"host inesperado: {request.url.host}")
+
+
+class BaseAgente(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        self.relogio = AGORA
+        mock.patch.object(modulo, "_agora", lambda: self.relogio).start()
+
+    def loja(self, *shopify: dict | httpx.Response, agente: tuple | list = (),
+             zona: bool = True, cfg: SimpleNamespace = CFG_AGENTE) -> LojaAgente:
+        """Com o fuso já conhecido por omissão, para os testes contarem só os
+        pedidos de que falam."""
+        loja = LojaAgente(*shopify, agente=agente, cfg=cfg)
+        if zona:
+            loja.adaptador._zona = ZoneInfo("Europe/Lisbon")
+        return loja
+
+
+class CredencialDoControlPlane(BaseAgente):
+    def test_o_token_vem_do_canal_e_nunca_do_oauth(self) -> None:
+        loja = self.loja(pagina([]), agente=[credencial()])
+        loja.adaptador.por_numero("21910")
+        self.assertEqual({p["token"] for p in loja.pedidos}, {TOKEN_SHOPIFY})
+        self.assertEqual(loja.tokens, 0)  # nunca um pedido a /admin/oauth/access_token
+
+    def test_o_pedido_ao_control_plane_e_o_do_contrato(self) -> None:
+        """GET /v1/credenciais, sem query nem corpo, em HTTPS, com o Bearer."""
+        loja = self.loja(pagina([]), agente=[credencial()])
+        loja.adaptador.por_numero("21910")
+        self.assertEqual(loja.pedidos_agente, [{
+            "url": f"{URL_AGENTE}/v1/credenciais",
+            "metodo": "GET",
+            "corpo": b"",
+            "autorizacao": f"Bearer {AGENT_TOKEN}",
+        }])
+
+    def test_o_bearer_e_o_agent_token_da_cfg_da_loja(self) -> None:
+        outra = SimpleNamespace(**{**vars(CFG_AGENTE), "agent_token": "b" * 43})
+        loja = self.loja(pagina([]), agente=[credencial()], cfg=outra)
+        loja.adaptador.por_numero("21910")
+        self.assertEqual(loja.pedidos_agente[0]["autorizacao"], "Bearer " + "b" * 43)
+
+    def test_o_canal_e_o_partilhado_com_timeout_curto_e_sem_redirects(self) -> None:
+        canal = self.loja().adaptador._canal
+        self.assertIsInstance(canal, modulo.agente_http.CanalAgente)
+        self.assertEqual(type(canal).TIMEOUT, 10.0)
+        self.assertFalse(canal._http.follow_redirects)
+
+    def test_e_reutilizado_entre_consultas(self) -> None:
+        loja = self.loja(pagina([]), pagina([]), agente=[credencial()])
+        loja.adaptador.por_numero("21910")
+        loja.adaptador.por_email("cliente@cliente.example")
+        self.assertEqual(len(loja.pedidos_agente), 1)
+        self.assertEqual(len(loja.pedidos), 2)
+        self.assertEqual({p["token"] for p in loja.pedidos}, {TOKEN_SHOPIFY})
+
+    def test_renova_a_menos_de_2_minutos_do_fim(self) -> None:
+        expira = AGORA + timedelta(minutes=10)
+        loja = self.loja(pagina([]), pagina([]), pagina([]),
+                         agente=[credencial(expira=expira), credencial(OUTRO_TOKEN)])
+        loja.adaptador.por_numero("1")
+        self.relogio = expira - timedelta(minutes=2, seconds=1)  # ainda fora da margem
+        loja.adaptador.por_email("a@b.pt")
+        self.assertEqual(len(loja.pedidos_agente), 1)
+        self.relogio = expira - timedelta(minutes=2)             # na margem
+        loja.adaptador.por_email("a@b.pt")
+        self.assertEqual(len(loja.pedidos_agente), 2)
+        self.assertEqual([p["token"] for p in loja.pedidos],
+                         [TOKEN_SHOPIFY, TOKEN_SHOPIFY, OUTRO_TOKEN])
+
+    def test_um_token_que_chega_dentro_da_margem_usa_se_e_nao_se_reutiliza(self) -> None:
+        loja = self.loja(pagina([]), pagina([]),
+                         agente=[credencial(expira=AGORA + timedelta(seconds=90)),
+                                 credencial(OUTRO_TOKEN)])
+        loja.adaptador.por_numero("1")
+        loja.adaptador.por_email("a@b.pt")
+        self.assertEqual([p["token"] for p in loja.pedidos], [TOKEN_SHOPIFY, OUTRO_TOKEN])
+        self.assertEqual(len(loja.pedidos_agente), 2)
+
+    def test_expires_at_null_reutiliza_se_na_invocacao(self) -> None:
+        loja = self.loja(pagina([]), pagina([]), agente=[credencial(expira=None)])
+        loja.adaptador.por_numero("1")
+        self.relogio = AGORA + timedelta(days=400)
+        loja.adaptador.por_email("a@b.pt")
+        self.assertEqual(len(loja.pedidos_agente), 1)
+
+    def test_503_do_control_plane_repete_e_sucede(self) -> None:
+        loja = self.loja(pagina([]), agente=[httpx.Response(503), credencial()])
+        loja.adaptador.por_numero("1")
+        self.assertEqual(len(loja.pedidos_agente), 2)
+
+    def test_401_da_shopify_com_token_em_cache_pede_um_novo_e_so_um(self) -> None:
+        loja = self.loja(pagina([]), httpx.Response(401, text="Invalid"), pagina([]),
+                         agente=[credencial(), credencial(OUTRO_TOKEN), credencial("x")])
+        loja.adaptador.por_numero("1")
+        self.assertEqual(loja.adaptador.por_email("a@b.pt"), [])
+        self.assertEqual(len(loja.pedidos_agente), 2)   # +1 GET
+        self.assertEqual([p["token"] for p in loja.pedidos],
+                         [TOKEN_SHOPIFY, TOKEN_SHOPIFY, OUTRO_TOKEN])  # +1 POST
+        # O novo token fica em memória: a consulta seguinte não pergunta.
+        loja.fila.append(pagina([]))
+        loja.adaptador.por_numero("2")
+        self.assertEqual(len(loja.pedidos_agente), 2)
+
+    def test_401_persistente_acaba_em_erro_com_dois_gets_no_total(self) -> None:
+        loja = self.loja(pagina([]), httpx.Response(401, text="Invalid"),
+                         httpx.Response(401, text="Invalid"),
+                         agente=[credencial(), credencial(OUTRO_TOKEN), credencial("x")])
+        loja.adaptador.por_numero("1")
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_email("a@b.pt")
+        self.assertEqual(erro.exception.estado, 401)
+        self.assertEqual(len(loja.pedidos_agente), 2)
+        self.assertEqual(len(loja.pedidos), 3)
+
+    def test_o_token_descartado_depois_de_um_401_tambem_se_redige(self) -> None:
+        # P0 do review: a Shopify pode devolver o token ANTIGO no corpo do erro
+        # seguinte. O token descartado continua a ser segredo, e curto demais
+        # para a redação por forma.
+        loja = self.loja(pagina([]), httpx.Response(401, text="Invalid"),
+                         httpx.Response(401, text=f"Invalid {TOKEN_SHOPIFY} / {OUTRO_TOKEN}"),
+                         agente=[credencial(), credencial(OUTRO_TOKEN)])
+        loja.adaptador.por_numero("1")
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_email("a@b.pt")
+        mensagem = str(erro.exception)
+        self.assertNotIn(TOKEN_SHOPIFY, mensagem)
+        self.assertNotIn(OUTRO_TOKEN, mensagem)
+        self.assertIn("[redigido]", mensagem)
+
+    def test_content_length_numerico_gigante_e_resposta_invalida_e_nao_valueerror(self) -> None:
+        # P1 do review: int() de milhares de dígitos levanta ValueError.
+        for declarado in ("9" * 5000, "9" * 13, "9" * 4301):
+            resposta = httpx.Response(200, content=b"{}", headers={"content-length": declarado})
+            loja = self.loja(agente=[resposta])
+            with self.assertRaises(ErroCredencial) as erro:
+                loja.adaptador.por_numero("1")
+            self.assertEqual(erro.exception.motivo, "credencial_invalida", declarado[:4])
+
+    def test_token_com_aspas_ou_barras_e_resposta_invalida(self) -> None:
+        # P1 do review: um token com caracteres que o JSON escapa não seria
+        # encontrado pela redação num corpo de erro. Só se aceita a forma que
+        # nunca muda ao ser escrita num JSON.
+        for token in ('a"b', "a\\b", "a b", "a/b", "a\nb"):
+            loja = self.loja(agente=[credencial(token)])
+            with self.assertRaises(ErroCredencial) as erro:
+                loja.adaptador.por_numero("1")
+            self.assertEqual(erro.exception.motivo, "credencial_invalida", repr(token))
+
+    def test_retry_after_enorme_do_control_plane_e_limitado_e_nao_rebenta(self) -> None:
+        # P1 do review: um Retry-After numérico gigante (ou de milhares de dígitos,
+        # que dá infinito) suspendia a passagem ou levantava OverflowError.
+        # O terceiro é um dígito que `str.isdigit()` aceita e `float()` não (o
+        # byte 0xB2 lido como latin-1): tem de ser ignorado, não rebentar.
+        for cabecalho in ("9" * 5000, "999999", "\xb2"):
+            respostas = [httpx.Response(
+                429, headers=[(b"retry-after", cabecalho.encode("latin-1"))])] * 3
+            loja = self.loja(agente=respostas)
+            with mock.patch("nucleo.http.time.sleep") as dorme:
+                with self.assertRaises(ErroCredencial) as erro:
+                    loja.adaptador.por_numero("1")
+            self.assertEqual(erro.exception.motivo, "credencial_indisponivel", cabecalho[:6])
+            for chamada in dorme.call_args_list:
+                self.assertLessEqual(chamada.args[0], 60.0)
+
+    def test_token_dentro_da_margem_com_retentativas_pergunta_uma_vez_e_o_401_nao_renova(self) -> None:
+        # P2 do review: um token que chega já dentro da margem de expiração voltava
+        # a ser pedido em cada retentativa de 5xx, e o 401 final de um token acabado
+        # de pedir passava por «da memória» e provocava outro GET e outro POST.
+        loja = self.loja(httpx.Response(503), httpx.Response(401, text="Invalid"),
+                         agente=[credencial(expira=AGORA + timedelta(seconds=90)),
+                                 credencial(OUTRO_TOKEN)])
+        with mock.patch("nucleo.http.time.sleep"):
+            with self.assertRaises(ErroShopify) as erro:
+                loja.adaptador.por_numero("1")
+        self.assertEqual(erro.exception.estado, 401)
+        self.assertEqual(len(loja.pedidos_agente), 1)
+        self.assertEqual({p["token"] for p in loja.pedidos}, {TOKEN_SHOPIFY})
+
+    def test_um_valor_da_shopify_que_e_o_token_nao_chega_ao_erro_nem_ao_log(self) -> None:
+        # P1 do review (2 caminhos): a Shopify pode refletir o token num campo que o
+        # código interpola numa mensagem -- um estado de expedição inesperado -- ou
+        # num fuso inexistente que se regista.
+        loja = self.loja(pagina([no(displayFulfillmentStatus=TOKEN_SHOPIFY)]),
+                         agente=[credencial()])
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("21910")
+        self.assertNotIn(TOKEN_SHOPIFY, str(erro.exception))
+        self.assertNotIn(TOKEN_SHOPIFY, repr(erro.exception.args))
+
+        loja = self.loja(agente=[credencial()], zona=False)
+        loja.fuso = fuso(TOKEN_SHOPIFY)
+        with mock.patch.object(modulo, "log") as registo:
+            self.assertIsNone(loja.adaptador._fuso())
+        self.assertTrue(registo.called)
+        self.assertNotIn(TOKEN_SHOPIFY, repr(registo.call_args_list))
+
+        # E a data de entrega: um erro com o token no corpo regista-se redigido.
+        loja = self.loja(*[httpx.Response(500, text=f"boom {TOKEN_SHOPIFY}")] * 3,
+                         agente=[credencial()])
+        with mock.patch.object(modulo, "log") as registo, mock.patch("nucleo.http.time.sleep"):
+            self.assertIsNone(loja.adaptador.data_entrega(5001, 9001))
+        self.assertNotIn(TOKEN_SHOPIFY, repr(registo.call_args_list))
+
+    def test_a_causa_do_erro_nao_conserva_o_corpo_com_o_token(self) -> None:
+        # Ronda 4 do review: um JSON inválido com o token no corpo deixava-o no
+        # `doc` do JSONDecodeError que é a causa do ErroShopify.
+        loja = self.loja(httpx.Response(200, text=f"nao e json {TOKEN_SHOPIFY}"),
+                         agente=[credencial()])
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("1")
+        self.assertIsNone(erro.exception.__cause__)
+        self.assertIsNone(erro.exception.__context__)
+        self.assertNotIn(TOKEN_SHOPIFY, str(erro.exception))
+
+    def test_o_nome_da_encomenda_que_e_o_token_nao_chega_ao_log_da_data_de_entrega(self) -> None:
+        # Ronda 4 do review: os outros campos do registo também se redigem.
+        loja = self.loja(agente=[credencial()])
+        loja.adaptador._tokens_vistos.add(TOKEN_SHOPIFY)
+        encomenda = {"id": 5001, "name": TOKEN_SHOPIFY, "fulfillments": [
+            {"id": 9001, "shipment_status": "delivered"}]}
+        with mock.patch.object(modulo, "log") as registo:
+            with mock.patch.object(loja.adaptador, "data_entrega",
+                                   side_effect=RuntimeError("rede")):
+                modulo.resumir_encomenda(
+                    {**encomenda, "fulfillment_status": "fulfilled"}, loja.adaptador)
+        self.assertTrue(registo.called, 'o caminho do log tem de ser exercido')
+        self.assertNotIn(TOKEN_SHOPIFY, repr(registo.call_args_list))
+
+    def test_os_codigos_do_erro_graphql_so_guardam_a_forma_de_um_codigo(self) -> None:
+        # P2 do review: `ErroShopify.codigos` guardava texto livre da resposta.
+        # Um token só de maiúsculas tem a forma de um código: o que o control plane
+        # entregou nunca entra, e um de 43 caracteres (a forma do AGENT_TOKEN) também não.
+        TOKEN_MAIUSCULAS = "SHPATTOKENMAIUSCULAS"
+        corpo = {"errors": [
+            {"message": "m", "extensions": {"code": TOKEN_MAIUSCULAS}},
+            {"message": "m", "extensions": {"code": "A" * 43}},
+            {"message": "m", "extensions": {"code": TOKEN_SHOPIFY}},
+            {"message": "m", "extensions": {"code": "ACCESS_DENIED"}},
+            {"message": "m", "extensions": {"code": "com espaço " + OUTRO_TOKEN}},
+        ]}
+        loja = self.loja(httpx.Response(200, json=corpo),
+                         agente=[credencial(TOKEN_MAIUSCULAS)])
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("1")
+        self.assertEqual(erro.exception.codigos, ("ACCESS_DENIED",))
+        self.assertNotIn(TOKEN_MAIUSCULAS, repr(erro.exception.codigos))
+        self.assertNotIn(TOKEN_SHOPIFY, repr(erro.exception.codigos))
+        self.assertNotIn(OUTRO_TOKEN, repr(erro.exception.codigos))
+
+    def test_401_de_um_token_acabado_de_pedir_nao_renova(self) -> None:
+        loja = self.loja(httpx.Response(401, text="Invalid"),
+                         agente=[credencial(), credencial(OUTRO_TOKEN)])
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("1")
+        self.assertEqual(erro.exception.estado, 401)
+        self.assertEqual(len(loja.pedidos_agente), 1)
+        self.assertEqual(len(loja.pedidos), 1)
+
+    def test_401_e_control_plane_que_recusa_na_renovacao_e_credencial_recusada(self) -> None:
+        loja = self.loja(pagina([]), httpx.Response(401, text="Invalid"),
+                         agente=[credencial(), httpx.Response(403)])
+        loja.adaptador.por_numero("1")
+        with self.assertRaises(ErroCredencial) as erro:
+            loja.adaptador.por_email("a@b.pt")
+        self.assertEqual(erro.exception.motivo, "credencial_recusada")
+        self.assertEqual(len(loja.pedidos_agente), 2)
+
+
+def _casos_de_falha() -> list[tuple]:
+    """(nome, o que o control plane responde, o motivo, quantos GET). Fresco a
+    cada chamada: as exceções e as respostas não se reutilizam."""
+    def com(**over: object) -> dict:
+        interior = dict(credencial()["shopify"])
+        interior.update(over)
+        return {"shopify": interior}
+
+    indisponivel, recusada, invalida = (
+        ErroCredencial.INDISPONIVEL, ErroCredencial.RECUSADA, ErroCredencial.INVALIDA)
+    casos: list[tuple] = [
+        ("sem credencial", [{}], indisponivel, 1),
+        ("topo sem a chave shopify", [{"outra": 1}], invalida, 1),
+        ("chave extra no topo",
+         [{**credencial(), "outra": MARCA_DO_CORPO}], invalida, 1),
+        ("refresh_token presente", [com(refresh_token=MARCA_DO_CORPO)], invalida, 1),
+        ("chave extra em shopify", [com(scope=MARCA_DO_CORPO)], invalida, 1),
+        ("sem expires_at",
+         [{"shopify": {"access_token": TOKEN_SHOPIFY}}], invalida, 1),
+        ("sem access_token",
+         [{"shopify": {"expires_at": None}}], invalida, 1),
+        ("shopify é texto", [{"shopify": MARCA_DO_CORPO}], invalida, 1),
+        ("shopify é null", [{"shopify": None}], invalida, 1),
+        ("shopify é lista", [{"shopify": [MARCA_DO_CORPO]}], invalida, 1),
+        ("JSON inválido",
+         [httpx.Response(200, content=b"isto nao e json " + MARCA_DO_CORPO.encode())],
+         invalida, 1),
+        ("JSON que é uma lista", [httpx.Response(200, json=[credencial()])], invalida, 1),
+        ("JSON que é texto", [httpx.Response(200, content=b'"texto"')], invalida, 1),
+        ("JSON null", [httpx.Response(200, content=b"null")], invalida, 1),
+        ("bytes que não são UTF-8", [httpx.Response(200, content=b"\xff\xfe\x00")],
+         invalida, 1),
+        ("aninhamento que rebenta o parser",
+         [httpx.Response(200, content=b"[" * 10000)], invalida, 1),
+        ("corpo acima de 16 KiB",
+         [httpx.Response(200, content=json.dumps(credencial()).encode() + b" " * 20000)],
+         invalida, 1),
+        ("401", [httpx.Response(401, text=MARCA_DO_CORPO)], recusada, 1),
+        ("403", [httpx.Response(403, text=MARCA_DO_CORPO)], recusada, 1),
+        ("503 x3", [httpx.Response(503, text=MARCA_DO_CORPO)] * 3, indisponivel, 3),
+        ("500 x3", [httpx.Response(500, text=MARCA_DO_CORPO)] * 3, indisponivel, 3),
+        ("429 x3", [httpx.Response(429, text=MARCA_DO_CORPO)] * 3, indisponivel, 3),
+        ("302", [httpx.Response(302, headers={"location": "https://x.example/"},
+                                text=MARCA_DO_CORPO)], indisponivel, 1),
+        ("204", [httpx.Response(204)], indisponivel, 1),
+        ("404", [httpx.Response(404, text=MARCA_DO_CORPO)], indisponivel, 1),
+        ("timeout de ligação", [httpx.ConnectTimeout(MARCA_DO_CORPO)], indisponivel, 1),
+        ("erro de ligação", [httpx.ConnectError(MARCA_DO_CORPO)], indisponivel, 1),
+    ]
+    for valor in ("", " ", "com espaço", "com\ttab", "com\nnova-linha", "çã",
+                  "a" * 1025, 123, None, [TOKEN_SHOPIFY], True):
+        casos.append((f"access_token {valor!r:.30}", [com(access_token=valor)], invalida, 1))
+    for valor in (123, True, [], "2026-10-08T13:00:00", "2026-10-08T14:00:00+01:00",
+                  "2026-10-08T11:00:00Z", iso(AGORA), "amanhã", ""):
+        casos.append((f"expires_at {valor!r:.30}", [com(expires_at=valor)], invalida, 1))
+    return casos
+
+
+class FalhasDaCredencial(BaseAgente):
+    def test_cada_falha_tem_o_seu_motivo_fixo_e_nao_deixa_nada_na_mensagem(self) -> None:
+        for nome, fila, motivo, pedidos in _casos_de_falha():
+            with self.subTest(nome):
+                loja = self.loja(agente=fila, zona=False)
+                saida = io.StringIO()
+                with contextlib.redirect_stdout(saida):
+                    with self.assertRaises(ErroCredencial) as erro:
+                        loja.adaptador.por_numero("21910")
+                    depois_da_primeira = len(loja.pedidos_agente)
+                    with self.assertRaises(ErroCredencial) as segunda:
+                        loja.adaptador.por_email("a@b.pt")
+                self.assertEqual(erro.exception.motivo, motivo)
+                self.assertIn(motivo, str(erro.exception))
+                self.assertIsInstance(erro.exception, ErroShopify)
+                self.assertIsInstance(erro.exception, RuntimeError)
+                # Falha antes de qualquer pedido à Shopify.
+                self.assertEqual(loja.pedidos, [])
+                self.assertEqual(loja.pedidos_fuso, [])
+                self.assertEqual(depois_da_primeira, pedidos)
+                # A mesma instância não volta a perguntar ao control plane.
+                self.assertEqual(len(loja.pedidos_agente), pedidos)
+                self.assertEqual(segunda.exception.motivo, motivo)
+                # Nem o token, nem o AGENT_TOKEN, nem o corpo: nem na mensagem
+                # nem no que a consulta escreveu no log.
+                for texto in (str(erro.exception), repr(erro.exception),
+                              str(segunda.exception), saida.getvalue()):
+                    for proibido in (TOKEN_SHOPIFY, OUTRO_TOKEN, AGENT_TOKEN,
+                                     MARCA_DO_CORPO, "refresh"):
+                        self.assertNotIn(proibido, texto)
+
+    def test_a_decisao_da_passagem_e_a_de_uma_shopify_em_baixo(self) -> None:
+        """O resolver deixa subir a exceção, e a passagem apanha Exception: o
+        mesmo caminho do erro_na_consulta que já existia."""
+        loja = self.loja(agente=[httpx.Response(503)] * 3, zona=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                resolver_encomenda(loja.adaptador, mensagem(), "", "21910")
+
+    def test_data_entrega_com_a_credencial_em_baixo_e_none_como_com_a_shopify_em_baixo(self) -> None:
+        loja = self.loja(agente=[httpx.Response(403)], zona=False)
+        with contextlib.redirect_stdout(io.StringIO()) as saida:
+            self.assertIsNone(loja.adaptador.data_entrega(5001, 9001))
+        self.assertIn("erro-data-entrega", saida.getvalue())
+        self.assertNotIn(AGENT_TOKEN, saida.getvalue())
+
+    def test_o_motivo_e_um_codigo_fixo(self) -> None:
+        with self.assertRaises(ValueError):
+            ErroCredencial("qualquer coisa com o corpo todo")
+        self.assertEqual(str(ErroCredencial("credencial_indisponivel", "HTTP 503")),
+                         "Shopify credencial_indisponivel (HTTP 503)")
+
+
+class Paridade(BaseAgente):
+    """O mesmo roteiro de consultas, com as mesmas respostas da Shopify, nos
+    dois modos: só o sítio de onde vem o token muda."""
+
+    def _respostas(self) -> list:
+        return [pagina([no()]), pagina([no()]), pagina([no()]),
+                entrega("2026-08-13T14:30:00Z")]
+
+    def _roteiro(self, adaptador: Shopify) -> dict:
+        return {
+            "numero": adaptador.por_numero("21910"),
+            "email": adaptador.por_email("cliente@cliente.example"),
+            "encomenda": adaptador.encomenda("21910", "cliente@cliente.example"),
+            "entrega": adaptador.data_entrega(5001, 9001),
+            "link": adaptador.link_admin({"id": 5001}),
+        }
+
+    def test_os_dois_modos_dao_o_mesmo_com_um_token_valido(self) -> None:
+        legado = Loja(*self._respostas())
+        agente = LojaAgente(*self._respostas(), agente=[credencial()])
+        resultado_legado = self._roteiro(legado.adaptador)
+        resultado_agente = self._roteiro(agente.adaptador)
+        self.assertEqual(resultado_legado, resultado_agente)
+        self.assertEqual(resultado_agente["entrega"], "2026-08-13")
+        self.assertEqual(len(resultado_agente["numero"]), 1)
+
+        def sem_token(pedidos: list[dict]) -> list[dict]:
+            return [{k: v for k, v in p.items() if k != "token"} for p in pedidos]
+
+        self.assertEqual(sem_token(legado.pedidos), sem_token(agente.pedidos))
+        self.assertEqual(legado.pedidos_fuso, agente.pedidos_fuso)
+        self.assertEqual({p["token"] for p in legado.pedidos}, {"token-falso"})
+        self.assertEqual({p["token"] for p in agente.pedidos}, {TOKEN_SHOPIFY})
+        self.assertEqual((legado.tokens, agente.tokens), (1, 0))
+        self.assertEqual(len(agente.pedidos_agente), 1)
+
+
+class ModoLegado(Base):
+    """A Tripat3s: client credentials, exatamente como antes."""
+
+    def test_sem_canal_e_sem_credencial_do_control_plane(self) -> None:
+        self.assertIsNone(Loja().adaptador._canal)  # CFG não tem o campo
+
+    def test_uma_cfg_explicitamente_legada_tambem_nao_cria_canal(self) -> None:
+        cfg = SimpleNamespace(**vars(CFG), credencial_shopify="client_credentials")
+        with mock.patch.object(modulo, "_CanalCredencial",
+                               side_effect=AssertionError("criou um canal")):
+            adaptador = criar_comercio(cfg)
+        self.assertIsNone(adaptador._canal)
+
+    def test_o_pedido_do_token_e_o_de_hoje(self) -> None:
+        loja = Loja(pagina([]))
+        vistos: list[httpx.Request] = []
+
+        def registar(request: httpx.Request) -> httpx.Response:
+            vistos.append(request)
+            return loja._responder(request)
+
+        loja.adaptador.http = httpx.Client(transport=httpx.MockTransport(registar))
+        loja.adaptador.por_numero("21910")
+        oauth = vistos[0]
+        self.assertEqual((oauth.method, oauth.url.path),
+                         ("POST", "/admin/oauth/access_token"))
+        self.assertEqual(oauth.url.host, "a-loja.myshopify.com")
+        self.assertEqual(
+            {k: v[0] for k, v in parse_qs(oauth.content.decode()).items()},
+            {"grant_type": "client_credentials", "client_id": "id-falso",
+             "client_secret": "segredo-falso"})
+        self.assertTrue(all(r.headers["x-shopify-access-token"] == "token-falso"
+                            for r in vistos[1:]))
+        self.assertEqual(loja.tokens, 1)
+
+    def test_um_401_da_shopify_nao_renova(self) -> None:
+        loja = Loja(httpx.Response(401, text="Invalid API key or access token"))
+        loja.adaptador._zona = ZoneInfo("Europe/Lisbon")
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("21910")
+        self.assertEqual(erro.exception.estado, 401)
+        self.assertEqual(loja.tokens, 1)
+        self.assertEqual(len(loja.pedidos), 1)
+
+    def test_a_mensagem_do_erro_fica_como_sempre_foi(self) -> None:
+        loja = Loja(httpx.Response(401, text="Invalid API key or access token token-falso"))
+        loja.adaptador._zona = ZoneInfo("Europe/Lisbon")
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("21910")
+        self.assertEqual(str(erro.exception),
+                         "Shopify graphql 401: Invalid API key or access token token-falso")
+
+    def test_os_erros_de_graphql_cortam_a_200_como_sempre(self) -> None:
+        self.assertEqual(modulo._descrever_erros([{"message": "a" * 300}]), "a" * 200)
+        self.assertEqual(modulo._descrever_erros("b" * 300), "b" * 200)
+
+    def test_um_modo_desconhecido_nao_arranca(self) -> None:
+        cfg = SimpleNamespace(**vars(CFG), credencial_shopify="outro-modo")
+        with self.assertRaises(ValueError) as erro:
+            criar_comercio(cfg)
+        self.assertNotIn("segredo-falso", str(erro.exception))
+
+
+class SegredosNoModoControlPlane(BaseAgente):
+    def test_a_shopify_que_devolve_o_token_no_corpo_nao_o_faz_subir(self) -> None:
+        corpos = {
+            "401": httpx.Response(401, text=f"Invalid token {TOKEN_SHOPIFY} (x)"),
+            "403 com o AGENT_TOKEN": httpx.Response(403, text=f"{AGENT_TOKEN} {TOKEN_SHOPIFY}"),
+            "400": httpx.Response(400, text=f"bad {TOKEN_SHOPIFY}"),
+            "erros de graphql": httpx.Response(200, json={
+                "data": None, "errors": [{"message": f"bad {TOKEN_SHOPIFY}"}]}),
+            "erros de graphql em texto": httpx.Response(200, json={
+                "data": None, "errors": f"bad {TOKEN_SHOPIFY}"}),
+        }
+        for nome, resposta in corpos.items():
+            with self.subTest(nome):
+                loja = self.loja(resposta, agente=[credencial()])
+                with self.assertRaises(ErroShopify) as erro:
+                    loja.adaptador.por_numero("21910")
+                self.assertNotIn(TOKEN_SHOPIFY, str(erro.exception))
+                self.assertNotIn(AGENT_TOKEN, str(erro.exception))
+                self.assertIn("[redigido]", str(erro.exception))
+
+    def test_500_repetido_com_o_token_no_corpo(self) -> None:
+        loja = self.loja(*[httpx.Response(500, text=f"erro {TOKEN_SHOPIFY}")] * 3,
+                         agente=[credencial()])
+        with self.assertRaises(ErroShopify) as erro:
+            loja.adaptador.por_numero("21910")
+        self.assertNotIn(TOKEN_SHOPIFY, str(erro.exception))
+
+    def test_a_redacao_e_feita_antes_do_corte(self) -> None:
+        """Um token a cavalo do limite de 200 caracteres não pode sobrar em
+        bocados: cortar primeiro deixava um prefixo fora do alcance da redação."""
+        texto = "x" * 195 + TOKEN_SHOPIFY
+        for nome, resposta in (
+            ("corpo http", httpx.Response(401, text=texto)),
+            ("erros de graphql", httpx.Response(200, json={
+                "data": None, "errors": [{"message": texto}]})),
+        ):
+            with self.subTest(nome):
+                loja = self.loja(resposta, agente=[credencial()])
+                with self.assertRaises(ErroShopify) as erro:
+                    loja.adaptador.por_numero("21910")
+                self.assertNotIn("shpat", str(erro.exception))
+
+    def test_repr_e_str_do_adaptador_sem_segredos(self) -> None:
+        loja = self.loja(pagina([]), agente=[credencial()])
+        loja.adaptador.por_numero("21910")
+        for texto in (repr(loja.adaptador), str(loja.adaptador)):
+            self.assertNotIn(TOKEN_SHOPIFY, texto)
+            self.assertNotIn(AGENT_TOKEN, texto)
+
+    def test_nada_do_que_a_consulta_escreve_tem_os_tokens(self) -> None:
+        """O caminho todo, renovação por 401 incluída."""
+        loja = self.loja(pagina([]), httpx.Response(401, text=f"Invalid {TOKEN_SHOPIFY}"),
+                         pagina([]), agente=[credencial(), credencial(OUTRO_TOKEN)])
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            loja.adaptador.por_numero("1")
+            loja.adaptador.por_email("a@b.pt")
+        self.assertIn("shopify-token-recusado", saida.getvalue())
+        for proibido in (TOKEN_SHOPIFY, OUTRO_TOKEN, AGENT_TOKEN):
+            self.assertNotIn(proibido, saida.getvalue())
 
 
 if __name__ == "__main__":

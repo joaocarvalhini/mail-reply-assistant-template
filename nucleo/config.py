@@ -10,11 +10,13 @@ import os
 import re
 import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 
+from nucleo import credito
+from nucleo.agente_http import token_valido, url_utilizavel
 from nucleo.ficheiros import (
     criar_diretorio, escrever_atomico, sincronizar_ficheiro,
 )
@@ -30,6 +32,13 @@ from nucleo.texto import definir_loja
 # há quem precise dele sem ter uma Config à mão: o criar_loja.py estima o custo
 # de uma loja que ainda não tem .env nenhum.
 FORNECEDOR_IA_OMISSAO = "anthropic"
+
+# De onde o adaptador da Shopify tira o access token (MRA-08). A escolha é
+# feita uma vez, em carregar_config(), e chega ao adaptador já decidida; ver a
+# regra aí. Duas constantes e não um booleano para a Config dizer o que é, em
+# vez de "verdadeiro" querer dizer uma de duas coisas.
+CREDENCIAL_SHOPIFY_LOCAL = "client_credentials"
+CREDENCIAL_SHOPIFY_AGENTE = "control_plane"
 
 
 @dataclass(frozen=True)
@@ -96,6 +105,22 @@ class Config:
     # omissão. Fica aqui em cru para a omissão poder ser calculada a partir da
     # raiz, e não fixada no instante em que a Config foi construída.
     id_configurado: str = ""
+    # Como a Shopify é autenticada: pelo client secret desta loja (a Tripat3s,
+    # cuja app é da mesma organização) ou pelo token que o control plane
+    # entrega (qualquer lojista novo). Omissão = o modo que já existia, pela
+    # mesma razão dos campos de cima: o cfg() dos testes não os conhece.
+    credencial_shopify: str = CREDENCIAL_SHOPIFY_LOCAL
+    # Só preenchidos no modo control plane. O AGENT_TOKEN fica fora do repr:
+    # uma Config entra em tracebacks e em logs de depuração, e é um segredo.
+    agente_url: str = ""
+    agent_token: str = field(default="", repr=False)
+    # O crédito de IA está ativo nesta loja (BR-03c)? Decidido por UMA regra,
+    # credito.modo_credito (CREDITO_IA=ativo, exatamente, e só numa loja sem
+    # SHOPIFY_CLIENT_SECRET) -- a mesma que o sincronizador aplica. Omissão
+    # False pela razão dos campos de cima (o cfg() dos testes não o conhece) e
+    # porque é o que a Tripat3s e toda a loja sem a chave são: a passagem faz
+    # exatamente o que fazia.
+    credito_ia: bool = False
 
     @property
     def dominio(self) -> str:
@@ -158,6 +183,48 @@ def ler_ambiente(caminho: Path) -> dict[str, str | None]:
     identificadores não-secretos.
     """
     return dict(dotenv_values(caminho, encoding="utf-8", interpolate=False))
+
+def _modo_credito_da_loja() -> bool:
+    """O crédito de IA está ativo? A MESMA regra do sincronizador
+    (credito.modo_credito), sobre as mesmas chaves e a mesma fonte.
+
+    A fonte é SÓ o ENV_FILE lido diretamente, que é o que o sincronizador lê
+    (uma chave presente no ficheiro sem valor, `CREDITO_IA` sozinho na linha,
+    não chega ao ambiente do processo mas conta aqui, como lá). O ambiente do
+    processo não liga o crédito.
+
+    Ambíguo (ou junto de SHOPIFY_CLIENT_SECRET) pára o arranque. A mensagem
+    nomeia a regra e a causa -- que nunca leva um valor.
+    """
+    chaves = ("CREDITO_IA", "SHOPIFY_CLIENT_SECRET")
+    ficheiro = (os.environ.get("ENV_FILE") or "").strip()
+    valores: dict[str, str | None]
+    if ficheiro:
+        # SÓ o ENV_FILE decide (é o único sítio que o sincronizador lê, e a
+        # decisão aprovada ativa o crédito aí e em mais lado nenhum): uma chave
+        # no ambiente do processo mas fora do ficheiro não liga o crédito.
+        do_ficheiro = ler_ambiente(Path(ficheiro))
+        valores = {k: do_ficheiro[k] for k in chaves if k in do_ficheiro}
+    else:
+        # Sem ENV_FILE não há onde o sincronizador leia o modo: o crédito não
+        # se pode ligar só pelo ambiente do processo. A chave presente é
+        # ambígua e pára o arranque.
+        valores = {}
+        if "CREDITO_IA" in os.environ:
+            sys.exit(
+                "Configuração do crédito de IA ambígua: CREDITO_IA fora do ENV_FILE.\n"
+                "Regra: CREDITO_IA=ativo, exatamente, no ENV_FILE da loja e só numa "
+                "loja sem SHOPIFY_CLIENT_SECRET; sem a chave o crédito fica desligado."
+            )
+    modo, causa = credito.modo_credito(valores)
+    if modo is None:
+        sys.exit(
+            f"Configuração do crédito de IA ambígua: {causa}.\n"
+            "Regra: CREDITO_IA=ativo, exatamente, e só numa loja sem "
+            "SHOPIFY_CLIENT_SECRET; sem a chave o crédito fica desligado."
+        )
+    return modo
+
 
 # O que fica no lugar de um segredo dispensado. Não é vazio de propósito: uma
 # string vazia dá um 401 sem explicação se alguém a usar por engano, e este
@@ -585,6 +652,57 @@ def carregar_config(
         # arrancar para dizer que lhe faltava o adaptador.
         sem_segredos = tuple(dict.fromkeys(sem_segredos + SEGREDOS_DA_ANTHROPIC))
 
+    # Como a Shopify é autenticada (MRA-08). Uma regra só, explícita, decidida
+    # pelo que o env da loja TEM -- nunca por uma variável de modo, que seria
+    # mais um sítio para se enganar:
+    #
+    #   SHOPIFY_CLIENT_SECRET presente   client credentials (a Tripat3s). O env
+    #                                    não leva AGENT_TOKEN nem AGENTE_URL.
+    #   sem SHOPIFY_CLIENT_SECRET        control plane: o token vem de
+    #                                    GET /v1/credenciais, e AGENT_TOKEN e
+    #                                    AGENTE_URL válidos são obrigatórios.
+    #
+    # Os dois juntos são ambíguos e param o arranque: a alternativa era uma
+    # precedência silenciosa, e uma loja a usar o modo que ninguém escolheu.
+    # As mensagens nomeiam a regra e as variáveis, nunca um valor. Só se aplica
+    # a quem precisa mesmo da credencial: uma ferramenta que dispensa o
+    # SHOPIFY_CLIENT_SECRET (SO_A_BASE, outra plataforma) não a escolhe -- é o
+    # caso do sincronizador, cujo env legitimamente leva o AGENT_TOKEN.
+    credencial_shopify = CREDENCIAL_SHOPIFY_LOCAL
+    agente_url = ""
+    agent_token = ""
+    if "SHOPIFY_CLIENT_SECRET" not in sem_segredos:
+        regra = ("Regra: com SHOPIFY_CLIENT_SECRET a loja usa client credentials "
+                 "e o env não leva AGENT_TOKEN nem AGENTE_URL; sem ele usa o "
+                 "control plane e exige AGENT_TOKEN e AGENTE_URL válidos.")
+        segredo_shopify = (os.environ.get("SHOPIFY_CLIENT_SECRET") or "").strip()
+        token_agente = (os.environ.get("AGENT_TOKEN") or "").strip()
+        url_agente = (os.environ.get("AGENTE_URL") or "").strip()
+        if segredo_shopify and (token_agente or url_agente):
+            sys.exit("Configuração da credencial Shopify ambígua: "
+                     "SHOPIFY_CLIENT_SECRET e AGENT_TOKEN/AGENTE_URL estão "
+                     f"presentes ao mesmo tempo.\n{regra}")
+        if not segredo_shopify and (token_agente or url_agente):
+            for nome, valor in (("AGENT_TOKEN", token_agente),
+                                ("AGENTE_URL", url_agente)):
+                if not valor:
+                    sys.exit(f"Falta {nome} no .env: sem SHOPIFY_CLIENT_SECRET a "
+                             f"loja usa o control plane e precisa dos dois.\n{regra}")
+            if not token_valido(token_agente):
+                sys.exit(f"AGENT_TOKEN fora da forma.\n{regra}")
+            base_agente = url_utilizavel(url_agente)
+            if base_agente is None:
+                sys.exit(f"AGENTE_URL fora da forma.\n{regra}")
+            credencial_shopify = CREDENCIAL_SHOPIFY_AGENTE
+            agente_url, agent_token = base_agente, token_agente
+            # O que o control plane substitui deixa de ser obrigatório. O
+            # SHOPIFY_STORE continua: a resposta do control plane não traz o
+            # domínio da loja.
+            sem_segredos = tuple(dict.fromkeys(
+                sem_segredos + ("SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET")))
+        # Nem um nem outro: modo client credentials, e é o obrigatorio() a
+        # dar a mensagem de sempre ("Falta SHOPIFY_... no .env").
+
     # O regime não se adivinha a partir do DRY_RUN: um ensaio a sério escreve
     # rascunhos na caixa, e uma loja em produção pode passar uma semana em
     # simulação depois de uma alteração ao prompt. São duas perguntas
@@ -600,6 +718,7 @@ def carregar_config(
 
     dry = ligado("DRY_RUN", "true")
     return Config(
+        credito_ia=_modo_credito_da_loja(),
         api_key=obrigatorio("ANTHROPIC_API_KEY"),
         tenant_id=obrigatorio("GRAPH_TENANT_ID"),
         client_id=obrigatorio("GRAPH_CLIENT_ID"),
@@ -613,6 +732,9 @@ def carregar_config(
         fornecedor_ia=fornecedor_ia,
         regime=regime,
         id_configurado=str(da_loja("loja", "id", "")).strip(),
+        credencial_shopify=credencial_shopify,
+        agente_url=agente_url,
+        agent_token=agent_token,
         # Sonnet 5 por omissão. A base de conhecimento cacheia nos dois modelos:
         # medido com count_tokens a 26/08/2026, são 28929 tokens no Sonnet 5
         # (mínimo 1024) e 22092 no Haiku 4.5 (mínimo 4096). A nota antiga aqui

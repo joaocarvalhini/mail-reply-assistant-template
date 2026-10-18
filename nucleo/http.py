@@ -19,6 +19,9 @@ import httpx
 _HTTP_TRANSITORIO = {429, 500, 502, 503, 504}
 
 
+_ESPERA_MAXIMA_RETRY_AFTER = 60.0
+
+
 def _com_retentativa(pedido: Callable[[], httpx.Response], tentativas: int = 3) -> httpx.Response:
     espera = 1.0
     for tentativa in range(tentativas):
@@ -29,8 +32,14 @@ def _com_retentativa(pedido: Callable[[], httpx.Response], tentativas: int = 3) 
         # O 429 costuma vir com Retry-After; sem ele, espera exponencial.
         atraso = espera
         cabecalho = r.headers.get("retry-after", "")
-        if r.status_code == 429 and cabecalho.isdigit():
+        if r.status_code == 429 and cabecalho.isascii() and cabecalho.isdigit():
+            # Um Retry-After acima do limite (ou de milhares de dígitos, que dá
+            # infinito) não suspende uma passagem nem rebenta o sleep, e voltar a
+            # pedir antes do prazo do servidor só gastaria as tentativas: devolve-se
+            # o 429 para quem chama decidir.
             atraso = float(cabecalho)
+            if atraso > _ESPERA_MAXIMA_RETRY_AFTER:
+                return r
         time.sleep(atraso)
         espera *= 2
     return r
