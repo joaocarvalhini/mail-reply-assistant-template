@@ -88,6 +88,7 @@ from difflib import SequenceMatcher
 import assistente as a
 import casos_antigos as ca
 from nucleo.pausa import sair_se_pausada
+from nucleo.protocolos import Comercio
 
 _LIMIAR_TAL_E_QUAL = 90.0
 
@@ -133,6 +134,57 @@ def buscar_email(graph: a.Graph, message_id: str) -> dict | None:
 
 def semelhanca(a_: str, b_: str) -> float:
     return SequenceMatcher(None, a_.strip().lower(), b_.strip().lower()).ratio() * 100
+
+
+def linha_de_falhas(n: int, o_que: str) -> str:
+    """«3 casos sem o histórico do fio (a consulta falhou)»; vazia se n é 0.
+
+    Só a contagem e o motivo: nunca nomes nem conteúdo de emails, nem o texto
+    da exceção, que pode trazer pedaços deles.
+    """
+    if not n:
+        return ""
+    return f"{n} {'caso' if n == 1 else 'casos'} sem {o_que} (a consulta falhou)"
+
+
+def linhas_de_falhas(falhas: Counter[str]) -> list[str]:
+    """As linhas do resumo para o contexto que não se leu; [] se foi tudo."""
+    linhas = (
+        linha_de_falhas(falhas["historico"], "o histórico do fio"),
+        linha_de_falhas(falhas["encomenda"], "os dados da encomenda"),
+    )
+    return [linha for linha in linhas if linha]
+
+
+def contexto_do_caso(graph: a.Graph, shopify: Comercio, cfg: a.Config, msg: dict,
+                     falhas: Counter[str]) -> tuple[str, str]:
+    """(historico, dados) com que o rascunho deste caso é regenerado.
+
+    Uma consulta que falha deixa o caso correr sem esse contexto -- o mesmo de
+    sempre --, mas fica contada em `falhas`: um rascunho regenerado sem o fio
+    ou sem a encomenda sai pior, e a comparação com a resposta real fica
+    enviesada sem ninguém o ver.
+    """
+    historico = ""
+    try:
+        historico = a.resumir_historico(
+            graph.historico(msg, cfg.fio_mensagens, cfg.fio_chars), cfg.mailbox
+        )
+    except Exception:
+        falhas["historico"] += 1
+
+    dados = ""
+    numero = a.extrair_numero_encomenda(msg["assunto"], msg["corpo"]) or (
+        a.extrair_numero_encomenda("", historico) if historico else None
+    )
+    if numero:
+        try:
+            encomenda = shopify.encomenda(numero, msg["de"])
+            if encomenda:
+                dados = a.resumir_encomenda(encomenda)
+        except Exception:
+            falhas["encomenda"] += 1
+    return historico, dados
 
 
 def comparar_gravado(graph: a.Graph, cfg: a.Config, con: sqlite3.Connection,
@@ -357,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
 
     resultados = []
     ja_nao_rascunha = 0
+    falhas: Counter[str] = Counter()
     total: dict = {}
 
     # Ver o mesmo `finally` no eval.py: uma corrida interrompida a meio ja
@@ -375,25 +428,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
 
             assunto = msg["assunto"]
-            historico = ""
-            try:
-                historico = a.resumir_historico(
-                    graph.historico(msg, cfg.fio_mensagens, cfg.fio_chars), cfg.mailbox
-                )
-            except Exception:
-                pass
-
-            dados = ""
-            numero = a.extrair_numero_encomenda(msg["assunto"], msg["corpo"]) or (
-                a.extrair_numero_encomenda("", historico) if historico else None
-            )
-            if numero:
-                try:
-                    encomenda = shopify.encomenda(numero, msg["de"])
-                    if encomenda:
-                        dados = a.resumir_encomenda(encomenda)
-                except Exception:
-                    pass
+            historico, dados = contexto_do_caso(graph, shopify, cfg, msg, falhas)
 
             try:
                 decisao = a.decidir(cliente, cfg, prompt, msg, dados, historico)
@@ -427,6 +462,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n{len(resultados)} rascunho(s) com resposta real para comparar "
           f"({sem_resposta} sem resposta ainda visível na caixa, "
           f"{ja_nao_rascunha} deixaram de rascunhar com o código de hoje)\n")
+    avisos = linhas_de_falhas(falhas)
+    if avisos:
+        print("\n".join(avisos) + "\n")
     print(f"{'semelhança':>10}  assunto")
     print("─" * 70)
     for assunto, _r, _real, sem in resultados:

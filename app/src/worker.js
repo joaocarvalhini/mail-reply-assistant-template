@@ -15,6 +15,15 @@
 //   GET  /api/lojas/:id/comandos          estado real (runtime) + comandos
 //   POST /api/lojas/:id/comandos          pedir `pausar` / `retomar`
 //
+// MRA-03 acrescenta a primeira metade do OAuth da Shopify (§7.3):
+//
+//   GET  /api/lojas/:id/shopify/instalar  302 para o authorize da Shopify + state
+//
+// MRA-04 acrescenta a segunda metade (o regresso da Shopify, sem :id — a loja
+// vem do cookie assinado do state e é revalidada por membership):
+//
+//   GET  /api/shopify/callback            troca o code, guarda o token cifrado, 302 para o wizard
+//
 // Regras que não se contornam aqui:
 //
 //   - a identidade do plano da app vem SÓ do JWT do Access, por `identity()`.
@@ -44,6 +53,12 @@ import { criarJobDeProvisionamento, jobDeProvisionamento } from './provisioning.
 import { responderPlanoAgente } from './agente-api.js';
 import { estadoReportado } from './estado.js';
 import { comandosRecentes, emitirComando } from './pausa.js';
+import { registoStatement } from './audit.js';
+import {
+  MAX_STATES_VIVOS, canonicalizarShop, configShopify, iniciarState, pedidoDeInstalacaoFresco,
+  urlDeAutorizacao, verificarHmacShopify,
+} from './shopify-oauth.js';
+import { concluirLigacaoShopify, respostaDeFalhaDoCallback } from './shopify-callback.js';
 
 const LIMITE_CORPO = 512 * 1024; // a desired config de uma loja cabe aqui com folga
 
@@ -217,8 +232,129 @@ async function postComandos(request, env, storeId, agora, buscarJwks) {
   return json({ comando, replay }, { estado: replay ? 200 : 201 });
 }
 
-const ROTA_WIZARD = /^\/api\/lojas\/([^/]+)\/wizard\/loja$/;
-const ROTA_COMANDOS = /^\/api\/lojas\/([^/]+)\/comandos$/;
+// GET /api/shopify/callback — a segunda metade do OAuth da Shopify (§7.3,
+// MRA-04); a ordem e as garantias estão em shopify-callback.js. Qualquer falha,
+// da identidade em diante, apaga o cookie do state e responde com uma mensagem
+// fixa. O caminho é o do SHOPIFY_REDIRECT_URI documentado: a rota não lê o
+// redirect_uri do pedido.
+async function getShopifyCallback(request, env, agora, buscarJwks, buscarShopify) {
+  try {
+    const identidade = await autenticar(request, env, buscarJwks);
+    return await concluirLigacaoShopify(env, {
+      params: new URL(request.url).searchParams,
+      cabecalhoCookie: request.headers.get('Cookie'),
+      identidade,
+      agora,
+      buscar: buscarShopify,
+    });
+  } catch (falha) {
+    return respostaDeFalhaDoCallback(falha);
+  }
+}
+
+// GET /api/lojas/:id/shopify/instalar — a primeira metade do OAuth da Shopify
+// (§7.3, MRA-03). Chega por NAVEGAÇÃO DE TOPO com a query de instalação que a
+// Shopify assinou, reencaminhada sem alterações; responde 302 para
+// https://<shop>/admin/oauth/authorize com o Set-Cookie do state.
+//
+// Ordem (cada passo só corre se o anterior passou; nada é escrito antes do 6):
+//   1. identidade + membership da loja do caminho (401 / 404);
+//   2. configuração Shopify completa e forte (500 genérico, sem fallback);
+//   3. `hmac` da query presente e válido (403) — sem ele nada mais é lido;
+//   4. `timestamp` assinado dentro da janela de frescura (403);
+//   5. shop canónica e igual à recebida (400);
+//   6. state novo e audit num só batch (tudo-ou-nada: se o audit falha não fica
+//      state vivo), com o teto de states vivos (429);
+//   7. 302.
+// Não há caminho manual: a shop nunca vem de outro sítio que não a query
+// assinada. O state e o cookie nunca vão para logs, audit nem erros.
+async function getShopifyInstalar(request, env, storeId, agora, buscarJwks) {
+  const { identidade } = await lojaAutorizada(request, env, storeId, buscarJwks);
+  const { clientId, redirectUri, clientSecret, segredoState } = configShopify(env);
+  const params = new URL(request.url).searchParams;
+  if (!params.has('hmac') || !await verificarHmacShopify(params, clientSecret)) {
+    throw new ErroHttp(403, 'Pedido de instalação Shopify não verificado.');
+  }
+  if (!pedidoDeInstalacaoFresco(params.get('timestamp'), agora)) {
+    throw new ErroHttp(403, 'Pedido de instalação Shopify expirado ou sem data válida.');
+  }
+  const bruta = params.get('shop');
+  const shop = canonicalizarShop(bruta);
+  if (!shop || shop !== bruta) throw new ErroHttp(400, 'Shop Shopify inválida.');
+
+  const emitido = await iniciarState(env.APP_DB, {
+    shop, storeId, userId: identidade.id, segredo: segredoState, agora, maxVivos: MAX_STATES_VIVOS,
+    auditoria: (guarda) => registoStatement(env.APP_DB, {
+      storeId, ator: identidade.id, acao: 'shopify.instalacao_iniciada', alvo: shop, agora, ...guarda,
+    }),
+  });
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: urlDeAutorizacao({ shop, clientId, redirectUri, state: emitido.state }),
+      'Set-Cookie': emitido.cookie.setCookie,
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
+}
+
+// A tabela de rotas do plano da app: a ÚNICA fonte do despacho em `fetch`. Cada
+// caminho diz que métodos aceita e o que corre; `:id` é o segmento do store_id.
+// `ROTAS_APP` (abaixo) expõe daqui o método e o padrão, para os testes
+// enumerarem as rotas a partir do código em vez de uma lista escrita à mão.
+// Uma rota nova entra aqui e em mais lado nenhum.
+const CAMINHOS_APP = [
+  {
+    padrao: '/api/claim',
+    metodos: { POST: ({ request, env, buscarJwks }) => postClaim(request, env, buscarJwks) },
+  },
+  {
+    padrao: '/api/lojas',
+    metodos: { GET: ({ request, env, buscarJwks }) => getLojas(request, env, buscarJwks) },
+  },
+  {
+    padrao: '/api/lojas/:id/wizard/loja',
+    metodos: {
+      GET: ({ request, env, storeId, agora, buscarJwks }) =>
+        getWizardLoja(request, env, storeId, agora, buscarJwks),
+      POST: ({ request, env, storeId, agora, buscarJwks }) =>
+        postWizardLoja(request, env, storeId, agora, buscarJwks),
+    },
+  },
+  {
+    padrao: '/api/lojas/:id/comandos',
+    metodos: {
+      GET: ({ request, env, storeId, agora, buscarJwks }) =>
+        getComandos(request, env, storeId, agora, buscarJwks),
+      POST: ({ request, env, storeId, agora, buscarJwks }) =>
+        postComandos(request, env, storeId, agora, buscarJwks),
+    },
+  },
+  {
+    padrao: '/api/lojas/:id/shopify/instalar',
+    metodos: {
+      GET: ({ request, env, storeId, agora, buscarJwks }) =>
+        getShopifyInstalar(request, env, storeId, agora, buscarJwks),
+    },
+  },
+  {
+    padrao: '/api/shopify/callback',
+    metodos: {
+      GET: ({ request, env, agora, buscarJwks, buscarShopify }) =>
+        getShopifyCallback(request, env, agora, buscarJwks, buscarShopify),
+    },
+  },
+].map((caminho) => ({
+  ...caminho,
+  loja: caminho.padrao.includes(':id'),
+  // Os padrões só têm letras, '/' e `:id`: `:id` vira um segmento não vazio.
+  regex: new RegExp(`^${caminho.padrao.replace(':id', '([^/]+)')}$`),
+}));
+
+// As rotas da app, uma entrada por método e padrão — o que o despacho serve.
+export const ROTAS_APP = Object.freeze(CAMINHOS_APP.flatMap(({ padrao, metodos }) =>
+  Object.keys(metodos).map((metodo) => Object.freeze({ metodo, padrao }))));
 
 // O hostname do plano de agente (§3.7). Var pública — não é segredo — com a
 // omissão a apontar para produção; os testes sobrepõem-na no env.
@@ -226,9 +362,14 @@ function hostnameAgente(env) {
   return env.AGENTE_HOSTNAME ?? 'agente.mailreplyassistant.com';
 }
 
-export function criarWorker({ buscarJwks, relogio } = {}) {
+// `buscarShopify` é a costura de rede da Shopify (a troca do code no callback, a
+// verificação do app/uninstalled nos webhooks e o refresh do token em
+// GET /v1/credenciais): em produção é o fetch; nos testes é um falso que regista
+// o que lhe pedem.
+export function criarWorker({ buscarJwks, relogio, buscarShopify } = {}) {
   const buscarJwksLocal = buscarJwks ?? null;
   const relogioLocal = relogio ?? (() => new Date());
+  const buscarShopifyLocal = buscarShopify ?? ((url, init) => fetch(url, init));
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
@@ -239,29 +380,24 @@ export function criarWorker({ buscarJwks, relogio } = {}) {
         // Bifurcação por hostname (M2-A): tudo o que chega por agente.* vai para
         // o plano de agente e mais nada — nem Access, nem /api/*, nem SPA.
         if (url.hostname === hostnameAgente(env)) {
-          return await responderPlanoAgente(request, env, agora);
+          return await responderPlanoAgente(request, env, agora, buscarShopifyLocal, relogioLocal);
         }
-        if (pathname === '/api/claim' && metodo === 'POST') {
-          return await postClaim(request, env, buscarJwksLocal);
-        }
-        if (pathname === '/api/lojas' && metodo === 'GET') {
-          return await getLojas(request, env, buscarJwksLocal);
-        }
-        const wizard = ROTA_WIZARD.exec(pathname);
-        if (wizard) {
-          const storeId = decodificarId(wizard[1]);
-          if (metodo === 'GET') return await getWizardLoja(request, env, storeId, agora, buscarJwksLocal);
-          if (metodo === 'POST') {
-            return await postWizardLoja(request, env, storeId, agora, buscarJwksLocal);
+        for (const caminho of CAMINHOS_APP) {
+          const encontrado = caminho.regex.exec(pathname);
+          if (!encontrado) continue;
+          const tratar = Object.hasOwn(caminho.metodos, metodo) ? caminho.metodos[metodo] : null;
+          if (!caminho.loja) {
+            // Fora das lojas, um método que não existe é um caminho que não existe.
+            if (!tratar) break;
+            return await tratar({
+              request, env, agora, buscarJwks: buscarJwksLocal, buscarShopify: buscarShopifyLocal,
+            });
           }
-          return erro(405, 'Método não permitido.');
-        }
-        const comandos = ROTA_COMANDOS.exec(pathname);
-        if (comandos) {
-          const storeId = decodificarId(comandos[1]);
-          if (metodo === 'GET') return await getComandos(request, env, storeId, agora, buscarJwksLocal);
-          if (metodo === 'POST') return await postComandos(request, env, storeId, agora, buscarJwksLocal);
-          return erro(405, 'Método não permitido.');
+          const storeId = decodificarId(encontrado[1]);
+          if (!tratar) return erro(405, 'Método não permitido.');
+          return await tratar({
+            request, env, storeId, agora, buscarJwks: buscarJwksLocal, buscarShopify: buscarShopifyLocal,
+          });
         }
         return erro(404, 'Não encontrado.');
       } catch (falha) {

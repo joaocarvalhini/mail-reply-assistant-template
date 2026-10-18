@@ -10,12 +10,20 @@
 //   agente  — AGENT_TOKEN (um por loja): a loja deriva-se do token, nunca do
 //             corpo do pedido.
 //
+// A única exceção ao bearer é `POST /v1/shopify/webhooks` (MRA-05, âmbito
+// `shopify`): a Shopify não tem JWT do Access nem bearer, e autentica-se SÓ pelo
+// HMAC do corpo (shopify-webhooks.js). O âmbito fecha-se nos dois sentidos: o
+// handler dos webhooks nunca lê o Authorization, e as rotas bearer nunca aceitam
+// HMAC. Fora de /v1/*, tudo continua a ser 404.
+//
 // M2-B liga as três rotas de provisioning (claim, passo, resultado). M2-E
 // liga `POST /v1/estado` e o transporte de comandos de loja (`GET
 // /v1/comandos`, `POST /v1/comandos/<id>/resultado` — decisão «M2-E command
-// delivery semantics», 2026-09-28). As restantes rotas de loja continuam a
-// responder 501 — depois de autenticar, nunca antes: um token inválido não
-// aprende sequer se a rota existe.
+// delivery semantics», 2026-09-28). MRA-06 liga `GET /v1/credenciais` (a
+// credencial Shopify da loja do token, com refresh no Worker; credenciais.js) e
+// é a única rota bearer que usa a costura `buscarShopify`. As restantes rotas de
+// loja continuam a responder 501 — depois de autenticar, nunca antes: um token
+// inválido não aprende sequer se a rota existe.
 //
 // Caminhos fora da tabela respondem 404 SEM autenticação: a tabela de
 // caminhos é pública (está no CONTRATO-API), e não autenticar primeiro evita
@@ -27,6 +35,8 @@ import { autenticarAgente, autenticarHost, hashDeToken } from './agente.js';
 import { reclamarJob, registarPasso, registarResultado } from './provisioning.js';
 import { registarEstado } from './estado.js';
 import { entregarComando, registarResultadoComando } from './comandos.js';
+import { responderWebhookShopify } from './shopify-webhooks.js';
+import { entregarCredenciais } from './credenciais.js';
 
 // Corpos do plano de agente são pequenos: um passo, um resultado, um claim
 // vazio. 16 KB é folga larga. O limite é aplicado em BYTES durante a leitura
@@ -47,6 +57,32 @@ async function lerJsonOpcional(request) {
     return JSON.parse(texto);
   } catch {
     throw new ErroHttp(400, 'Corpo do pedido inválido.');
+  }
+}
+
+// O pedido não traz NENHUM corpo (só GET /v1/credenciais). Ao contrário de
+// lerJsonOpcional, um corpo vazio ou só de espaços também é corpo: o contrato é
+// «sem corpo», não «sem JSON». Decide-se sem materializar nada: Transfer-Encoding
+// ou um Content-Length diferente de 0 são corpo; sem body stream não há corpo;
+// com stream, o primeiro pedaço com bytes cancela a leitura. Um stream que acaba
+// sem bytes é idêntico, na rede, a um pedido sem corpo.
+async function semCorpo(request) {
+  if (request.headers.get('Transfer-Encoding') !== null) return false;
+  const comprimento = request.headers.get('Content-Length');
+  if (comprimento !== null && comprimento.trim() !== '0') return false;
+  if (!request.body) return true;
+  const leitor = request.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await leitor.read();
+      if (done) return true;
+      if (value && value.byteLength > 0) {
+        await leitor.cancel();
+        return false;
+      }
+    }
+  } finally {
+    leitor.releaseLock();
   }
 }
 
@@ -147,6 +183,30 @@ async function comandosDaLoja(request, env, autenticacao, _params, agora) {
   return json({ comandos: [tentativa] });
 }
 
+// GET /v1/credenciais — a credencial Shopify da loja do token, em curta duração
+// (MRA-06; as regras estão em credenciais.js). A loja é SÓ a do AGENT_TOKEN:
+// qualquer query (um `store_id` incluído) e qualquer corpo são 400, nunca
+// ignorados em silêncio. A resposta leva um access token: `json()` marca
+// `Cache-Control: no-store` e acrescenta-se `Pragma: no-cache`; nunca há
+// `Set-Cookie`.
+async function credenciaisDaLoja(request, env, autenticacao, _params, _agora, buscarShopify, relogio) {
+  if (new URL(request.url).search) {
+    throw new ErroHttp(400, 'GET /v1/credenciais não aceita parâmetros — a loja é a da credencial.');
+  }
+  if (!await semCorpo(request)) {
+    throw new ErroHttp(400, 'GET /v1/credenciais não tem corpo.');
+  }
+  // O relógio (não só o `agora` do início do pedido): a entrega lê a hora de
+  // novo depois da rede.
+  const resultado = await entregarCredenciais(env, {
+    storeId: autenticacao.storeId,
+    tokenId: autenticacao.tokenId,
+    relogio,
+    buscar: buscarShopify,
+  });
+  return json(resultado, { headers: { Pragma: 'no-cache' } });
+}
+
 // POST /v1/comandos/<id>/resultado — fecha a tentativa viva. Idempotente por
 // tentativa (command_id + claim_nonce); nonce morto ou resultado divergente
 // é 409; id de outra loja é 404.
@@ -168,11 +228,13 @@ const ROTAS = [
   { padrao: /^\/v1\/utilizacao$/, metodo: 'POST', ambito: 'agente' },
   { padrao: /^\/v1\/comandos$/, metodo: 'GET', ambito: 'agente', handler: comandosDaLoja },
   { padrao: /^\/v1\/comandos\/([^/]+)\/resultado$/, metodo: 'POST', ambito: 'agente', handler: resultadoDeComando },
-  { padrao: /^\/v1\/credenciais$/, metodo: 'GET', ambito: 'agente' },
+  { padrao: /^\/v1\/credenciais$/, metodo: 'GET', ambito: 'agente', handler: credenciaisDaLoja },
   { padrao: /^\/v1\/lease$/, metodo: 'GET', ambito: 'agente' },
   { padrao: /^\/v1\/provisioning\/claim$/, metodo: 'POST', ambito: 'host', handler: claimDeProvisionamento },
   { padrao: /^\/v1\/provisioning\/([^/]+)\/passo$/, metodo: 'POST', ambito: 'host', handler: passoDeProvisionamento },
   { padrao: /^\/v1\/provisioning\/([^/]+)\/resultado$/, metodo: 'POST', ambito: 'host', handler: resultadoDeProvisionamento },
+  // Sem bearer: autenticada só pelo HMAC do corpo, dentro do handler (MRA-05).
+  { padrao: /^\/v1\/shopify\/webhooks$/, metodo: 'POST', ambito: 'shopify', handler: responderWebhookShopify },
 ];
 
 function rotaDe(pathname, metodo) {
@@ -224,11 +286,19 @@ async function existeNoOutroAmbito(db, request, ambito) {
 // agente. Tudo o que não é um /v1/* do contrato é 404 — sem exceções.
 // `agora` vem do relógio do Worker (injetaável nos testes): nada neste plano
 // consulta a data do sistema diretamente.
-export async function responderPlanoAgente(request, env, agora = new Date()) {
+export async function responderPlanoAgente(
+  request, env, agora = new Date(), buscarShopify, relogio = () => new Date(),
+) {
   const { pathname } = new URL(request.url);
   const rota = pathname.startsWith('/v1/') ? rotaDe(pathname, request.method) : null;
   if (!rota) return erro(404, 'Não encontrado.');
+  // Os webhooks da Shopify não têm bearer: o handler verifica o HMAC e nunca
+  // lê o Authorization. `buscarShopify` (a costura de rede da verificação do
+  // uninstall) chega-lhe como 4.º argumento.
+  if (rota.ambito === 'shopify') return await rota.handler(request, env, agora, buscarShopify);
   const autenticacao = await autenticarNoAmbito(env.APP_DB, request, rota.ambito, agora);
   if (!rota.handler) return erro(501, 'Não implementado.'); // restantes rotas de loja
-  return await rota.handler(request, env, autenticacao, rota.params, agora);
+  // `buscarShopify` e `relogio` chegam também às rotas bearer: o refresh de
+  // /v1/credenciais (as outras rotas ignoram-nos).
+  return await rota.handler(request, env, autenticacao, rota.params, agora, buscarShopify, relogio);
 }

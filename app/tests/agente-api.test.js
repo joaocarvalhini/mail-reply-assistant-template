@@ -5,8 +5,9 @@
 //     de browser;
 //   - bearer-only: HOST_TOKEN e AGENT_TOKEN autenticam cada um no seu âmbito
 //     e nunca no outro (401 inválido, 403 âmbito errado);
-//   - rotas ainda sem handler: autenticado e no âmbito certo, a resposta é
-//     501 — nunca antes de autenticar.
+//   - rotas ainda sem handler (`/v1/utilizacao`, `/v1/lease`): autenticado e no
+//     âmbito certo, a resposta é 501 — nunca antes de autenticar.
+//     `/v1/credenciais` está ligada desde a MRA-06.
 //
 // Isto prova o contrato do Worker. Não prova a configuração da Cloudflare
 // (hostname, ausência de Access) — essa prova é do bootstrap de M2-D.
@@ -79,8 +80,7 @@ test('hostname de agente: rotas de host autenticam com HOST_TOKEN', async () => 
   assert.equal(semNonce.estado, 400);
 });
 
-test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 as ainda não ligadas)', async () => {
-  const { pedir, agentToken } = await montar();
+test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 as ainda não ligadas)', async () => {  const { pedir, agentToken } = await montar();
   // /v1/estado está ligada (M2-E Pass 1): autenticada e sem corpo, 400.
   assert.equal((await pedir(AGENTE, '/v1/estado', { metodo: 'POST', bearer: agentToken })).estado, 400);
   // Comandos ligados (M2-E): fila vazia é 204; resultado sem corpo é 400.
@@ -89,9 +89,13 @@ test('hostname de agente: rotas de loja autenticam com AGENT_TOKEN (501 as ainda
     (await pedir(AGENTE, '/v1/comandos/cmd-1/resultado', { metodo: 'POST', bearer: agentToken })).estado,
     400,
   );
+  // Credenciais ligadas (MRA-06): sem integração Shopify, `{}` (200) — o
+  // comportamento completo está em credenciais.test.js.
+  const credenciais = await pedir(AGENTE, '/v1/credenciais', { bearer: agentToken });
+  assert.equal(credenciais.estado, 200);
+  assert.deepEqual(JSON.parse(credenciais.texto), {});
   for (const [metodo, caminho] of [
     ['POST', '/v1/utilizacao'],
-    ['GET', '/v1/credenciais'],
     ['GET', '/v1/lease'],
   ]) {
     const { estado } = await pedir(AGENTE, caminho, { metodo, bearer: agentToken });

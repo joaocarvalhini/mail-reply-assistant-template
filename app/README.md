@@ -73,9 +73,9 @@ do host é o Pass 2, depois do freeze de M2-C):
 
 O secret `CREDENTIALS_KEKS` (§3.13) deixou de ser usado pelo provisioning no
 M4: o AGENT_TOKEN é cunhado no claim e o payload do job (`provisionar/3`) não
-tem envelope, por isso a criação do job não precisa de KEK. O secret passa a
-ser exigido quando as credenciais dos lojistas chegarem (M3) — sem ele é essa
-escrita que falha com 500, antes de qualquer persistência.
+tem envelope, por isso a criação do job não precisa de KEK. O secret é exigido
+pelo callback Shopify (MRA-04, abaixo): sem ele, ou inválido, o callback
+responde 500 antes de qualquer persistência e antes de gastar o state.
 
 ## Follow-ups técnicos conhecidos
 
@@ -147,6 +147,131 @@ execução estrita. As linhas existentes ficam `NULL` (desconhecido) até ao
 relato seguinte de um host M2-F. Mesma ordem: 0006 → Worker → runtime do
 host (CONTRATO-API §«Pausar e retomar», «Ordem de deploy»).
 
+A 0007 (`shopify_oauth_states`, MRA-02) é `CREATE TABLE IF NOT EXISTS`:
+idempotente mesmo sob execução estrita. Guarda só o hash do state OAuth da
+Shopify e os bindings (shop, loja, utilizador, criação, expiração) para o
+consumo atómico de uso único. As primitivas estão em `src/shopify-oauth.js`
+(shop `*.myshopify.com`, HMAC do callback, state + cookie assinado). A rota de
+instalação (MRA-03, abaixo) é a primeira a usar a tabela: o código dela
+referencia `shopify_oauth_states` em cada pedido, por isso a 0007 tem de estar
+aplicada antes do deploy desse código (migration primeiro, código depois); o
+callback (MRA-04, abaixo) consome-o. O comentário da própria migration («nenhuma rota usa esta
+tabela ainda») ficou desatualizado — as migrations não se editam; vale este
+parágrafo. Decisão: `docs/decisoes/2026-10-07-mra-02-shopify-oauth-state-d1.md`.
+
+A 0008 (`idx_integrations_shopify_shop`, MRA-04) é `CREATE UNIQUE INDEX IF NOT
+EXISTS` parcial sobre `json_extract(metadata, '$.shop')` com
+`provider = 'shopify'`: idempotente mesmo sob execução estrita e sem alterar
+linhas. Garante na base de dados que uma shop só está ligada a uma loja, também
+perante callbacks concorrentes; a guarda do callback fica como caminho rápido.
+Se já existirem duas lojas com a mesma shop, a 0008 **falha de forma explícita**
+(`UNIQUE constraint failed`) e o índice não é criado; a correção dos dados é uma
+ação humana. Antes de aplicar, listar os duplicados (deve devolver zero linhas):
+`SELECT json_extract(metadata,'$.shop') AS shop, COUNT(*) FROM integrations WHERE provider='shopify' GROUP BY shop HAVING COUNT(*) > 1`.
+As linhas `shopify` têm de ter metadata JSON válido. Ordem: 0008 aplicada e
+confirmada → código da MRA-04. Decisão:
+`docs/decisoes/2026-10-07-mra-04-shopify-callback.md`.
+
+## Instalação Shopify — início do OAuth (MRA-03)
+
+`GET /api/lojas/:id/shopify/instalar` (`src/worker.js`, `src/shopify-oauth.js`)
+é a primeira metade do OAuth authorization-code da Shopify (BETA-ARCHITECTURE
+§7.3): valida a shop, emite o state e responde `302` para
+`https://<shop>/admin/oauth/authorize` com o `Set-Cookie` do state. Não troca
+código, não guarda tokens e não faz chamadas de rede; o callback é a MRA-04
+(§«Callback Shopify», abaixo). O contrato do fio está em `CONTRATO-API.md` §«Instalação Shopify».
+
+**Configuração.** Falta de qualquer valor, segredo do cookie com menos de 32
+caracteres ou igual ao client secret, ou `SHOPIFY_REDIRECT_URI` que não seja um
+URL `https` sem credenciais nem fragmento, dá `500` genérico (fail-closed, sem
+fallback e sem dizer o que falta). Até um humano a configurar, a rota responde
+500 — é o comportamento pretendido.
+
+| Nome | Tipo | Para quê |
+|---|---|---|
+| `SHOPIFY_CLIENT_ID` | var pública (`[vars]`) | o `client_id` do authorize; `[A-Za-z0-9_-]+` |
+| `SHOPIFY_REDIRECT_URI` | var pública (`[vars]`) | o `redirect_uri` do authorize, usado tal como está; tem de ser o URL do callback registado na app Shopify. **Nunca derivado do Host nem de cabeçalhos do pedido** |
+| `SHOPIFY_CLIENT_SECRET` | Workers Secret | verifica o `hmac` do pedido de instalação e o do callback (MRA-04) e vai no corpo da troca do `code`. **Nunca assina o cookie** |
+| `SHOPIFY_OAUTH_STATE_SECRET` | Workers Secret **dedicado** | chave (HKDF) do cookie do state; ≥ 32 caracteres aleatórios e **diferente** do client secret |
+
+Esta tarefa NÃO altera o `wrangler.toml` nem nenhuma configuração remota: as
+duas vars acrescentam-se ao `[vars]` e os dois secrets criam-se
+(`wrangler secret put SHOPIFY_CLIENT_SECRET`, `wrangler secret put
+SHOPIFY_OAUTH_STATE_SECRET`; valores só pelo stdin do wrangler, nunca no
+repositório) numa ação humana de deploy. Gerar o segredo do cookie com, p. ex.,
+`openssl rand -base64 48`.
+
+**Ordem de deploy:** 1. migration `0007` aplicada à APP D1 e confirmada
+(`SELECT name FROM d1_migrations`) → 2. vars e secrets acima configurados →
+3. deploy do código. Com o código antes da 0007, cada pedido válido falha com
+500 ao gravar o state; sem a configuração, falha com 500 antes de gravar.
+
+**Sem caminho manual.** A shop só vem da query de um pedido de instalação
+assinado pela Shopify (`hmac` verificado antes de ler qualquer outro
+parâmetro). Não há campo para o lojista escrever o domínio, nem rota de
+operação/recuperação que use uma shop sem HMAC: se essa necessidade
+surgir, é uma decisão e uma rota próprias, nunca um modo silencioso desta.
+
+**Frescura.** Depois do `hmac`, o `timestamp` da query tem de ser um inteiro
+decimal de segundos desde a época (só dígitos, sem sinal, espaços nem zeros à
+esquerda) e estar na janela face ao relógio do Worker: no máximo 300 s de idade
+e no máximo 60 s no futuro, limites inclusivos. Ausente, malformado ou fora da
+janela dá `403` com mensagem fixa, sem state nem audit.
+
+**Limite de abuso.** No máximo 5 states vivos (`MAX_STATES_VIVOS`) por par
+loja+utilizador; o 6.º pedido é `429` sem gravar nada, até um state ser
+consumido ou expirar (TTL 5 minutos). A contagem e a inserção são uma só
+statement, por isso pedidos concorrentes não ultrapassam o teto. A tabela já é
+purgada das linhas expiradas em cada emissão.
+
+**Limitações conhecidas.** (a) O pedido assinado é reutilizável dentro da
+janela de frescura; o efeito de cada reutilização é limitado pela sessão Access
+e pela membership da mesma loja e pelo teto de states vivos. (b) A rota é um
+`GET` que escreve (state + audit) porque a Shopify navega para ela com a query
+assinada.
+
+## Callback Shopify — fim do OAuth (MRA-04)
+
+`GET /api/shopify/callback` (`src/worker.js`, `src/shopify-callback.js`,
+`src/shopify-token.js`) é a segunda metade do fluxo (BETA-ARCHITECTURE §7.3):
+prova o pedido (Access, `hmac`, `timestamp`, shop, cookie do state, membership
+revalidada), gasta o state, troca o `code` por um token **no servidor**, guarda-o
+cifrado (`store_credentials`, §3.13), associa a shop à loja do fluxo
+(`integrations`, estado `ligado`) e responde `302` para `/lojas/<id>`, o wizard
+da loja. O token nunca passa pelo browser. O contrato do fio — a ordem, os
+estados, a forma do valor cifrado, o reconnect e a shop duplicada — está em
+`CONTRATO-API.md` §«Callback Shopify»; a decisão aceite, em
+`docs/decisoes/2026-10-07-mra-04-shopify-callback.md`.
+
+**O `SHOPIFY_REDIRECT_URI` é `https://app.<dominio>/api/shopify/callback`** e tem
+de ser exatamente o URL de redirecionamento registado na app Shopify: a rota não
+lê o `redirect_uri` do pedido.
+
+**Configuração.** A mesma da instalação (`SHOPIFY_CLIENT_ID`,
+`SHOPIFY_REDIRECT_URI`, `SHOPIFY_CLIENT_SECRET`, `SHOPIFY_OAUTH_STATE_SECRET`) **mais** o
+secret `CREDENTIALS_KEKS` (`wrangler secret put CREDENTIALS_KEKS`, valor só pelo
+stdin do wrangler; JSON `{"<versao>": "<base64 de 32 bytes>"}`). Em falta ou
+inválidos, a rota responde `500` genérico, sem efeitos: nem o state é gasto, nem
+há chamada à Shopify. Esta tarefa NÃO altera o `wrangler.toml` nem nenhuma
+configuração remota: é uma ação humana de deploy.
+
+**Ordem de deploy:** 1. migrations até à `0008` aplicadas à APP D1 e confirmadas
+(a tabela `integrations` e `store_credentials` vêm da `0001`; o state, da `0007`;
+o índice único da shop, da `0008`)
+→ 2. vars `SHOPIFY_*` e secrets `SHOPIFY_CLIENT_SECRET`,
+`SHOPIFY_OAUTH_STATE_SECRET` e `CREDENTIALS_KEKS` configurados → 3. o URL
+`https://app.<dominio>/api/shopify/callback` registado como redirect da app
+Shopify → 4. deploy do código (Worker **e** SPA: o `302` aterra em `/lojas/<id>`,
+que a SPA abre como wizard dessa loja). A migration nova da MRA-04 é a `0008`.
+
+**Comportamentos a conhecer.** Uma troca que falha deixa o state gasto: o lojista
+repete a instalação. Uma shop só pode estar ligada a uma loja (`409` à segunda).
+Reconnect da mesma loja substitui a credencial (`credential_revision + 1`); o
+`409` é garantido pelo índice único da `0008`, não só pela aplicação. Se a
+sessão do Access expirar durante o consentimento, o callback pode chegar fora da
+janela de 300 s e ser `403`. A entrega ao runtime e o refresh são da MRA-06 (ver
+§«Entrega de credenciais ao runtime»). Ficam por fazer: desligar/religar pela UI e
+a leitura de teste.
 
 
 ```
@@ -174,6 +299,141 @@ O procedimento, as versões e o resultado estão em
 `docs/project-memory/work-logs/2026-09-17-ledger-gates-pre-m1.md`. Correr o
 smoke não faz parte do `npm test` — obriga a instalar o wrangler, e a app não
 tem dependências; repete-se quando as SQL centrais do ledger mudarem.
+
+## Webhooks Shopify (MRA-05)
+
+`POST /v1/shopify/webhooks` (`src/shopify-webhooks.js`, ligado em
+`src/agente-api.js`) é o lado do código do requisito R5 da submissão da app à
+Shopify (BETA-ARCHITECTURE §7.6, macro M3): trata `customers/data_request`,
+`customers/redact`, `shop/redact` e `app/uninstalled`. Autentica **só** pelo HMAC
+do corpo cru (SHA-256, **base64**, header `X-Shopify-Hmac-Sha256`) com o
+`SHOPIFY_CLIENT_SECRET`; o contrato do fio — ordem, estados, idempotência por
+`X-Shopify-Webhook-Id`, efeitos por tópico — está em `CONTRATO-API.md`
+§«Webhooks Shopify»; a decisão (aceite), em
+`docs/decisoes/2026-10-08-mra-05-shopify-webhooks.md`.
+
+**Lifecycle do `app/uninstalled` (MRA-05-2).** O payload não identifica a
+instalação e o `X-Shopify-Triggered-At` não é assinado (não é usado). Por isso,
+com a shop ligada, o `app/uninstalled` e o `shop/redact` fazem **uma chamada de
+saída** `GET https://<shop>/admin/oauth/access_scopes.json` com o token guardado
+(decifrado em memória; **exige `CREDENTIALS_KEKS`**; timeout de 3 s): `200` = o
+token atual vale, o webhook é de uma instalação anterior e fica só o audit
+`shopify.desinstalacao_ignorada` / `shopify.shop_redact_ignorado`; `401` = a
+instalação atual acabou e o efeito aplica-se; qualquer outra resposta, erro de
+rede ou timeout dá `503` «Webhook Shopify por confirmar.» sem escritas, e a Shopify
+reenvia. Os redacts ignorados veem-se na query do processo humano abaixo: o
+`shop/redact` ignorado não limpa o rasto noutras lojas nem os dados no runtime.
+
+**Onde vive.** No hostname de agente, que já está fora do Access: **não é preciso
+bypass do Access** nem alterar o `wrangler.toml` nem a configuração remota. A
+alternativa (um caminho em `app.<dominio>` com bypass do Access) exigiria uma
+ação remota e abriria uma exceção no hostname protegido; não foi a escolhida.
+
+**Passos humanos para ativar** (esta tarefa não os executa):
+
+1. Confirmar que o secret `SHOPIFY_CLIENT_SECRET` está configurado no Worker (é o
+   mesmo do OAuth; sem ele a rota responde `500` antes de qualquer efeito).
+2. Registar `https://agente.mailreplyassistant.com/v1/shopify/webhooks` na
+   configuração da app Shopify (Partner Dashboard ou `shopify.app.toml`) para os
+   três tópicos de conformidade — `customers/data_request`, `customers/redact`,
+   `shop/redact` — e para `app/uninstalled`.
+3. Smoke, sem segredo: `POST` sem HMAC deve dar `401` JSON
+   (`{"ok":false,"erro":"Webhook Shopify não verificado."}`) e nada na base.
+4. Confirmar que o secret `CREDENTIALS_KEKS` está configurado (a verificação do
+   `app/uninstalled` e do `shop/redact` decifra o token guardado; sem ele, com a
+   shop ligada, a rota responde `500` sem efeitos).
+5. Smoke real da verificação, na ativação, numa loja de desenvolvimento: confirmar
+   que `GET /admin/oauth/access_scopes.json` responde `200` com o token da
+   instalação atual e `401` depois de a app ser desinstalada. Só está provado com
+   fakes nos testes; é a premissa do lifecycle.
+6. Política de privacidade: continua a ser uma ação humana (conteúdo do
+   website), fora desta tarefa.
+
+Cargas de teste da Shopify CLI (`shopify app webhook trigger`) cujo `shop_domain`
+não coincida com o header `X-Shopify-Shop-Domain` são recusadas com `400`; as
+entregas reais coincidem.
+
+**Gap operacional de `customers/*` e `shop/redact`.** Estes webhooks **só
+registam**: `customers/data_request` e `customers/redact` gravam um pedido
+pendente no `audit_log` (ações `shopify.customers_data_request` /
+`shopify.customers_redact`, alvo = a shop, `depois` só com ids numéricos) e o
+`shop/redact` desliga a ligação e apaga a credencial. **Nada é exportado nem
+apagado** nas mailboxes e KBs, que vivem nos hosts (runtime Python): não existe
+ainda código que o faça, e não há marcação de «tratado». Hoje é um processo
+operacional humano: listar os pedidos pendentes, identificar a loja e o host a
+partir do `store_id`, e exportar ou apagar à mão os dados do cliente nesse
+host, dentro dos prazos da Shopify (consultar a documentação vigente). Os
+pedidos pendentes listam-se na APP D1:
+
+```sql
+SELECT id, em, store_id, acao, alvo, depois
+FROM audit_log
+WHERE acao IN ('shopify.customers_data_request', 'shopify.customers_redact',
+               'shopify.shop_redact_ignorado')
+ORDER BY em;
+```
+
+**Blocker obrigatório (condição do owner).** O tratamento completo de compliance
+de `customers/*` (e a apagação no runtime) é **BLOCKER OBRIGATÓRIO** antes de
+Beta Ready/publicação: o registo pendente no `audit_log` é só o estado desta fase.
+
+Um pedido que chegou com a shop já **desconhecida** (nunca ligada, ou o rasto
+já limpo por um `shop/redact`) responde `200` mas **não deixa registo**: o
+endpoint não revela que lojas existem. Ficam por fazer, noutras tarefas: o
+apagar/exportar no runtime e a marcação de «tratado».
+
+## Entrega de credenciais ao runtime (MRA-06)
+
+`GET /v1/credenciais` (`src/credenciais.js`, ligado em `src/agente-api.js`) entrega
+ao runtime, em curta duração e só em memória do host, o access token Shopify da
+loja do `AGENT_TOKEN`. O contrato do fio — forma, códigos, refresh, concorrência,
+audit — está em `CONTRATO-API.md` §«Entrega de credenciais (MRA-06)»; o desenho,
+em `docs/decisoes/2026-10-08-mra-06-entrega-credenciais.md` (proposta, por
+aprovar). É só o lado do Worker e só o Shopify: a chave `microsoft` do contrato é
+omitida. O consumo no runtime Python (`comercio/shopify.py`) é uma tarefa futura.
+
+**O que o runtime pode esperar.**
+
+| Resposta | Significado | O que o runtime faz |
+|---|---|---|
+| `200 { "shopify": { "access_token", "expires_at" } }` | token válido; `expires_at` é uma data ISO, ou `null` num token não expirável | usa-o nesta passagem, só em memória; nunca o grava em disco, logs nem estado |
+| `200 {}` | sem credencial Shopify utilizável: integração inexistente, desligada, ou `reconnect_required` (o refresh token foi recusado) | salta a passagem do Shopify; não é um erro e não revela qual dos casos |
+| `503` «Credenciais temporariamente indisponíveis.» | a Shopify ou o refresh falharam agora, sem efeitos | salta a passagem e tenta na seguinte |
+| `500` | falha de configuração nossa (KEK, credencial ilegível) | salta a passagem; corrigir é do operador |
+| `400` / `401` / `403` / `405` | pedido com query ou corpo (a loja nunca vem do pedido); token inválido; HOST_TOKEN; método ≠ GET | corrigir o cliente |
+
+O refresh é feito pelo Worker: o runtime nunca recebe um refresh token nem o
+`SHOPIFY_CLIENT_SECRET`. Um token expirável a menos de 5 minutos de expirar é
+renovado antes de ser entregue, e nunca se devolve um token expirado. O refresh
+token **rota**: dois pedidos simultâneos não fazem dois refreshes (um lease em
+`integrations.metadata.refresh_em_curso`, de 30 s; quem perde espera até 8 s pela
+credencial nova e entrega-a sem rede). A resposta é sempre `Cache-Control:
+no-store` e `Pragma: no-cache`. Cada entrega bem sucedida grava
+`shopify.credencial_entregue` no `audit_log` (loja, id do agent token, nomes das
+credenciais — nunca valores); `{}` não grava audit. Com cadência de 2 minutos são
+cerca de 720 linhas por dia e por loja (volume por decidir no gate).
+
+Quando a Shopify recusa o refresh token (`401`, ou `400 invalid_grant`), a ligação
+perdeu-se: a resposta é `200 {}`, a integração passa a `reconnect_required` e fica
+um audit `shopify.credencial_indisponivel`; a credencial **não** se apaga nem a
+integração se desliga. Reconectar é ação do lojista (o callback volta a pôr a
+integração em `ligado`). As passagens seguintes dão `{}` sem rede e sem novo audit.
+
+**Ordem de deploy: sem migration.** O desenho usa só tabelas e colunas que já
+existem (`integrations.metadata`, `store_credentials`, `audit_log`); não há
+migration nova, nem alteração ao `wrangler.toml`. Exige `CREDENTIALS_KEKS` e a
+configuração Shopify já existente (`SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`,
+`SHOPIFY_REDIRECT_URI`, `SHOPIFY_OAUTH_STATE_SECRET`): sem eles a rota responde
+`500` genérico. O código pode ser implantado a qualquer momento depois das
+migrations até à `0008`; hoje o OAuth não pede tokens expiráveis, por isso o
+refresh só se exerce quando a Shopify os emitir.
+
+**Gaps conhecidos.** Não há rate limiting neste endpoint (fica para o M8). O
+`app/uninstalled` e o `shop/redact` não renovam o token: com um token expirável já
+expirado (por exemplo numa integração `reconnect_required`) a verificação da MRA-05
+responde `503` e a Shopify reenvia. A semântica real do refresh da Shopify
+(`invalid_grant`, rotação) só está provada com fakes; o smoke real é um passo humano
+na ativação.
 
 ## Deploy do plano de agente (M2-D)
 
@@ -228,7 +488,7 @@ npx.cmd wrangler d1 migrations list mail-reply-assistant-app --remote   # → «
 Confirmar-CodigoSaida
 npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "SELECT name FROM d1_migrations ORDER BY id"
 Confirmar-CodigoSaida
-#   → 0001_schema.sql … 0006_runtime_pausada.sql, por esta ordem e só estas
+#   → 0001_schema.sql … 0008_shopify_shop_unica.sql, por esta ordem e só estas
 npx.cmd wrangler d1 execute mail-reply-assistant-app --remote --command "PRAGMA table_info(commands)"
 Confirmar-CodigoSaida
 #   → inclui claim_nonce, lease_expires_at, available_at e queue_seq (0005)
@@ -317,8 +577,17 @@ Worker e o protocolo do host no hostname lido do `wrangler.toml`.
 
 ## O que NÃO está aqui (macros seguintes)
 
-Passos 2–6 do wizard, `provisionador.py` e `sincronizar.py` (M2), OAuth
-Microsoft/Shopify e corretor a servir o runtime (M3), enforcement de crédito no
-runtime (M3), replay e publicação (M5). O job de provisionamento é criado, mas
-**nada é escrito num host**: quem o executa é M2. Ver ROADMAP.md e
+**Já integrado: o OAuth Shopify.** A instalação
+(`GET /api/lojas/:id/shopify/instalar`), o callback (`GET /api/shopify/callback`,
+com o token cifrado em `store_credentials`) e os webhooks
+(`POST /v1/shopify/webhooks`); ver as secções «Instalação Shopify», «Callback
+Shopify» e «Webhooks Shopify» acima.
+
+**Continua pendente:** passos 2–6 do wizard, `provisionador.py` e
+`sincronizar.py` (M2); OAuth Microsoft; o consumo das credenciais no runtime
+Python (`comercio/shopify.py`) e a entrega da credencial Microsoft (a entrega e o
+refresh do token Shopify estão no Worker desde a MRA-06) (M3); rate limiting de
+`/v1/credenciais` (M8); enforcement de crédito no runtime (M3);
+replay e publicação (M5). O job de provisionamento é criado, mas **nada é
+escrito num host**: quem o executa é M2. Ver ROADMAP.md e
 BETA-ARCHITECTURE.md §12.

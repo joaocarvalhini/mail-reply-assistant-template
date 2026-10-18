@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from pathlib import Path
@@ -38,9 +39,11 @@ from aprender import (
     LIMIAR_REESCRITA,
     REGUA,
     agrupar,
+    aviso_sem_leitura,
     classificar,
     formatar_mensagem,
     mesmo_padrao,
+    recolher,
     texto_acrescentado,
 )
 
@@ -63,7 +66,13 @@ from aquecer import (
     minutos_desde_ultima_chamada,
 )
 from exportar import anonimizar, anonimizar_endereco, palpitar
-from medir_deriva import comparar_gravado, fechar_ciclo
+from medir_deriva import (
+    comparar_gravado,
+    contexto_do_caso,
+    fechar_ciclo,
+    linha_de_falhas,
+    linhas_de_falhas,
+)
 from verificar_kb import analisar_base
 import httpx
 import verificar
@@ -3430,6 +3439,153 @@ class CompararGravado(unittest.TestCase):
         graph = GraphFalso()
         with self.assertRaises(SystemExit):
             comparar_gravado(graph, cfg(), self.con, False, 0, True)
+
+
+class ContextoQueFalha(unittest.TestCase):
+    """medir_deriva.py: o histórico do fio e a encomenda que não se leem
+    deixam o caso correr sem esse contexto, como sempre -- mas contados, para
+    o resumo dizer quantos rascunhos foram regenerados com menos do que
+    deviam."""
+
+    ENCOMENDA = {
+        "id": 1, "name": "#21910", "email": "cliente@cliente.example",
+        "created_at": "2026-09-01T10:00:00Z", "financial_status": "paid",
+        "fulfillment_status": None, "total_price": "39.90", "currency": "EUR",
+        "line_items": [{"title": "Camisola", "quantity": 1}],
+    }
+    FIO = [{"de": "cliente@cliente.example", "em": "2026-08-13 14:01",
+            "texto": "já tem novidade?"}]
+
+    def _caso(self) -> dict:
+        return msg(assunto="Encomenda #21910")
+
+    def test_historico_que_falha_conta_e_o_caso_segue_sem_ele(self) -> None:
+        falhas: Counter[str] = Counter()
+        historico, dados = contexto_do_caso(
+            GraphFalso(historico=RuntimeError("Graph 500")),
+            ShopifyFalsa(por_numero=[self.ENCOMENDA]), cfg(), self._caso(), falhas)
+        self.assertEqual(historico, "")
+        self.assertIn("#21910", dados)
+        self.assertEqual(falhas, Counter(historico=1))
+
+    def test_encomenda_que_falha_conta_e_o_caso_segue_sem_ela(self) -> None:
+        falhas: Counter[str] = Counter()
+        historico, dados = contexto_do_caso(
+            GraphFalso(historico=self.FIO), ShopifyFalsa(rebenta=True),
+            cfg(), self._caso(), falhas)
+        self.assertIn("já tem novidade?", historico)
+        self.assertEqual(dados, "")
+        self.assertEqual(falhas, Counter(encomenda=1))
+
+    def test_as_duas_falham_e_contam_cada_uma(self) -> None:
+        falhas: Counter[str] = Counter()
+        for _ in range(2):
+            contexto_do_caso(
+                GraphFalso(historico=RuntimeError("Graph 500")),
+                ShopifyFalsa(rebenta=True), cfg(), self._caso(), falhas)
+        self.assertEqual(falhas, Counter(historico=2, encomenda=2))
+
+    def test_sem_falhas_nada_se_conta(self) -> None:
+        falhas: Counter[str] = Counter()
+        historico, dados = contexto_do_caso(
+            GraphFalso(historico=self.FIO), ShopifyFalsa(por_numero=[self.ENCOMENDA]),
+            cfg(), self._caso(), falhas)
+        self.assertTrue(historico)
+        self.assertTrue(dados)
+        self.assertEqual(sum(falhas.values()), 0)
+        self.assertEqual(linhas_de_falhas(falhas), [])
+
+    def test_encomenda_que_nao_existe_nao_e_uma_falha(self) -> None:
+        """A consulta correu e não achou nada: é uma resposta, não um erro."""
+        falhas: Counter[str] = Counter()
+        contexto_do_caso(GraphFalso(), ShopifyFalsa(), cfg(), self._caso(), falhas)
+        self.assertEqual(sum(falhas.values()), 0)
+
+    def test_o_resumo_diz_quantos_e_porque_sem_nomes(self) -> None:
+        linhas = linhas_de_falhas(Counter(historico=3, encomenda=1))
+        self.assertEqual(linhas, [
+            "3 casos sem o histórico do fio (a consulta falhou)",
+            "1 caso sem os dados da encomenda (a consulta falhou)",
+        ])
+
+    def test_o_resumo_so_mostra_o_que_falhou(self) -> None:
+        self.assertEqual(linhas_de_falhas(Counter(encomenda=2)),
+                         ["2 casos sem os dados da encomenda (a consulta falhou)"])
+        self.assertEqual(linha_de_falhas(0, "o que for"), "")
+
+
+class RecolherSemLeitura(unittest.TestCase):
+    """aprender.py: um caso cuja resposta real não se lê continua a saltar,
+    mas fica contado para o resumo o dizer."""
+
+    class _GraphQueFalhaNoFio(CorreioFalso):
+        """Falha só a procura da resposta real, não a do email."""
+
+        def _pedir(self, metodo, url, **kw):
+            if "conv-falha" in str((kw.get("params") or {}).get("$filter", "")):
+                raise RuntimeError("Graph 500")
+            return super()._pedir(metodo, url, **kw)
+
+    def setUp(self) -> None:
+        pasta = TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.con = abrir_db(Path(pasta.name) / "t.db")
+        self.addCleanup(self.con.close)
+
+    @staticmethod
+    def _email(message_id: str, conversation_id: str) -> dict:
+        return {"value": [{
+            "id": "AAMk-1", "internetMessageId": message_id,
+            "conversationId": conversation_id, "subject": "Duvida",
+            "from": {"emailAddress": {"address": "cliente@cliente.example"}},
+            "receivedDateTime": "2026-08-20T10:00:00Z",
+        }]}
+
+    def _semear(self, message_id: str, conversation_id: str) -> None:
+        registar(self.con, msg(message_id=message_id, conversation_id=conversation_id),
+                 "rascunhar", "sabia responder", "Texto que a IA escreveu.")
+
+    def _graph(self) -> Graph:
+        return self._GraphQueFalhaNoFio(pedir_respostas={
+            "<a@x>": self._email("<a@x>", "conv-falha"),
+            "<b@x>": self._email("<b@x>", "conv-ok"),
+            "conv-ok": {"value": [{
+                "from": {"emailAddress": {"address": CAIXA}},
+                "receivedDateTime": "2026-08-20T15:00:00Z",
+                "body": {"content": "<p>Resposta totalmente reescrita pelo lojista.</p>"},
+            }]},
+        })
+
+    def test_caso_que_falha_salta_e_conta(self) -> None:
+        self._semear("<a@x>", "conv-falha")
+        self._semear("<b@x>", "conv-ok")
+        casos, sem_leitura = recolher(self._graph(), cfg(), self.con, False)
+        self.assertEqual(sem_leitura, 1)
+        self.assertEqual([c["message_id"] for c in casos], ["<b@x>"])
+
+    def test_sem_falhas_conta_zero(self) -> None:
+        self._semear("<b@x>", "conv-ok")
+        casos, sem_leitura = recolher(self._graph(), cfg(), self.con, False)
+        self.assertEqual(sem_leitura, 0)
+        self.assertEqual(len(casos), 1)
+
+    def test_resposta_ausente_nao_e_uma_falha(self) -> None:
+        """Sem resposta ainda visível a consulta correu bem: continua a saltar
+        em silêncio, como antes."""
+        self._semear("<c@x>", "conv-vazia")
+        graph = self._GraphQueFalhaNoFio(pedir_respostas={
+            "<c@x>": self._email("<c@x>", "conv-vazia"),
+            "conv-vazia": {"value": []},
+        })
+        casos, sem_leitura = recolher(graph, cfg(), self.con, False)
+        self.assertEqual((casos, sem_leitura), ([], 0))
+
+    def test_o_aviso_diz_quantos_e_porque_e_some_quando_nao_ha(self) -> None:
+        self.assertEqual(aviso_sem_leitura(3),
+                         "3 casos sem a resposta real do lojista (a consulta falhou)")
+        self.assertEqual(aviso_sem_leitura(1),
+                         "1 caso sem a resposta real do lojista (a consulta falhou)")
+        self.assertEqual(aviso_sem_leitura(0), "")
 
 
 class AnalisarBase(unittest.TestCase):

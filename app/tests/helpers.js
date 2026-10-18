@@ -2,6 +2,8 @@
 // tokens de agente e host, e um JWT RS256 assinado por uma chave local que
 // faz de Cloudflare Access.
 
+import { createHmac } from 'node:crypto';
+
 import { hashDeToken } from '../src/agente.js';
 
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes))
@@ -88,6 +90,27 @@ export function pedidoAccess(jwt) {
   return new Request('https://app.exemplo/api/lojas', {
     headers: jwt ? { 'Cf-Access-Jwt-Assertion': jwt } : {},
   });
+}
+
+// A configuração Shopify de teste (MRA-03): duas vars públicas e dois secrets,
+// o do cookie dedicado e diferente do client secret.
+export const CONFIG_SHOPIFY_TESTE = {
+  SHOPIFY_CLIENT_ID: 'cliente-shopify-de-teste',
+  SHOPIFY_REDIRECT_URI: 'https://app.exemplo/api/shopify/callback',
+  SHOPIFY_CLIENT_SECRET: 'shpss_segredo_de_teste_da_app',
+  SHOPIFY_OAUTH_STATE_SECRET: 'segredo-dedicado-do-cookie-oauth-0123456789',
+};
+
+// A query de um pedido de instalação como a Shopify a assina: `hmac` é o
+// HMAC-SHA256 hex da mensagem (parâmetros por ordem de chave, `k=v` unidos por
+// `&`, sem escapes — os valores dos testes não têm `%`, `&` nem `=`).
+export function queryInstalacaoAssinada(params, segredo = CONFIG_SHOPIFY_TESTE.SHOPIFY_CLIENT_SECRET) {
+  const mensagem = Object.entries(params)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`).join('&');
+  const query = new URLSearchParams(params);
+  query.append('hmac', createHmac('sha256', segredo).update(mensagem).digest('hex'));
+  return query;
 }
 
 // Um keystore de teste com uma ou duas versões.

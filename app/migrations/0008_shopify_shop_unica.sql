@@ -1,0 +1,45 @@
+-- APP D1 — MRA-04: «uma shop → uma loja», garantida pelo motor da base de dados.
+--
+-- Aprovação humana explícita (owner do projeto MRA, 2026-10-07, resposta ao
+-- gate humano da MRA-04-3 do Dev Supervisor; registo e excerto fiel em
+-- docs/decisoes/2026-10-07-mra-04-shopify-callback.md):
+--   «Antes do merge quero que a regra “uma shop -> uma loja” fique garantida
+--   também perante callbacks concorrentes, pela solução mínima e atómica
+--   compatível com o schema atual. Preferir enforcement na base de
+--   dados/constraint ou mecanismo equivalente realmente atómico, não apenas
+--   check-then-write na aplicação.»
+--
+-- O que garante: uma shop canónica (*.myshopify.com, em metadata.shop) está em
+-- NO MÁXIMO uma linha de integrations com provider = 'shopify'. O índice único
+-- é imposto pelo motor a qualquer escritor e é a autoridade atómica; a
+-- pré-verificação e a guarda NOT EXISTS do callback (src/shopify-callback.js)
+-- ficam como caminho rápido e limpo. Uma violação dentro do db.batch faz
+-- rollback do batch inteiro (integração, credencial e audit) e o callback
+-- responde 409 de mensagem fixa.
+--
+-- Âmbito parcial e por expressão:
+--   - só linhas com provider = 'shopify' entram no índice; outros providers
+--     (p.ex. microsoft) ficam fora, mesmo com «shop» no metadata;
+--   - uma linha shopify sem «shop» no metadata dá NULL, e NULLs não colidem
+--     num índice único;
+--   - o ON CONFLICT(store_id, provider) DO UPDATE do callback só cobre a chave
+--     primária: o reconnect da mesma loja (com a mesma shop ou outra) continua
+--     a substituir a própria linha e a libertar a shop anterior, mas uma shop
+--     de OUTRA loja continua a ser um erro de UNIQUE e nunca é engolida.
+--
+-- Pré-requisito: as linhas shopify têm de ter metadata JSON válido (o
+-- json_extract rejeita JSON malformado). O callback é o único escritor e grava
+-- sempre JSON.
+--
+-- Não altera nem apaga linhas. Idempotente sob execução SQL estrita (IF NOT
+-- EXISTS). Se já existirem duas lojas com a mesma shop, a migration FALHA de
+-- forma explícita (UNIQUE constraint failed) e o índice não é criado; a
+-- correção dos dados é uma ação humana (app/README.md dá a query que lista os
+-- duplicados). Hoje o callback é o único escritor de linhas shopify e ainda
+-- não esteve em produção, por isso não são esperados duplicados.
+--
+-- Ordem de deploy: migration primeiro, confirmada, e só depois o código do
+-- callback da MRA-04.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_integrations_shopify_shop
+  ON integrations(json_extract(metadata, '$.shop'))
+  WHERE provider = 'shopify';

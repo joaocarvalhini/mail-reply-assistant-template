@@ -20,7 +20,7 @@ import os
 import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -29,6 +29,7 @@ import assistente as a
 import manutencao
 import test_assistente
 from nucleo import registo as nucleo_registo
+from nucleo.uri_sqlite import uri_so_leitura
 
 TEXTO_LONGO = "Boa tarde, gostava de saber da minha encomenda. " * 100
 
@@ -339,6 +340,34 @@ class CaminhoComCaracteresDeUri(Base):
                                                pasta / "copia.db")
                 with self.assertRaises(SystemExit):
                     a.abrir_db_para_leitura(pasta / "nao-existe.db")
+
+
+class UriSoLeitura(unittest.TestCase):
+    """O `uri_so_leitura` escreve o caminho, sem abrir base nenhuma.
+
+    Puro texto, por isso corre igual em qualquer sistema: os caminhos são
+    puros (PurePosixPath, PureWindowsPath) e não precisam de existir.
+    """
+
+    def test_cerquilha_interrogacao_e_percentagem_vao_escritas(self) -> None:
+        caminho = PurePosixPath("/srv/loja #1/a?b%41/assistente.db")
+
+        self.assertEqual(
+            uri_so_leitura(caminho),  # type: ignore[arg-type]
+            "file:/srv/loja%20%231/a%3Fb%2541/assistente.db?mode=ro",
+        )
+
+    def test_caminho_de_windows_com_letra_da_unidade(self) -> None:
+        caminho = PureWindowsPath("C:\\Dados\\loja #1\\a?b%41\\assistente.db")
+
+        self.assertEqual(
+            uri_so_leitura(caminho),  # type: ignore[arg-type]
+            "file:C:/Dados/loja%20%231/a%3Fb%2541/assistente.db?mode=ro",
+        )
+
+    def test_e_sempre_so_de_leitura(self) -> None:
+        self.assertTrue(
+            uri_so_leitura(PurePosixPath("/srv/assistente.db")).endswith("?mode=ro"))  # type: ignore[arg-type]
 
 
 class Purgar(Base):

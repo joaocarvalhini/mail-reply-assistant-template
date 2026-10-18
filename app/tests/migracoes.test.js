@@ -12,13 +12,13 @@ import { basename } from 'node:path';
 import {
   aplicarFicheiroEstrito, aplicarMigracoes, d1Memoria, ficheiroMigracao, ficheirosMigracao,
 } from './d1-memoria.js';
-import { AGORA, criarLoja } from './helpers.js';
+import { AGORA, criarLoja, criarUtilizador } from './helpers.js';
 
 const TABELAS = [
   'users', 'stores', 'memberships', 'claims', 'hosts', 'agent_tokens',
   'provisioning_jobs', 'commands', 'store_credentials', 'integrations',
   'desired_config_revisions', 'knowledge_versions', 'audit_log', 'usage_ledger',
-  'store_runtime_state',
+  'store_runtime_state', 'shopify_oauth_states',
 ];
 
 // O wrangler aplica as migrations pela ordem do nome e regista-as pelo nome
@@ -394,6 +394,185 @@ test('a 0005 NÃO é idempotente sob execução SQL estrita — «duplicate colu
   aplicarFicheiroEstrito(sqlite, M0005);
   // Como a 0003: segura porque o wrangler não re-aplica migrations registadas.
   assert.throws(() => aplicarFicheiroEstrito(sqlite, M0005), /duplicate column name/i);
+});
+
+// ── 0007 — shopify_oauth_states: o state OAuth de uso único (MRA-02) ─────
+
+const M0007 = ficheiroMigracao('0007_shopify_oauth_states.sql');
+
+function baseAte0006() {
+  const sqlite = baseAte0004();
+  for (const nome of ['0005_command_attempts.sql', '0006_runtime_pausada.sql']) {
+    aplicarFicheiroEstrito(sqlite, ficheiroMigracao(nome));
+  }
+  return sqlite;
+}
+
+test('a 0007 cria shopify_oauth_states no upgrade estrito e é idempotente sob SQL estrito', () => {
+  const sqlite = baseAte0006();
+  aplicarFicheiroEstrito(sqlite, M0007);
+  assert.ok(temColuna(sqlite, 'shopify_oauth_states', 'state_hash'));
+  // CREATE TABLE IF NOT EXISTS: re-aplicar não falha nem altera dados.
+  aplicarFicheiroEstrito(sqlite, M0007);
+});
+
+test('shopify_oauth_states guarda só o hash do state e os bindings mínimos: sem state em claro nem tokens', () => {
+  const { sqlite } = d1Memoria();
+  const colunas = sqlite.prepare('PRAGMA table_info(shopify_oauth_states)').all().map((c) => c.name);
+  assert.deepEqual(colunas.sort(), [
+    'criado_em', 'expira_em', 'shop', 'state_hash', 'store_id', 'user_id',
+  ]);
+});
+
+test('shopify_oauth_states: hash único, loja e utilizador existentes, janela não vazia', async () => {
+  const db = d1Memoria();
+  await criarLoja(db, { id: 'loja-a', slug: 'loja-a', nome: 'Loja A' });
+  await criarUtilizador(db, { id: 'user-1', email: 'ana@loja.example' });
+  const hash = 'a'.repeat(64);
+  const inserir = ({ stateHash = hash, storeId = 'loja-a', userId = 'user-1', expira = 60_000 } = {}) =>
+    db.prepare(
+      `INSERT INTO shopify_oauth_states (state_hash, shop, store_id, user_id, criado_em, expira_em)
+       VALUES (?, 'loja-a.myshopify.com', ?, ?, ?, ?)`,
+    ).bind(stateHash, storeId, userId, AGORA.toISOString(),
+      new Date(AGORA.getTime() + expira).toISOString()).run();
+  await inserir();
+  await assert.rejects(inserir());                                // um hash, uma linha
+  await assert.rejects(inserir({ stateHash: 'curto' }));          // só SHA-256 hex (64)
+  await assert.rejects(inserir({ stateHash: 'b'.repeat(64), storeId: 'loja-x' }));   // FK stores
+  await assert.rejects(inserir({ stateHash: 'c'.repeat(64), userId: 'user-x' }));    // FK users
+  await assert.rejects(inserir({ stateHash: 'd'.repeat(64), expira: 0 }));           // expira > criado
+  await inserir({ stateHash: 'e'.repeat(64) });
+});
+
+// ── 0008 — índice único da shop Shopify (MRA-04) ──────────────────────────
+
+const M0008 = ficheiroMigracao('0008_shopify_shop_unica.sql');
+const INDICE_SHOP = 'idx_integrations_shopify_shop';
+const UNIQUE_DA_SHOP = /UNIQUE constraint failed: index 'idx_integrations_shopify_shop'/;
+
+function baseAte0007() {
+  const sqlite = baseAte0006();
+  aplicarFicheiroEstrito(sqlite, M0007);
+  return sqlite;
+}
+
+const semearLoja = (sqlite, id) => sqlite.prepare(
+  'INSERT INTO stores (id, slug, nome, criado_em) VALUES (?, ?, ?, ?)',
+).run(id, id, id, AGORA.toISOString());
+const semearIntegracao = (sqlite, storeId, provider, metadata) => sqlite.prepare(
+  `INSERT INTO integrations (store_id, provider, estado, metadata, atualizado_em)
+   VALUES (?, ?, 'ligado', ?, ?)`,
+).run(storeId, provider, metadata, AGORA.toISOString());
+const todasAsIntegracoes = (sqlite) =>
+  sqlite.prepare('SELECT * FROM integrations ORDER BY store_id, provider').all().map((l) => ({ ...l }));
+
+test('a 0008 cria o índice único parcial no upgrade estrito, não altera linhas e é idempotente sob SQL estrito', () => {
+  const sqlite = baseAte0007();
+  for (const id of ['loja-a', 'loja-b', 'loja-c']) semearLoja(sqlite, id);
+  semearIntegracao(sqlite, 'loja-a', 'shopify', '{"shop":"x.myshopify.com"}');
+  semearIntegracao(sqlite, 'loja-b', 'microsoft', '{}');
+  semearIntegracao(sqlite, 'loja-c', 'microsoft', '{"shop":"x.myshopify.com"}');
+  const antes = todasAsIntegracoes(sqlite);
+  assert.ok(!temIndice(sqlite, INDICE_SHOP));
+
+  aplicarFicheiroEstrito(sqlite, M0008);
+  assert.ok(temIndice(sqlite, INDICE_SHOP));
+  const indice = sqlite.prepare("PRAGMA index_list('integrations')").all()
+    .find((i) => i.name === INDICE_SHOP);
+  assert.equal(indice.unique, 1);
+  assert.equal(indice.partial, 1);
+  assert.deepEqual(todasAsIntegracoes(sqlite), antes);
+
+  // CREATE UNIQUE INDEX IF NOT EXISTS: re-aplicar não falha nem altera dados.
+  aplicarFicheiroEstrito(sqlite, M0008);
+  assert.ok(temIndice(sqlite, INDICE_SHOP));
+  assert.deepEqual(todasAsIntegracoes(sqlite), antes);
+});
+
+test('a 0008 com a mesma shop em duas lojas falha de forma explícita, sem criar o índice; corrigido, aplica-se', () => {
+  const sqlite = baseAte0007();
+  for (const id of ['loja-a', 'loja-b']) semearLoja(sqlite, id);
+  semearIntegracao(sqlite, 'loja-a', 'shopify', '{"shop":"x.myshopify.com"}');
+  semearIntegracao(sqlite, 'loja-b', 'shopify', '{"shop":"x.myshopify.com"}');
+
+  assert.throws(() => aplicarFicheiroEstrito(sqlite, M0008), /UNIQUE/);
+  assert.ok(!temIndice(sqlite, INDICE_SHOP));
+  assert.equal(todasAsIntegracoes(sqlite).length, 2, 'a migration não apaga linhas');
+
+  sqlite.prepare("UPDATE integrations SET metadata = '{\"shop\":\"y.myshopify.com\"}' WHERE store_id = 'loja-b'").run();
+  aplicarFicheiroEstrito(sqlite, M0008);
+  assert.ok(temIndice(sqlite, INDICE_SHOP));
+  // E a unicidade fica efetiva daqui em diante.
+  semearLoja(sqlite, 'loja-c');
+  assert.throws(() => semearIntegracao(sqlite, 'loja-c', 'shopify', '{"shop":"x.myshopify.com"}'), UNIQUE_DA_SHOP);
+});
+
+// O mesmo upsert do callback (src/shopify-callback.js), em SQL direto.
+const ligarShop = (db, storeId, shop) => db.prepare(
+  `INSERT INTO integrations (store_id, provider, estado, metadata, atualizado_em)
+   VALUES (?, 'shopify', 'ligado', ?, ?)
+   ON CONFLICT(store_id, provider) DO UPDATE SET
+     estado = excluded.estado,
+     metadata = excluded.metadata,
+     atualizado_em = excluded.atualizado_em`,
+).bind(storeId, JSON.stringify({ shop }), AGORA.toISOString()).run();
+const lojasDaShop = (db, shop) => db.sqlite.prepare(
+  `SELECT store_id FROM integrations
+   WHERE provider = 'shopify' AND json_extract(metadata, '$.shop') = ? ORDER BY store_id`,
+).all(shop).map((l) => l.store_id);
+
+async function tresLojas() {
+  const db = d1Memoria();
+  for (const id of ['loja-a', 'loja-b', 'loja-c']) await criarLoja(db, { id, slug: id, nome: id });
+  return db;
+}
+
+test('0008: duas lojas com a mesma shop são recusadas pelo motor, no INSERT e no caminho DO UPDATE', async () => {
+  const db = await tresLojas();
+  await ligarShop(db, 'loja-a', 'x.myshopify.com');
+  await assert.rejects(ligarShop(db, 'loja-b', 'x.myshopify.com'), UNIQUE_DA_SHOP);
+  assert.deepEqual(lojasDaShop(db, 'x.myshopify.com'), ['loja-a']);
+  assert.equal(todasAsIntegracoes(db.sqlite).length, 1);
+
+  // A mesma loja com a mesma shop (reconnect): o upsert passa e fica uma só linha.
+  await ligarShop(db, 'loja-a', 'x.myshopify.com');
+  assert.deepEqual(lojasDaShop(db, 'x.myshopify.com'), ['loja-a']);
+  assert.equal(todasAsIntegracoes(db.sqlite).length, 1);
+
+  // Lojas diferentes, shops diferentes: passam. O ON CONFLICT(store_id, provider)
+  // não engole a violação do índice quando a loja B tenta tomar a shop da A.
+  await ligarShop(db, 'loja-b', 'y.myshopify.com');
+  await assert.rejects(ligarShop(db, 'loja-b', 'x.myshopify.com'), UNIQUE_DA_SHOP);
+  assert.deepEqual(lojasDaShop(db, 'y.myshopify.com'), ['loja-b']);
+  assert.deepEqual(lojasDaShop(db, 'x.myshopify.com'), ['loja-a']);
+});
+
+test('0008: mudar de shop liberta a anterior, que outra loja pode então ligar', async () => {
+  const db = await tresLojas();
+  await ligarShop(db, 'loja-a', 'x.myshopify.com');
+  await ligarShop(db, 'loja-b', 'y.myshopify.com');
+  await ligarShop(db, 'loja-a', 'z.myshopify.com'); // a liberta x
+  await ligarShop(db, 'loja-b', 'x.myshopify.com'); // DO UPDATE para a shop libertada
+  assert.deepEqual(lojasDaShop(db, 'x.myshopify.com'), ['loja-b']);
+  assert.deepEqual(lojasDaShop(db, 'z.myshopify.com'), ['loja-a']);
+  assert.deepEqual(lojasDaShop(db, 'y.myshopify.com'), []);
+});
+
+test('0008: âmbito parcial — linhas shopify sem shop e linhas de outros providers não colidem', async () => {
+  const db = await tresLojas();
+  await criarLoja(db, { id: 'loja-d', slug: 'loja-d', nome: 'loja-d' });
+  const inserir = (storeId, provider, metadata) => db.prepare(
+    `INSERT INTO integrations (store_id, provider, estado, metadata, atualizado_em)
+     VALUES (?, ?, 'ligado', ?, ?)`,
+  ).bind(storeId, provider, metadata, AGORA.toISOString()).run();
+  // Sem «shop» no metadata: NULL, e NULLs não colidem.
+  await inserir('loja-a', 'shopify', '{}');
+  await inserir('loja-b', 'shopify', '{}');
+  // Outro provider, com a mesma chave que uma shopify: fora do índice.
+  await ligarShop(db, 'loja-c', 'x.myshopify.com');
+  await inserir('loja-a', 'microsoft', '{"shop":"x.myshopify.com"}');
+  await inserir('loja-d', 'microsoft', '{"shop":"x.myshopify.com"}');
+  assert.equal(todasAsIntegracoes(db.sqlite).length, 5);
 });
 
 test('a re-aplicação tolerada da suite mantém o schema (só o runner de testes tolera o duplicado)', () => {

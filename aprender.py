@@ -71,7 +71,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 
 import assistente as a
-from medir_deriva import buscar_email, resposta_real, semelhanca
+from medir_deriva import buscar_email, linha_de_falhas, resposta_real, semelhanca
 from nucleo.pausa import sair_se_pausada
 
 # Acima disto, a diferença é cosmética e não vale uma pergunta ao lojista.
@@ -353,11 +353,13 @@ def marcar_revisto(con: sqlite3.Connection, message_id: str) -> bool:
 
 
 def recolher(graph: "a.Graph", cfg: "a.Config", con: sqlite3.Connection,
-             tudo: bool) -> list[dict]:
-    """As divergências entre o que o assistente escreveu e o que saiu."""
+             tudo: bool) -> tuple[list[dict], int]:
+    """As divergências entre o que o assistente escreveu e o que saiu, e
+    quantos casos saltaram por a resposta real não se ter conseguido ler."""
     linhas = a.divergencias(con, CHAVE_REVISTO, tudo)
 
     casos = []
+    sem_leitura = 0
     for message_id, assunto, acao, corpo in linhas:
         msg = buscar_email(graph, message_id)
         if msg is None:
@@ -366,6 +368,7 @@ def recolher(graph: "a.Graph", cfg: "a.Config", con: sqlite3.Connection,
         try:
             real = resposta_real(graph, msg, cfg.aviso)
         except Exception:
+            sem_leitura += 1
             continue
         if not real:
             continue
@@ -385,7 +388,12 @@ def recolher(graph: "a.Graph", cfg: "a.Config", con: sqlite3.Connection,
             # que o assistente escreveu e o que ele enviou, lado a lado.
             "escrito": corpo, "enviado": real,
         })
-    return casos
+    return casos, sem_leitura
+
+
+def aviso_sem_leitura(n: int) -> str:
+    """A linha do resumo para os casos que saltaram; vazia se não houve nenhum."""
+    return linha_de_falhas(n, "a resposta real do lojista")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -443,10 +451,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # Específico do Outlook: monta URLs do Graph à mão, fora do protocolo. Ver
     # docs/template/como-acrescentar-um-fornecedor.md, "As ferramentas que ficam de fora".
-    casos = recolher(a.criar_correio(cfg), cfg, con, args.tudo)
+    casos, sem_leitura = recolher(a.criar_correio(cfg), cfg, con, args.tudo)
+    aviso = aviso_sem_leitura(sem_leitura)
     if not casos:
         print("\nNada por rever: ou não há divergências, ou já foram todas "
               "tratadas. Correr com --tudo para ver as antigas.\n")
+        if aviso:
+            print(aviso + "\n")
         return 0
 
     grupos = agrupar(casos)
@@ -484,6 +495,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(mensagem)
         print("\n" + "─" * 72)
+        if aviso:
+            print(aviso)
 
         if args.enviar:
             # Já foi confirmado no arranque, antes de haver custo nenhum.
@@ -557,6 +570,8 @@ def main(argv: list[str] | None = None) -> int:
         print()
 
     print("─" * 72)
+    if aviso:
+        print(aviso)
     print("Depois de tratar um padrão, marcar cada caso dele:")
     print("  python aprender.py --marcar <message_id>")
     if not args.classificar:
